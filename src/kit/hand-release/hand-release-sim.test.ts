@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  archiveBranchName, isInside, isReleasableHand, namesCell, loadHandReleasePolicy, parseHandReleasePolicy, readbackAfterRelease, releaseHand,
+  archiveBranchName, isInside, isReleasableHand, namesCell, loadHandReleasePolicy, parseHandReleasePolicy, readbackAfterRelease, releaseHand, releaseHeldBoards,
   type HandClaim, type HandMail, type HandReleaseDeps, type HandReleaseReport,
 } from './index.js';
 import { archiveWorktree, findWorktrees, inTestUniverse, liveHandReleaseDeps, processesUnder, releaseHandLive, removeLinkedWorktree, runWorkReleaseCli, stopPid } from './live.js';
@@ -271,6 +271,52 @@ describe('sim: cell ends → return ritual → another coordinator pulls the han
     });
     expect(report.status).toBe('partial');
     expect(report.errors).toEqual(['mail #22: store locked']);
+  });
+});
+
+describe("HAND-RELEASE-MULTI-BOARD ① releaseHeldBoards", () => {
+  test("the called-for board, the working board and every scheduled board, deduped, boards only", () => {
+    expect(releaseHeldBoards("0.4.3", "0.4.2", ["0.4.4", "0.4.3", "not-a-board", "0.4.5"], (v) => /^0\.4\.\d+$/u.test(v))).toEqual(["0.4.3", "0.4.2", "0.4.4", "0.4.5"]);
+    expect(releaseHeldBoards("  ", "0.4.2", [], () => true)).toEqual(["0.4.2"]);
+  });
+  test("multi-board — another cell on a later board still protects its trees (the working board no longer clears them)", () => {
+    const p = parseHandReleasePolicy(POLICY_TEXT);
+    const removed: string[] = [];
+    const report = releaseHand({ seat: "ZZ-H-07", cell: "CELL-A", event: "released" }, p, {
+      now: () => new Date("2026-11-29T03:10:00Z"), claim: () => null, heldCells: () => ["CELL-D"], clearWriter: () => "missing", returnOwner: () => "missing", coordinatorOf: () => "CO-A",
+      seatDir: () => "/sim/seats/ZZ-H-07",
+      worktrees: () => [
+        { path: "/sim/seats/ZZ-H-07/wt-a", branch: "feat/cell-a-fix", head: "a1", dirty: false, unpushed: 0, ignored: false },
+        { path: "/sim/seats/ZZ-H-07/wt-d", branch: "feat/cell-d-fix", head: "d1", dirty: false, unpushed: 0, ignored: false },
+      ],
+      archive: () => "x", removeWorktree: (w) => { removed.push(w.path); },
+      processesUnder: () => [], stop: () => true,
+      unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => "eln", requestReset: () => true, listDir: () => [], record: () => undefined,
+    });
+    expect(report.othersHeld).toEqual(["CELL-D"]);
+    expect(removed).toEqual(["/sim/seats/ZZ-H-07/wt-a"]);
+  });
+});
+
+describe("HAND-RELEASE-BLOCK-RESUME ②", () => {
+  test("an open block on the released cell closes closed-unanswered; a park row is never resumed", () => {
+    const p = parseHandReleasePolicy(POLICY_TEXT);
+    const resumed: string[] = []; let parkSeen = 0;
+    const depsOf = (openBlock: NonNullable<HandReleaseDeps["openBlock"]>): HandReleaseDeps => ({
+      now: () => new Date("2026-11-29T03:10:00Z"), claim: () => null, heldCells: () => [], clearWriter: () => "missing", returnOwner: () => "missing", coordinatorOf: () => "CO-A",
+      seatDir: () => "/sim/seats/ZZ-H-07", worktrees: () => [], archive: () => "x", removeWorktree: () => undefined, processesUnder: () => [], stop: () => true,
+      unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => "eln", requestReset: () => true, listDir: () => [], record: () => undefined,
+      openBlock,
+      resumeBlock: (block, actor, reason) => { if (block.park) { parkSeen += 1; return true; } resumed.push(`${block.cell} ${actor} ${reason}`); return true; },
+    });
+    const report = releaseHand({ seat: "ZZ-H-07", cell: "CELL-A", event: "released" }, p, depsOf(() => ({ version: "0.4.3", cell: "CELL-A", by: "ZZ-H-07", on: "TRAIN-MANAGER", at: "2026-11-28T00:00:00Z" })));
+    expect(resumed).toEqual(["CELL-A ZZ-H-07 hand-release: ZZ-H-07 returned CELL-A while the block stayed open"]);
+    expect(report.blocksResumed).toEqual([{ cell: "CELL-A", version: "0.4.3", on: "TRAIN-MANAGER" }]);
+    expect(report.status).toBe("done");
+    const report2 = releaseHand({ seat: "ZZ-H-07", cell: "CELL-A", event: "released" }, p, depsOf(() => ({ version: "0.4.3", cell: "CELL-A", by: "ZZ-H-07", on: "TRAIN-MANAGER", at: "2026-11-28T00:00:00Z", park: true })));
+    expect(parkSeen).toBe(0);
+    expect(report2.blocksResumed).toBeUndefined();
+    expect(report2.status).toBe("done");
   });
 });
 

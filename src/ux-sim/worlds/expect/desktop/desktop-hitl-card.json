@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-HITL-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-04 DESKTOP-HITL-CARD (this PR)",
+      "reason": "The Work board keys a waiting ask's card by its ledger decision id in its own Needs you column; Telegram and phone push carry the same decision and close by id."
+    },
+    "desktop/DESKTOP-HITL-CARD-CLOSE-ALL": {
+      "expect": "green",
+      "greenSince": "2026-12-04 DESKTOP-HITL-CARD (this PR)",
+      "reason": "A replayed KD human.needed raises one decision; a Rooms card answer decides the ledger; the Work card closes, the Elan resumes, Telegram/push close; tiers route delegated quietly and first class loudly."
+    }
+  }
+}

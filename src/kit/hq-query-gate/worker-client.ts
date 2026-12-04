@@ -1,6 +1,10 @@
-// kit/hq-query-gate/worker-client — nexus's side of the read-model thread: started on the first query, one request map,
-// a per-query budget (over it → the caller's 503 → the wrapper's ssh path) and a wedge rule (no answer for workerWedgeMs →
-// the thread is ended and the next query starts a new one).
+// kit/hq-query-gate/worker-client — nexus's side of one gate thread: started on the first query, one request map,
+// a per-query budget (over it → the caller's 503 → the CLI path) and a wedge rule (the RUNNING query has not answered for
+// workerWedgeMs → the thread is ended and the next query starts a new one).
+// HQ-CLI-RESIDENT: the wedge rule used to time the oldest unanswered request — queue included — so a backlog behind one slow
+// walk ended a healthy thread every ~35 s and threw its shared context away (gcp1 12-04: 65 restarts · 579/1028 failed). Now the
+// thread reports `started` and only the running query's age counts; each request carries its deadline so a queued one whose
+// caller gave up is dropped by the thread.
 import { Worker } from 'node:worker_threads';
 import type { HqAnswer, HqGatePolicy, HqQuery } from './index.js';
 import type { WorkerReply, WorkerRequest } from './worker.js';
@@ -18,13 +22,16 @@ export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL
   let seq = 0;
   let restarts = 0;
   const pending = new Map<number, Pending>();
-  /** every request the thread has not answered yet — timed-out ones included (they still occupy the thread) */
-  const outstanding = new Map<number, number>();
+  /** every request the thread has not answered yet — timed-out ones included (they may still be running there) */
+  const outstanding = new Set<number>();
+  /** the request the thread is computing now and since when (its `started` line) */
+  let running: { id: number; since: number } | null = null;
 
   const failAll = (why: string): void => {
     for (const p of pending.values()) p.reject(new Error(why));
     pending.clear();
     outstanding.clear();
+    running = null;
   };
   const end = (why: string): void => {
     const w = worker;
@@ -33,27 +40,33 @@ export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL
     if (w) { void w.terminate().catch(() => undefined); restarts++; log('worker-ended', { why, restarts }); }
   };
   const ensure = (): Worker => {
-    // Wedge rule: the oldest unanswered request is older than workerWedgeMs → a new thread.
-    const oldest = Math.min(...outstanding.values(), Infinity);
-    if (worker && Date.now() - oldest > policy().workerWedgeMs) end('wedged');
+    // Wedge rule: the query the thread is running has not answered for workerWedgeMs → a new thread.
+    if (worker && running && Date.now() - running.since > policy().workerWedgeMs) end('wedged');
     if (worker) return worker;
-    const w = new Worker(url);
+    // A copy of the env (never SHARE_ENV): a door call sets its seat in the thread's env only.
+    const w = new Worker(url, { env: { ...process.env } } as ConstructorParameters<typeof Worker>[1]);
     w.unref();
-    w.on('message', (r: WorkerReply) => { outstanding.delete(r.id); const p = pending.get(r.id); if (p) { pending.delete(r.id); p.resolve(r); } });
+    w.on('message', (r: WorkerReply) => {
+      if ('started' in r) { running = { id: r.id, since: Date.now() }; return; }
+      outstanding.delete(r.id);
+      if (running?.id === r.id) running = null;
+      const p = pending.get(r.id); if (p) { pending.delete(r.id); p.resolve(r); }
+    });
     w.on('error', (e) => { if (worker === w) end(`worker error: ${e instanceof Error ? e.message : String(e)}`); });
     w.on('exit', () => { if (worker === w) end('worker exited'); });
     worker = w;
     return w;
   };
-  const ask = (req: { op: 'query'; q: HqQuery } | { op: 'stats' }, timeoutMs: number): Promise<WorkerReply> => new Promise((resolve, reject) => {
+  type Answered = Exclude<WorkerReply, { started: true }>;
+  const ask = (req: { op: 'query'; q: HqQuery } | { op: 'stats' }, timeoutMs: number): Promise<Answered> => new Promise((resolve, reject) => {
     const id = ++seq;
     let w: Worker;
     try { w = ensure(); } catch (e) { reject(e instanceof Error ? e : new Error(String(e))); return; }
     const timer = setTimeout(() => { if (pending.delete(id)) reject(new Error(`no answer in ${timeoutMs} ms`)); }, timeoutMs);
     timer.unref?.();
-    pending.set(id, { at: Date.now(), resolve: (r) => { clearTimeout(timer); resolve(r); }, reject: (e) => { clearTimeout(timer); reject(e); } });
-    outstanding.set(id, Date.now());
-    w.postMessage({ ...req, id } as WorkerRequest);
+    pending.set(id, { at: Date.now(), resolve: (r) => { clearTimeout(timer); resolve(r as Answered); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+    outstanding.add(id);
+    w.postMessage({ ...req, id, ...(req.op === 'query' ? { deadline: Date.now() + timeoutMs } : {}) } as WorkerRequest);
   });
 
   return {

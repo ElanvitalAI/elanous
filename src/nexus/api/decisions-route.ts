@@ -7,6 +7,7 @@ import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type Hum
 import { isIrreversible } from '../../decisions/decision-cards.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from '../../decisions/approval-signer.js';
 import { jsonResponse } from './json-response.js';
+import { decisionSurfaces, decisionTier } from '../../work-canvas/hitl.js';
 
 export const DECISIONS_PATH = '/v1/decisions';
 /** The id the PWA records as the platform user — the owner credential carries no per-user id. */
@@ -64,6 +65,13 @@ function defaultSigner(ledger: DecisionsRouteDeps['ledger']): DecisionsRouteDeps
   return (binding) => signApprovalProof(binding, { stateDir });
 }
 
+/** The organ unit an Elan ask waits on (refs `organ:<id>` · `node:<id>` — src/work-canvas/hitl.ts), when there is one. */
+function askOf(refs: readonly string[] | undefined): { ask?: { organ: string; node: string } } {
+  const organ = refs?.find(r => r.startsWith('organ:'))?.slice('organ:'.length);
+  const node = refs?.find(r => r.startsWith('node:'))?.slice('node:'.length);
+  return organ && node ? { ask: { organ, node } } : {};
+}
+
 export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {}): Promise<Response> {
   const pathname = new URL(req.url).pathname;
   if (pathname !== DECISIONS_PATH && !/^\/v1\/decisions\/[^/]+\/decide$/.test(pathname)) return jsonResponse({ error: 'not-found' }, 404);
@@ -100,6 +108,11 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
         crossCheck: entry.crossCheck,
         crossCheckSkipped: entry.crossCheckSkipped,
         pendingQuestion: entry.pendingQuestion,
+        // DESKTOP-HITL-CARD — how loud this decision may be (graphs/policies/desktop-hitl-card.yaml) and, for an Elan ask,
+        // the organ unit waiting on it (the inline tile card finds its tile by these).
+        tier: decisionTier(entry),
+        surfaces: decisionSurfaces(entry),
+        ...askOf(entry.refs),
         history: entry.history.map(event => ({
           type: event.type,
           ...(event.at ? { at: event.at } : {}),

@@ -3,6 +3,22 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/loop-agent/v5/elan-life.ts
+    count: 1
+    status: registered
+    reason: The Elan's liveness heartbeat on its ledger row (ELAN-LEDGER-STALE-CLAIM) — every third of the template's tick.budget_sec while the life runs; cleared when the life ends or its row is no longer active. unref'd.
+  - file: src/kit/elan-resident/hand-action-lease.ts
+    count: 1
+    status: registered
+    reason: Renews an acquired hand-action lease only while its action runs; cleared on completion. Timing is in hand-action-lease.yaml.
+  - file: src/slack/slack-hitl.ts
+    count: 1
+    status: registered
+    reason: CHANNEL-SLACK — decision cards sync to the owner's Slack DM (same cadence as the Telegram / Discord card tickers); one per running Slack channel, unref'd, cleared when the channel stops or Slack is uninstalled. Timing is in slack-channel.yaml decision_card_tick_ms.
+  - file: src/work-canvas/index.ts
+    count: 1
+    status: registered
+    reason: DESKTOP-HITL-CARD — closes Elan asks answered on another surface (Telegram · phone · Rooms) so the Work card closes and the Elan resumes with no page open; one per daemon, unref'd, started lazily with the Work runtime. Timing is in desktop-hitl-card.yaml sync.every_ms.
   - file: src/acp/background-manager.ts
     count: 1
     status: frozen-legacy

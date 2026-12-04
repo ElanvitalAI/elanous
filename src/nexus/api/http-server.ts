@@ -307,6 +307,10 @@ import { handleProjectAutopsy } from "./project-autopsy.js";
 import { handleRoleJudge } from "./role-judge.js";
 import { handleAudioStt } from "./audio-stt.js";
 import { handleScraps, type ScrapsRouteOptions } from "./scraps.js";
+import {
+  handleMemberFileShareRequest,
+  type MemberFileShareRouteOptions,
+} from "./member-file-share-routes.js";
 import { issueTelegramMemberCode } from "../../telegram-member-scrap.js";
 import {
   createAbsorbShareSummaryRequestApi,
@@ -1683,6 +1687,7 @@ function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): Roo
             const member = memberStore.memberForSession(token, new Date().toISOString());
             return member && memberStore.activeForAuth(member.id) ? { id: member.id, name: member.name } : null;
           },
+          memberActive: (memberId: string) => memberStore.activeForAuth(memberId),
           orgsForMember: (memberId: string) => memberStore.orgsForMember(memberId),
         }
       : {}),
@@ -1931,6 +1936,8 @@ export interface NexusHttpServerOpts {
   credentialHealthObserver?: import("../config/secrets/cred-health.js").CredentialHealthObserver;
   /** ABSORB-INGEST owner-scoped scraps API; production wiring supplies the NM-1 session resolver and existing extractors. */
   scraps?: Omit<ScrapsRouteOptions, "resolveOwner">;
+  /** MEMBER-FILE-SHARE-LINK-WIRE: member-owned file share link issuance/revocation/reissue and generation-bound downloads. */
+  memberFileShare?: Omit<MemberFileShareRouteOptions, "resolveOwner">;
   /** Optional fabric-plan ledger and decomposition seam; production uses the instance root and existing fabric decomposer. */
   fabricPlans?: FabricPlansRouteOpts;
   /** GRAPH-WIZARD 시험 주입(LLM·템플릿 뿌리). 운영은 비워 둔다. */
@@ -4022,6 +4029,48 @@ retry.addEventListener('click',async()=>{
     });
   }
   if (
+    pathname === "/v1/members/files/share-links" ||
+    pathname === "/v1/members/files/share-links/reissue" ||
+    pathname === "/v1/members/files/share-links/revoke" ||
+    pathname.startsWith("/v1/share-links/")
+  ) {
+    if (!opts.memberFileShare) {
+      return jsonResponse({ error: "member-file-share-not-wired" }, 503);
+    }
+    const membersApi =
+      opts.membersApi ??
+      defaultMembersApi(opts.appHost, opts.capabilityProviders);
+    return handleMemberFileShareRequest(req, {
+      ...opts.memberFileShare,
+      resolveOwner: async (shareRequest) => {
+        if (!membersApi) return null;
+        const ownerUrl = new URL("/v1/members/owner", shareRequest.url);
+        const headers = new Headers();
+        for (const name of ["cookie", "origin", "authorization"]) {
+          const value = shareRequest.headers.get(name);
+          if (value) headers.set(name, value);
+        }
+        const ownerRequest = new Request(ownerUrl, { method: "GET", headers });
+        const ownerResponse = await membersApi.handle(ownerRequest, "unknown");
+        if (!ownerResponse?.ok) return null;
+        let owner: unknown;
+        try {
+          owner = await ownerResponse.json();
+        } catch {
+          return null;
+        }
+        if (
+          !owner ||
+          typeof owner !== "object" ||
+          typeof (owner as { memberId?: unknown }).memberId !== "string"
+        ) {
+          return null;
+        }
+        return { memberId: (owner as { memberId: string }).memberId };
+      },
+    });
+  }
+  if (
     pathname === "/v1/scraps" ||
     pathname === "/v1/scrap-folders" ||
     /^\/v1\/scrap-folders\/[a-f0-9-]{36}$/.test(pathname) ||
@@ -4880,6 +4929,87 @@ retry.addEventListener('click',async()=>{
       return jsonResponse({ error: "task-agent-ledger-unreadable" }, 503);
     }
   }
+  // DESKTOP-TERM-SPLIT — which terminal pane launchers (codex · claude · agy · eln · shell) the pane's shell can run.
+  if (pathname === "/v1/desktop/terminal-launchers") {
+    const { handleDesktopTerminalLaunchers, loadDesktopTerminalLaunchers } = await import("./desktop-terminal-launchers-route.js");
+    const { findOnPath } = await import("../../onboarding/subscription-sign-in.js");
+    const { getCapturedEnv } = await import("../../shell-env-bootstrap.js");
+    return handleDesktopTerminalLaunchers(req, {
+      authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      policy: () => loadDesktopTerminalLaunchers(),
+      which: (command: string) => findOnPath(command, getCapturedEnv() as NodeJS.ProcessEnv),
+    });
+  }
+  // DESKTOP-TERM-SPLIT — the desktop panes' shells: alive and last output (the sidebar's status dots).
+  if (pathname === "/v1/desktop/terminal-status") {
+    const { handleDesktopTerminalStatus } = await import("./desktop-terminal-launchers-route.js");
+    const { listAllPreviewTerminals } = await import("../../web-terminal/preview-tap-registry.js");
+    return handleDesktopTerminalStatus(req, {
+      authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      list: () => listAllPreviewTerminals(),
+    });
+  }
+  // DESKTOP-COPILOT-VIEW — the copilot door for the desktop view (copilot-route.ts): start a goal run in-process on this
+  // universe, follow its events.jsonl by seq, open an artifact's preview copy, cancel. Answers go through /v1/decisions.
+  if (pathname === "/v1/copilot/runs" || pathname.startsWith("/v1/copilot/runs/") || pathname === "/v1/copilot/practice") {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    const { handleCopilot, liveCopilotStart } = await import("./copilot-route.js");
+    const { loadCopilotPolicy } = await import("../../copilot/goal.js");
+    const stateRoot = effectiveInstanceRoot();
+    return handleCopilot(req, {
+      authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      stateRoot,
+      modes: () => Object.keys(loadCopilotPolicy().modes),
+      start: liveCopilotStart(stateRoot),
+    });
+  }
+  // DESKTOP-UTILITIES-MENU · Notes — Markdown notes in the folder the person picked (Obsidian vault or any plain folder ·
+  // no git). Owner only · paths stay inside the folder (desktop-notes-route.ts).
+  if (pathname === "/v1/desktop/notes" || pathname.startsWith("/v1/desktop/notes/")) {
+    const { handleDesktopNotes } = await import("./desktop-notes-route.js");
+    return handleDesktopNotes(req, { authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi) });
+  }
+  // DESKTOP-OVERVIEW-GRID · DESKTOP-NEEDS-YOU-STRIP — the desktop's first screen (desktop-overview-route.ts): every desktop
+  // terminal pane with its state (Elanous panes report it themselves; other CLIs are read off the screen) ⊕ the Elans;
+  // answer a pane from the strip; open a new pane in a project folder with one chooser launcher.
+  if (pathname === "/v1/desktop/overview" || pathname === "/v1/desktop/overview/input" || pathname === "/v1/desktop/overview/pane") {
+    const route = await import("./desktop-overview-route.js");
+    const live = await import("../../desktop-overview/live-panes.js");
+    const { desktopPaneEvents } = await import("../../desktop-overview/pane-events-host.js");
+    const authorize = (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi);
+    if (pathname === "/v1/desktop/overview/input") {
+      return route.handleDesktopOverviewInput(req, {
+        authorize,
+        paneEvents: (id: string) => desktopPaneEvents().get(id),
+        writePane: live.writeDesktopPane,
+      });
+    }
+    if (pathname === "/v1/desktop/overview/pane") {
+      return route.handleDesktopOverviewPane(req, {
+        authorize,
+        policy: () => route.loadDesktopOverviewPolicy(),
+        projectFolder: async (id: string) => {
+          const project = listProjects().find((p) => p.id === id);
+          return project?.primaryFolder ?? null;
+        },
+        defaultFolder: live.defaultPaneFolder,
+        spawnPane: live.spawnDesktopPane,
+      });
+    }
+    const panes = await live.listDesktopPanes();
+    return route.handleDesktopOverview(req, {
+      authorize,
+      policy: () => route.loadDesktopOverviewPolicy(),
+      listPanes: () => panes,
+      paneEvents: (id: string) => desktopPaneEvents().get(id),
+      listElans: () => {
+        const { join: joinElanPath } = require("node:path") as typeof import("node:path");
+        const { effectiveInstanceRoot } = require("../../instance/resolve.js") as typeof import("../../instance/resolve.js");
+        const { createElanLedger } = require("../../loop-agent/v5/elan-ledger.js") as typeof import("../../loop-agent/v5/elan-ledger.js");
+        return createElanLedger(joinElanPath(effectiveInstanceRoot(), "elans", "ledger"), () => new Date()).list();
+      },
+    });
+  }
   // DESKTOP-HOME-FIRST-SCREEN — the desktop Home in one read (desktop-home-route.ts): open decisions (the same answer as
   // GET /v1/decisions?status=open) · working workers · active Elans · panels with no source yet say which cell brings it.
   if (pathname === "/v1/desktop/home") {
@@ -4941,6 +5071,7 @@ retry.addEventListener('click',async()=>{
       ledger: runtime.ledger,
       policy: runtime.policy,
       graphRunsDir: join(instanceRoot, "graph-runs"),
+      syncAsks: runtime.syncAsks,
     });
     if (answer) return answer;
   }
@@ -6791,6 +6922,13 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
     return handleIntakeListGet(req, url, opts.metaApi);
+  }
+  // DESKTOP-UTILITIES-MENU · Absorb — what this person dropped in from the app, newest first (no text).
+  if (pathname === "/v1/intake-ledger/items" && method === "GET") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const { handleIntakeLedgerList } = await import("./intake-ledger-api.js");
+    return handleIntakeLedgerList(url);
   }
   // 흡수 원장 추적 — 인증 필수(PWA 칸은 user-private · 넣기는 위 method!=='GET' 블록).
   if (pathname.startsWith("/v1/intake-ledger/items/")) {

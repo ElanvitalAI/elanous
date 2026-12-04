@@ -3,7 +3,7 @@
 //   - Lease loss / release / expiry boots them out automatically (telegram first; plists preserved)
 //   - Synthetic primary <-> standby transfer proves: 0 double-writes, 0 double Telegram polling, heartbeat auto-bootout on returning HQ
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -284,6 +284,42 @@ describe('HQ-LEASE-DRIVES-SERVICES', () => {
     expect(res.ok).toBe(true);
     expect(observed.some((c) => c.host === STANDBY_HOST && c.script.includes('launchctl bootstrap') && c.script.includes('com.elanous.telegram'))).toBe(true);
     expect(() => ctrl.bootout(STANDBY_HOST, 'bad; rm -rf /')).toThrow('invalid launchd label');
+  });
+
+  test('service controller executes OS-specific startup and propagates missing declarations and startup failure', () => {
+    const home = mkdtempSync(join(tmpdir(), 'hq-service-start-'));
+    temps.push(home);
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    const executable = (name: string, body: string) => {
+      const path = join(bin, name);
+      writeFileSync(path, `#!/bin/sh\n${body}\n`);
+      chmodSync(path, 0o755);
+    };
+    const run: SshRunner = (_host, script) => {
+      const result = spawnSync('bash', ['-c', script], { env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+    };
+    const controller = sshServiceController(run);
+    const label = 'com.elanous.nexus';
+    for (const [os, directory, extension, manager] of [
+      ['Linux', '.config/systemd/user', 'service', 'systemctl'],
+      ['Darwin', 'Library/LaunchAgents', 'plist', 'launchctl'],
+    ] as const) {
+      executable('uname', `echo ${os}`);
+      executable(manager, 'case "$*" in *is-active*|*print*) exit 1 ;; *) echo startup-failed >&2; exit 7 ;; esac');
+      expect(controller.plistExists!('test', label)).toBe(false);
+      expect(controller.bootstrap('test', label, `$HOME/Library/LaunchAgents/${label}.plist`).detail).toContain('missing');
+      const dir = join(home, directory);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${label}.${extension}`), 'ELANOUS_STATE_DIR=standby');
+      expect(controller.plistExists!('test', label)).toBe(true);
+      const failed = controller.bootstrap('test', label, `$HOME/Library/LaunchAgents/${label}.plist`);
+      expect(failed.ok).toBe(false);
+      expect(failed.detail).toContain('startup-failed');
+      executable(manager, 'case "$*" in *is-active*|*print*) exit 1 ;; *) exit 0 ;; esac');
+      expect(controller.bootstrap('test', label, `$HOME/Library/LaunchAgents/${label}.plist`).ok).toBe(true);
+    }
   });
 
   test('sshServiceController branches on uname in one command: Linux -> systemd --user unit, Darwin -> launchctl unchanged', () => {

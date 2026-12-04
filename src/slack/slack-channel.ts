@@ -1,0 +1,98 @@
+// CHANNEL-SLACK — one call that brings the Slack channel up: bot (Socket Mode) + conversation turns +
+// turn approvals + decision cards. The nexus daemon and the CHANNEL-SLACK-TURN scene both start Slack
+// through here, so what the scene proves is what runs.
+//
+// Three faces:
+//   · observe — `elanous logs --grep slack.` (slack.socket · slack.bot · slack.turn · slack.hitl · slack.stream)
+//   · decide  — who may talk: the owner + allowlist from setup; a dead token / uninstall stops the channel
+//   · repair  — socket drops reconnect with backoff; a fatal stop says what to do (run setup again)
+
+import type { UserConfig } from '../user-config/types.js';
+import type { runTurn } from '../session/chat.js';
+import type { ChannelBindingsStore } from '../channel/bindings-store.js';
+import type { DecisionCardServiceOptions } from '../decisions/decision-cards.js';
+import { debug } from '../debug/log.js';
+import { SlackBot } from './slack-bot.js';
+import { buildSlackTurn, type SlackTurnWire } from './slack-turn.js';
+import { attachSlackDecisionCards, createSlackConfirmRuntime, type SlackDecisionWire } from './slack-hitl.js';
+
+export interface StartSlackChannelOpts {
+  botToken: string;
+  appToken: string;
+  userConfig: UserConfig;
+  /** The Slack user who owns this Elanous (decision cards go to their DM). */
+  ownerId: string;
+  /** Who may talk to the agent; the owner is always included. */
+  allowedUsers?: readonly string[];
+  runTurnImpl?: typeof runTurn;
+  bindings?: ChannelBindingsStore;
+  newSession?: (title: string) => string;
+  decisions?: Partial<Omit<DecisionCardServiceOptions, 'transport' | 'ownerIds'>> & { tickMs?: number };
+  onFatal?: (code: string) => void;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  wsImpl?: typeof WebSocket;
+  backoffMs?: readonly number[];
+  editIntervalMs?: number;
+}
+
+export interface SlackChannel {
+  bot: SlackBot;
+  turn: SlackTurnWire;
+  decisions: SlackDecisionWire;
+  identity: { botUserId: string; teamId: string; teamName: string };
+  stop(): void;
+}
+
+/** What the owner sees when Slack stopped for good. */
+export function slackFatalHint(code: string): string {
+  if (code === 'app_uninstalled' || code === 'tokens_revoked') return 'The Elanous Slack app was removed from the workspace. Reinstall it, then run `eln nexus channel-bot setup slack`.';
+  return `Slack refused the saved token (${code}). Run \`eln nexus channel-bot setup slack\` and paste fresh tokens.`;
+}
+
+export async function startSlackChannel(o: StartSlackChannelOpts): Promise<SlackChannel> {
+  const runTurnImpl = o.runTurnImpl ?? (await import('../agent/monad-agent-turn.js')).makeElanousAgentRunTurn(o.userConfig, 'slack');
+  const allowed = [...new Set([o.ownerId, ...(o.allowedUsers ?? [])].filter(Boolean))];
+  const ref: { bot: SlackBot | null } = { bot: null };
+  const confirm = createSlackConfirmRuntime(() => ref.bot);
+  const turn = buildSlackTurn({
+    userConfig: o.userConfig, runTurnImpl, confirm,
+    ...(o.bindings ? { bindings: o.bindings } : {}),
+    ...(o.newSession ? { newSession: o.newSession } : {}),
+  });
+  let decisions: SlackDecisionWire | null = null;
+  const bot = new SlackBot({
+    botToken: o.botToken,
+    appToken: o.appToken,
+    allowedUsers: allowed,
+    onMessage: turn.onMessage,
+    followThread: turn.followThread,
+    onAction: async (action) => (await confirm.onAction(action)) || (await decisions?.onAction(action) ?? false),
+    onViewSubmission: async (view) => { await decisions?.onViewSubmission(view); },
+    onFatal: (code) => {
+      decisions?.stop();
+      debug.log('slack.channel', 'stopped', { code, hint: slackFatalHint(code) }, { level: 'error' });
+      o.onFatal?.(code);
+    },
+    ...(o.apiBaseUrl ? { apiBaseUrl: o.apiBaseUrl } : {}),
+    ...(o.fetchImpl ? { fetchImpl: o.fetchImpl } : {}),
+    ...(o.wsImpl ? { wsImpl: o.wsImpl } : {}),
+    ...(o.backoffMs ? { backoffMs: o.backoffMs } : {}),
+    ...(o.editIntervalMs !== undefined ? { editIntervalMs: o.editIntervalMs } : {}),
+  });
+  ref.bot = bot;
+  decisions = attachSlackDecisionCards(bot, o.ownerId, o.decisions ?? {});
+  let identity: SlackChannel['identity'];
+  try {
+    identity = await bot.start();
+  } catch (err) {
+    decisions.stop();
+    bot.stop();
+    throw err;
+  }
+  debug.log('slack.channel', 'started', { teamId: identity.teamId, allowed: allowed.length });
+  return {
+    bot, turn, decisions, identity,
+    stop: () => { decisions?.stop(); bot.stop(); },
+  };
+}

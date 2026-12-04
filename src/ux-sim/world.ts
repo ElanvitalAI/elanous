@@ -2257,7 +2257,7 @@ export function darwinNetworkZeroProfile(osTmpdir: string = tmpdir()): string {
   try { root = realpathSync(osTmpdir); } catch { /* keep the given path; the allowance then simply matches nothing */ }
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"');
   const dirs = `(regex #"^${escaped}/${SIM_WORLD_UNIX_SOCKET_DIR_PREFIX}[^/]+/")`;
-  return `(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local unix-socket ${dirs}))(allow network-outbound (remote unix-socket ${dirs}))`;
+  return `(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local unix-socket ${dirs}))(allow network-outbound (remote unix-socket ${dirs}))(allow network-bind)(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))`;
 }
 
 /** OS network-zero wrapper for scripts/sim-world-runner.ts; the caller appends the runner path. Shared with the sim-world kernel. */

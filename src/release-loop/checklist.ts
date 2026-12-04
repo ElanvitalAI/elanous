@@ -523,9 +523,9 @@ export function isMergeOrTypecheckOnlyEvidence(value: string): boolean {
 }
 
 /** Parsed target path fragments, preserving order and raw path spelling while trimming separator whitespace. */
-export function parseChecklistTargetPaths(text: string): string[] {
-  return parseTargetPathHintLine(text).fragments.map((fragment) => fragment.trim().replace(/^`+|`+$/g, ''));
-}
+// parseChecklistTargetPaths lives in checklist-target-path-hint.ts (re-exported) so kit/seat-area reads it without the checklist (CHAIN-CUT-HAND-RAISE-LADDER).
+export { parseChecklistTargetPaths } from './checklist-target-path-hint.js';
+import { parseChecklistTargetPaths } from './checklist-target-path-hint.js';
 
 /** Shadow check at checklist authorship. Callers supply the origin/main file probe and merged-PR file reader. */
 export function inspectChecklistTargetPaths(input: {

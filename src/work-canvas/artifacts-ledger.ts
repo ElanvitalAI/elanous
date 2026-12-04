@@ -52,6 +52,9 @@ export interface ArtifactView {
   readonly url: string | null;
   readonly thumb: string | null;
   readonly hasFile: boolean;
+  /** The file on this host (absolute) — the desktop's Reveal in Finder / Open with default app (DESKTOP-WORK-RIGHT-TAB).
+   *  Every reader of the shelf holds the owner credential (work-canvas-api authorize). Null for a web link. */
+  readonly path: string | null;
   readonly at: string;
   readonly firstAt: string;
   readonly version: number;
@@ -153,6 +156,7 @@ export function foldArtifacts(lines: readonly ArtifactRegistration[], policy: Wo
       url: ref.url && isWebUrl(ref.url) ? ref.url : null,
       thumb: ref.thumb ?? null,
       hasFile: head.file !== null,
+      path: head.file,
       at: head.at,
       firstAt: chain.regs[0]!.at,
       version,

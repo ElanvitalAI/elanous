@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-HAND-SLA-ENV": {
+      "expect": "green",
+      "reason": "Guardian answers from facts or routes overdue environment hands to TC without OP beacons.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

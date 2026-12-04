@@ -270,6 +270,12 @@ dbs=0; paths=0
 for f in ${TIER1_DATABASES.join(' ')}; do
   [ -f "$stage/$f" ] || continue
   mkdir -p "$state/$(dirname "$f")" || exit 1
+  # HQ-MAIL-FENCE: mail written on the home HQ while it was promoted away is not in the standby snapshot — merge it in (never overwrite).
+  if [ "$f" = msg/messages.db ] && [ -f "$state/$f" ]; then
+    merged=$(sqlite3 "$stage/$f" "ATTACH '$state/$f' AS home; INSERT INTO main.msg_messages(sender,recipient,body,kind,reply_to,created_at,provenance_json) SELECT h.sender,h.recipient,h.body,h.kind,h.reply_to,h.created_at,h.provenance_json FROM home.msg_messages h WHERE NOT EXISTS (SELECT 1 FROM main.msg_messages m WHERE m.sender=h.sender AND m.recipient=h.recipient AND m.created_at=h.created_at AND m.body=h.body) ORDER BY h.id; SELECT changes();" 2>&1 | tail -1) || true
+    case "$merged" in ''|*[!0-9]*) echo "mail merge failed: $merged" >&2; exit 1;; esac
+    echo "mail-merged=$merged"
+  fi
   if [ -f "$state/$f" ]; then sqlite3 "$state/$f" ".backup '$state/$f.pre-return-$ts'" || { echo "pre-return copy failed: $f" >&2; exit 1; }; fi
   sqlite3 "$state/$f" ".restore '$stage/$f'" || { echo "restore failed: $f" >&2; exit 1; }
   dbs=$((dbs+1))

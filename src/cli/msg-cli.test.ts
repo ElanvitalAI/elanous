@@ -2141,6 +2141,26 @@ test('MSG-ADDRESS-DID-YOU-MEAN: a near-miss undeclared address is refused with a
   try { expect(store.list('OP-CLAUDE')).toEqual([]); } finally { store.close(); }
 });
 
+test('malformed crown directive IDs fail closed even when the directive ledger is missing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'msg-cli-crown-invalid-'));
+  dirs.push(dir);
+  const prevState = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = dir;
+  try {
+    const f = fixture();
+    for (const ref of ['--body', '0', '1e3', '9007199254740992']) {
+      f.exits.length = 0;
+      await f.run('post', 'directive relay test', '--from', 'CLAUDE-OP', '--to', 'OP', '--crown-directive', ref, '--json');
+      expect(f.exits.at(-1)).not.toBe(0);
+    }
+    const store = f.store();
+    try { expect(store.list('OP')).toEqual([]); } finally { store.close(); }
+  } finally {
+    if (prevState === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = prevState;
+  }
+});
+
 describe('CROWN-RELAY-VERIFIABLE — CLI --crown-directive bus ID & fail-closed checks', () => {
   test('verified bus ID posts with linked crown-directive/crown-bus/crown-sha refs; unauthorized, tampered, quarantined & missing-DB bus IDs fail closed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'msg-cli-crown-relay-'));

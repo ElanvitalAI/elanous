@@ -42,7 +42,7 @@ export function parseDeclaredRemovals(body: string | undefined | null): Declared
 }
 /** A commit subject carries its PR number as «(#N)» (squash merge). */
 const subjectPr = (subject: string): number | null => { const m = /\(#(\d+)\)\s*$/.exec(subject); return m ? Number(m[1]) : null; };
-export interface StaleRevertResult { ok: boolean; mergeBase: string; hits: RevertHit[]; card?: string }
+export interface StaleRevertResult { ok: boolean; mergeBase: string; hits: RevertHit[]; card?: string; /** hits dropped because the PR's own change re-adds those lines elsewhere (a move) */ moved?: RevertHit[] }
 
 function git(repo: string, args: string[]): string {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -73,7 +73,7 @@ export function deletedRanges(unifiedZero: string): Array<[number, number]> {
   return out;
 }
 
-export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: string, opts: { windowHours?: number; minLines?: number; minCommitLines?: number; nowSec?: number; declared?: DeclaredRemovals } = {}): StaleRevertResult {
+export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: string, opts: { windowHours?: number; minLines?: number; minCommitLines?: number; nowSec?: number; declared?: DeclaredRemovals; movedRatio?: number } = {}): StaleRevertResult {
   const windowSec = (opts.windowHours ?? 48) * 3600;
   const minLines = opts.minLines ?? 3;
   const minCommitLines = opts.minCommitLines ?? 10;
@@ -86,6 +86,8 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   // Explicit deletion by an own non-merge commit retains the existing exemption.
   const ownDeleted = new Set(git(repo, ['log', '--no-merges', '--diff-filter=D', '--name-only', '--format=', `${main}..${head}`]).split('\n').map((x) => x.trim()).filter(Boolean));
   const counts = new Map<string, RevertHit>();
+  /** (file\0commit) → the deleted line texts (main's copy) — the move check reads them. */
+  const goneText = new Map<string, string[]>();
   for (const file of git(repo, ['diff', '--name-only', '--diff-filter=MD', main, tree]).split('\n').filter(Boolean)) {
     if (ownDeleted.has(file)) continue;
     const ranges = deletedRanges(git(repo, ['diff', '-U0', main, tree, '--', file]));
@@ -94,18 +96,22 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
     for (const [s0, n] of ranges) for (let i = 0; i < n; i += 1) deleted.add(s0 + i);
     // Blame the whole file on main: a commit is «wiped» when every line it still owns in main is gone from the result.
     const porcelain = git(repo, ['blame', '--line-porcelain', main, '--', file]);
-    const owned = new Map<string, { total: number; gone: number; time?: number; subject?: string }>();
+    const owned = new Map<string, { total: number; gone: number; time?: number; subject?: string; text: string[] }>();
     let cur = '';
+    let curGone = false;
     for (const line of porcelain.split('\n')) {
       const h = /^([0-9a-f]{40}) \d+ (\d+)/.exec(line);
       if (h) {
         cur = h[1]!;
-        const row = owned.get(cur) ?? { total: 0, gone: 0 };
+        const row = owned.get(cur) ?? { total: 0, gone: 0, text: [] };
         row.total += 1;
-        if (deleted.has(Number(h[2]))) row.gone += 1;
+        curGone = deleted.has(Number(h[2]));
+        if (curGone) row.gone += 1;
         owned.set(cur, row);
         continue;
       }
+      // line-porcelain: the content line starts with a TAB, after the commit's header lines
+      if (line.startsWith('\t')) { if (curGone) owned.get(cur)?.text.push(line.slice(1)); curGone = false; continue; }
       const row = owned.get(cur);
       if (!row) continue;
       if (line.startsWith('committer-time ')) row.time = Number(line.slice(15));
@@ -115,6 +121,7 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
       if (ownCommits.has(commit) || row.time === undefined || now - row.time > windowSec) continue;
       if (row.gone < minLines || row.gone < row.total) continue;
       counts.set(`${file}\0${commit}`, { file, commit, subject: row.subject ?? '', lines: row.gone });
+      goneText.set(`${file}\0${commit}`, row.text);
     }
   }
   // A small edit of one recent line pair is a refactor; a stale copy wipes a whole PR. Require ≥ minCommitLines per commit.
@@ -122,8 +129,30 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   for (const h of counts.values()) perCommit.set(h.commit, (perCommit.get(h.commit) ?? 0) + h.lines);
   const declared = opts.declared ?? { paths: [], prs: [] };
   const isDeclared = (h: RevertHit) => declared.paths.includes(h.file) || declared.prs.includes(subjectPr(h.subject) ?? -1);
-  const hits = [...counts.values()].filter((h) => (perCommit.get(h.commit) ?? 0) >= minCommitLines && !isDeclared(h)).sort((a, b) => b.lines - a.lines);
-  if (hits.length === 0) return { ok: true, mergeBase, hits };
+  const candidates = [...counts.values()].filter((h) => (perCommit.get(h.commit) ?? 0) >= minCommitLines && !isDeclared(h)).sort((a, b) => b.lines - a.lines);
+  // SMART-MERGE-GRAPH (12-04 · #42412 refused for 12 lines it MOVED to another file): a deletion the PR's own change re-adds
+  // (in any file) is a move, not a revert. «Own change» = merge-base..head — a stale copy does not ADD the lines back, it only
+  // keeps the old ones, so a stale restore of a moved block never reads as a move.
+  const moved: RevertHit[] = [];
+  let hits = candidates;
+  if (candidates.length) {
+    const ratio = opts.movedRatio ?? movedRatioFromPolicy();
+    const added = new Map<string, number>();
+    for (const line of git(repo, ['diff', '-U0', '--no-color', '--no-renames', mergeBase, head]).split('\n')) {
+      if (!line.startsWith('+') || line.startsWith('+++ ')) continue;
+      const t = line.slice(1).trim();
+      if (t) added.set(t, (added.get(t) ?? 0) + 1);
+    }
+    hits = candidates.filter((h) => {
+      const text = (goneText.get(`${h.file}\0${h.commit}`) ?? []).map((x) => x.trim()).filter(Boolean);
+      if (!text.length) return true;
+      let found = 0;
+      for (const t of text) { const n = added.get(t) ?? 0; if (n > 0) { added.set(t, n - 1); found += 1; } }
+      if (found / text.length >= ratio) { moved.push(h); return false; }
+      return true;
+    });
+  }
+  if (hits.length === 0) return { ok: true, mergeBase, hits, ...(moved.length ? { moved } : {}) };
   const rows = hits.map((h) => `  - ${h.file}: ${h.lines} lines from ${h.commit.slice(0, 9)} ${h.subject}`);
   const ownModified = new Set(git(repo, ['log', '--no-merges', '--diff-filter=M', '--name-only', '--format=', `${main}..${head}`]).split('\n').map((x) => x.trim()).filter(Boolean));
   const suggestions = [...new Set(hits.map((h) => h.file))].filter((file) => ownModified.has(file))
@@ -135,7 +164,21 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
     'Fix: rebase/merge main first (git fetch origin main && git merge origin/main), keep their lines, push, then land again.',
     `Meant to remove it on purpose (a supersede / revert)? Add to the PR body: 의도된 삭제: ${hits[0]!.file} (<reason>)${subjectPr(hits[0]!.subject) ? `  — or the whole PR: 의도된 삭제: #${subjectPr(hits[0]!.subject)} (<reason>)` : ''}`,
   ].join('\n');
-  return { ok: false, mergeBase, hits, card };
+  return { ok: false, mergeBase, hits, card, ...(moved.length ? { moved } : {}) };
+}
+
+/** kit/smart-merge/policy.yaml deletion_lines.moved_ratio — share of a hit's deleted lines the PR re-adds that makes it a move. */
+function movedRatioFromPolicy(): number {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { parse } = require('yaml') as typeof import('yaml');
+    const y = parse(readFileSync(new URL('../kit/smart-merge/policy.yaml', import.meta.url), 'utf8')) as { deletion_lines?: { moved_ratio?: unknown } };
+    const v = y?.deletion_lines?.moved_ratio;
+    // missing / malformed → nothing counts as a move (fail closed: the refusal stays)
+    return typeof v === 'number' && v > 0 && v <= 1 ? v : Number.POSITIVE_INFINITY;
+  } catch { return Number.POSITIVE_INFINITY; }
 }
 
 if (import.meta.main) {

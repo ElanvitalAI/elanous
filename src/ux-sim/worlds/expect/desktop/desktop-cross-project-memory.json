@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CROSS-PROJECT-MEMORY": {
+      "expect": "green",
+      "reason": "A persisted proposal for project B links to project A's external CLI session evidence.",
+      "greenSince": "2026-12-02"
+    }
+  }
+}

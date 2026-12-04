@@ -4,7 +4,9 @@ import { debug, getAmbientParentSessionId, getAmbientSessionId } from '../debug/
 import { processTuiLogTag } from '../debug/tui-log-tag.js';
 import { noteLlmRoute } from '../llm/fallback-active.js';
 
-export type LlmCallSelectionSource = 'session' | 'config' | 'explicit' | 'fallback';
+// Declared in the LLM type leaf (CHAIN-CUT-3); re-exported here unchanged.
+import type { LlmCallSelectionSource } from '../llm/types.js';
+export type { LlmCallSelectionSource } from '../llm/types.js';
 export type LlmCallBilling = 'subscription' | 'credits' | 'apikey';
 export interface LlmCallContext {
   provider?: string;

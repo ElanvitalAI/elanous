@@ -12,8 +12,8 @@
 //     through the same table as keys.
 //   - ghostty `src/input/key.zig` — canonical KeyEvent shape with
 //     modifier set (shift, ctrl, alt, super).
-//   - claude-code-fork `src/keybindings/*` — user-editable matcher
-//     strings of the form "ctrl+shift+k".
+//   - Claude Code's user-editable keybinding UX — matcher strings of
+//     the form "ctrl+shift+k" (behaviour only, no code taken).
 
 import type { Key } from '../tui.js';
 

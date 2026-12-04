@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { hostHome } from '../kit/tsc-radius/live.js';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type * as TS from 'typescript';
 import tsApi from './lazy-typescript.js';
@@ -193,7 +195,26 @@ function gateTypeScriptSources(cwd: string): string[] {
  * Every changed file and every listed file must be readable — an unreadable file could be a hidden importer, so the
  * result is a failure the caller turns into a full-program run, never a smaller root set.
  */
-export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<string>, { readFile = (path) => readFileSync(path, 'utf8'), listFiles = gateTypeScriptSources }: GraphFiles = {}): AffectedRoots {
+type FileScan = { imports: string[]; ignoredDynamic: number; ambient: boolean; augmentations: string[]; reexports: string[] };
+// Per host (account home, not $HOME): the remote safe-bun wrapper gives each gate run a throwaway $HOME — see hostHome().
+function scanCachePath(): string { return process.env.ELANOUS_IMPORT_SCAN_CACHE ?? join(hostHome(), '.cache', 'elanous-import-scan', 'v1.json'); }
+function loadScanCache(): Map<string, FileScan> {
+  try { return new Map(Object.entries(JSON.parse(readFileSync(scanCachePath(), 'utf8')) as Record<string, FileScan>)); }
+  catch { return new Map(); }
+}
+function saveScanCache(cache: Map<string, FileScan>): void {
+  try {
+    const path = scanCachePath();
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(cache)));
+    renameSync(tmp, path);
+  } catch { /* a cache write failure only costs the next run a cold scan */ }
+}
+
+export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<string>, files: GraphFiles = {}): AffectedRoots {
+  const { readFile = (path: string) => readFileSync(path, 'utf8'), listFiles = gateTypeScriptSources } = files;
+  const cacheEnabled = !files.readFile && !files.listFiles && process.env.ELANOUS_IMPORT_SCAN_CACHE !== '0';
   const root = resolve(cwd);
   const normalize = (file: string): string => file.replaceAll('\\', '/').replace(/^\.\//, '');
   const read = (file: string): string | { failure: string } => {
@@ -225,15 +246,29 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     const target = importCandidates(base).find((candidate) => available.has(candidate));
     return target ? { target } : { unresolved: true };
   };
+  // TSC-RADIUS: the AST scan of ~18k files took 17–21 s per PR (aws1/aws2 12-04). Real runs (no injected readFile/listFiles) reuse a
+  // per-host scan cache keyed by sha1(path ⊕ content) — a PR changes a handful of files, so the rest are hits.
+  const scanCache = cacheEnabled ? loadScanCache() : undefined;
+  let scanCacheDirty = false;
+  // Only this tree's entries are written back — the file stays the size of one repository (no count limit to tune).
+  const scanUsed = new Map<string, FileScan>();
   for (const file of listed) {
     const content = read(file);
     if (typeof content !== 'string') return content;
-    let source: TS.SourceFile;
-    try { source = tsApi.createSourceFile(file, content, tsApi.ScriptTarget.Latest, true); }
-    catch (cause) { return { failure: `${file} AST 파싱 실패: ${cause instanceof Error ? cause.message : String(cause)}` }; }
-    const scanned = astImportSpecifiers(source);
-    if (scanned.failure) return { failure: scanned.failure };
-    if (suppliesAmbientTypes(source)) ambientRoots.add(file);
+    const key = scanCache ? createHash('sha1').update(file).update('\0').update(content).digest('hex') : '';
+    let scan = scanCache?.get(key);
+    if (!scan) {
+      let source: TS.SourceFile;
+      try { source = tsApi.createSourceFile(file, content, tsApi.ScriptTarget.Latest, true); }
+      catch (cause) { return { failure: `${file} AST 파싱 실패: ${cause instanceof Error ? cause.message : String(cause)}` }; }
+      const scanned = astImportSpecifiers(source);
+      if (scanned.failure) return { failure: scanned.failure };
+      scan = { imports: scanned.imports, ignoredDynamic: scanned.ignoredDynamic, ambient: suppliesAmbientTypes(source), augmentations: relativeAugmentations(source), reexports: reExportSpecifiers(source) };
+      if (scanCache) { scanCache.set(key, scan); scanCacheDirty = true; }
+    }
+    if (scanCache) scanUsed.set(key, scan);
+    const scanned = scan;
+    if (scan.ambient) ambientRoots.add(file);
     ignoredDynamic += scanned.ignoredDynamic;
     const imports = new Set<string>();
     for (const specifier of scanned.imports) {
@@ -243,14 +278,14 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
       if (resolved.target) imports.add(resolved.target);
     }
     importsByFile.set(file, imports);
-    for (const specifier of relativeAugmentations(source)) {
+    for (const specifier of scan.augmentations) {
       const resolved = resolveImport(file, specifier);
       if (resolved.unresolved) return { failure: `${file} 의 리터럴 module augmentation ${specifier} 해석 실패` };
       if (!resolved.target) continue;
       augmentersByTarget.set(resolved.target, new Set([...(augmentersByTarget.get(resolved.target) ?? []), file]));
       augmentedBy.set(file, new Set([...(augmentedBy.get(file) ?? []), resolved.target]));
     }
-    for (const specifier of reExportSpecifiers(source)) {
+    for (const specifier of scan.reexports) {
       const resolved = resolveImport(file, specifier);
       if (resolved.unresolved) return { failure: `${file} 의 리터럴 re-export ${specifier} 해석 실패` };
       if (!resolved.target) continue;
@@ -259,6 +294,7 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
       barrelsByTarget.set(resolved.target, barrels);
     }
   }
+  if (scanCache && (scanCacheDirty || scanUsed.size !== scanCache.size)) saveScanCache(scanUsed);
   if (ignoredDynamic) debug.log('typecheck.gate', 'nonliteral-import-ignored', { count: ignoredDynamic });
   // A changed export can break an importer through any number of re-export
   // barrels. Walk that chain to a fixed point, then include direct importers

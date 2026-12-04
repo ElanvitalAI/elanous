@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NOTICED-CROSS-PROJECT": {
+      "expect": "red",
+      "reason": "The Home Noticed panel is not connected to cross-project proposals.",
+      "redReason": "Home Noticed does not display cross-project memory proposals"
+    }
+  }
+}

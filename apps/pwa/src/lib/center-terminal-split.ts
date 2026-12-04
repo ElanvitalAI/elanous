@@ -125,11 +125,9 @@ export function newCenterTerminalId(now: number, random: number): string {
   return newSplitTerminalId(now, random);
 }
 
-/** The keyboard toggle: Ctrl+` everywhere, ⌘J on macOS. */
-export function isCenterTerminalToggleKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>, isMac: boolean): boolean {
-  if (event.altKey || event.shiftKey) return false;
-  if (event.ctrlKey && !event.metaKey && (event.key === '`' || event.key === 'Dead')) return true;
-  return isMac && event.metaKey && !event.ctrlKey && (event.key === 'j' || event.key === 'J');
+/** The keyboard toggle: Ctrl+` everywhere; ⌘J belongs to next attention. */
+export function isCenterTerminalToggleKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>, _isMac: boolean): boolean {
+  return !event.altKey && !event.shiftKey && event.ctrlKey && !event.metaKey && (event.key === '`' || event.key === 'Dead');
 }
 
 /** window event the desktop app's main process dispatches (webContents.executeJavaScript) to drive the split. */

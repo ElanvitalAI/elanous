@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-BRAIN-BY-ROLE": {
+      "expect": "red",
+      "reason": "Role need, evidence-backed choice and distinct fallback are not implemented.",
+      "redReason": "organ member need is not preserved"
+    }
+  }
+}

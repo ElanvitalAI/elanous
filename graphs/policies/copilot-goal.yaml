@@ -1,0 +1,98 @@
+# COPILOT-GOAL-CONDUCTOR · COPILOT-MIXED-CLI-PARITY (0.4.5 P0 · 대표 12-04 10:17 «목표만 잘 주어지면 그 미션을 해결할 때까지 알아서
+# 결과물도 보여주고 인터랙션도 보여주고 — 다른 CLI 가 섞여도 상급 퀄리티»).
+# Read by src/copilot/goal.ts — every number of graphs/work/copilot-goal.yaml (intake → clarify once → plan → assign → drive →
+# verify against the artifacts → autopsy → retry / reassign / one card → done). Code holds no number.
+#
+# S: a goal handed to a copilot today goes to ONE body; mixed CLIs (codex · claude · agy) report in their own shapes, and «done»
+#    is the model's claim.
+# C: quality dropped when the body was not Elanous — no shared receipt, no shared verify, questions dripped one by one.
+# A: one conductor graph; every body is driven through the same face (worker contract events) and every part returns the SAME
+#    receipt, built by the conductor from the folder (artifacts · diff · checks run) — never from the model's words.
+version: 1
+
+clarify:
+  # the Elanous brain layer role (src/loop-agent/role-llm.ts roleLlm) the clarify · plan · judge nodes ask
+  llm_role: planning
+  max_tokens: 4000
+  timeout_ms: 180000
+  # questions are asked ONCE on one decision card (never dripped); answered → clarify once more with the answers
+  max_questions: 5
+  # the world receptors read the folder before the brain writes done-when (no hints in goals)
+  world_max_files: 80
+  world_head_bytes: 1200
+  # a done-when needs at least this many checks; a clarify answer with fewer is rejected (needs-you)
+  min_checks: 1
+
+plan:
+  max_parts: 6
+  max_replans: 2
+  # part kinds the planner may name (the body fit table below is keyed by them)
+  kinds: [code, doc, data, research, design, ops]
+
+# the bodies a part can run on. via: native = an Elanous body (eln agent --json · an els pane takes steer) · structured = an external
+# CLI through the mission door with its structured adapter (claude -p --output-format stream-json · codex exec --json · agy ACP) ·
+# pty = agent-mission screen driving, only when no structured adapter answers. supply = the `eln usage` provider row whose
+# subscription window feeds the body (null = Elanous's own brain layer, read from its role). bin = the command whose presence on
+# PATH says the body is installed — a run only assigns bodies that are installed (or, when the copilot view passes its pane set,
+# open). No Elanous pane / no eln → Elanous is simply never assigned (대표 12-04 10:54 «Elanous 터미널 없이도»).
+bodies:
+  elanous: { via: native, supply: null, bin: eln, fit: { code: 0.9, doc: 0.9, data: 0.85, research: 0.85, design: 0.8, ops: 0.9 } }
+  codex: { via: structured, supply: codex, bin: codex, fit: { code: 0.95, doc: 0.8, data: 0.85, research: 0.7, design: 0.7, ops: 0.85 } }
+  claude: { via: structured, supply: claude, bin: claude, fit: { code: 0.9, doc: 0.95, data: 0.85, research: 0.85, design: 0.9, ops: 0.8 } }
+  agy: { via: structured, supply: agy, bin: agy, fit: { code: 0.8, doc: 0.85, data: 0.8, research: 0.9, design: 0.85, ops: 0.7 } }
+
+modes:
+  # which bodies a run may use (the parity scene runs the same goals in `elanous` and `mixed`)
+  elanous: [elanous]
+  mixed: [codex, claude, agy]
+  auto: [codex, claude, agy, elanous]   # list order only breaks score ties
+
+assign:
+  # a body whose subscription window has less than this % left is not offered (unknown = offered, scored by unknown_supply_factor)
+  supply_floor_pct: 10
+  unknown_supply_factor: 0.7
+  # score = fit × supply × (1 − load_penalty × parts already given to this body in the round)
+  load_penalty: 0.15
+  # measured outcomes (this ledger) blend into the prior fit once a body × kind has at least min_samples rows
+  outcomes_ledger: ~/.elanous/copilot/outcomes.jsonl
+  min_samples: 3
+  measured_weight: 0.6
+
+drive:
+  # parts of a wave run one after another in the shared folder: each part's receipt is the exact folder diff of its own run
+  # (parallel bodies in one folder would blur whose file is whose — a receipt must be exact)
+  part_timeout_ms: 1800000
+  # pane messages kept per part try (tool · progress · reply); the rest are counted, not emitted
+  max_messages_per_part: 200
+  message_max_chars: 400
+  # tries of one part on one body before the conductor reassigns it to the next body
+  tries_per_body: 2
+  # artifacts larger than this are listed without a preview copy
+  preview_max_bytes: 2000000
+  # the folder snapshot (before/after each part) walks at most this many files
+  snapshot_max_files: 5000
+  # files the receipt never lists as artifacts (folder snapshot before/after) · __pycache__/ = Python's byte-code cache a check
+  # run leaves behind (12-04 mbp live: README.md and __pycache__/temps.cpython-312.pyc were both «artifacts»)
+  # .elanous/ = the Elanous body's own per-folder debug logs (12-04 live gcp4: `eln agent` wrote .elanous/debug/*.log into the goal
+  # folder and the receipt listed them as artifacts)
+  ignore: ['.git/', 'node_modules/', '.elanous-copilot/', '.elanous/', '.DS_Store', '__pycache__/']
+
+verify:
+  command_timeout_ms: 120000
+  # a judge check reads at most this many bytes per artifact (the brain sees the artifact, not the claim)
+  judge_max_bytes: 20000
+
+loop:
+  # drive → verify rounds before the conductor stops and asks once (autopsy in hand)
+  max_rounds: 4
+
+human:
+  # a decision card waits this long for an answer; silent = the run ends `needs-you` with the card open
+  wait_ms: 900000
+  category: copilot
+
+# COPILOT-MIXED-PARITY: mixed fails the scene when it is materially worse than all-Elanous on the same goal set.
+parity:
+  max_pass_rate_drop: 0.0
+  max_turns_ratio: 1.5
+  max_extra_human_asks: 0

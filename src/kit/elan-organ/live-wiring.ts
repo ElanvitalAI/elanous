@@ -8,6 +8,8 @@
 //   brain     = brain.ts over uses.yaml loop-voice ⊕ catalog.yaml ⊕ brains.yaml
 //   tick      = store.ts runOrganTick (state · channel · memory · missing-organ rows) · events → events-g<n>.jsonl
 //   aggregate = aggregate.ts runAggregate (graph runner · Jev elanDecide)
+//   human     = the decision ledger (src/decisions/decision-ledger.ts raiseOnce · one card per organ run ⊕ node ⊕ round) — answered with
+//               `eln decisions decide <id> <letter>` (or a TG/PWA tap); the organ reads the recorded choice (ELAN-ORGAN-HUMAN-DECISION)
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OrganSpec } from './spec.js';
@@ -15,6 +17,7 @@ import type { LiveArtifact, LiveElanHandle, LiveOrganDeps } from './live.js';
 import { elanBrain, liveRouteLookup, loadBrainFamilies } from './brain.js';
 import { appendOrganEvent, organDir, runOrganTick } from './store.js';
 import { readArtifactEnvelopes } from './artifact.js';
+import type { OrganAskPort } from './ask-desk.js';
 
 /** Every envelope the Elan's bodies wrote (each body's artifacts dir under the run dir). Refused files are logged, never dropped silently. */
 export function runArtifacts(runDir: string | null | undefined, log?: (event: string, data: Record<string, unknown>) => void): LiveArtifact[] {
@@ -30,6 +33,38 @@ export function runArtifacts(runDir: string | null | undefined, log?: (event: st
   return out;
 }
 
+/** The organ's one decision path to the person (ELAN-ORGAN-ASK-DEDUPE): one decision-ledger card per question key (raiseOnce on the
+ *  key's ref — a second raiser gets the same card) · the person answers with `eln decisions decide <id> a|b` (a = approve · b = reject)
+ *  · a withdrawn card = rejected. The answer's actor kind is carried on the organ event (`by`). */
+export function decisionAskPort(organ: string, log: (event: string, data: Record<string, unknown>) => void, ledger?: Pick<import('../../decisions/decision-ledger.js').DecisionLedger, 'raiseOnce' | 'list'>): OrganAskPort {
+  let l = ledger ?? null;
+  const open = async (): Promise<Pick<import('../../decisions/decision-ledger.js').DecisionLedger, 'raiseOnce' | 'list'>> => {
+    if (l) return l;
+    const { DecisionLedger } = await import('../../decisions/decision-ledger.js');
+    const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+    l = new DecisionLedger({ stateDir: effectiveInstanceRoot() });
+    return l;
+  };
+  return {
+    async raise(a) {
+      const ref = `elan-organ-ask:${a.key}`;
+      const entry = (await open()).raiseOnce({ title: `${organ} — ${a.card}`.slice(0, 120), category: 'scope',
+        scqa: { s: `기관 ${organ} 의 ${a.role} 엘란(${a.elan})이 ${a.node} 카드에서 멈췄다.`, c: `${a.card} — 같은 질문을 가진 다른 부서도 이 한 카드의 답을 기다린다.` },
+        options: [{ key: 'a', label: '승인', consequence: `${a.node} 를 승인하고 기다리는 부서 모두 계속한다` }, { key: 'b', label: '거절', consequence: `${a.node} 를 거절하고 기다리는 부서 모두 멈춘다` }],
+        recommendation: { skipped: true, reason: '사람 판단' }, raisedBy: { agent: `organ:${organ}` }, refs: [ref] }, ref);
+      log('elan.organ.ask-raised', { organ, key: a.key, decision: entry.id });
+      return { id: entry.id };
+    },
+    async answer(id) {
+      const e = (await open()).list({ status: 'all' }).find(x => x.id === id);
+      if (!e) return null;
+      if (e.status === 'withdrawn') return { answer: 'rejected', by: 'withdrawn' };
+      if (e.status !== 'decided' || (e.choice !== 'a' && e.choice !== 'b')) return null;
+      return { answer: e.choice === 'a' ? 'approved' : 'rejected', by: e.decidedBy?.kind ?? 'unknown' };
+    },
+  };
+}
+
 export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void } = {}): Promise<LiveOrganDeps> {
   const { assignWork, goalCell, liveAssignParts } = await import('../../worker/assign.js');
   const { releaseLease } = await import('../../nexus/cell-writer-lease.js');
@@ -38,6 +73,10 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   const { loopVoicePolicy } = await import('../../loop-agent/role-llm.js');
   const { elanDecide } = await import('../elan-resident/decide.js');
   const { runAggregate } = await import('./aggregate-package.js');
+  const { DecisionLedger } = await import('../../decisions/decision-ledger.js');
+  const decisions = new DecisionLedger();
+  const runStamp = new Date().toISOString().replace(/[^0-9]/gu, '').slice(0, 14);
+  const letterOf = new Map<string, Map<string, string>>(); // decision id → letter → the organ's choice key
   const parts = liveAssignParts();
   if (!parts.policy) throw new Error('worker-fleet.yaml assign policy is missing — the assignment door cannot open');
   const policy = parts.policy;
@@ -45,40 +84,82 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   const templateBrain = new Map<string, string | null>();
   const brainOfTemplate = (t: string): string | null => {
     if (!templateBrain.has(t)) {
-      const lint = lintAgentDir(join(import.meta.dir, '..', '..', '..', 'graphs', 'loop-agents', '_templates', t), {});
+      // the repo's template or the organ pack's own (ELAN-ORGAN-PLUGIN-PACK)
+      const { elanTemplateDir } = require('../../loop-agent/v5/elan-cli.js') as typeof import('../../loop-agent/v5/elan-cli.js');
+      const lint = lintAgentDir(elanTemplateDir(t), {});
       templateBrain.set(t, lint.compiled?.brain ?? null);
     }
     return templateBrain.get(t)!;
   };
   const owner = `organ:${spec.id}`;
+  // GUARDIAN-BRAIN-ROUTER: the brain each Elan thinks with is the guardian door's choice over its grade's steps (sign-in on this host ·
+  // window · rotation · failure holds) — the organ no longer probes brains on its own; every Elan end is reported back to it.
+  const { catalogCandidate, liveBrainDoor, thisHost } = await import('../brain-door/live.js');
+  const door = liveBrainDoor(); const host = thisHost();
+  const chooser: import('./brain.js').BrainChooser = (steps) => {
+    const { policy, errors } = door.policy();
+    if (!policy) return { refused: `brain-door.yaml: ${errors.join(' · ')}`, skipped: [] };
+    const candidates = steps.map(id => catalogCandidate(policy, id)).filter((c): c is NonNullable<typeof c> => !!c);
+    const choice = door.ask({ role: 'elan', host, candidates });
+    return choice.ok ? { route: choice.id, why: choice.why, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) }
+      : { refused: choice.refused, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) };
+  };
   const key = (lease: string): string => `organ:${spec.id}:${lease}`;
   const log = (event: string, data: Record<string, unknown>): void => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loops.elan', event, data); } catch { /* logging never blocks */ } };
   return {
     door: {
       async open(need, brain, start) {
-        let handle: LiveElanHandle | null = null;
+        let handle: LiveElanHandle | null = null; let busy = false; let permanent = false;
         const r = await assignWork({ target: { goal: need.units?.join(' · ') ?? need.lease, key: key(need.lease) }, door: 'door', via: 'fleet', families: [brain.family], owner }, {
           policy, leases: parts.store, silenceMin: parts.silenceMin, census: () => null, now: () => Date.now(),
           backends: { fleet: async () => {
             const h = await start();
-            if ('refused' in h) return { ok: false, detail: h.refused };
+            if ('refused' in h) { busy = h.busy === true; permanent = h.permanent === true; return { ok: false, detail: h.refused }; }
             handle = h;
             return { ok: true, worker: `elan:${h.elan}`, detail: `${brain.route} (${brain.channel}) → ${brain.model}` };
           } },
         });
-        if (!r.ok || !handle) return { refused: r.ok ? 'the door answered no Elan' : `${r.why}: ${r.detail}` };
+        if (!r.ok || !handle) return { refused: r.ok ? 'the door answered no Elan' : `${r.why}: ${r.detail}`, ...(busy ? { busy: true } : {}), ...(permanent ? { permanent: true } : {}) };
         return { body: r.worker, handle };
       },
       release(_organ, lease) { releaseLease(parts.store, { version: goalCell(key(lease)).version, cell: goalCell(key(lease)).id, seat: owner, nowMs: Date.now() }); },
     },
     async start(req) {
-      const opened = await openTemplateElan(req.template, { goal: req.goal, doneWhen: [], owner, parent: `${owner}:${req.lease}`, hints: [] }, { model: req.brain.model, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
+      const opened = await openTemplateElan(req.template, { goal: req.goal, doneWhen: [], owner, parent: `${owner}:${req.lease}`, hints: [], lane: req.lane }, { model: req.brain.model, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
       if ('refused' in opened) return opened;
       const h = opened.handle;
       return { elan: h.id, stop: (why: string) => h.stop(why),
         done: h.done.then(r => ({ verdict: r.verdict, reason: r.reason, artifacts: runArtifacts(r.workdir?.runDir, log) })) };
     },
-    brainOf: (need) => elanBrain({ member: need.brain ?? null, template: need.template ? brainOfTemplate(need.template) : null, agent: need.template ?? spec.id }, voice, routes, families),
+    brainOf: (need) => elanBrain({ member: need.brain ?? null, template: need.template ? brainOfTemplate(need.template) : null, agent: need.template ?? spec.id }, voice, routes, families, new Set(), chooser),
+    brainReport: (brain, result) => {
+      const c = door.policy().policy ? catalogCandidate(door.policy().policy!, brain.route) : null;
+      if (!c) return null;
+      const r = door.report({ host, candidate: { id: c.id, provider: c.provider, account: c.accounts.length === 1 ? c.accounts[0]! : null }, result, consumer: `${owner}:${brain.route}` });
+      if (r.class === 'ok') return null;
+      // the hold the door put on it now (null = the class holds nothing · e.g. a task failure, not a brain one)
+      return door.holdNow(host, c.provider, c.accounts.length === 1 ? c.accounts[0]! : '*');
+    },
+    human: {
+      ask(q) {
+        try {
+          const options = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
+          const e = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: q.situation, c: q.problem },
+            options, recommendation: { skipped: true, reason: 'the owner judges the package' }, raisedBy: { agent: `organ:${q.organ}` },
+            refs: [`organ-human:${q.organ}:${runStamp}:g${q.gen}:${q.node}:${q.round}`, ...(q.parts ?? [])] }, `organ-human:${q.organ}:${runStamp}:g${q.gen}:${q.node}:${q.round}`);
+          letterOf.set(e.id, new Map(options.map((o, i) => [o.key, q.choices[i]!.key])));
+          opts.print?.(`decision ${e.id} — ${q.title}: ${options.map(o => `${o.key}=${o.label}`).join(' · ')}  (answer: eln decisions decide ${e.id} <letter> …)`);
+          return { id: e.id };
+        } catch (e) { return { refused: e instanceof Error ? e.message : String(e) }; }
+      },
+      answer(id) {
+        const e = decisions.list({ status: 'decided' }).find(x => x.id === id);
+        if (!e?.choice) return null;
+        const by = e.decidedBy?.kind === 'auto' ? `auto:${e.decidedBy.agent} (${e.decidedBy.delegation})` : e.decidedBy?.kind === 'human' ? `human${e.decidedBy.via ? `:${e.decidedBy.via}` : ''}` : e.decidedBy?.kind ?? 'unknown';
+        return { choice: letterOf.get(id)?.get(e.choice) ?? e.choice, by };
+      },
+    },
+    ask: decisionAskPort(spec.id, log),
     tick: (facts, now, deps) => runOrganTick(spec, stateRoot, facts, now, deps),
     decide: (i) => elanDecide(i),
     aggregate: (i) => runAggregate({ ...i, root: organDir(stateRoot, spec.id), decide: (d) => elanDecide(d) }),

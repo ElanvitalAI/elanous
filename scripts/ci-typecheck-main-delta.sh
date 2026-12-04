@@ -36,10 +36,23 @@ else
   ln -s "$ROOT/node_modules" "$BASE_TREE/node_modules" || { echo "error: baseline dependency link unavailable" >&2; exit 2; }
 fi
 
+# Use the execution host's current runner: the pinned baseline and integration
+# commits may both predate the slot ledger. Never fall back to an unmetered tsc.
+SLOT_RUNNER="$HOME/source/elanous-agent/scripts/land/tsc-radius.ts"
+if [[ ! -f "$SLOT_RUNNER" || ! -f "$HOME/source/elanous-agent/graphs/policies/tsc-radius.yaml" ]]; then
+  echo 'error: TSC_SLOT refused reason=host-slot-runner-unavailable (unmeasured)' >&2
+  exit 2
+fi
+
 run_tsc() {
   local tree="$1" label="$2" rc
   local log="$TMP/$label.log" diagnostics="$TMP/$label.diagnostics"
-  if (cd "$tree" && NODE_OPTIONS='--max-old-space-size=12288' bunx tsc --noEmit --pretty false) >"$log" 2>&1; then rc=0; else rc=$?; fi
+  if (cd "$tree" && NODE_OPTIONS='--max-old-space-size=12288' bun "$SLOT_RUNNER" slot --kind land-full --owner "main-delta:$label" -- bunx tsc --noEmit --pretty false) >"$log" 2>&1; then rc=0; else rc=$?; fi
+  if [[ "$rc" == 75 ]]; then
+    cat "$log" >&2
+    echo "error: $label TSC_SLOT refused (unmeasured)" >&2
+    return 2
+  fi
   if [[ "$rc" != 0 && "$rc" != 1 && "$rc" != 2 ]]; then
     cat "$log" >&2
     echo "error: $label tsc did not complete (rc=$rc)" >&2

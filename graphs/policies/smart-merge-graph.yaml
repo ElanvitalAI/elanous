@@ -1,0 +1,100 @@
+# SMART-MERGE-GRAPH (0.4.5 · 대표 12-04 06:50 «스마트 머지 피처도 더 지능형이나 위처럼 그래프 러너로 해결 잘 될 수 있도록»)
+#
+# S: 12-03 night the land train lost PRs to merge failures — main-merge conflicts, stale-base-revert refusals (#42412: 12 lines it
+#    MOVED read as a revert), conflict markers in a head (#42378), hot-file churn when many PRs touch one file.
+# C: the pieces existed (kit/smart-merge ladder · revert guard · stale-base detector) but ran as one script per caller, and the
+#    failures went back to hands and agents who redid the merge by hand.
+# Q: what does graphs/land/smart-merge.yaml read to bring one PR onto main, and how does its supervisor adapt it?
+# A: every number and pattern of the graph lives here — read by src/land-graph/smart-merge/plan.ts (parseSmartMergeGraphPolicy).
+#    Known-pattern file lists are NOT copied: they stay in src/kit/smart-merge/policy.yaml (repair_lane.take_main · generators ·
+#    v2.lockfile_paths · v2.generated_patterns · registry/append files) and the graph reads them from there.
+schema: smart-merge-graph/1
+
+# The merge loop.
+merge:
+  # main moved between the merge and the push (ls-remote) → merge the new main again, at most this many times per run
+  max_main_moves: 2
+  # verify RED after the LLM step → the LLM gets the error once more (then the decision card)
+  llm_retries: 1
+  # a PR head this many commits behind main is merged even when merge-tree says clean (pregate overlay is per main)
+  stale_behind: 300
+
+# Semantic risk = main and the PR both changed the same symbol (hunk header function / class name) in one file since the
+# merge base, even when git merged the text cleanly. At or over this many shared symbols the verify step runs the focused tests
+# of those files even for a «clean» merge (never skips it).
+semantic:
+  min_shared_symbols: 1
+
+# LLM brains for the hunk resolver, tried in order — a provider failure / timeout moves to the next brain (never «take ours»).
+# `difficulty` = the tier map pick for the conflicted paths (src/seat/model-by-difficulty.ts) · other names = a model id or tier
+# (TIER_MODEL: hard · medium · easy) or model id the resolver understands (ELANOUS_CONFLICT_MODEL) · `door` = the guardian's
+# brain door for the graph's supervisor (role-llm agentVoiceLlm: guardian route table ⊕ the world ledger's model overlay — no provider here).
+llm:
+  brains: [door, difficulty, hard]
+  # the LLM sees: the PR body, the PR's own commit subjects, and the main commits that touched each conflicted file
+  context_main_commits: 8
+  context_max_chars: 6000
+  # the resolver's version — ARG success-rate facts count only runs of this version; bump it when the resolver changes
+  # (intent-1 = intent context ⊕ owner verdict ⊕ follow-up edit ⊕ door brain · 12-04)
+  resolver: intent-1
+
+# Verify — a merged result passes only when all of these hold.
+verify:
+  conflict_markers: true          # no marker line in any file the merge changed
+  revert_guard_min_lines: 3       # kit revert guard: foreign removals of main lines ≥ this per file fail
+  stale_base: true                # the (move-aware) stale-base-revert detector on main ⊕ the merged head
+  typecheck: changed              # changed-file tsc through the pregate .d.ts overlay route (land-checks-remote tsc)
+  focused_tests: touched          # bun test of the test files beside the conflicted / semantic-risk files
+
+# Receipts — the train (graphs/land/train.yaml) reads one per PR·head (<stateRoot>/land-graph/smart-merge/<pr>-<head12>.json).
+receipt:
+  max_age_min: 90
+
+# ARG — what the supervisor (TRAIN-MANAGER) adapts from the run ledger (<stateRoot>/land-graph/smart-merge.jsonl).
+# Each rule is read by plan.ts adaptPlan(): facts are computed from the ledger window, a rule fires when its fact crosses the
+# threshold. The graph's `adapt` node applies the result to this run; the supervisor sees the same facts in its tick.
+arg:
+  window_h: 24
+  # a hot-file lock older than this (or of a dead process) is taken over — a crashed run never blocks the file for good
+  lock_ttl_min: 30
+  rules:
+    # A file that conflicted in this many runs inside the window is HOT: PRs touching it merge one at a time (a per-file lock ·
+    # the second PR waits for the next train instead of racing the first one's push).
+    - { id: hot-file-serialize, fact: file_conflicts, at_least: 3, action: serialize }
+    # A resolution type whose success rate falls under this (with at least min_samples runs) is skipped: the LLM step goes
+    # straight to the decision card (no spend on a resolver that keeps failing) · a known-pattern type falls back to the LLM.
+    - { id: llm-low-success, fact: success_rate.llm, below: 0.3, min_samples: 5, action: skip-llm }
+    - { id: known-low-success, fact: success_rate.known, below: 0.5, min_samples: 5, action: known-to-llm }
+
+# Failure → the author's decision card (kit/incident) after autopsy@1 · the lesson goes to the landing knowhow ledger
+# (the TRAIN-MANAGER loop agent's knowhow/learned.md).
+card:
+  owner_fallback: TRAIN-MANAGER
+  severity: P2
+  by: smart-merge-graph
+lesson:
+  agent: train-manager
+
+# Intent context (대표 12-04 07:56 «DSP·런닥터 등 개발 현황을 아는 감독자들과 소통해서») — before the LLM hunk solver the graph asks
+# the supervisors who know the work through the req/v1 channel (kit/supervision/requests · ask-diagnose · subject pr:<n>) and reads
+# what they already publish (the PR's cell and its done-when · the repair lane / train rows of the PR · TRAIN-MANAGER knowhow on the
+# files · the main commits' own PR bodies). Bounded wait: silent past wait_s = proceed without.
+intent:
+  from: 'loop:train-manager@1'
+  ask: ['loop:dispatch@1', 'loop:run-doctor@1']
+  wait_s: 90
+  max_chars: 3000
+  # the full message (squash = the main PR's body) of this many main commits that touched each conflicted file
+  main_bodies: 3
+
+# Owner decision — when the LLM still drops main lines the cell's owner (seat) is asked «main · pr · combine <how>» before a 대표
+# card; no cell owner = the fallback supervisor. The human card is the last step, not the second.
+owner:
+  wait_s: 300
+  fallback: 'loop:train-manager@1'
+
+# Follow-up edit — a resolved merge that fails tsc / focused tests gets ONE small edit from the brain (e.g. adapt the PR side to
+# main's new async API) on the files it was shown, then the same verify.
+fixup:
+  max_files: 3
+  max_chars: 40000

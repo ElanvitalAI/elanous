@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/BRAIN-DOOR-AGY-SIGNIN": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
+      "reason": "agy not signed in on host A: the organ Elan there thinks with Claude, host B keeps agy, the fleet hook passes a healthy body."
+    },
+    "guardian/BRAIN-DOOR-CLAUDE-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
+      "reason": "Claude at its limit until 12-09 is held on every host until the reset; the re-split Elan gets grok; codex spends the soonest-resetting window."
+    },
+    "guardian/BRAIN-DOOR-PAID-IN-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
+      "reason": "The credit route is taken only when every subscription is out and the account policy allows credits."
+    },
+    "guardian/BRAIN-DOOR-OVERLOAD-REROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
+      "reason": "An overload is a ledger fact; failover moves to the next brain; the hold lifts after five minutes."
+    },
+    "guardian/BRAIN-DOOR-BUDGET-OUT-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
+      "reason": "Subscriptions out and the credit budget spent: an all-out refusal, one card, the fleet hook names the reason."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "webchat-grounding/WC-C1": {
+      "expect": "green",
+      "greenSince": "2026-11-21 (#39456 SIM-WORLD-P0-SWEEP ⑤ · head e3213561a9cd)",
+      "reason": "SIM-WORLD-P0-SWEEP ⑤ — credential-less LLM turn ends on the SSE contract: 200 → turn-begin → one terminal turn_failed error frame with a non-empty, non-stack message (meta-api.ts:1083-1086, 1488-1491)"
+    },
+    "webchat-grounding/WC-C2": {
+      "expect": "green",
+      "greenSince": "2026-11-21 (#39456 SIM-WORLD-P0-SWEEP ⑤ · head e3213561a9cd)",
+      "reason": "SIM-WORLD-P0-SWEEP ⑤ — key-less marketQuote stays fail-soft source:none and formatMarketQuote renders the member-facing 조회 실패 line (market-quote.ts:96-159, toss-quote.ts:64 seam)"
+    },
+    "webchat-grounding/WC-C3": {
+      "expect": "green",
+      "greenSince": "2026-11-21 (#39456 SIM-WORLD-P0-SWEEP ⑤ · head e3213561a9cd)",
+      "reason": "SIM-WORLD-P0-SWEEP ⑤ — the real share-egress masker (maskShareText, share-capture.ts:50) masks both the injected literal and the token-shaped value before anything leaves"
+    }
+  }
+}

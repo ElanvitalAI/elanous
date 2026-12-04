@@ -21,6 +21,8 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { parseCard, type AgentCard } from '../card.js';
 import { DEFAULT_TICK_GRAPH, type TickGraph, type TickReport } from '../runtime.js';
+import { createWorkerWatchBody, liveWorkerWatchDeps, parseWorkersTarget, type WorkersTarget, type WorkerWatchDeps } from './worker-watch-kind.js';
+import type { AgentBody, AgentPorts } from '../runtime.js';
 
 const ID_RE = /^[a-z][a-z0-9-]{0,62}$/u;
 const REF_RE = /^loop:([a-z][a-z0-9-]*)@([1-9]\d*)$/u;
@@ -29,6 +31,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export const triggersRoot = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'triggers');
 
 export interface GraphBody {
+  readonly workers?: WorkersTarget;
   /** the trigger graph id (graphs/triggers/<graphId>.yaml) */
   readonly graphId: string;
   readonly file: string;
@@ -72,7 +75,8 @@ export function readGraphBody(graphId: string, dir = triggersRoot()): GraphBody 
     heartbeat_every_min: b.heartbeat_every_min, escalate_after_min: b.escalate_after_min,
     voice: { per_hour_max: 0, role: 'coordinator' }, policies: b.policies,
   }), '', `graph body ${graphId}`);
-  return { graphId, file, kind, owner: { agent: m[1]!, version: Number(m[2]) }, card };
+  return { graphId, file, kind, owner: { agent: m[1]!, version: Number(m[2]) }, card,
+    ...(b.workers === undefined ? {} : { workers: parseWorkersTarget(b.workers) }) };
 }
 
 /** The demoted tick: the shell's default step graph without the learn step (lesson learning is the owner supervisor's memory) —
@@ -88,7 +92,7 @@ export function withoutLearn(base: TickGraph): TickGraph {
 }
 
 /** `eln loop body <graph> tick` — run one tick of a demoted graph body and write its goal file. */
-export async function graphBodyTick(graphId: string, opts: { stateRoot?: string; dir?: string; now?: Date } = {}): Promise<{ gb: GraphBody; report: TickReport }> {
+export async function graphBodyTick(graphId: string, opts: { stateRoot?: string; dir?: string; now?: Date; body?: AgentBody; ports?: AgentPorts; workerWatch?: WorkerWatchDeps } = {}): Promise<{ gb: GraphBody; report: TickReport }> {
   const gb = readGraphBody(graphId, opts.dir);
   const { liveStateRoot, livePorts } = await import('../live.js');
   const { loadBodyForKind } = await import('../registry.js');
@@ -96,14 +100,22 @@ export async function graphBodyTick(graphId: string, opts: { stateRoot?: string;
   const { agentHome } = await import('../memory.js');
   const stateRoot = opts.stateRoot ?? liveStateRoot();
   const now = opts.now ?? new Date();
-  const ports = livePorts(gb.card, { stateRoot, llm: false });
+  const live = opts.ports ? null : livePorts(gb.card, { stateRoot, llm: false });
+  const ports = opts.ports ?? live!;
   try {
-    const body = await loadBodyForKind(gb.kind, { stateRoot, card: gb.card });
+    const base: AgentBody = gb.workers
+      ? { observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} }
+      : opts.body ?? await loadBodyForKind(gb.kind, { stateRoot, card: gb.card });
+    const watch = gb.workers ? createWorkerWatchBody(base, gb.workers, opts.workerWatch ?? liveWorkerWatchDeps(gb.card, ports, stateRoot)) : null;
+    const body: AgentBody = watch ? { ...watch, async observe(ctx) {
+      const observation = await watch.observe(ctx);
+      return { ...observation, kpi: observation.subjects.length };
+    } } : base;
     const report = await tickAgent(gb.card, body, ports, now, { graph: GRAPH_BODY_TICK, ...(gb.card.policies ? { policies: gb.card.policies } : {}) });
     mkdirSync(agentHome(stateRoot, gb.card.id), { recursive: true });
     writeFileSync(join(agentHome(stateRoot, gb.card.id), 'last-tick.json'), JSON.stringify({ ...report, graph: graphId, supervisedBy: `loop:${gb.owner.agent}@${gb.owner.version}` }));
     return { gb, report };
-  } finally { ports.close(); }
+  } finally { live?.close(); }
 }
 
 /** The tick graph every demoted body runs (observe → act → judge → finish). */

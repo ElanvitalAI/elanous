@@ -24,7 +24,7 @@ export function liveElanBrain(agentId: string, model: string, timeoutMs: number)
     };
   }
   const rl = require('../../loop-agent/role-llm.js') as typeof import('../../loop-agent/role-llm.js');
-  const voice = rl.agentVoiceLlm({ id: agentId, voice: { role: 'coordinator', model } }, { site: `loop-agent:${agentId}:brain`, timeoutMs }, { ...rl.liveRoleLlmDeps(), resolve: () => null, fallbacks: () => [] }).llm;
+  const voice = rl.agentVoiceLlm({ id: agentId, voice: { role: 'coordinator', model } }, { site: `loop-agent:${agentId}:brain`, timeoutMs, declaredModelOnly: true, purpose: 'brain' }, { ...rl.liveRoleLlmDeps(), resolve: () => null, fallbacks: () => [] }).llm;
   if (!voice) return null;
   return { async complete(system, user) { return { ...await voice.complete(system, user), runtime: 'role-llm' }; } };
 }
@@ -90,6 +90,6 @@ export async function liveWorkerLedgers(instanceRoot: string): Promise<{ registr
     if (r.status === 'ready') registry = r.registry.seats.map(x => ({ address: x.address, host: x.host, wake: x.wake, ...(x.target ? { target: x.target } : {}), ...(x.runtime ? { runtime: x.runtime } : {}) }));
   } catch { registry = []; }
   let panes: readonly PaneRow[] | null = null;
-  try { panes = await (require('../../cli/els-cli.js') as typeof import('../../cli/els-cli.js')).federationPaneRows(); } catch { panes = null; }
+  try { panes = await (require('../../els/federation-client.js') as typeof import('../../els/federation-client.js')).federationPaneRows(); } catch { panes = null; }
   return { registry, panes };
 }

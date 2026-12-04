@@ -13,11 +13,12 @@ import type { WorkNextDeps } from '../../steward/space/work-next.js';
 describe('policy', () => {
   test('the shipped YAML parses to the documented numbers', () => {
     const p = liveHqGatePolicy(hqGatePolicyPath());
-    expect(p.slowTtlMs).toBe(30000);
+    expect(p.slowTtlMs).toBe(60000);
     expect(p.ledgerMaxAgeMs).toBe(30000);
     expect(p.queryTimeoutMs).toBe(5000);
-    expect(p.workerWedgeMs).toBe(20000);
-    expect([...p.queries].sort()).toEqual(['msg-list', 'work-next']);
+    expect(p.workerWedgeMs).toBe(120000);
+    expect([...p.queries].sort()).toEqual(['hq-tool', 'msg-list', 'work-next']);
+    expect([...p.hqToolRefuse]).toEqual(['msg_ask']);
   });
   test('an unknown query or a bad number is refused · an unreadable file keeps the guard numbers', () => {
     expect(() => parseHqGatePolicy('version: 1\nslowTtlSeconds: 30\nledgerMaxAgeSeconds: 30\nqueryTimeoutMs: 5000\nworkerWedgeMs: 1\nqueries: [release-list]\n')).toThrow('unknown query release-list');
@@ -142,7 +143,7 @@ describe('createReadModel — shared context · ledger stamp · held writes', ()
     const a = m.run({ query: 'work-next', seat: 'HAND-0', json: false });
     expect(m.stats()).toMatchObject({ slowBuilds: 1, ledgerBuilds: 2 });
     expect(a.kind === 'answered' ? [a.ageMs, a.source] : null).toEqual([1500, 'cache']);
-    clock.t += 30_000;
+    clock.t += 60_000;
     const b = m.run({ query: 'work-next', seat: 'HAND-0', json: false });
     expect(m.stats()).toMatchObject({ slowBuilds: 2, ledgerBuilds: 3 });
     expect(b.kind === 'answered' ? [b.ageMs, b.source] : null).toEqual([0, 'computed']);
@@ -194,6 +195,7 @@ describe('worker-client — budget and wedge rule (a stand-in worker file)', () 
       "import { parentPort } from 'node:worker_threads';",
       "parentPort!.on('message', (r: any) => {",
       "  if (r.op === 'stats') { parentPort!.postMessage({ id: r.id, ok: true, stats: { slowBuilds: 1 } }); return; }",
+      "  parentPort!.postMessage({ id: r.id, started: true });",
       "  if (r.q.seat === 'SLOW') { const end = Date.now() + 400; while (Date.now() < end) { /* a blocking read */ } }",
       "  parentPort!.postMessage({ id: r.id, ok: true, answer: { kind: 'answered', code: 3, stdout: 'ok ' + r.q.seat + '\\n', stderr: '', ageMs: 0, source: 'cache' } });",
       '});',

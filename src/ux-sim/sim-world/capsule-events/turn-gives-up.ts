@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePlanWire } from '../../../code-edit/plan-wire.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 import type { LLMToolSpec } from '../../../llm/tool-spec.js';
 import { CONTINUE_REASON, continueBanner } from '../../../tui/chat/continue-banner.js';
 import {

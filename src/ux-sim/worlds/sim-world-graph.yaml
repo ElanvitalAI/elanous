@@ -38,6 +38,7 @@ scenarios:
   - { id: GRAPH-STAB-SUPERVISE-TRIGGER, module: src/ux-sim/sim-world/graph/graph-stability-gate.ts }
   - { id: GRAPH-LLM-JUDGE-PROVIDERS, module: src/ux-sim/sim-world/graph/graph-llm-judge-providers.ts }
   - { id: TRIGGER-MCP, module: src/ux-sim/sim-world/graph/trigger-mcp.ts }
+  - { id: HQ-STANDBY-READINESS, module: src/ux-sim/sim-world/graph/hq-standby-readiness.ts }
   # GRAPH-MAP-GENERAL (0.4.2) — wf iteration → graph map · call:/dynamic-list map · max_parallel 1 sequential (seeds 1-5 × legacy+graph)
   - { id: GRAPH-MAP-WF-ITERATION, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
   - { id: GRAPH-MAP-CALL-DYNAMIC, module: src/ux-sim/sim-world/graph/graph-map-general.ts }

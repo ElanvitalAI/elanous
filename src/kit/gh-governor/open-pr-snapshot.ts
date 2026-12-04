@@ -597,7 +597,11 @@ export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQu
     if (anc.status === 0) return { ok: true, landed: true, basis: 'ancestor', mainSha };
   }
 
-  const grep = git(d.repo, ['log', mainRef, `--grep=(#${pr})`, '-n', '20', '--format=%H\t%s'], timeoutMs);
+  // A squash of #pr lands after its head was committed: bound the history walk there (12-04 14:0x · the full walk took ~1 s per PR
+  // and the land train resolves 24 PRs per pick synchronously). Unknown head = the full walk.
+  const headAt = candidateHead ? git(d.repo, ['show', '-s', '--format=%ct', candidateHead], timeoutMs).stdout.trim() : '';
+  const since = /^\d+$/.test(headAt) ? [`--since=${Number(headAt) - 86_400}`] : [];
+  const grep = git(d.repo, ['log', mainRef, `--grep=(#${pr})`, ...since, '-n', '20', '--format=%H\t%s'], timeoutMs);
   if (grep.status === 0 && grep.stdout.trim()) {
     const exact = new RegExp(`\\(#${pr}\\)(?!\\d)`);
     for (const line of grep.stdout.split('\n')) {

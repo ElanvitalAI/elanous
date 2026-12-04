@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-PLUGIN-AUTOINSTALL": {
+      "expect": "red",
+      "reason": "The reconciler exists, but the real mission boot path does not invoke it.",
+      "redReason": "mission boot does not reconcile plugins or write a version receipt"
+    }
+  }
+}

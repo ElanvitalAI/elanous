@@ -11,40 +11,11 @@ import { registeredSeats, resolveSeat } from '../seat-address/seat-address.js';
 import { isSeatId } from '../seat-dispatch/seat-questions.js';
 import { openMsgStore } from '../msg/msg-store.js';
 
-export type DecisionCategory = 'secret' | 'publish' | 'money' | 'security' | 'scope' | 'irreversible' | 'other';
-/** Old track letters (S·T·F·O) stay readable; seat names (OP·MK·TC·UX) are the current identities. */
-export type DecisionTrack = 'S' | 'T' | 'F' | 'O' | 'OP' | 'MK' | 'TC' | 'UX';
-export interface DecisionOption { key: string; label: string; consequence: string }
-export type Recommendation = { option: string; why: string } | { skipped: true; reason: string };
-/** DECISION-LEDGER-HUMAN-AUTH PR-1 — where a human decision came in. A provenance tag, not a proof (see the design). */
-export const HUMAN_DECISION_VIA = ['telegram', 'discord', 'webpush', 'slash', 'pwa', 'cli'] as const;
-export type HumanDecisionVia = (typeof HUMAN_DECISION_VIA)[number];
-export type DecisionActor =
-  | { kind: 'human'; via?: HumanDecisionVia; /** platform user id that tapped (Telegram/Discord) — an id, never a token */ platformUserId?: string }
-  | { kind: 'auto'; agent: string; track?: DecisionTrack; delegation: string; origin?: 'automation' }
-  /** Recorded from a document, not decided here: never passes a human gate. */
-  | { kind: 'imported'; source: string };
-/** DECISION-LEDGER-HUMAN-AUTH 0.3.34 — out-of-band proof: a trust-root signature over the exact approval binding. */
-export interface HumanProof { keyId: string; sig: string }
-export interface DecisionEntry {
-  id: string; title: string; category: DecisionCategory; scqa: { s: string; c: string; q?: string; a?: string };
-  options: DecisionOption[]; recommendation: Recommendation; raisedAt?: string; importedAt?: string;
-  raisedBy: { agent: string; track?: DecisionTrack; session?: string }; version?: Versions;
-  status: 'open' | 'decided' | 'withdrawn'; refs?: string[];
-  resume?: { questionId: string; runId?: string };
-  /** Original pending question, including its newlines; SCQA fields are short summaries. */
-  pendingQuestion?: string;
-  /** DEC-TG — optional deadline (UTC). Cards remind the owner two hours before it. */
-  dueAt?: string;
-  crossCheck?: Array<{ seat: string; at: string; note: string }>;
-  crossCheckSkipped?: string;
-  alternative?: string;
-  dissent?: string;
-  decidedAt?: string; decidedBy?: DecisionActor; choice?: string; note?: string; versionAtDecision?: Versions; proof?: HumanProof;
-  withdrawnAt?: string; withdrawReason?: string;
-  history: Array<{ type: 'raised' | 'options-added' | 'decided' | 'withdrawn'; at?: string; by: string; version?: Versions; choice?: string; reason?: string }>;
-}
-export type RaiseInput = Pick<DecisionEntry, 'title' | 'category' | 'scqa' | 'options' | 'recommendation' | 'raisedBy' | 'refs' | 'dueAt' | 'resume' | 'pendingQuestion' | 'crossCheck' | 'crossCheckSkipped' | 'alternative' | 'dissent'> & { raisedAt?: string };
+// CHAIN-CUT-HAND-RAISE-LADDER — the decision shapes live in the leaf decision-types.ts (re-exported here unchanged).
+export { HUMAN_DECISION_VIA } from './decision-types.js';
+export type { DecisionCategory, DecisionTrack, DecisionOption, Recommendation, HumanDecisionVia, DecisionActor, HumanProof, DecisionEntry, RaiseInput } from './decision-types.js';
+import { HUMAN_DECISION_VIA } from './decision-types.js';
+import type { DecisionCategory, DecisionOption, Recommendation, HumanDecisionVia, DecisionActor, HumanProof, DecisionEntry, RaiseInput } from './decision-types.js';
 export type Seat = 'OP' | 'MK' | 'TC' | 'UX';
 export interface SeatDecisionRecord {
   id: string; title: string; decision: string; seat: Seat; delegation: string;

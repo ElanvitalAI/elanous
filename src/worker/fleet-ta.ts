@@ -7,6 +7,7 @@ import type { AgentEventEmitter } from '../agent-events/emit.js';
 import type { MessageEnvelope as MsgEnvelope } from '../msg/msg-store.js';
 import type { GraphNodeLifecycleEvent, GraphRunOptions } from '../graph-runner/runner-types.js';
 import type { FleetDriver } from './fleet.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import type { WorkerOwnEvent } from './contract.js';
 
 export interface TaFleetDriverOpts {
@@ -34,11 +35,16 @@ export function createTaFleetDriver(opts: TaFleetDriverOpts = {}): FleetDriver {
   return {
     id: 'ta',
 
-    async spawn(input, _policy, emit) {
+    async spawn(input, _policy, emit, fleetPolicy) {
       const params = input.params ?? {};
       const graphPath = typeof params.graph === 'string' && params.graph.trim() ? params.graph : null;
       if (!graphPath) throw new Error('a TA run needs params.graph (the graph YAML path)');
       if (!input.cellId) throw new Error('a TA run needs cellId (its result envelope names the cell)');
+      const extraInput = params.input && typeof params.input === 'object' ? (params.input as Record<string, unknown>) : {};
+      const mergedInput = { ...extraInput, ...(input.goal ? { goal: input.goal } : {}) };
+      if (typeof mergedInput.goal === 'string') {
+        mergedInput.goal = buildWorkerBrief({ ...input, goal: mergedInput.goal }, resolveBriefPolicy(fleetPolicy));
+      }
       const runTa = opts.runTa ?? (await import('../orchestrate/ta-worker.js')).runTaWorker;
       const onLifecycle = opts.onLifecycle ?? (await import('../graph-runner/runner.js')).onGraphNodeLifecycle;
       const runId = typeof params.runId === 'string' && params.runId ? params.runId : randomUUID();
@@ -51,14 +57,13 @@ export function createTaFleetDriver(opts: TaFleetDriverOpts = {}): FleetDriver {
           : { kind: 'tool', name: event.nodeId, phase: 'end', ok: event.outcome !== 'fail', ...(event.reason ? { summary: event.reason } : {}) };
         emit(tool);
       });
-      const extraInput = params.input && typeof params.input === 'object' ? (params.input as Record<string, unknown>) : {};
       void runTa({
         correlationId: typeof params.correlationId === 'string' && params.correlationId ? params.correlationId : randomUUID(),
         from: input.owner,
         cellId: input.cellId,
         graphPath,
         runId,
-        input: { ...extraInput, ...(input.goal ? { goal: input.goal } : {}) },
+        input: mergedInput,
         ...(input.parent ? { parent: input.parent } : {}),
         runOptions: { ...opts.runOptions, signal: run.abort.signal },
       }, {

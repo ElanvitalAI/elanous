@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-LLM-SUPPLY": {
+      "expect": "red",
+      "reason": "The review lane adapter lacks supply ledger and phase injection; a shared implementation and review transition receipt, ledger and direct policy access observations for all four consumers, and a product fulfillment KPI covering eight requests are unavailable.",
+      "redReason": "guardian supply evidence unavailable"
+    }
+  }
+}

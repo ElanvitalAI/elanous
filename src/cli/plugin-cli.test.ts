@@ -187,12 +187,12 @@ test('CLI reports staged node count even if a previous version registered the ki
     .toMatchObject({ nodes: ['sample-test:action'], nodeErrors: 0 });
 }, 60_000);
 
-test('elanous-hwp pack exposes both node kinds and install time through the isolated CLI', async () => {
+test('hangul-docs pack exposes its four node kinds and install time through the isolated CLI', async () => {
   const root = temp();
-  const added = await cli(root, ['add', './packs/elanous-hwp', '--yes', '--json']);
+  const added = await cli(root, ['add', './packs/hangul-docs', '--yes', '--json']);
   expect(added.code).toBe(0);
   const events = added.output.trim().split('\n').map(line => JSON.parse(line));
-  expect(events.find(event => event.event === 'registered')?.nodes).toEqual(['elanous-hwp:to-md', 'elanous-hwp:from-md']);
+  expect(events.find(event => event.event === 'registered')?.nodes).toEqual(['hangul-docs:read', 'hangul-docs:create', 'hangul-docs:fill', 'hangul-docs:convert']);
   const listed = await cli(root, ['list', '--json']);
   expect(listed.code).toBe(0);
   expect(JSON.parse(listed.output)[0].installedAt).toMatch(/^\d{4}-\d\d-\d\dT/);

@@ -15,7 +15,7 @@
 // 시험에서는 백그라운드 패치를 아예 안 돌린다(시험은 refreshElsSelfContext · 세션 첫 사용 채움으로 캐시를 채운다).
 
 import { spawnSync } from 'node:child_process';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import type { ElsResult } from './core.js';
 import { mapPaneStateToBadge, type WorkerBadgeState } from './tab-badge.js';
 import type { PaneState } from './space.js';

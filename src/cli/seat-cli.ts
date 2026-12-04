@@ -547,7 +547,7 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
     .action(async (flags: { dry?: boolean; snapshot?: boolean; json?: boolean }) => {
       const { enforceHandModelPolicy, handModelTabRowFromPane, readUsedShareLive } = await import('../seat/hand-model-enforce.js');
       const { runHandModelEnforceTick } = await import('../seat/hand-model-enforce-tick.js');
-      const { federationListing } = await import('./els-cli.js');
+      const { federationListing } = await import('../els/federation-client.js');
       const { llmPackView } = await import('../kit/resource-facts/llm-pack.js');
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
       if (flags.snapshot) {

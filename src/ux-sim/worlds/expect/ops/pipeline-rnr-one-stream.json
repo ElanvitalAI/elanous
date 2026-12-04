@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PIPELINE-RNR-ONE-STREAM": {
+      "expect": "red",
+      "reason": "The shared pipeline board does not yet expose every requested stage with a measured KPI and capacity knob.",
+      "redReason": "shared board missing PR stage, KPI and capacity knob"
+    }
+  }
+}

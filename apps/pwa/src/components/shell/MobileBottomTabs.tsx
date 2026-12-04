@@ -60,7 +60,7 @@ export function MobileBottomTabs() {
   const groups = NAV_GROUPS.map((group) => ({ ...group, items: items.filter((item) => item.group === group.id) }))
     .filter((group) => group.items.length > 0);
   const tabs = groups.filter((group) => group.bottomTab);
-  // 운영자에게 «더보기» 시트는 운영 칸이 맨 위다 — 맨 아래면 폰 폭에서 접혀 «릴리스»를 못 찾는다(10-07 피드백).
+  // 운영자에게 «More» 시트는 운영 칸이 맨 위다 — 맨 아래면 폰 폭에서 접혀 «릴리스»를 못 찾는다(10-07 피드백).
   const extra = groups.filter((group) => !group.bottomTab);
   const path = (pathname ?? '/').replace(/\/+$/, '') || '/';
   const recordNavigation = (href: string) => {
@@ -80,7 +80,7 @@ export function MobileBottomTabs() {
 
   return (
     <>
-      <nav aria-label="아래 탭" className="h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 border-t border-border bg-background pb-[env(safe-area-inset-bottom)]">
+      <nav aria-label="Bottom tabs" className="h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 border-t border-border bg-background pb-[env(safe-area-inset-bottom)]">
         <div className="flex h-full items-stretch">
           {tabs.map((group) => {
             const Icon = group.icon;
@@ -89,7 +89,7 @@ export function MobileBottomTabs() {
             return group.items.length === 1 ? (
               <Link key={group.id} href={group.items[0]!.href as never} aria-label={group.label} aria-current={selected ? 'page' : undefined} className={className} onClick={() => recordNavigation(group.items[0]!.href)}>
                 <Icon aria-hidden className="h-5 w-5" /><span>{group.label}</span>
-                {role === 'general' && showBeta && group.items[0]!.href !== '/settings' && routeMaturity(group.items[0]!.href) === 'beta' && <span className="text-[10px] text-primary">실험</span>}
+                {role === 'general' && showBeta && group.items[0]!.href !== '/settings' && routeMaturity(group.items[0]!.href) === 'beta' && <span className="text-[10px] text-primary">Beta</span>}
               </Link>
             ) : (
               <button key={group.id} type="button" aria-label={group.label} aria-expanded={open === group.id} aria-controls="mobile-nav-sheet" onClick={(event) => { triggerRef.current = event.currentTarget; setOpen(group.id); }} className={className}>
@@ -97,18 +97,18 @@ export function MobileBottomTabs() {
               </button>
             );
           })}
-          <button type="button" aria-label="더보기" aria-expanded={open === 'more'} aria-controls="mobile-nav-sheet" onClick={(event) => { triggerRef.current = event.currentTarget; setOpen('more'); }} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${activeGroup && !activeGroup.bottomTab ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>
-            <MoreHorizontal aria-hidden className="h-5 w-5" /><span>더보기</span>
+          <button type="button" aria-label="More" aria-expanded={open === 'more'} aria-controls="mobile-nav-sheet" onClick={(event) => { triggerRef.current = event.currentTarget; setOpen('more'); }} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${activeGroup && !activeGroup.bottomTab ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>
+            <MoreHorizontal aria-hidden className="h-5 w-5" /><span>More</span>
           </button>
         </div>
       </nav>
       {open && sheetGroups.length > 0 && (
         <div className="fixed inset-0 z-50">
-          <button type="button" aria-label="메뉴 닫기" className="absolute inset-0 bg-black/40" onClick={() => setOpen(null)} />
-          <div ref={dialogRef} id="mobile-nav-sheet" role="dialog" aria-modal="true" aria-label={open === 'more' ? '더보기' : groups.find((group) => group.id === open)?.label} tabIndex={-1} className="absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-xl border border-border bg-background px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg">
+          <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/40" onClick={() => setOpen(null)} />
+          <div ref={dialogRef} id="mobile-nav-sheet" role="dialog" aria-modal="true" aria-label={open === 'more' ? 'More' : groups.find((group) => group.id === open)?.label} tabIndex={-1} className="absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-xl border border-border bg-background px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg">
             <div className="flex items-center justify-between">
-              <span className="font-semibold">{open === 'more' ? '더보기' : groups.find((group) => group.id === open)?.label}</span>
-              <button type="button" aria-label="메뉴 닫기" onClick={() => setOpen(null)} className="rounded-md p-2"><X aria-hidden className="h-5 w-5" /></button>
+              <span className="font-semibold">{open === 'more' ? 'More' : groups.find((group) => group.id === open)?.label}</span>
+              <button type="button" aria-label="Close menu" onClick={() => setOpen(null)} className="rounded-md p-2"><X aria-hidden className="h-5 w-5" /></button>
             </div>
             {sheetGroups.map((group) => (
               <section key={group.id} aria-label={group.label} className="mt-2">
@@ -118,7 +118,7 @@ export function MobileBottomTabs() {
                   const experimental = role === 'general' && showBeta && item.href !== '/settings' && routeMaturity(item.href) === 'beta';
                   return <Link key={item.href} href={item.href as never} aria-current={isActive(item) ? 'page' : undefined} onClick={() => { recordNavigation(item.href); setOpen(null); }} className="flex items-center gap-3 rounded-md px-3 py-3 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <Icon aria-hidden className="h-4 w-4" />{item.label}
-                    {experimental && <span className="rounded border border-primary/40 px-1 text-[10px] text-primary">실험</span>}
+                    {experimental && <span className="rounded border border-primary/40 px-1 text-[10px] text-primary">Beta</span>}
                   </Link>;
                 })}
               </section>

@@ -22,6 +22,7 @@ import {
 import { globalAgentRegistry } from '../../agent/registry.js';
 import { SessionCache } from '../../session/cache.js';
 import type { AgentDefinition } from '../../agent/types.js';
+import { liveSubagentCeiling } from '../../worker/subagent-scale-out.js';
 import type { LLMMessage, LLMProvider, LLMStreamEvent } from '../../llm.js';
 
 function fakeProvider(turns: LLMStreamEvent[][]): LLMProvider {
@@ -96,9 +97,9 @@ describe('Agent-tool cap helpers', () => {
   test('turn default and ceiling come from graphs/policies/worker-capability.yaml (CAPSULE-RUN-TO-COMPLETION)', () => {
     expect(agentToolDefaultMaxTurns()).toBe(200);
     expect(agentToolMaxTurnsCeiling()).toBe(400);
-    // SUBAGENT-SCALE-OUT: host-sized by graphs/policies/subagent-scale-out.yaml — floor 11 (the old fixed value) · cap 24
-    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeGreaterThanOrEqual(11);
-    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeLessThanOrEqual(24);
+    // UNIFIED-FLEET-POOL: host-sized by the fleet pool's in-process body (RAM · CPU) — no floor 11, no cap 24, liveness floor 1
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBe(liveSubagentCeiling().ceiling);
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeGreaterThanOrEqual(1);
   });
 
   test('resolveAgentToolMaxTurns defaults, honours, and clamps', () => {

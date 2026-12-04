@@ -15,8 +15,9 @@
 // Identity: `authenticate` (the server's session/bearer check) returns the person. `as: <agent address>` is honoured only
 // for an operator credential on this host (the CLI an invited seat/hand uses to answer) — and only while that agent is
 // invited (the ledger refuses otherwise). Rooms another org owns answer 404, the same as rooms that do not exist.
+import { loadVapidKeyPair } from '../web-push/vapid-keys.js';
 import type { RoomsPolicy } from './room-policy.js';
-import { isAgentAddress, type RoomLedger, type RoomPrincipal, type RoomResult, type RoomSpace } from './room-ledger.js';
+import { isAgentAddress, type RoomCardAnswer, type RoomCardGate, type RoomLedger, type RoomMessage, type RoomPrincipal, type RoomResult, type RoomSpace } from './room-ledger.js';
 import type { RoomRouter } from './room-mention-route.js';
 
 export interface RoomsCaller {
@@ -31,7 +32,17 @@ export interface RoomsApiOptions {
   readonly ledger: RoomLedger;
   readonly router?: RoomRouter;
   readonly policy: RoomsPolicy;
+  readonly push?: { subscribe: (owner: string, value: unknown) => string | null; unsubscribe: (owner: string, id: string) => void };
   readonly authenticate: (request: Request) => RoomsCaller | null | Promise<RoomsCaller | null>;
+  /** DESKTOP-HITL-CARD — the decisions ledger behind a card's decisionRef (rooms-nexus wires the daemon's ledger):
+   *  `decide` answers the decision before the room records the card answer (one decision, one answer everywhere);
+   *  `closed` says a decision was already answered on another surface (the card then reads as closed). */
+  readonly decisions?: RoomsDecisions;
+}
+
+export interface RoomsDecisions {
+  readonly decide: RoomCardGate;
+  readonly closed: (ref: string) => { readonly label: string; readonly at: number; readonly via: string } | null;
 }
 
 export interface RoomsApi {
@@ -57,6 +68,22 @@ async function readJson(request: Request, maxBytes: number): Promise<Record<stri
   } catch { return null; }
 }
 
+/** A card whose decision was answered on another surface (Work · Telegram · phone) reads as answered here too. */
+function closedElsewhere(messages: readonly RoomMessage[], cards: Readonly<Record<string, RoomCardAnswer>>, decisions: RoomsDecisions | undefined): Readonly<Record<string, RoomCardAnswer>> {
+  if (!decisions) return cards;
+  let out: Record<string, RoomCardAnswer> | null = null;
+  for (const m of messages) {
+    const ref = m.card?.decisionRef;
+    if (!ref || cards[m.id]) continue;
+    const closed = decisions.closed(ref);
+    if (!closed) continue;
+    const option = m.card!.options.find((o) => o.label.toLowerCase() === closed.label.toLowerCase());
+    out ??= { ...cards };
+    out[m.id] = { choice: option?.key ?? closed.label, by: 'human:elsewhere', byName: `Answered on ${closed.via}`, at: closed.at };
+  }
+  return out ?? cards;
+}
+
 export function roomsInviteCatalog(policy: RoomsPolicy): { readonly agents: readonly { readonly address: string; readonly label: string; readonly runtime: string }[]; readonly families: readonly string[]; readonly reactions: { readonly quick: readonly string[]; readonly picker: readonly string[] } } {
   return { agents: policy.agents.map((a) => ({ address: a.address, label: a.label, runtime: a.runtime })), families: policy.families.map((f) => f.prefix), reactions: { quick: policy.reactions.quick, picker: policy.reactions.picker } };
 }
@@ -75,6 +102,22 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
       const person = caller.principal;
       const method = request.method;
 
+      if (path === `${ROOMS_PATH}/push/key` && method === 'GET') {
+        if (!options.push) return json({ error: 'push-unavailable' }, 503);
+        return json({ publicKey: (await loadVapidKeyPair()).publicKey });
+      }
+      if (path === `${ROOMS_PATH}/push` && method === 'POST') {
+        if (!options.push) return json({ error: 'push-unavailable' }, 503);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body) return json({ error: 'invalid-json' }, 400);
+        const id = options.push.subscribe(person.address, body.subscription);
+        return id ? json({ id }) : json({ error: 'invalid-or-owned-subscription' }, 400);
+      }
+      if (path.startsWith(`${ROOMS_PATH}/push/`) && method === 'DELETE') {
+        if (!options.push) return json({ error: 'push-unavailable' }, 503);
+        options.push.unsubscribe(person.address, path.slice(`${ROOMS_PATH}/push/`.length));
+        return json({ ok: true });
+      }
       if (path === ROOMS_PATH) {
         if (method === 'GET') {
           const space = url.searchParams.get('space') ?? undefined;
@@ -130,7 +173,7 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
         if (method !== 'POST' || !tail) return json({ error: 'method-not-allowed' }, 405);
         const body = await readJson(request, policy.ledger.requestMaxBytes);
         if (!body || typeof body.choice !== 'string') return json({ error: 'choice-required' }, 400);
-        return fromResult(ledger.answerCard(person, roomId, tail, body.choice));
+        return fromResult(ledger.answerCard(person, roomId, tail, body.choice, options.decisions?.decide));
       }
       if (sub === 'topic') {
         if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
@@ -176,7 +219,7 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
         }
         const changed = rev !== undefined ? ledger.changedSince(person, roomId, rev) : undefined;
         return fromResult(ledger.read(person, roomId, { ...(after !== undefined ? { after } : {}), ...(limit !== undefined ? { limit } : {}), ...(thread ? { thread } : {}) }),
-          (page) => ({ ...page, working: router?.working(roomId) ?? [], ...(changed?.ok ? { changed: changed.value.messages } : {}) }));
+          (page) => ({ ...page, cards: closedElsewhere(page.messages, page.cards, options.decisions), working: router?.working(roomId) ?? [], ...(changed?.ok ? { changed: changed.value.messages } : {}) }));
       }
       if (method === 'POST') {
         const body = await readJson(request, policy.ledger.requestMaxBytes);

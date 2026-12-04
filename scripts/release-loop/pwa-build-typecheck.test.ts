@@ -143,6 +143,33 @@ test('remote PWA comparator accepts only baseline diagnostics at the same source
   }
 });
 
+test('PWA comparator rejects interrupted compiler runs even with matching diagnostics', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pwa-interrupted-'));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"merge --no-commit"*) touch "$STATE" ;; *"checkout --detach"*) rm -f "$STATE" ;; esac\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'bun'), `#!/bin/sh\ncase "$*" in *install*) exit 0 ;; esac\nprintf '%s\n' 'apps/pwa/a.ts(1,1): error TS1234: baseline'\nif [ -f "$STATE" ]; then exit "$MERGED_RC"; else exit "$MAIN_RC"; fi\n`, { mode: 0o755 });
+  try {
+    for (const [mainRc, mergedRc, expected] of [[134, 2, 25], [2, 134, 26], [137, 2, 25], [2, 143, 26], [2, 2, 0]] as const) {
+      const run = spawnSync('bash', ['-c', pwaBuildTypecheckRemoteArgv()[2]!], {
+        encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, TMPDIR: root, STATE: join(root, 'state'), MAIN_RC: String(mainRc), MERGED_RC: String(mergedRc) },
+      });
+      expect(run.status).toBe(expected);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('PWA compiler measurement failures are unmeasured, not regressions', () => {
+  for (const rc of [25, 26]) {
+    const result = runPwaBuildTypecheck({ repo: process.cwd(), host: 'aws2', mirror: '~/mirror/repo.git' }, {
+      run: fakeGit('apps/pwa/a.ts\n'), pwaProgramFiles: new Set(), baselinePwaProgramFiles: new Set(), targetPwaProgramFiles: new Set(), integratedPwaProgramFiles: new Set(),
+      runRemote: () => ({ kind: 'ran', rc, stdout: Buffer.from('compiler interrupted'), stderr: Buffer.from(''), commit: head, host: 'aws2', ms: 5 }),
+    });
+    expect(result.status).toBe('unmeasured');
+    expect(result.tail).toContain('compiler interrupted');
+  }
+});
+
 test('unrelated changes skip the PWA remote gate and an unsupported host is unmeasured', () => {
   let remoteCalls = 0;
   const skipped = runPwaBuildTypecheck({ repo: process.cwd(), host: 'gcp2', mirror: '~/mirror/elanous-agent.git' }, {

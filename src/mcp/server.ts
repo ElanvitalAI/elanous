@@ -23,12 +23,16 @@ import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/ty
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
 import { findNativeTool } from '../native-tool-catalog.js';
 import { debug } from '../debug/log.js';
-import { userIntentLogger } from '../user-intent/index.js';
 import { buildCliAgentTools } from '../cli/agent-cli.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { TokenScope } from '../auth/scope.js';
 import { filterToolsForScope, isToolAllowedForScope } from '../nexus/api/mcp-public-allowlist.js';
 import { normalizeRunId } from '../harness/harness-space.js';
+import { emitProxyCallIntent, type McpCallOrigin } from './proxy-call-intent.js';
+
+// CHAIN-CUT-1: the proxy-call intent lives in a small module so the REST shim (nexus/api/meta-api.ts) does not import
+// this server (and through it the tool-runtime registration barrel). Re-exported unchanged.
+export { emitProxyCallIntent, type McpCallOrigin } from './proxy-call-intent.js';
 
 import type { JsonRpcRequest, JsonRpcResponse } from './protocol.js';
 import { negotiateMcpProtocolVersion } from './protocol.js';
@@ -66,7 +70,7 @@ export interface McpServerContext {
    *  so the Patcher / KGS can distinguish where the call originated.
    *  Unset = emit is skipped (preserves backward-compat for any caller
    *  not yet origin-aware). */
-  origin?: 'mcp-http' | 'mcp-stdio' | 'rest';
+  origin?: McpCallOrigin;
   /** Filled from `initialize.params.clientInfo.name` on a stdio
    *  connection; forwarded to tools as `ctx.mcpClient`. */
   clientName?: string;
@@ -104,35 +108,6 @@ function logAsideRunIdDrop(toolName: string, params: Record<string, unknown> | u
       : normalizeRunId(raw) !== raw ? 'not-normalized' : 'validation-rejected';
   try { debug.log('mcp-server.aside', 'elanous-tool-call-run-id-dropped', { toolName, reason }); }
   catch { /* observation must not block the caller */ }
-}
-
-/** Emit a `system.mcp.proxy_call` user-intent event for a single
- *  tool dispatch. Best-effort — sink failures swallowed upstream by
- *  `userIntentLogger.emit`, and the outer try/catch keeps the
- *  JSON-RPC contract clean if the singleton itself throws.
- *
- *  Exported so non-MCP transports (REST shim at /v1/tools/<id>/call)
- *  can fan into the same PFC capture seam without duplicating the
- *  event shape. */
-export function emitProxyCallIntent(
-  toolName: string,
-  origin: McpServerContext['origin'],
-  success: boolean,
-  errorKind?: string,
-): void {
-  if (!origin) return;
-  try {
-    userIntentLogger().emit({
-      surface: 'tui',
-      intent: {
-        layer: 'system',
-        kind: 'system.mcp.proxy_call',
-        target: { kind: 'tool', id: toolName },
-        value: { origin },
-      },
-      outcome: errorKind !== undefined ? { success, error_kind: errorKind } : { success },
-    });
-  } catch { /* best-effort */ }
 }
 
 export async function handleMcpRequest(

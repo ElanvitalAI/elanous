@@ -1,0 +1,12 @@
+{
+  "name": "hangul-docs",
+  "version": "0.1.0",
+  "description": "Read, create, fill and convert Korean HWP and HWPX documents.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Hangul Docs (HWP · HWPX)",
+    "shortDescription": "Korean HWP/HWPX documents: read, create, fill, convert",
+    "developerName": "ElanvitalAI",
+    "category": "Productivity"
+  }
+}

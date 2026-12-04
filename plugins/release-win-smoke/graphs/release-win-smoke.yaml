@@ -13,7 +13,7 @@ nodes:
   - { id: done, type: gate }
   - { id: failed, type: gate }
 edges:
-  - { from: install, on: outcome, map: { done: version, failed: failed } }
-  - { from: version, on: outcome, map: { done: capture, failed: failed } }
-  - { from: capture, on: outcome, map: { done: done, failed: failed } }
+  - { from: install, on: outcome, map: { done: version, rework: failed, needs-human: failed, failed: failed } }
+  - { from: version, on: outcome, map: { done: capture, rework: failed, needs-human: failed, failed: failed } }
+  - { from: capture, on: outcome, map: { done: done, rework: failed, needs-human: failed, failed: failed } }
 terminal: [done, failed]

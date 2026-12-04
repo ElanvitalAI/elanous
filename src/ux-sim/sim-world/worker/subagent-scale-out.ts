@@ -2,9 +2,9 @@
 // world — in-process slots, two worker hosts (child harness) and a Pod pool — through the real scheduler
 // (src/worker/subagent-scale-out.ts). Every child is a deferred the scene settles in a seed-shuffled order (ctx.random), so each
 // seed is a different completion interleaving with the same literal end state. Seven scenes: fan-out 30 over 11 local slots ·
-// a host goes offline · a child crashes · the parent turn ended · nested fan-out · remote budget cap · a duplicate result.
+// a host goes offline · a child crashes · the parent turn ended · nested fan-out · no count cap · a duplicate result.
 import {
-  createSubagentScaleOut, HostOfflineError, loadSubagentScaleOutPolicy, parseSubagentScaleOutPolicy, type ChildResult,
+  createSubagentScaleOut, HostOfflineError, loadSubagentScaleOutPolicy, type ChildResult,
   type OverflowHost, type OverflowTarget, type SubagentEnvelope, type SubagentNotification, type SubagentScaleOutPolicy,
 } from '../../../worker/subagent-scale-out.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -144,21 +144,17 @@ async function nested(ctx: SimWorldScenarioContext): Promise<Outcome> {
     same('nothing ran', [w.notes.length, s.launched, s.refused, s.concurrent], [0, 0, 1, 0]));
 }
 
-async function budgetCap(ctx: SimWorldScenarioContext): Promise<Outcome> {
-  const capped = parseSubagentScaleOutPolicy({
-    local: { subagent_rss_mb: 160, os_reserve_mb: 4096, cpu_per_subagent: 0.25, min_slots: 11, max_slots: 24 },
-    overflow: { targets: ['child-harness', 'pod'], heavy: { budget_minutes_at_least: 30 }, max_redispatch: 2, max_remote_per_session: 5, max_remote_live: 20, per_host_slots: 6, remote_timeout_min: 30 },
-    nesting: { max_depth: 1 }, kpi: { window_min: 60, ledger_max_lines: 5000, stale_min: 120 },
-  });
-  const w = scaleOutWorld({ policy: capped, random: ctx.random });
-  for (let i = 1; i <= 30; i++) w.so.launch(simEnvelope(i));
+async function noCountCap(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  // UNIFIED-FLEET-POOL: the old session budget (40) and remote live cap (20) are gone — every free host slot takes a launch
+  const w = scaleOutWorld({ random: ctx.random });
+  for (let i = 1; i <= 60; i++) w.so.launch(simEnvelope(i));
   const placed = w.where();
   const queued = w.so.snapshot().queued;
   while (w.pending.length > 0) await w.finish();
   const s = w.so.snapshot();
-  ctx.recorder.event('subagent-budget-cap', { placed, queued, remoteDispatched: s.remoteDispatched });
-  return first(same('placement under the cap', [placed, queued], [{ local: 11, 'worker-b': 3, 'worker-a': 2 }, 14]),
-    same('end state', [w.notes.length, s.delivered, s.remoteDispatched, s.byHost], [30, 30, 5, { local: 25, 'worker-b': 3, 'worker-a': 2 }]));
+  ctx.recorder.event('subagent-no-count-cap', { placed, queued, peak: s.peakConcurrent });
+  return first(same('placement with no count', [placed, queued], [{ local: 11, 'worker-b': 10, 'worker-a': 9, 'pod-a': 5 }, 25]),
+    same('end state', [w.notes.length, s.delivered, s.peakConcurrent, s.leases.length], [60, 60, 35, 0]));
 }
 
 async function duplicate(ctx: SimWorldScenarioContext): Promise<Outcome> {
@@ -179,6 +175,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUBAGENT-CHILD-CRASH', title: 'a remote child crashes → one failure notification · its lease released', run: childCrash },
   { id: 'SUBAGENT-TURN-ENDED', title: 'the parent turn ended → results still delivered to the session sink', run: turnEnded },
   { id: 'SUBAGENT-NESTED', title: 'nested fan-out from inside a subagent is refused with one line', run: nested },
-  { id: 'SUBAGENT-BUDGET-CAP', title: 'remote budget cap 5 → the rest wait locally · all delivered', run: budgetCap },
+  { id: 'SUBAGENT-NO-COUNT-CAP', title: 'no session count: 60 launches → 11 local · every free host slot (10 · 9 · 5) · 25 queued · all delivered', run: noCountCap },
   { id: 'SUBAGENT-DUPLICATE', title: 'a duplicate result is dropped and counted · first result wins', run: duplicate },
 ];

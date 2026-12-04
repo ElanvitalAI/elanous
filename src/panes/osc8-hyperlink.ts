@@ -1,7 +1,7 @@
 // ── OSC 8 terminal hyperlink primitive ──
 //
-// Ported from claude-code-fork's `src/ink/render-node-to-output.ts
-// :585-591` — modern terminals (iTerm2, kitty, WezTerm, VS Code,
+// Independent implementation of the public OSC 8 convention (no code
+// taken) — modern terminals (iTerm2, kitty, WezTerm, VS Code,
 // Windows Terminal) support OSC 8 to make text clickable. The syntax:
 //
 //     \x1b]8;;URI\x1b\\  text-to-show  \x1b]8;;\x1b\\

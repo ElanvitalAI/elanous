@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CONDUCTOR-AS-ELAN": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "The fleet-conductor graph routes board cells, places goals, retries refused batches, classifies failures, pregates on gate hosts and readies only unchanged heads with the board evidence command."
+    }
+  }
+}

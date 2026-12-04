@@ -1,0 +1,56 @@
+graph_id: kpi-capacity-autoscale
+version: 1
+# KPI-TARGET-CAPACITY-AUTOSCALE (0.4.5 P0 · 대표 12-04 17:25 crown D-20261204-1725 «착지 20/h · 초록 10/h 기준을 OP 가 내리면 수호자·COS 가
+# 알아서 전체 용량을 올려야 한다» · 18:01 «랜딩 20, 초록 10 을 향해서 계속 달려가 주세요»).
+# KPI-OWNERS: 수호자 = 용량 조절기 (graphs/loop-agents/guardian/agent.yaml supervises: names this graph back) · COS = coordinator of the
+# owner incidents. Numbers: graphs/policies/kpi-capacity-autoscale.yaml · targets: graphs/policies/throughput-targets.yaml.
+# Node kinds: code (agent · cmd) = measure · autopsy · act · report · judge = the previous hour's result · decision = rule ⊕ Jev closed
+# choice · hitl = the decision card beyond policy · gate = done/failed.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: KPI target → capacity — hourly measure · lever · next-hour result (guardian · live)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every hour at :03 the guardian reads the targets (lands/h · greens/h), measures the last hour, judges the previous hour's actions
+    (gain or not · two acted hours without a gain → autopsy incident to the binding stage's owner with COS as coordinator), picks the
+    binding stage from the stage-slots snapshot and pulls one lever inside the budget policy: FAST window (phase ACCEL · free) · a spot ask
+    for guardian-spot-workers (which keeps every budget guard) · an owner incident when land refusals, not capacity, are the cause.
+    Beyond policy (a ceiling the ACCEL phase does not lift · spot at max or over the month pace) → a decision card, never an action.
+    One ledger row per hour: target · measured · deficit · binding · actions · no-action reason · previous result.
+    Live by default — safety = the budget guards ⊕ the card ⊕ a one-line revert PR (no shadow).
+  owner: GUARDIAN
+  trigger:
+    cron: '3 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/kpi-capacity/last.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/kpi-capacity-autoscale'
+  cutover_after: 0
+entry_node: measure
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: measure, kind: agent, recipe: 'cmd:kpi-capacity-measure', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:kpi-capacity-verify', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:kpi-capacity-autopsy', max_visits: 1 }
+  - { node_id: decide, kind: decision, recipe: 'cmd:kpi-capacity-decide', max_visits: 1 }
+  - { node_id: card, kind: hitl, recipe: 'cmd:kpi-capacity-card', max_visits: 1 }
+  - { node_id: act, kind: agent, recipe: 'cmd:kpi-capacity-act', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:kpi-capacity-report', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: measure, on: outcome, map: { ok: verify, stale: report, error: failed } }
+  - { from: verify, on: outcome, map: { ok: decide, autopsy: autopsy, error: decide } }
+  - { from: autopsy, on: outcome, map: { ok: decide, error: decide } }
+  - { from: decide, on: outcome, map: { accelerate: act, spot: act, owner-call: act, card: card, hold: report, error: failed } }
+  - { from: card, on: outcome, map: { ok: act, error: act } }
+  - { from: act, on: outcome, map: { ok: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, error: failed } }

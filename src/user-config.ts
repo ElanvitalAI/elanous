@@ -43,7 +43,7 @@ import type {
   RoleLlmResolution, RoleLlmSpec, RoleLlmConfig, SetLaunchRoleLlmOptions, RoleLlmResolveOptions, RoleLlmSource,
   AgentModelRole, ModelResolution, ModelResolutionSource, EventsConfig, EventRoute, EventSeat,
   GateRemoteConfig, ProjectConfig, RoleModelConfig, RoleModelTierConfig, AutoReviewConfig, RetiredConfigKey,
-  SeatLoopConfig, HqFenceRole, HqConfig, VoiceTelegramReplyMode, LspLanguageConfig, AcpHopCapConfig,
+  SeatLoopConfig, HqFenceRole, HqConfig, VoiceTelegramReplyMode, AcpHopCapConfig,
   RotationEntry, ReasoningLevel, MaxTurnsBudget, MissionRoutingConfig, LlmRoutePolicyConfig, AutoRouteConfig,
 } from "./user-config/types.js";
 import { parseUiGraphViewSetting } from "./graph-view/surface.js";
@@ -61,7 +61,7 @@ export type {
   GoalsConfig, RegistryDiscoveryCronConfig, RegistryDiscoveryFirecrawlConfig, RegistryDiscoveryConfig, RegistryConfig, SessionFabricConfig,
   TasteConfig, WebSearchConfig, OpenDesignConfig, DesignConfig, ApnsUserConfig, NotificationsConfig,
   McpTransport, McpStdioServerSpec, McpHttpServerSpec, McpServerSpec, McpConfig, AsideRemoteTargetConfig,
-  AsideConfig, BackgroundReasoningLlmConfig, BackgroundReasoningConfig, LspLanguageConfig, LspConfig, VoiceSttProviderId,
+  AsideConfig, BackgroundReasoningLlmConfig, BackgroundReasoningConfig, LspConfig, VoiceSttProviderId,
   VoiceTtsProviderId, VoiceVadMode, VoiceSttMode, VoiceSttConfig, VoiceTtsConfig, VoiceVadConfig,
   VoiceChatConfig, VoiceTelegramReplyMode, VoiceTelegramDispatchMode, VoiceDiscordChannelListenFilter, IntakeAmbientCaptureMode, VoiceTelegramConfig,
   VoiceDiscordConfig, VoicePwaConfig, VoiceConfig, IntakeSurfaceConfig, IntakeConfig, FinanceConfig,
@@ -1409,29 +1409,6 @@ function parseRegistryConfig(raw: unknown): RegistryConfig {
   };
 }
 
-const LSP_DEFAULTS: LspConfig = {
-  enabled: true,
-  typescript: {
-    command: 'typescript-language-server',
-    args: ['--stdio'],
-    extensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
-  },
-  python: {
-    command: 'pyright-langserver',
-    args: ['--stdio'],
-    extensions: ['py'],
-  },
-  rust: {
-    command: 'rust-analyzer',
-    // rust-analyzer defaults to stdio when no transport flag is given;
-    // no args needed in the common case. Users can override.
-    args: [],
-    extensions: ['rs'],
-  },
-  idleTimeoutMs: 10 * 60 * 1000,
-  workspaceSymbolLanguage: 'typescript',
-};
-
 /** Hardcoded fallbacks used when neither user config nor env supplies
  *  a value. Resolvers in `voice/*` keep these in sync — exported here
  *  so docs / tests can reference one canonical source. */
@@ -1553,10 +1530,14 @@ export const ROLE_MODEL_DEFAULTS: Record<ModelRole, { environment: string; tier:
  *   ***「지금 어느 provider 인가」***를 알아야 한다. `config.llm.provider` 를 그대로 읽으면
  *   `'auto'` 를 그 문자열대로 비교해 «영영 안 맞는다» — 그것이 이 함수가 푸는 문제다.
  *   ⛔ 소비처가 이 로직을 다시 쓰면 두 자리가 갈린다. 한 자리만 둔다. */
+/** CHAIN-CUT-USER-CONFIG — llm.ts imports this file, so the deferred require below names it through a non-literal specifier (a
+ *  literal one, even in a require, puts llm.ts and its graph in every config reader's program). user-config-seams.test.ts checks it. */
+export const LLM_MODULE: string = './llm.js';
+
 export function resolveActiveProvider(config: UserConfig): LLMProviderName {
   if (config.llm.provider !== 'auto') return config.llm.provider;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { decideProviderForConfig, getProvider } = require('./llm.js') as {
+  const { decideProviderForConfig, getProvider } = require(LLM_MODULE) as {
     decideProviderForConfig: (config: UserConfig) => { provider: LLMProviderName | `auto:${string}` };
     getProvider: () => { name: string };
   };
@@ -2238,7 +2219,7 @@ function defaultConfig(): UserConfig {
       order: [...VW_ORDER_DEFAULT],
     },
     acp: { hopCap: { ...ACP_DEFAULTS.hopCap }, toolApproval: { timeoutMs: acpApprovalTimeoutEnv() ?? ACP_DEFAULTS.toolApproval.timeoutMs } },
-    lsp: cloneLspDefaults(),
+    lsp: {},
     plan: { ...PLAN_DEFAULTS },
     goals: { ...GOALS_DEFAULTS },
     registry: {
@@ -2485,6 +2466,18 @@ function defaultConfigWithRuntimeProvider(): UserConfig {
 }
 
 export const RETIRED_CONFIG_KEYS: readonly RetiredConfigKey[] = [
+  { path: 'lsp.enabled', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.idleTimeoutMs', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.workspaceSymbolLanguage', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.typescript.command', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.typescript.args', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.typescript.extensions', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.python.command', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.python.args', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.python.extensions', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.rust.command', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.rust.args', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
+  { path: 'lsp.rust.extensions', reason: '기본값 코드화 — 지워도 된다 (2026-12-04 CONFIG-TO-DEFAULTS)' },
   { path: 'tools.selfImplement.decompositionShadow', reason: '읽는 곳이 없다 — 지워도 된다 (2026-09-24 설정 졸업)' },
   { path: 'tools.selfImplement.autoStop.enabled', reason: '기본 켬으로 졸업 — 지워도 된다 · 조율은 minRung (2026-09-24)' },
   { path: 'tools.selfImplement.autoAssist.enabled', reason: '기본 켬으로 졸업 — 지워도 된다 · 조율은 minRung (2026-09-24)' },
@@ -3670,63 +3663,11 @@ function parseGoalsConfig(raw: unknown): GoalsConfig {
   };
 }
 
-function cloneLspDefaults(): LspConfig {
-  return {
-    enabled: LSP_DEFAULTS.enabled,
-    typescript: cloneLspLang(LSP_DEFAULTS.typescript),
-    python:     cloneLspLang(LSP_DEFAULTS.python),
-    rust:       cloneLspLang(LSP_DEFAULTS.rust),
-    idleTimeoutMs: LSP_DEFAULTS.idleTimeoutMs,
-    workspaceSymbolLanguage: LSP_DEFAULTS.workspaceSymbolLanguage,
-  };
-}
-
-function cloneLspLang(e: LspLanguageConfig | false): LspLanguageConfig | false {
-  if (e === false) return false;
-  return {
-    command: e.command,
-    ...(e.args ? { args: [...e.args] } : {}),
-    extensions: [...e.extensions],
-  };
-}
-
-function parseLspLanguage(
-  raw: unknown,
-  fallback: LspLanguageConfig | false,
-): LspLanguageConfig | false {
-  if (raw === false) return false;
-  if (!raw || typeof raw !== 'object') return cloneLspLang(fallback);
-  const r = raw as Record<string, unknown>;
-  // Fallback entry is false when the user hasn't configured this
-  // language; an explicit `{ command: 'x' }` overrides. If the user
-  // supplies an object without `command`, we treat it as "enable
-  // defaults for this language" — but only when the default is not
-  // already `false` (otherwise we'd silently conjure a binary name).
-  const cmd = str(r.command) ?? (fallback !== false ? fallback.command : undefined);
-  if (!cmd) return cloneLspLang(fallback);
-  const args = Array.isArray(r.args)
-    ? (r.args as unknown[]).filter(a => typeof a === 'string') as string[]
-    : (fallback !== false && fallback.args ? [...fallback.args] : undefined);
-  const exts = Array.isArray(r.extensions) && r.extensions.length > 0
-    ? (r.extensions as unknown[]).filter(a => typeof a === 'string').map(s => (s as string).toLowerCase().replace(/^\./, ''))
-    : (fallback !== false ? [...fallback.extensions] : []);
-  return {
-    command: cmd,
-    ...(args ? { args } : {}),
-    extensions: exts,
-  };
-}
-
 function parseLspConfig(raw: Record<string, unknown>): LspConfig {
   return {
-    enabled: raw.enabled === false ? false : true,
-    typescript: parseLspLanguage(raw.typescript, LSP_DEFAULTS.typescript),
-    python:     parseLspLanguage(raw.python,     LSP_DEFAULTS.python),
-    rust:       parseLspLanguage(raw.rust,       LSP_DEFAULTS.rust),
-    idleTimeoutMs: clampNum(raw.idleTimeoutMs, LSP_DEFAULTS.idleTimeoutMs, 5_000, 60 * 60 * 1000),
-    workspaceSymbolLanguage: (raw.workspaceSymbolLanguage === 'python' || raw.workspaceSymbolLanguage === 'rust')
-      ? raw.workspaceSymbolLanguage
-      : 'typescript',
+    ...(raw.typescript === false ? { typescript: false as const } : {}),
+    ...(raw.python === false ? { python: false as const } : {}),
+    ...(raw.rust === false ? { rust: false as const } : {}),
   };
 }
 

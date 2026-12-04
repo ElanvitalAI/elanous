@@ -169,7 +169,7 @@ import { createAppJobLedger, createAppJobs, createAppJobsGenerateAction, handleA
 import { createHiggsfieldAppBackend, downloadHiggsfieldResult } from './apps/higgsfield-backend.js';
 import { createObjectStore, resolveStorageConfig } from '../storage/object-store.js';
 import { APP_DB_BACKUP_HISTORY_KEY_REF, APP_DB_BACKUP_KEY_REF } from './apps/app-db-backup.js';
-import { bearerCredential, checkAuth, getAuthPeerAddress } from './api/meta-api.js';
+import { bearerCredential, checkAuth, getAuthPeerAddress } from './api/meta-auth.js';
 import { startControlServer } from '../control-plane/server.js';
 import { startResidentMsgSseServer } from '../msg/msg-sse-server.js';
 import { nexusMemberMachine, startMemberHeartbeat } from '../control-plane/member.js';
@@ -1462,6 +1462,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   let workflowGrokbotBot: { start(): void; stop(): Promise<void> } | undefined;
   // V2.2-4 (2026-05-12) — NEXUS-hosted Telegram workflow trigger bot.
   let workflowTelegramBot: NexusTelegramTriggerBotHandle | undefined;
+  /** CHANNEL-SLACK — the Slack channel (Socket Mode), when `eln nexus channel-bot setup slack` was run. */
+  let slackChannel: import('../slack/slack-channel.js').SlackChannel | undefined;
+  let slackStopped = false;
   /** R1 — 토큰마다 뜬 Q&A 폴러 «전부»(재시작 때 함께 비운다 · `workflowTelegramBot` 은 주 토큰 하나뿐). */
   const telegramPollerHandles: NexusTelegramTriggerBotHandle[] = [];
 
@@ -2221,7 +2224,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // wired (skipRuntime=false). Tests that exercise pure routing skip
     // both so the previously-503 stub contract is preserved end-to-end.
     let wsBridgeOpts: import('./api/http-server.js').NexusWsBridgeInit | undefined;
-    let metaApiOpts: import('./api/meta-api.js').MetaApiOpts | undefined;
+    let metaApiOpts: import('./api/meta-api-opts.js').MetaApiOpts | undefined;
 
     if (!skipRuntime && runtimeHistory) {
       // Voice REST + adapter. createVoiceRestHandler is stateless;
@@ -3001,6 +3004,32 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
               });
             }
           }
+          // CHANNEL-SLACK (대표 12-04) — Slack DMs · @mentions → Elanous turns, Needs-you as Block Kit buttons.
+          // Starts in the background (network) so a slow Slack never holds the daemon's boot.
+          if (!isAutonomousRunContext()) {
+            void (async () => {
+              const { readSlackSettings } = await import('../slack/slack-config.js');
+              const slack = await readSlackSettings(cfg.raw);
+              if (!slack.ok) {
+                debug.log('nexus.slack', 'not-started', { reason: slack.reason });
+                return;
+              }
+              const { startSlackChannel, slackFatalHint } = await import('../slack/slack-channel.js');
+              const started = await startSlackChannel({
+                botToken: slack.settings.botToken,
+                appToken: slack.settings.appToken,
+                ownerId: slack.settings.ownerId,
+                allowedUsers: slack.settings.allowedUsers,
+                userConfig: cfg,
+                onFatal: (code) => { console.warn(`[nexus] slack stopped: ${slackFatalHint(code)}`); },
+              });
+              if (slackStopped) { started.stop(); return; }
+              slackChannel = started;
+              console.log(`[nexus] slack connected · ${started.identity.teamName}`);
+            })().catch((err: unknown) => {
+              console.warn(`[nexus] slack not started: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
           // V2.2-4 (2026-05-12) — parallel Telegram wire. Uses the
           // resolved main token alongside the existing allowedUsers.
           // 2026-07-05 — unified inbound: pass `userConfig` so the ONE
@@ -3085,12 +3114,12 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     if ((getUserConfig().raw?.decisions as { cards?: unknown } | undefined)?.cards !== false && !isAutonomousRunContext()) {
       try {
         const { DecisionCardService } = await import('../decisions/decision-cards.js');
-        const { webPushDecisionTransport, webPushUrgency } = await import('../decisions/web-push-decision-cards.js');
+        const { webPushDecisionTransport, webPushRings, webPushUrgency } = await import('../decisions/web-push-decision-cards.js');
         const { listSubscriptions } = await import('../web-push/subscriptions.js');
         const { DecisionLedger } = await import('../decisions/decision-ledger.js');
         const ledger = new DecisionLedger();
         const service = new DecisionCardService({ transport: webPushDecisionTransport(ledger), ownerIds: [], ledger,
-          sendFilter: (entry, now) => webPushUrgency(entry, now) !== 'not-urgent', deferredReason: webPushUrgency });
+          sendFilter: (entry, now) => webPushRings(webPushUrgency(entry, now)), deferredReason: webPushUrgency });
         await service.tick();
         webPushDecisionTimer = setInterval(() => {
           void service.tick().catch((error: unknown) => {
@@ -4055,6 +4084,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     if (workflowDiscordBot) {
       void workflowDiscordBot.stop().catch(() => { /* swallow */ });
     }
+    // CHANNEL-SLACK — close the Slack socket.
+    slackStopped = true;
+    if (slackChannel) { try { slackChannel.stop(); } catch { /* swallow */ } slackChannel = undefined; }
     // V2.2-4 (2026-05-12) — stop the workflow Telegram trigger bot.
     if (workflowTelegramBot) {
       void workflowTelegramBot.stop().catch(() => { /* swallow */ });

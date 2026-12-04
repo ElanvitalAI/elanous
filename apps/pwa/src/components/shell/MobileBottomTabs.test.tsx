@@ -47,6 +47,8 @@ beforeEach(() => {
     dispatchEvent: (event: { type: string }) => { listeners.get(event.type)?.forEach((listener) => listener()); return true; },
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     navigator: { standalone: false },
+    // AppShell reads the embed query (?embed=desktop · DESKTOP-WORK-RIGHT-TAB) — a plain page has none.
+    location: { search: '' },
   } });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: window.localStorage });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {} }, addEventListener() {}, removeEventListener() {} } });
@@ -70,7 +72,7 @@ function mount(component: React.ReactNode = createElement(MobileBottomTabs)) {
   act(() => { tree = create(createElement(PathnameContext.Provider, { value: pathname }, createElement(AppRouterContext.Provider, { value: router }, component))); });
   return tree!.root;
 }
-function bottomNav() { return tree!.root.findByProps({ 'aria-label': '아래 탭' }); }
+function bottomNav() { return tree!.root.findByProps({ 'aria-label': 'Bottom tabs' }); }
 function open(name: string) {
   const button = bottomNav().findAllByType('button').find((node) => node.props['aria-label'] === name)!;
   act(() => button.props.onClick({ currentTarget: null }));
@@ -89,7 +91,7 @@ test('retained mobile links emit route intent for direct tabs and sheet destinat
       surface_state: { route: '/chat' },
     });
 
-    const sheet = open('만들기');
+    const sheet = open('Build');
     const term = sheet.findAllByType('a').find((node) => node.props.href === '/term')!;
     act(() => term.props.onClick({ currentTarget: { nodeName: 'A' }, defaultPrevented: false, preventDefault() {} }));
     expect(emit).toHaveBeenCalledWith({
@@ -107,48 +109,48 @@ test('compact AppShell reserves space for retained tabs and more, wide shell has
   const daemon = { config, client: new DaemonClient(config), sessionId: 's', setSessionId() {}, setConfig() {} };
   mount(createElement(DaemonContext.Provider, { value: daemon }, createElement(ThemeProvider, null,
     createElement(AppShell, { activity: { kind: 'quiet' }, children: createElement('p', null, 'body') }))));
-  expect(bottomNav().findAllByType('button').map((node) => node.props['aria-label'])).toEqual(['실행', '만들기', '더보기']);
-  expect(bottomNav().findAllByType('a').map((node) => [node.props['aria-label'], node.props.href])).toEqual([['대화', '/chat'], ['Rooms', '/rooms']]);
+  expect(bottomNav().findAllByType('button').map((node) => node.props['aria-label'])).toEqual(['Runs', 'Build', 'More']);
+  expect(bottomNav().findAllByType('a').map((node) => [node.props['aria-label'], node.props.href])).toEqual([['Chat', '/chat'], ['Rooms', '/rooms']]);
   expect(bottomNav().props.className).toContain('h-[calc(3.5rem+env(safe-area-inset-bottom))]');
   expect(bottomNav().props.className).toContain('pb-[env(safe-area-inset-bottom)]');
   expect(bottomNav().findByType('div').props.className).toContain('h-full');
   expect(bottomNav().findAllByType('button').every((node) => node.props.className.includes('text-xs'))).toBe(true);
-  expect(bottomNav().findAllByType('span').map((node) => node.children.join(''))).toEqual(['대화', 'Rooms', '실행', '만들기', '더보기']);
+  expect(bottomNav().findAllByType('span').map((node) => node.children.join(''))).toEqual(['Chat', 'Rooms', 'Runs', 'Build', 'More']);
   expect(bottomNav().findAllByType('svg')).toHaveLength(5);
-  expect(open('실행').findAllByType('a').map((node) => node.props.href)).toEqual(['/live-run', '/board']);
+  expect(open('Runs').findAllByType('a').map((node) => node.props.href)).toEqual(['/live-run', '/board']);
   const main = tree!.root.findByType('main');
   expect(main.props.className).toBe('flex-1 overflow-auto min-w-0');
   width = COMPACT_MAX_WIDTH + 1;
   act(() => listeners.get('resize')?.forEach((listener) => listener()));
-  expect(tree!.root.findAllByProps({ 'aria-label': '아래 탭' })).toHaveLength(0);
+  expect(tree!.root.findAllByProps({ 'aria-label': 'Bottom tabs' })).toHaveLength(0);
   expect(tree!.root.findByType('main').props.className).toBe('flex-1 overflow-auto min-w-0');
 });
 
 test('active group follows retained direct and nested routes, including more', () => {
   pathname = '/live-run/adaptive';
   mount();
-  expect(bottomNav().findByProps({ 'aria-label': '실행' }).props.className).toContain('text-primary');
+  expect(bottomNav().findByProps({ 'aria-label': 'Runs' }).props.className).toContain('text-primary');
   act(() => tree!.unmount());
   pathname = '/settings';
   mount();
-  expect(bottomNav().findByProps({ 'aria-label': '더보기' }).props.className).toContain('text-primary');
-  expect(bottomNav().findByProps({ 'aria-label': '실행' }).props.className).not.toContain('text-primary');
+  expect(bottomNav().findByProps({ 'aria-label': 'More' }).props.className).toContain('text-primary');
+  expect(bottomNav().findByProps({ 'aria-label': 'Runs' }).props.className).not.toContain('text-primary');
 });
 
 test('retained more sheet groups files and settings without retired operations routes', () => {
   mount();
-  const more = open('더보기');
-  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['자료', '설정']);  // Source: section aria-labels = sidebar groups (자료 files · 설정 settings) — sidebar-nav-items.ts (#37485). // 출처: sidebar-nav-items.ts files 그룹 — /vault + /voice-notes(베타 · feature-maturity.ts:19) 2항목
-  const settings = more.findByProps({ 'aria-label': '설정' });
+  const more = open('More');
+  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['Files', 'Settings']);  // Source: section aria-labels = sidebar groups (자료 files · 설정 settings) — sidebar-nav-items.ts (#37485). // 출처: sidebar-nav-items.ts files 그룹 — /vault + /voice-notes(베타 · feature-maturity.ts:19) 2항목
+  const settings = more.findByProps({ 'aria-label': 'Settings' });
   expect(settings.findAllByType('a').map((node) => node.props.href)).toEqual(['/settings', '/credentials']);
-  const files = more.findByProps({ 'aria-label': '자료' });
+  const files = more.findByProps({ 'aria-label': 'Files' });
   expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/vault', '/voice-notes']);  // Source: files group = /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
-  expect(more.findAllByType('h2').map((node) => node.children.join(''))).toEqual(['자료', '설정']);  // Source: group headings render when files group has 2 visible items — MobileBottomTabs.tsx:115 (#37485).
+  expect(more.findAllByType('h2').map((node) => node.children.join(''))).toEqual(['Files', 'Settings']);  // Source: group headings render when files group has 2 visible items — MobileBottomTabs.tsx:115 (#37485).
   expect(more.findAllByType('a').map((node) => node.props.href)).not.toContain('/ops/release');
   act(() => tree!.unmount());
   operator = true;
   mount();
-  expect(open('더보기').findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['자료', '설정']);
+  expect(open('More').findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['Files', 'Settings']);
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).not.toContain('/ops/release');
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).toContain('/vault');
   const operatorHrefs = tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href);
@@ -164,30 +166,30 @@ test('single visible item navigates directly without a sheet, and role/Labs hide
   expect(nav.findAllByType('a').map((node) => node.props.href)).not.toContain('/live-run');
   expect(tree!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
   // EDITOR-NAV-PUBLIC: 만들기 = 터미널 ⊕ 편집기 — 둘이라 시트로 연다(역할을 안 고른 기기에도 편집기가 보인다).
-  expect(open('만들기').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor']);
-  act(() => tree!.root.findByProps({ 'aria-label': '메뉴 닫기', className: 'rounded-md p-2' }).props.onClick());
-  const more = open('더보기');
-  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['설정']);
+  expect(open('Build').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor']);
+  act(() => tree!.root.findByProps({ 'aria-label': 'Close menu', className: 'rounded-md p-2' }).props.onClick());
+  const more = open('More');
+  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['Settings']);
   expect(more.findAllByType('a').map((node) => node.props.href)).toContain('/settings');
   expect(more.findAllByType('a').map((node) => node.props.href)).not.toContain('/ops/release');
   act(() => tree!.unmount());
   store.set(PWA_ROLE_KEY, 'owner');
   mount();
-  expect(open('만들기').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design-check']);
+  expect(open('Build').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design-check']);
   act(() => { store.set(NAV_SHOW_LABS_KEY, '1'); window.dispatchEvent(new Event(NAV_PREFS_EVENT)); });
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design-check']);
   act(() => { store.set(NAV_SHOW_HIDDEN_KEY, '1'); window.dispatchEvent(new Event(NAV_PREFS_EVENT)); });
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
-  act(() => tree!.root.findByProps({ role: 'dialog' }).findByProps({ 'aria-label': '메뉴 닫기', className: 'rounded-md p-2' }).props.onClick());
-  expect(open('더보기').findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
+  act(() => tree!.root.findByProps({ role: 'dialog' }).findByProps({ 'aria-label': 'Close menu', className: 'rounded-md p-2' }).props.onClick());
+  expect(open('More').findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
 });
 
 test('sidebar renders the files group heading and collapse toggle for two visible items', () => {
   mount(createElement(SidebarNav));
-  const files = tree!.root.findByProps({ 'aria-label': '자료' });
+  const files = tree!.root.findByProps({ 'aria-label': 'Files' });
   expect(files.findAllByType('button')).toHaveLength(1);  // Source: collapse toggle appears when group has >1 visible item — SidebarNav.tsx:151 (#37485).
   expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/vault', '/voice-notes']);  // Source: files group = /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
-  expect(files.findAllByType('a')[0]!.children.filter((child) => child === 'Obsidian 노트')).toHaveLength(1);
+  expect(files.findAllByType('a')[0]!.children.filter((child) => child === 'Obsidian notes')).toHaveLength(1);
   expect(files.findAllByType('a')[0]!.findAllByType('svg')).toHaveLength(1);
-  expect(files.findAll((node) => node.children.includes('자료')).length).toBeGreaterThan(0); // 출처: #37485 — sidebar-nav-items.ts files 그룹(/vault + /voice-notes) 라벨 '자료'
+  expect(files.findAll((node) => node.children.includes('Files')).length).toBeGreaterThan(0); // 출처: #37485 — sidebar-nav-items.ts files 그룹(/vault + /voice-notes) 라벨 'Files'
 });

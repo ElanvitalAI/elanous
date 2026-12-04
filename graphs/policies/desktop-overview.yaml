@@ -1,0 +1,39 @@
+# DESKTOP-OVERVIEW-GRID · DESKTOP-NEEDS-YOU-STRIP · DESKTOP-PICKER-SUPPLY-HINT (0.4.5 · 대표 12-04 08:13 · 10:14 · 10:15 ·
+# 내부 문서 `DESKTOP-SHELL-REDESIGN` §4c). The desktop window's first screen: every live terminal pane and chat of
+# every project in one grid, a «Needs you» strip on top, the Elans after the projects.
+# Read by src/maturity/desktop-overview.ts (parsed and checked — a malformed file throws, naming the field): the daemon
+# (src/nexus/api/desktop-overview-route.ts) and the page (apps/pwa/src/components/overview/) read the same numbers.
+version: 1
+
+panes:
+  # Screen lines a tile shows (the last ones of the pane's buffer).
+  tail_lines: 8
+  # Screen lines the daemon reads to judge a pane by its screen (the fallback for a CLI that sends no events).
+  read_lines: 40
+  # An Elanous pane's own state event counts this long; after it the screen decides again (the emitter went quiet).
+  event_fresh_ms: 600000
+  # Children (subagents · child harnesses · missions) an Elanous pane's tile keeps — the newest; older ones drop.
+  children_kept: 12
+
+page:
+  # The page re-reads the overview this often while it is on screen (never while hidden; focus also re-reads).
+  refresh_ms: 5000
+  # Chats per project tile row (newest first).
+  chats_per_project: 3
+
+# The «Needs you» strip, in this order. Words = src/maturity/desktop-overview.ts PaneState.
+strip:
+  order: [needs-approval, error-loop, needs-reply]
+
+# The «New pane» chooser. Elanous is always first and always the first recommendation (대표 12-04 10:15 «엘라누스만으로 구성된
+# 것이 가장 잠재성이 높다»): it routes across the person's subscriptions itself. `provider` = the /v1/usage provider names
+# whose remaining window this launcher spends (several accounts of one provider: the one with the most left).
+picker:
+  # A subscription window with less than this share left is «low»; the chooser suggests the launcher with the most left.
+  low_percent: 15
+  launchers:
+    - { id: eln, label: Elanous, command: eln, providers: [] }
+    - { id: claude, label: Claude Code, command: claude, providers: [claude, anthropic] }
+    - { id: codex, label: Codex, command: codex, providers: [codex] }
+    - { id: agy, label: Antigravity, command: agy, providers: [agy, gemini] }
+    - { id: shell, label: Shell, command: '', providers: [] }

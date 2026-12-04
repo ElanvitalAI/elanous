@@ -19,7 +19,7 @@ export type NextTuiModelCommand =
   | { readonly kind: 'provider'; readonly providerCommand: string }
   | { readonly kind: 'invalid'; readonly message: string };
 
-const MODEL_USAGE = 'Usage: /model <fast|normal|deep> (Korean aliases 빠름|보통|깊음 also work) · /provider is an alias';
+const MODEL_USAGE = 'Usage: /model <fast|normal|deep> (Korean aliases 빠름|보통|깊음 also work) · /model <model id> (e.g. claude:opus · terra) · /provider is an alias';
 
 /** Parse /model and its /provider alias; retain the older /provider subcommands. */
 export function parseNextTuiModelCommand(input: string): NextTuiModelCommand {
@@ -38,6 +38,16 @@ export function parseNextTuiModelCommand(input: string): NextTuiModelCommand {
   }
   if (command === '/provider' && (!args || /^(models|refresh|use)(\s|$)/.test(args))) {
     return { kind: 'provider', providerCommand: args };
+  }
+  // SEAT-MODEL-DESIRED: `/model <model id>` — the id resolves through the LLM catalog (the same door `eln seat model` uses) and
+  // becomes the session selection `/provider use` sets; in a seat it is also written to the world ledger (entry.ts).
+  if (command === '/model' && args && !/\s/u.test(args)) {
+    try {
+      const { resolveSeatModelId } = require('../../seat/seat-model-desired.js') as typeof import('../../seat/seat-model-desired.js');
+      const resolved = resolveSeatModelId(args);
+      if (resolved.ok) return { kind: 'provider', providerCommand: `use ${resolved.choice.selection.provider} ${resolved.choice.selection.model}` };
+      return { kind: 'invalid', message: `${resolved.message}\n${MODEL_USAGE}` };
+    } catch { /* an unreadable catalog falls through to the usage line */ }
   }
   return { kind: 'invalid', message: MODEL_USAGE };
 }

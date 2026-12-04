@@ -12,7 +12,7 @@ import { fitAnsi } from './attach-view.js';
 import type { ElsResult } from './core.js';
 import { POPUP_WS } from './elements/term.js';
 import type { OverlayLayer } from './overlay-stack.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 const CURSOR_HEADER = /^\[screen \d+x\d+ cursor=\(row (\d+), col (\d+), visible (true|false)\)\]\n/;
 const R = '\u001b[0m';

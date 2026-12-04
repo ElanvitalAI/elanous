@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WORK-RIGHT-TAB
+    module: src/ux-sim/sim-world/desktop/desktop-work-right-tab.ts

@@ -2,9 +2,14 @@
 // per budget episode · work sources) and the shared door's body walk. Literal expectations · neutral host names.
 import { expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { lintAgentDir } from './agent-yaml.js';
-import { runAgentBody } from './kind-runners.js';
-import { judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, type ScaleDispatchDeps } from './scale-dispatch.js';
+import { KIND_RUNNERS, runAgentBody } from './kind-runners.js';
+import { guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
+import { createLiveCapsuleDoorRunner, type CapsuleDoorRunnerContext } from '../../kit/loop-scale-out/capsule-executor.js';
+import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
+import { fileMemory } from '../../judge-butler/memory.js';
 import { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
 import type { ScaleL0Card } from '../../kit/loop-scale-out/index.js';
 
@@ -35,6 +40,36 @@ test('judgeQueueItems: sign/missing/security rows → judge-candidate/e4-run/sec
   expect(judgeQueueItems(null, T0, 1)).toEqual([]);
 });
 
+test('judge queue dispatch retains the bound PR and landed head', () => {
+  const items = judgeQueueItems({ queue: [{ cell: 'CELL-A', reason: 'signable', since: '2026-12-01T08:49:00.000Z', pr: 42, head: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }] }, T0, 120_000);
+  expect([items[0]?.pr, items[0]?.head]).toEqual([42, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']);
+  const enriched = judgeQueueItems({ queue: [{ cell: 'CELL-A', reason: 'signable' }], scaleQueue: [{ cell: 'CELL-A', reason: 'signable', pr: 42, head: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, { cell: 'CELL-A', reason: 'signable', pr: 43, head: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }] }, T0, 120_000);
+  expect(enriched.map(item => [item.pr, item.head, item.id])).toEqual([
+    [42, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'CELL-A:judge-candidate:42:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+    [43, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'CELL-A:judge-candidate:43:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+  ]);
+});
+
+test('judge tick carries bound merged PR facts into scale dispatch', async () => {
+  const cell = { id: 'CELL-A', status: 'yellow', evidence: '#40494' };
+  const facts = new Map([[40494, { pr: 40494, merged: true, landedHead: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', files: ['src/a.ts'], securityFindings: [], receipt: null, binding: { declared: ['CELL-A'], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } }]]);
+  const ports: ButlerPorts = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'judge-scale-head-'))), merged: new Set([40494]), freshFacts: () => facts, readCell: () => cell, sign: () => {}, expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
+  const tick = await runTick({ now: new Date('2026-12-01T09:00:00Z'), version: '0.3.38', cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
+  const items = judgeQueueItems(tick, T0, 120_000);
+  expect(items.map(item => [item.cell, item.pr, item.head])).toEqual([['CELL-A', 40494, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']]);
+});
+
+test('actual judge queue reasons dispatch signable work without bypassing human holds', () => {
+  const items = judgeQueueItems({ queue: [
+    { cell: 'CELL-A', reason: 'signable', since: '2026-12-01T08:49:00.000Z' },
+    { cell: 'CELL-B', reason: 'missing', since: '2026-12-01T08:49:00.000Z' },
+    { cell: 'CELL-C', reason: 'hold', since: '2026-12-01T08:49:00.000Z' },
+    { cell: 'CELL-D', reason: 'veto', since: '2026-12-01T08:49:00.000Z' },
+    { cell: 'CELL-E', reason: 'security-4', since: '2026-12-01T08:49:00.000Z' },
+  ] }, T0, 120_000);
+  expect(items.map(i => [i.cell, i.kind])).toEqual([['CELL-A', 'judge-candidate'], ['CELL-B', 'e4-run']]);
+});
+
 test('reviewWaitItems: PR@head → security-review with the PR number', () => {
   const [i] = reviewWaitItems([{ pr: 41000, head: 'abcdef0123456789', since: '2026-12-01T08:59:00.000Z' }], T0, 120_000);
   expect([i!.id, i!.kind, i!.pr, i!.cell]).toEqual(['PR#41000@abcdef012345', 'security-review', 41000, 'PR-41000']);
@@ -54,6 +89,55 @@ test('two wakes share state through the table beside WorkerRegistryStore · host
   } finally { registry.close(); }
 });
 
+test('guardian budget rejects dispatch when its resource facts cannot be read', () => {
+  const registry = new WorkerRegistryStore(':memory:', () => new Date(T0));
+  try {
+    const cards: ScaleL0Card[] = [];
+    const items = judgeQueueItems({ queue: [{ cell: 'CELL-X', reason: 'signable', since: '2026-12-01T08:49:00.000Z' }] }, T0, 120_000);
+    const budgetGate = guardianBudgetGate(() => { throw new Error('budget unavailable'); });
+    const result = scaleDispatchOnce(deps({ registry, nowMs: T0, incoming: () => items, budgetGate, postCard: card => cards.push(card) }));
+    expect([result.leased, result.status.queued, cards.map(card => card.reason)]).toEqual([0, 1, ['guardian-budget: unavailable']]);
+  } finally { registry.close(); }
+});
+
+test('security capsule reserves a common review slot before work and releases it on failure', async () => {
+  const events: string[] = [];
+  const run = withReviewSlots({ run: async ctx => { events.push(`run:${ctx.invocation.env?.ELANOUS_REVIEW_SLOT_TOKEN}`); throw new Error('failed'); } }, {
+    acquire: () => { events.push('acquire'); return { status: 'acquired', token: 'slot-1' }; },
+    release: token => { events.push(`release:${token}`); },
+  });
+  const ctx = { lease: { item: { kind: 'security-review', pr: 123, head: 'abcdef0' } }, invocation: { env: {} } } as CapsuleDoorRunnerContext;
+  await expect(run.run(ctx)).rejects.toThrow('failed');
+  expect(events).toEqual(['acquire', 'run:slot-1', 'release:slot-1']);
+});
+
+test('security review door accepts only a reviewed result for the leased PR and head', async () => {
+  const runner = createLiveCapsuleDoorRunner();
+  const run = async (output: unknown) => runner.run({
+    lease: { capsuleId: 'capsule-1', workerId: 'worker-1', paneId: 'pane-1', shardKey: '123:abcdef0123456789', generation: 1,
+      host: 'sim-host-a', startedAtMs: 0, leaseExpiresAtMs: 120_000,
+      item: { id: 'work-1', kind: 'security-review', cell: 'review-pr-123', pr: 123, head: 'abcdef0123456789', enqueuedAtMs: 0, estDurationMs: 60_000, estCostUsd: 0 } },
+    invocation: { command: process.execPath, args: ['-e', `console.log(${JSON.stringify(JSON.stringify(output))})`], host: 'sim-host-a', workKind: 'security-review', door: 'self-review-remote' },
+    signal: new AbortController().signal,
+  } as CapsuleDoorRunnerContext);
+  const good = await run({ pr: '123', headCommit: 'abcdef0123456789', reviewed: true, verdict: 'pass' });
+  const stale = await run({ pr: '123', headCommit: 'fedcba9876543210', reviewed: true, verdict: 'pass' });
+  const refused = await run({ pr: '123', headCommit: 'abcdef0123456789', reviewed: false, verdict: 'pass' });
+  const wrongPr = await run({ pr: '124', headCommit: 'abcdef0123456789', reviewed: true, verdict: 'pass' });
+  const missing = await run({ message: 'completed' });
+  expect([good.ok, stale.ok, refused.ok, wrongPr.ok, missing.ok]).toEqual([true, false, false, false, false]);
+});
+
+test('security capsule does not run when review slots are exhausted', async () => {
+  let called = false;
+  const run = withReviewSlots({ run: async () => { called = true; return { ok: true, exitCode: 0, summary: 'pass' }; } }, {
+    acquire: () => ({ status: 'denied', reason: 'cap' }), release: () => {},
+  });
+  const ctx = { lease: { item: { kind: 'security-review', pr: 123, head: 'abcdef0' } }, invocation: { env: {} } } as CapsuleDoorRunnerContext;
+  const result = await run.run(ctx);
+  expect([called, result.verdict]).toEqual([false, 'HOLD']);
+});
+
 test('budget refusal: 0 leased · one L0 card per episode (not per wake)', () => {
   const registry = new WorkerRegistryStore(':memory:', () => new Date(T0));
   try {
@@ -64,6 +148,51 @@ test('budget refusal: 0 leased · one L0 card per episode (not per wake)', () =>
     const b = scaleDispatchOnce(deps({ registry, nowMs: T0 + 5_000, incoming: () => items, budgetGate: refuse, postCard: (c) => cards.push(c) }));
     expect([a.leased, b.leased, cards.length, cards[0]?.reason, b.status.queued]).toEqual([0, 0, 1, 'guardian-budget: over cap', 1]);
   } finally { registry.close(); }
+});
+
+test('Judge Butler dispatches aged judgment work through its runtime graph', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-scale-boundary-'));
+  try {
+    const home = join(root, 'loop-agents', 'judge-butler');
+    mkdirSync(home, { recursive: true });
+    const calls: number[] = [];
+    const visited: string[][] = [];
+    for (const ageMs of [600_000, 600_001]) {
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: [
+        { cell: 'CELL-A', reason: 'signable', since: new Date(T0 - ageMs).toISOString() },
+      ] }));
+      let count = 0;
+      const result = await runAgentBody({ agentId: 'judge-butler', stateRoot: root, nowMs: T0, body: agent('judge-butler').body, runners: {
+        ...KIND_RUNNERS,
+        'judge-butler.tick': async () => ({ summary: null, text: 'tick' }),
+        'loop-scale-out.dispatch': async () => { count++; return { summary: null, text: 'scale' }; },
+        'risk-report.respond': async () => ({ summary: null, text: 'risk' }),
+      } });
+      calls.push(count);
+      visited.push(result.runs.map(run => run.node));
+    }
+    expect(calls).toEqual([0, 1]);
+    expect(visited).toEqual([['tick', 'scale-ready', 'risk-respond'], ['tick', 'scale-ready', 'scale', 'risk-respond']]);
+    writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: [] }));
+    writeFileSync(join(home, 'last-scale.json'), JSON.stringify({ capsules: 1, queued: 0 }));
+    let recovered = 0;
+    await runAgentBody({ agentId: 'judge-butler', stateRoot: root, nowMs: T0, body: agent('judge-butler').body, runners: {
+      ...KIND_RUNNERS,
+      'judge-butler.tick': async () => ({ summary: null, text: 'tick' }),
+      'loop-scale-out.dispatch': async () => { recovered++; return { summary: null, text: 'scale' }; },
+      'risk-report.respond': async () => ({ summary: null, text: 'risk' }),
+    } });
+    expect(recovered).toBe(1);
+    writeFileSync(join(home, 'last-scale.json'), JSON.stringify({ capsules: 0, queued: 0 }));
+    writeFileSync(join(home, 'scale-dispatch-pending'), 'interrupted');
+    await runAgentBody({ agentId: 'judge-butler', stateRoot: root, nowMs: T0, body: agent('judge-butler').body, runners: {
+      ...KIND_RUNNERS,
+      'judge-butler.tick': async () => ({ summary: null, text: 'tick' }),
+      'loop-scale-out.dispatch': async () => { recovered++; return { summary: null, text: 'scale' }; },
+      'risk-report.respond': async () => ({ summary: null, text: 'risk' }),
+    } });
+    expect(recovered).toBe(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the shared door walks past a failed entry node to the dispatch node and still reports the failure', async () => {

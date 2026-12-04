@@ -1,0 +1,39 @@
+graph_id: guardian-spot-stepdown
+version: 1
+# GUARDIAN-SPOT-WORKERS — the approved step-down (대표 12-04 07:15 · 07:17 «시계만으로는 안 간다 · 단계 0 = aws1 만»). Every 15 min:
+# decide (advance | hold | stay) on the KPI gate — the step held ≥ flat_h, landings/h vs the step-start baseline, the gate wait, the
+# local hosts' room — then keep the on-demand workers at the step's max: reserve → drain (work signal quiet twice) → stop (never delete).
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: decision+code (agent · cmd) = stepdown (KPI gate → act) · gate = done/failed.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian step-down — on-demand workers out one KPI gate at a time
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 15 minutes: the step-down ledger advances one step only through the KPI gate (held ≥ flat_h · landings/h ≥ ratio × base ·
+    gate wait not rising · local hosts with room); the on-demand workers above the step's max are reserved, drained and stopped
+    (stop, never delete). Every number lives in graphs/policies/guardian-spot-workers.yaml.
+  owner: GUARDIAN
+  trigger:
+    cron: '7,22,37,52 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/stepdown.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-stepdown'
+  cutover_after: 0
+entry_node: stepdown
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: stepdown, kind: agent, recipe: 'cmd:res-spot-stepdown', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: stepdown, on: outcome, map: { ok: done, none: done, error: failed } }

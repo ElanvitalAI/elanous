@@ -9,6 +9,7 @@ import { agentRuntime } from '../tool-runtime/agent-runtime.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import { buildAgentTool } from '../skills/tools/agent.js';
 import * as llm from '../llm.js';
+import { setAstGrepProbeForTesting } from '../agent/search-toolkit.js';
 
 afterEach(() => {
   _resetToolRuntimeRegistryForTest();
@@ -17,6 +18,8 @@ type SpawnedTask = ReturnType<typeof globalAgentRegistry.spawn>['task'];
 
 describe('MCP Agent spawn and retrieval', () => {
   test('lists Agent, spawns with CLI child tools in background, and retrieves final text', async () => {
+    // Keep the optional host binary from changing this catalog assertion.
+    setAstGrepProbeForTesting(() => false);
     const expectedNames = buildCliAgentTools(getUserConfig(), undefined, process.cwd()).specs.map(s => s.name).sort();
     const observations: Array<{ category: string; event: string; data?: unknown }> = [];
     const off = debug.registerSink({ name: 'mcp-agent-test', emit: r => observations.push(r) });
@@ -69,11 +72,14 @@ describe('MCP Agent spawn and retrieval', () => {
       // (parentTaskId set) have it stripped (stripAgentToolForOneLevelNesting).
       expect(((dispatched?.data as { tools?: string[] } | undefined)?.tools ?? []).sort())
         .toEqual(expectedNames);
-      expect(modelToolNames).toEqual(expectedNames.filter(n => ['Bash', 'Read', 'Edit', 'Grep', 'WebFetch', 'Agent'].includes(n)));
+      expect(modelToolNames).toEqual([
+        'Agent', 'Bash', 'DirectiveSearch', 'DocsSearch', 'Edit', 'Glob', 'Grep', 'ListDir', 'Read',
+      ]);
       expect(modelToolNames.length).toBeGreaterThan(0);
     } finally {
       model.mockRestore();
       off();
+      setAstGrepProbeForTesting(null);
     }
   });
 

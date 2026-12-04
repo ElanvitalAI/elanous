@@ -7,9 +7,8 @@
 //  「scheduled job」을 물다 빨갰다. 은퇴는 «세 자리»를 고쳐야 한다 — 타입 · 머리말 · 시험.)
 // The chat-surface pill lets the
 // operator see active work without opening the roster widget or
-// `/ps` slash. Mirrors claude-code-fork's `getPillLabel`
-// (`tasks/pillLabel.ts:10-82`) typed-summary pattern, adapted to
-// elanous's chatLines string surface.
+// `/ps` slash. Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Rendered on elanous's chatLines string surface.
 //
 // Pure function — no side effects. Returns null when nothing is
 // running so the caller skips the chat block entirely.

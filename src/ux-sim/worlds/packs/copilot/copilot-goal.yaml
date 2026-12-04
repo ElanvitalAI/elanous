@@ -1,0 +1,7 @@
+schema: 1
+world: copilot
+scenarios:
+  - id: COPILOT-GOAL-TO-DONE
+    module: src/ux-sim/sim-world/copilot/copilot-goal-to-done.ts
+  - id: COPILOT-MIXED-PARITY
+    module: src/ux-sim/sim-world/copilot/copilot-mixed-parity.ts

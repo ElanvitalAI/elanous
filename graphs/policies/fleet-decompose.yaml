@@ -1,0 +1,72 @@
+# FLEET-GOAL-AUTO-DECOMPOSE (0.4.5 P0 · 대표 12-04 05:29 «큰 기능 칸은 시작하기 전 알아서 쪼개는 게 좋지 않나요?»).
+# Read by src/worker/fleet-decompose.ts — the numbers of graphs/work/goal-decompose.yaml (size → decision → decompose → verify →
+# register → map-reduce fan-out → final verify). Every goal `eln fleet batch` and the assignment door launch passes through it.
+#
+# S: 12-04 night — codex fleet children finished small crisp goals (13 main-red fixes · 34 sim scenes) but big feature cells failed
+#    2–4 tries each (chain-cut refactors 1/8 · «needs design» · tool cap · partial PRs).
+# C: nothing measured a goal before launch — a five-module migration went to one child exactly like a one-line fix.
+# A: measure first (this file's `size:`), split a big goal into sub-cells «1–2 files · one done-when · explicit depends_on», send an
+#    open-question cell to a 대표 decision card instead of a child.
+version: 1
+
+size:
+  # the import graph the touched-file radius is read from (git ls-files under these prefixes · .ts/.tsx · tests excluded)
+  root_prefixes: [src/, scripts/]
+  # reverse import hops from the named files that count as the radius (1 = the files ⊕ their direct importers)
+  radius_depth: 1
+  # a goal is BIG when ANY measure reaches its bound (≥). A sub-cell (a goal with a parent) is never sized again.
+  big_at:
+    past_failures: 2       # ended failed / timeout / stopped / interim this many times before (outcomes ledger)
+    named_files: 4         # repo paths the cell names (that exist)
+    radius_files: 40       # named files ⊕ importers within radius_depth
+    done_when_clauses: 3   # clauses of the CELL's own done-when line (the fleet wrapper's generic steps are not counted)
+    title_scope_items: 4   # items the title lists (separated by title_separators · parentheses ignored)
+  title_separators: ['·', ',', '、']
+  # the cell's own done-when line starts with one of these (case-insensitive)
+  done_when_headers: ['Done-when (cell)', 'Done-when:', '완료 판정']
+  # a cell with content under one of these headers (inline after «:» or bullet lines below) needs a 대표 decision, not a child
+  open_question_headers: ['Open questions', 'Open question', 'Decision needed', '결정 필요', '미결정']
+  # the launcher's wrapper (steps · rules · finish — the same for every goal) starts at the first line beginning with one of these;
+  # only the text above it is the cell (named files · questions · done-when are read there)
+  wrapper_headers: ['Steps:', 'Rules (', 'Rules:', 'Finish (', 'Finish:']
+
+# one JSON row per finished goal (cell · state · summary · at) — `eln fleet batch` appends · the size node counts past failures
+outcomes_ledger: ~/.elanous/fleet/goal-outcomes.jsonl
+# envelope states that count as a failed try
+failure_states: [failed, timeout, stopped, interim]
+
+plan:
+  # the Elanous brain layer role the decompose node asks (src/loop-agent/role-llm.ts roleLlm · usage site fleet-decompose)
+  llm_role: planning
+  max_tokens: 6000
+  timeout_ms: 240000
+  min_subcells: 2
+  max_subcells: 8
+  max_files_per_subcell: 2
+  # verify rejects a plan → the decompose node plans again with the reasons, at most this many times; then a decision card
+  max_replans: 2
+
+# scout (code node before the brain): repo files whose PATH shares words with the cell text, ranked by shared words — the brain
+# picks sub-cell files from these (12-04 05:5x live on gcp4: an ungrounded plan named src/enterprise/* · apps/desktop/src/pages/*,
+# none of which exist; the real code was src/nexus/members/* · apps/pwa/src/app/*). verify rejects a file that does not exist
+# when its directory does not exist either.
+scout:
+  roots: [src/, scripts/, apps/, graphs/]
+  min_word_len: 3
+  max_files: 60
+  # words that name nothing in a path
+  stop_words: [the, and, for, with, from, into, this, that, cell, board, owner, seat, done, when, test, tests, sim, src, app, apps, ts, tsx, md, yaml, pr, eln, fleet, rest, one, all, each, new, add, fix, make, use, run]
+
+fan_out:
+  # a sub-cell is launched at most this many times; then the parent is blocked with an autopsy
+  subcell_attempts: 2
+  # lanes run at once (each lane = one map-reduce@1 shard · sub-cells inside a lane run in dependency order)
+  max_parallel_lanes: 4
+  # «no slot on <host>» (the nested batch found no RAM/CPU slot) is not a try: wait and ask again, up to the max, then it counts
+  # (12-04 06:05 aws2 live: two «no slot … limited by cpu» refusals in one minute blocked a six-sub-cell parent)
+  no_slot_wait_sec: 60
+  no_slot_max_wait_min: 90
+
+decision_card:
+  category: scope
+  due_hours: 12

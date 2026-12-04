@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-VM-AUTOSCALE-ONOFF
+    module: src/ux-sim/sim-world/guardian/guardian-vm-autoscale-onoff.ts

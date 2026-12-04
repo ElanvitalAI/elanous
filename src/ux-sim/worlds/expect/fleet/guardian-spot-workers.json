@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-LAUNCH-ONBOARD-TAKES-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot launch onboard takes work"
+    },
+    "fleet/SPOT-PREEMPT-DRAIN-CHECKPOINT": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot preempt drain checkpoint"
+    },
+    "fleet/SPOT-NO-STOCK-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot no stock fallback"
+    },
+    "fleet/SPOT-PRICE-SPIKE-NEXT-ZONE": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot price spike next zone"
+    },
+    "fleet/SPOT-BUDGET-CAP-NO-LAUNCH": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot budget cap no launch"
+    },
+    "fleet/SPOT-ON-DEMAND-POOL-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot on demand pool first"
+    },
+    "fleet/SPOT-MASS-PREEMPTION": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot mass preemption"
+    },
+    "fleet/SPOT-ONBOARD-FAIL-NEVER-WORKS": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot onboard fail never works"
+    },
+    "fleet/SPOT-OWNERSHIP-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",
+      "reason": "the real guardian-spot-workers / guardian-spot-watch graphs over a fake cloud: spot ownership refused"
+    }
+  }
+}

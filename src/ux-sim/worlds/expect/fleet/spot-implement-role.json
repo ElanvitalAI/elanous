@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-IMPLEMENT-ROLE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A land deficit with no free hand host writes the conductor's spot ask; the guardian launches a spot worker for it (impl stage on) that gets gate and test only until one real fleet capsule PASSed on its image and the OpenRouter key was leased to it; the conductor then places capsules there with the OpenRouter brain env (no codex pin) and harvests the result into a pregate; the next worker of the proven image gets hand at onboarding."
+    }
+  }
+}

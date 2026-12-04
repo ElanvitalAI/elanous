@@ -10,7 +10,7 @@
 // The original file on disk is never touched. Each call logs `image.normalized` with from/to dimensions and bytes.
 
 import { debug } from '../debug/log.js';
-import type { ContentBlock } from '../llm.js';
+import type { ContentBlock } from '../llm/types.js';
 import { REQUEST_IMAGE_MAX_B64_CHARS, imageDroppedText } from '../llm-request-images.js';
 
 /** Upstream codex MAX_DIMENSION (codex-rs/utils/image/src/lib.rs). */

@@ -30,7 +30,9 @@ export const OWN_INBOX_MAX_PER_TICK = 5; // not-policy: unchanged from the v2 sh
 /** One reply line at most this long (tabs: 287–559 chars on average · LOOP-TAB-PARITY ⓓ). */
 export const OWN_INBOX_REPLY_MAX = 700; // not-policy: a display bound
 
-export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean }
+/** `withheld` (DSP-VOICE-REFUSAL-LOOP): the voice refused its role on every model — no reply is mailed; the mail is acked (the
+ *  incident voice-refused:<agent> carries it) so the next tick does not ask again. */
+export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean }
 export interface OwnInboxDeps {
   readonly address: string;
   readonly store: MsgStore;
@@ -52,7 +54,7 @@ export interface OwnInboxDeps {
 export interface DoorReply { readonly reply: string; readonly refs: readonly string[] }
 /** A door sheet (status) is longer than a one-line voice answer. */
 export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
-export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[] }
+export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[]; withheld?: number[] }
 
 const flat = (s: string): string => s.replace(/\s*\n+\s*/gu, ' · ').replace(/[ \t]+/gu, ' ').trim();
 const cut = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
@@ -137,6 +139,12 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
     const body = d.context ? `${m.body}\n\n${d.context}` : m.body;
     try { v = await d.voice({ id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
     catch { out.failed.push(m.id); continue; }
+    if (v.withheld) {
+      // a refusal is never the answer — acked (not asked again next tick) · the incident is the follow-up
+      try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
+      (out.withheld ??= []).push(m.id);
+      continue;
+    }
     let replyId: number;
     try {
       replyId = d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,

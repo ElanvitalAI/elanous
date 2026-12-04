@@ -8,7 +8,8 @@
 // Body: { summary: string, tool?, kind?, text?, docPath?, importance?, refs? }
 //   summary 필수. docPath 있으면 문서 벡터 인제스트(fail-soft). domain='elanous' 고정.
 
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { injectSelfMemory, type SelfEventInput } from '../../domains/self-awareness.js';
 
 interface SelfEventBody {

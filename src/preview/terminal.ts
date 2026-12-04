@@ -13,7 +13,7 @@
 // cleanly via fs.read callback form. Writes go through the dup too
 // (avoids touching node-pty's Socket.write which has the same issue).
 //
-// Reference: ~/source/ref/ghostty/src/terminal/ —
+// Reference: ghostty `src/terminal/` —
 // @xterm/headless already implements an xterm-compatible VT/ANSI
 // parser + grid buffer, so we don't port ghostty's Zig emulator,
 // just its mental model (active vs alternate buffer, viewport,
@@ -309,9 +309,9 @@ export class PreviewTerminal {
     // single-buffer hides the artifacts. Setting `CLAUDE_CODE_NO_FLICKER=1`
     // (env name reads "no flicker → wanted" → fullscreen) flips claude
     // into alt-screen (`\x1b[?1049h`) and the embedded emulator handles
-    // that cleanly. Ref: claude-code-fork src/utils/fullscreen.ts:114-128
-    // — `isEnvDefinedFalsy` short-circuits to fullscreen-OFF, so `=0`
-    // would force it off; `=1` (truthy) returns fullscreen-ON. The
+    // that cleanly. Observed behaviour of the claude CLI: a falsy
+    // value forces fullscreen OFF, so `=0` would force it off;
+    // `=1` (truthy) turns fullscreen ON. The
     // captured env's value still wins so a user who explicitly set
     // `CLAUDE_CODE_NO_FLICKER=0` to opt out keeps inline mode.
     // captured 는 CLAUDE_CODE_NO_FLICKER 기본값 판정에만 참조한다(합성은 아래 각 경로에서).
@@ -903,6 +903,8 @@ export class PreviewTerminal {
   }
 
   get isAlive(): boolean { return this.alive; }
+  /** The folder the shell started in (DESKTOP-OVERVIEW-GRID maps a pane to its project by it). */
+  get cwd(): string { return this.opts.cwd; }
   get cols(): number { return this.term.cols; }
   get rows(): number { return this.term.rows; }
   get pid(): number { return this.pty?.pid ?? 0; }   // registry 모드는 pid 미노출(0)

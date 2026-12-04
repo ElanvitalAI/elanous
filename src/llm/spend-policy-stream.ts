@@ -1,5 +1,5 @@
 // Apply the spend gate to each actual provider request, including retries, without buffering the stream.
-import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm.js';
+import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm/types.js';
 import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import type { LlmCallGateResult, LlmCallOutcome, LlmCallHandle } from '../oauth/llm-call-gate.js';
 

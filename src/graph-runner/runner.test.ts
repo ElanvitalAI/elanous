@@ -960,14 +960,15 @@ test('release resume validates the adaptive repair return edge after a failed re
   expect(repairVisits).toBe(1);
 
   const savedState = readFileSync(first.statePath, 'utf8');
+  // Resume before the failed gate, but after the independent cutoff fan-out; the entire saved path is still validated.
   const mismatched = JSON.parse(savedState) as { subscriptionGraphAppends: Array<{ eventId: string }> };
   mismatched.subscriptionGraphAppends[0]!.eventId = 'mismatched-adaptive-event';
   writeFileSync(first.statePath, `${JSON.stringify(mismatched, null, 2)}\n`);
-  await expect(runGraph(graph, { resumeRunId: runId, fromNodeId: 'version-release', input, deps: { root, runBash } }))
+  await expect(runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } }))
     .rejects.toThrow('saved run path does not follow graph edges');
   writeFileSync(first.statePath, savedState);
 
-  const resumed = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'version-release', input, deps: { root, runBash } });
+  const resumed = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } });
   expect(resumed.runId).toBe(runId);
   expect(resumed.status).toBe('done');
   expect(gateVisits).toBe(3);
@@ -2864,7 +2865,7 @@ test('real release-loop failed node writes one heal inbox line without running d
     return { stdout: '', stderr: 'release failed', exitCode: 1 };
   } } });
   expect(result.status).toBe('failed');
-  expect(result.path).toEqual(['version-release', 'failed']);
+  expect(result.path).toEqual(['traffic-prep', 'failed']);
   expect(result.nodes[0]).toMatchObject({ ok: false, exit: 1 });
   expect(result.executed).toBe(1);
   expect(calls).toBe(1);
@@ -2924,7 +2925,7 @@ test('release-loop with no outgoing edge records the failed run exactly once', a
   writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
   const run = await runGraph(local, { deps: { root, runBash: async () => ({ stdout: '{"outcome":"ok"}', stderr: '', exitCode: 0 }) } });
   expect(run.status).toBe('failed');
-  expect(run.path).toEqual(['version-release', 'readiness-countdown']);
+  expect(run.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown']);
   expect(readFailureInbox({}, root)).toEqual([{
     source: 'release-run', kind: 'graph-run', ref: `${run.graphId}/${run.runId}`,
     summary: `Graph ${run.graphId}/${run.runId} failed after readiness-countdown (no outgoing edge)`, at: run.finishedAt!,

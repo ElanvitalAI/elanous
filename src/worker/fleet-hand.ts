@@ -7,6 +7,7 @@ import type { ElsResult } from '../els/core.js';
 import type { ElsRequest } from '../els/server.js';
 import type { WorkerRow } from '../nexus/worker-registry/types.js';
 import { fillRuntimeArgv, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 
 export type HandElsRequest = Extract<ElsRequest, { readonly op: 'new' | 'do' | 'send' | 'read' | 'close' }>;
 /** One els request → its answer. Production: the els socket (elsSocketRequester) · test universe: an in-process core. */
@@ -34,7 +35,8 @@ export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
   return {
     id: 'hand',
 
-    async spawn(input, policy: FleetDriverPolicy) {
+    async spawn(input, policy: FleetDriverPolicy, _emit, fleetPolicy) {
+      const goal = input.goal ? buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)) : null;
       const params = input.params ?? {};
       const ws = text(params.ws);
       const cwd = text(params.cwd);
@@ -53,9 +55,9 @@ export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
       let pane: string;
       try { pane = (JSON.parse(opened) as { pane?: string }).pane ?? ''; } catch { pane = ''; }
       if (!pane) throw new Error(`els new answered without a pane: ${opened.slice(0, 200)}`);
-      if (input.goal) {
+      if (goal) {
         try {
-          await ask(els, { op: 'do', pane, text: input.goal, from: input.owner });
+          await ask(els, { op: 'do', pane, text: goal, from: input.owner });
         } catch (error) {
           // a tab that never got its goal is closed, not left idle as an unknown worker.
           await els({ op: 'close', pane }).catch(() => undefined);

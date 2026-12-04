@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-comm/ELAN-SIGNAL-PRIORITY-INTERRUPT": {
+      "expect": "red",
+      "reason": "The organ signal event mapper does not yet carry interrupt metadata.",
+      "redReason": "organ signal mapper omits priority interrupt coalesce_key and ttl"
+    }
+  }
+}

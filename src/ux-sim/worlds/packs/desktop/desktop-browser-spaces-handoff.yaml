@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-BROWSER-SPACES-HANDOFF
+    module: src/ux-sim/sim-world/desktop/desktop-browser-spaces-handoff.ts

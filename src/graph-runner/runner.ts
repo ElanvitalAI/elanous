@@ -17,6 +17,7 @@ const debug = {
   },
 };
 import { checkLoopWallBudget, formatLoopWallExceededReason, parseLoopWallDurationMs } from './loop-wall-budget.js';
+import { emitChildRunTerminalHook } from './await-child.js';
 import { createGateCorrelationContext, GATE_HEARTBEAT_INTERVAL_MS, withGateCorrelationContext } from '../mss/logging/gate-correlation.js';
 import { observeModelInputTokens } from '../harness/model-input-observation.js';
 import { publishInsideEvent } from '../nexus/api/inside-events.js';
@@ -86,6 +87,12 @@ import { gateSweepCarryEvidence, gateUnmeasuredDetail } from '../../scripts/rele
 import { assertReleaseKnownIssueWaiverApproval, KNOWN_ISSUE_ROUTE, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
 import { assertSignedPwaBranchWaiver } from './release-pwa-waiver.js';
 import { registerAdaptiveGateHealAdapter, RELEASE_GATE_FAILED_EVENT, type AdaptiveGateHealAppendNodeRequest, type AdaptiveGateHealAppendNodeReceipt, type AdaptiveGateHealRerunGateRequest } from '../../scripts/release-loop/adaptive-gate-heal-adapter.js';
+import {
+  APP_BUILD_ARG_SUBSCRIBER_ID, APP_BUILD_REPAIR_NEEDED_EVENT, APP_BUILD_REPAIR_SOURCE_NODES,
+  isAppBuildArgNodeId, isAppBuildRepairCause, registerAppBuildArgAdapter,
+  type AppBuildArgAppendNodeReceipt, type AppBuildArgAppendNodeRequest, type AppBuildRepairCause, type AppBuildRepairPhase,
+} from './app-build/arg-repair-adapter.js';
+import { APP_BUILD_MAX_REPAIRS } from './app-build/contracts.js';
 import type { AdaptiveGateHealPlan } from '../../scripts/release-loop/adaptive-gate-heal.js';
 import { resolveChildAllowance } from './arg-allowance.js';
 import { withGraphProviderContextExtensions } from './provider-context.js';
@@ -109,6 +116,7 @@ import { executeMapChildRuns, isSeparateChildRunFanOutNode, parseMapChildRunsSpe
 import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
 import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
+import { appendGraphCorrection, drainPendingNodeCorrections, formatNodeCorrectionsPromptBlock, graphRunCorrectionsPath, readGraphCorrections, type AppliedNodeCorrectionRecord, type GraphNodeCorrection } from './node-corrections.js';
 import type { GraphGrowthScope, GraphLoopBudgetScope, GraphNodeLifecycleEvent, GraphNodeLifecyclePhase, GraphRun, GraphRunOptions, GraphRunState, S2CorrectionBudget } from './runner-types.js';
 import { capsulePolicyKindForTool, capsuleRequestedBackground, createCapsulePolicy } from '../core-turn/capsule-policy.js';
 import { readUserConfigObject } from '../user-config/read.js';
@@ -123,6 +131,7 @@ export { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
 export { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
+export { appendGraphCorrection, drainPendingNodeCorrections, formatNodeCorrectionsPromptBlock, graphRunCorrectionsPath, readGraphCorrections, type AppliedNodeCorrectionRecord, type GraphNodeCorrection } from './node-corrections.js';
 export type { GraphGrowthScope, GraphNodeLifecycleEvent, GraphNodeLifecyclePhase, GraphRun, GraphRunOptions, GraphRunState } from './runner-types.js';
 
 type BashRun = WorkflowDeps['runBash'];
@@ -1447,11 +1456,16 @@ function subscriptionAppendNodeOrder(proposal: GraphSubgraphAppendProposal): str
     linearEdges.some((edge) => edge.to === undefined || !added.has(edge.from) ||
       (!added.has(edge.to) && edge.to !== proposal.returnTo)) ||
     outcomeEdges.length > 1 || (outcomeEdges.length === 0 && proposal.failureTo !== undefined) ||
-    (outcomeEdges.length === 1 && (!proposal.failureTo || outcomeEdges[0]!.on !== 'outcome' ||
-      !outcomeEdges[0]!.map || outcomeEdges[0]!.branches !== undefined || outcomeEdges[0]!.to !== undefined ||
-      !['error,fail,ok', 'error,fail,ok,recovery-required'].includes(Object.keys(outcomeEdges[0]!.map).sort().join(',')) ||
-      outcomeEdges[0]!.map.ok !== proposal.returnTo || outcomeEdges[0]!.map.fail !== proposal.failureTo ||
-      !outcomeEdges[0]!.map.fail || !added.has(outcomeEdges[0]!.from)))) {
+    (outcomeEdges.length === 1 && (() => {
+      const edge = outcomeEdges[0]!;
+      if (!proposal.failureTo || edge.on !== 'outcome' || !edge.map || edge.branches !== undefined || edge.to !== undefined || !added.has(edge.from)) return true;
+      const keys = Object.keys(edge.map).sort().join(',');
+      if (keys === 'done,failed') return edge.map.done !== proposal.returnTo || edge.map.failed !== proposal.failureTo;
+      if (keys === 'error,fail,ok' || keys === 'error,fail,ok,recovery-required') {
+        return edge.map.ok !== proposal.returnTo || edge.map.fail !== proposal.failureTo || !edge.map.fail;
+      }
+      return true;
+    })())) {
     throw new Error('invalid saved subscriber graph append');
   }
   const outgoing = new Map<string, string>();
@@ -1601,6 +1615,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     refuseRunOption('graph.budget', 'invalid-budget', 'budgetUsd must be a positive finite number');
   if (options.resumeRunId && options.runId) throw new Error('runId and resumeRunId cannot be combined');
   if (options.resumeInputPatch && !options.resumeRunId) throw new Error('resumeInputPatch requires --resume');
+  if (options.resumeCorrection !== undefined && !options.resumeRunId) throw new Error('--correction requires --resume');
   if (options.fromNodeId && !options.resumeRunId) throw new Error('--from requires --resume');
   if (options.fromVisitId && !options.resumeRunId) throw new Error('--from-visit requires --resume');
   if (options.fromVisitId && options.fromNodeId) throw new Error('--from and --from-visit cannot be combined');
@@ -1823,7 +1838,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     throw new Error(`harness loop template ${graph.graphId} runs through the self-implement harness — graph run only plans it with --dry-run`);
   }
   const harnessLoopRoute = harnessLoopTemplate ? planHarnessLoopRoute(graph, (nodeId) => units.get(nodeId)?.template.unit?.exits[0]) : undefined;
-  const graphManifest = loadGraphManifestForFile(graphFile, graph.graphId);
+  const graphManifest = loadGraphManifestForFile(graphFile, graph.graphId, graphMode === 'snapshot' ? source : undefined);
   if (graphManifest) assertGraphManifestTemplate(graphManifest, graph);
   const declaredRecipeFree = graphManifest && graph.nodes.every(node => node.recipe === 'none' ||
     (node.kind === 'hitl' && node.recipe.startsWith('hitl:') && graphManifest.hitl.includes(node.nodeId)) ||
@@ -2123,6 +2138,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   const disposeGraphSubscriptions = (): void => { for (const dispose of graphSubscriptionDisposers.splice(0)) dispose(); };
   let disposeReleaseGraphEventAdapters: () => void = () => undefined;
   let disposeAdaptiveGateHealAdapter: () => void = () => undefined;
+  let disposeAppBuildArgAdapter: () => void = () => undefined;
   type QueuedSubscriptionAction = NonNullable<GraphRunState['pendingSubscriptionActions']>[number];
   const pendingSubscriptionActions: QueuedSubscriptionAction[] = [];
   let subscriptionRunState: GraphRunState | undefined;
@@ -3152,6 +3168,97 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     persistOwnedRun(state, eventRunOwner!);
     return { disposition: 'appended', graphRevision };
   };
+  // APP-BUILD-ARG-WIRING: reuse the release appendNode contract for source-build capability graphs
+  // (validate -> durable ledger receipt -> run-local append & same-run resume -> atomic rollback on failure).
+  const supportsAppBuildArg = graph.nodes.some((candidate) => candidate.kind === 'capability'
+    && typeof candidate.requires === 'string' && candidate.requires.startsWith('source-build.'));
+  const appendAppBuildArgNode = async (request: AppBuildArgAppendNodeRequest): Promise<AppBuildArgAppendNodeReceipt> => {
+    if (!supportsAppBuildArg || state.dryRun || request.graphId !== graphId || request.runId !== runId
+      || !(APP_BUILD_REPAIR_SOURCE_NODES as readonly string[]).includes(request.afterNodeId)
+      || request.resumeFrom !== request.node.nodeId || request.failureTo !== 'failed'
+      || request.node.kind !== 'capability' || request.node.recipe !== 'none'
+      || request.node.requires !== 'app-build.repair-note@1' || request.node.maxVisits !== 1
+      || !isAppBuildArgNodeId(request.node.nodeId) || !isAppBuildRepairCause(request.node.input?.cause)) {
+      throw new Error('app-build ARG append request is outside the app-build ARG contract');
+    }
+    const prior = (state.adaptiveAppBuildNodeAppends ?? []).find((append) => append.eventId === request.eventId);
+    if (prior) {
+      if (JSON.stringify(prior.request) !== JSON.stringify(request))
+        throw new Error(`app-build ARG append identity conflict: ${graphId}/${runId}/${request.eventId}`);
+      return { disposition: 'already-appended', graphRevision: prior.graphRevision };
+    }
+    const event = (state.pendingGraphEvents ?? []).find((pending) => pending.eventId === request.eventId);
+    if (!event || event.graphId !== graphId || event.runId !== runId || event.type !== APP_BUILD_REPAIR_NEEDED_EVENT
+      || event.source.kind !== 'node' || event.source.nodeId !== request.afterNodeId
+      || event.data?.dryRun === true || current !== request.afterNodeId || state.path.at(-1) !== request.afterNodeId) {
+      throw new Error('app-build ARG append event is not the active failure event');
+    }
+    const returnToNode = graph.nodes.find((candidate) => candidate.nodeId === request.returnTo);
+    if (!returnToNode) throw new Error(`app-build ARG returnTo node does not exist: ${request.returnTo}`);
+    const actualReturnToVisits = visits.get(request.returnTo) ?? 0;
+    const actualAppended = (state.adaptiveAppBuildNodeAppends ?? []).length;
+    const effectiveMaxAppends = Math.min(request.visitLimits.maxAppendedRepairs, APP_BUILD_MAX_REPAIRS);
+    if (request.visitState.returnToVisits !== actualReturnToVisits
+      || request.visitState.appendedRepairs !== actualAppended
+      || actualReturnToVisits >= returnToNode.maxVisits
+      || actualReturnToVisits >= request.visitLimits.returnToMaxVisits
+      || actualAppended >= effectiveMaxAppends) {
+      throw new Error('app-build ARG append exceeds visit budget');
+    }
+    if (graph.nodes.some((node) => node.nodeId === request.node.nodeId)) {
+      throw new Error(`app-build ARG repair node id already exists: ${request.node.nodeId}`);
+    }
+    const proposal: GraphSubgraphAppendProposal = {
+      nodes: [request.node],
+      edges: [{ from: request.node.nodeId, on: 'outcome', map: { done: request.returnTo, failed: request.failureTo } }],
+      entryNodeId: request.resumeFrom,
+      returnTo: request.returnTo,
+      failureTo: request.failureTo,
+      reason: `app-build ARG repair (${request.node.input.cause}) for ${request.eventId}`,
+    };
+    const appendRecord = { proposal, eventId: request.eventId, subscriberId: APP_BUILD_ARG_SUBSCRIBER_ID };
+    const appendedGraph = withSubscriptionGraphAppends(graph, [appendRecord]);
+    requiredContractForNode(request.node);
+    const graphRevision = (state.graphRevision ?? 1) + 1;
+    const action: QueuedSubscriptionAction = {
+      subscriberId: APP_BUILD_ARG_SUBSCRIBER_ID, nodeId: request.resumeFrom, action: 'wake', event,
+      returnTo: request.returnTo, failureTo: request.failureTo, appendNodeIds: [request.node.nodeId],
+    };
+    // Snapshot prior state so any apply/persistence failure rolls back atomically.
+    const prevGraph = graph;
+    const prevRevision = state.graphRevision;
+    const prevAppBuildAppends = state.adaptiveAppBuildNodeAppends ? [...state.adaptiveAppBuildNodeAppends] : undefined;
+    const prevSubAppends = state.subscriptionGraphAppends ? [...state.subscriptionGraphAppends] : undefined;
+    const prevPendingActions = [...pendingSubscriptionActions];
+    const prevStatePendingActions = state.pendingSubscriptionActions ? [...state.pendingSubscriptionActions] : undefined;
+    try {
+      state.adaptiveAppBuildNodeAppends = [...(prevAppBuildAppends ?? []), { eventId: request.eventId, request, graphRevision }];
+      state.subscriptionGraphAppends = [...(prevSubAppends ?? []), appendRecord];
+      state.graphRevision = graphRevision;
+      graph = appendedGraph;
+      registerGraphSubscriptionNodes([request.node]);
+      pendingSubscriptionActions.push(action);
+      state.pendingSubscriptionActions = [...pendingSubscriptionActions];
+      const writeState = () => persistOwnedRun(state, eventRunOwner!);
+      options.deps?.beforePersist?.(state);
+      if (options.deps?.withPersistFence) options.deps.withPersistFence(state, writeState);
+      else writeState();
+      logSubscriptionAction('queued', { event, subscriberId: action.subscriberId, nodeId: action.nodeId, action: 'wake' });
+      return { disposition: 'appended', graphRevision };
+    } catch (error) {
+      graph = prevGraph;
+      state.graphRevision = prevRevision;
+      if (prevAppBuildAppends === undefined) delete state.adaptiveAppBuildNodeAppends;
+      else state.adaptiveAppBuildNodeAppends = prevAppBuildAppends;
+      if (prevSubAppends === undefined) delete state.subscriptionGraphAppends;
+      else state.subscriptionGraphAppends = prevSubAppends;
+      pendingSubscriptionActions.length = 0;
+      pendingSubscriptionActions.push(...prevPendingActions);
+      if (prevStatePendingActions === undefined) delete state.pendingSubscriptionActions;
+      else state.pendingSubscriptionActions = prevStatePendingActions;
+      throw error;
+    }
+  };
   const rerunAdaptiveGateOnPod = async (request: AdaptiveGateHealRerunGateRequest): Promise<{ disposition: 'queued' | 'already-queued' }> => {
     if (!isReleaseLoop || state.dryRun || request.graphId !== graphId || request.runId !== runId || request.resumeFrom !== 'gate'
       || !([2, 3].includes(request.visitLimits.gate) && request.visitLimits.gate === request.visitLimits.gateTriage)
@@ -3343,6 +3450,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   if (eventBus && isReleaseLoop) disposeAdaptiveGateHealAdapter = registerAdaptiveGateHealAdapter(eventBus,
     { graphId, runId, dryRun: state.dryRun }, { appendNode: appendAdaptiveGateNode, rerunGate: rerunAdaptiveGateOnPod,
       onPlan: liveRlaTick });
+  if (eventBus && supportsAppBuildArg) disposeAppBuildArgAdapter = registerAppBuildArgAdapter(eventBus,
+    { graphId, runId, dryRun: state.dryRun }, { appendNode: appendAppBuildArgNode,
+      ...(options.deps?.appBuildArgPropose ? { propose: options.deps.appBuildArgPropose } : {}) });
   let growthScopeSkipLogged = false;
   let growthCapReachedLogged = state.growthRejections?.some((item) =>
     item.reason === 'growth proposal limit 8 reached' || item.reason === 'growth limit 3 reached') ?? false;
@@ -3405,12 +3515,15 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         disposeGraphSubscriptions();
         disposeReleaseGraphEventAdapters();
         disposeAdaptiveGateHealAdapter();
+        disposeAppBuildArgAdapter();
         if (options.resumeRunId && existsSync(resumeLock)) rmdirSync(resumeLock);
         return state;
       }
     }
   }
   let activeLifecycleNode: { nodeId: string; visit: number } | undefined;
+  // Only the first iteration can be the visit interrupted by process death.
+  let initialResumeIteration = options.resumeRunId !== undefined && !options.fromNodeId;
   try {
   if (!options.resumeRunId && graph.loop?.stopWhen) {
     const input = state.input && typeof state.input === 'object' && !Array.isArray(state.input)
@@ -3424,6 +3537,16 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     } else if (verdict.kind !== 'does-not-apply') {
       throw new Error(`loop stop_when could not be evaluated: ${verdict.kind}`);
     }
+  }
+  const correctionsFile = options.correctionsPath ?? graphRunCorrectionsPath(statePath);
+  const appliedCorrectionIds = new Set<string>((state.corrections ?? []).map((entry) => entry.id));
+  if (options.resumeRunId && typeof options.resumeCorrection === 'string' && options.resumeCorrection.trim()) {
+    appendGraphCorrection(correctionsFile, {
+      text: options.resumeCorrection.trim(),
+      source: 'resume',
+      ...(options.fromNodeId ? { nodeId: options.fromNodeId } : {}),
+      ...(options.verifiedOwnerId ? { author: options.verifiedOwnerId } : {}),
+    });
   }
   while (current !== undefined) {
     if (options.signal?.aborted) {
@@ -3445,23 +3568,40 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       }
     }
     options.deps?.beforeNode?.();
+    // GRAPH-NODE-CORRECTIONS: drain pending corrections.jsonl entries at every node boundary.
+    const pendingCorrections = drainPendingNodeCorrections(correctionsFile, appliedCorrectionIds, current);
+    if (pendingCorrections.length > 0) {
+      const appliedAt = new Date().toISOString();
+      state.corrections = [
+        ...(state.corrections ?? []),
+        ...pendingCorrections.map((entry): AppliedNodeCorrectionRecord => ({
+          id: entry.id,
+          seq: entry.seq,
+          text: entry.text,
+          source: entry.source,
+          appliedAtNodeId: current!,
+          appliedAt,
+          ...(entry.author ? { author: entry.author } : {}),
+        })),
+      ];
+      for (const entry of pendingCorrections) appliedCorrectionIds.add(entry.id);
+      log('node-correction-applied', { graphId, runId, nodeId: current, count: pendingCorrections.length, ids: pendingCorrections.map((c) => c.id) });
+      persist();
+    }
     const executedBeforeNode = state.executed;
     const node = graph.nodes.find((n) => n.nodeId === current);
     if (!node) throw new Error(`undeclared node: ${current}`);
     const resumingPending = state.pending?.nodeId === current;
     const completed = state.nodes.at(-1);
+    const resumingInterrupted = initialResumeIteration && !resumingPending && state.path.at(-1) === current &&
+      state.path.filter(id => id === current).length > state.nodes.filter(record => record.nodeId === current).length;
+    initialResumeIteration = false;
     const nodeCompletionInputSha256 = stableSha256({ graphId, nodeId: current, input: state.input ?? null,
       nodeInput: Object.hasOwn(node, 'input') ? node.input : null,
       outputs: state.nodes.map((record) => [record.nodeId, record.output ?? null]), sourceHash: state.sourceHash ?? null });
     const resumingCompleted = options.resumeRunId !== undefined && !options.fromNodeId &&
       !(legacyGateResumeNeedsRefresh && current === 'gate') && completed?.nodeId === current &&
-      state.path.at(-1) === current && !resumingPending;
-    // GRAPH-NODE-RESUME: a process killed mid-node already recorded `current` on `state.path` without pushing its
-    // completed node record into `state.nodes`. Resume that interrupted visit in place instead of double-counting
-    // its visit budget or duplicating `state.path`.
-    const resumingInterrupted = options.resumeRunId !== undefined && !options.fromNodeId &&
-      !resumingPending && !resumingCompleted &&
-      state.path.length === state.nodes.length + 1 && state.path.at(-1) === current;
+      state.path.at(-1) === current && !resumingPending && !resumingInterrupted;
     const emitVisitLifecycle = async (phase: GraphNodeLifecyclePhase, nodeId: string, visit: number,
       extra: Pick<GraphNodeLifecycleEvent, 'outcome' | 'nextNodeId' | 'reason'> = {},
       details: Readonly<Record<string, unknown>> = {}): Promise<void> => {
@@ -4130,7 +4270,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         ? graph.v2 ? bindGraphV2NodeInput(node.input, nodeRunInput, outputs) : node.input : undefined;
       writeFileSync(contextPath, JSON.stringify({ graphId, runId, startedAt: state.startedAt, executionId, nodeId: current,
         ...(options.branchWaiverParentRunId ? { parentRunId: options.branchWaiverParentRunId } : {}),
-        input: nodeRunInput, ...(Object.hasOwn(node, 'input') ? { nodeInput: commandNodeInput } : {}), outputs, nodeHistory }, null, 2) + '\n');
+        input: nodeRunInput, ...(Object.hasOwn(node, 'input') ? { nodeInput: commandNodeInput } : {}), outputs, nodeHistory,
+        ...(state.corrections && state.corrections.length > 0 ? { corrections: state.corrections, latestCorrection: state.corrections.at(-1)!.text } : {}) }, null, 2) + '\n');
       let code: number | null = null;
       const runBash: BashRun = async (body, opts) => {
         const commandRoot = verifyReleaseSource();
@@ -4313,6 +4454,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         debug.log('graph-runner', 'child-universe-pinned', { graphId, runId, node: current, configDir: getElanousConfigDirOverride(), stateDir: env.ELANOUS_STATE_DIR });
       }
       env.ELANOUS_GRAPH_CONTEXT = contextPath;
+      if (state.corrections && state.corrections.length > 0) {
+        env.ELANOUS_GRAPH_CORRECTION = state.corrections.at(-1)!.text;
+      }
       env.ELANOUS_GRAPH_DRY_RUN = state.dryRun ? '1' : '0';
       env.ELANOUS_GRAPH_DIR = dirname(resolve(path));
       env.ELANOUS_RUNTIME_ROOT = resolve(import.meta.dir, '../..');
@@ -4742,6 +4886,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         if (nodeKgsPackContext && nodeKgsPackContext.cards.length > 0) {
           promptText += formatKgsPacksForPrompt(nodeKgsPackContext);
         }
+        if (state.corrections && state.corrections.length > 0) {
+          promptText += formatNodeCorrectionsPromptBlock(state.corrections);
+        }
         if (prompt.output) {
           // GRAPH-LLM-JSON-OUTPUT: the stored output is the declared JSON (⊕ `outcome`, the key the next edge reads).
           const structured = await runStructuredPrompt(promptText, prompt.output, callLLM);
@@ -5057,10 +5204,68 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       if (!state.pendingGraphEvents.some((pending) => pending.eventId === releaseGateFailedEvent!.eventId))
         state.pendingGraphEvents.push(releaseGateFailedEvent);
     }
+    let appBuildRepairEvent: GraphEvent | undefined;
+    if (supportsAppBuildArg && !state.dryRun && !resumingCompleted
+      && (APP_BUILD_REPAIR_SOURCE_NODES as readonly string[]).includes(current)) {
+      const staticNext = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current));
+      if (staticNext === undefined || staticNext === 'failed') {
+        const parsedOut = lastJsonObject(completedRecord?.output);
+        const outResult = parsedOut?.result && typeof parsedOut.result === 'object' && !Array.isArray(parsedOut.result)
+          ? parsedOut.result as Record<string, unknown> : undefined;
+        const outEvidence = parsedOut?.evidence && typeof parsedOut.evidence === 'object' && !Array.isArray(parsedOut.evidence)
+          ? parsedOut.evidence as Record<string, unknown> : undefined;
+        let cause: AppBuildRepairCause | undefined;
+        let phase: AppBuildRepairPhase | undefined;
+        if (current === 'classify-files' || current === 'classify-verify' || current === 'classify-acceptance') {
+          if (isAppBuildRepairCause(namedOutcome)) cause = namedOutcome;
+          const rawPhase = outResult?.phase;
+          phase = rawPhase === 'files' || rawPhase === 'verify-repair' || rawPhase === 'acceptance'
+            ? rawPhase : current === 'classify-files' ? 'files' : current === 'classify-acceptance' ? 'acceptance' : 'verify-repair';
+        } else if (namedOutcome === 'failed' || !ok) {
+          phase = current === 'files' ? 'files' : current === 'acceptance' ? 'acceptance' : 'verify-repair';
+          const errCode = typeof outResult?.errorCode === 'string' ? outResult.errorCode : (completedRecord?.error ?? '');
+          cause = /PLAN|RUNTIME_MISMATCH|ARCHITECTURE/u.test(errCode) ? 'plan'
+            : /IMPORT|FILE|MODEL|CONTEXT_BUDGET/u.test(errCode) ? 'generation'
+              : phase === 'verify-repair' ? 'verification' : phase === 'acceptance' ? 'build_error' : undefined;
+        }
+        const returnToNode = graph.nodes.find((candidate) => candidate.kind === 'capability'
+          && candidate.requires === 'source-planning.file-plan@1');
+        if (cause && phase && returnToNode) {
+          const rawSha = typeof outResult?.diagnosticSha256 === 'string' ? outResult.diagnosticSha256
+            : typeof outEvidence?.diagnosticSha256 === 'string' ? outEvidence.diagnosticSha256 : undefined;
+          const diagnosticSha256 = rawSha && /^[a-f0-9]{64}$/u.test(rawSha)
+            ? rawSha : createHash('sha256').update(`${current}\0${cause}\0${completedRecord?.executionId ?? ''}`).digest('hex');
+          const diagnosticExcerpt = typeof outResult?.diagnosticExcerpt === 'string' ? outResult.diagnosticExcerpt : undefined;
+          appBuildRepairEvent = eventBus.prepare({
+            graphId, runId, type: APP_BUILD_REPAIR_NEEDED_EVENT,
+            source: { kind: 'node', nodeId: current },
+            data: {
+              phase, cause, diagnosticSha256,
+              ...(diagnosticExcerpt ? { diagnosticExcerpt } : {}),
+              returnTo: returnToNode.nodeId,
+              visitState: {
+                returnToVisits: visits.get(returnToNode.nodeId) ?? 0,
+                appendedRepairs: (state.adaptiveAppBuildNodeAppends ?? []).length,
+              },
+              visitLimits: {
+                returnToMaxVisits: returnToNode.maxVisits,
+                maxAppendedRepairs: APP_BUILD_MAX_REPAIRS,
+              },
+              dryRun: false,
+            },
+          });
+          state.pendingGraphEvents ??= [];
+          if (!state.pendingGraphEvents.some((pending) => pending.eventId === appBuildRepairEvent!.eventId))
+            state.pendingGraphEvents.push(appBuildRepairEvent);
+        }
+      }
+    }
     // Persist the completed triage record and its ARG event outbox entry in one ledger write.
     persist();
     if (releaseGateFailedEvent) appendGraphRunEvent(graphRunEventLedgerPath(root, graphId, runId), releaseGateFailedEvent);
     if (releaseGateFailedEvent) await publishLifecycleEvent(releaseGateFailedEvent);
+    if (appBuildRepairEvent) appendGraphRunEvent(graphRunEventLedgerPath(root, graphId, runId), appBuildRepairEvent);
+    if (appBuildRepairEvent) await publishLifecycleEvent(appBuildRepairEvent);
     if (!blockedByPrecondition && postForbidNext.length) {
       const outgoingPostEdge = graph.edges.find(edge => edge.from === current);
       const natural = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current));
@@ -5323,7 +5528,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
             branchParentOutputs: Object.fromEntries(state.nodes.map((record) => [record.nodeId, lastJsonObject(record.output) ?? record.output ?? null])),
             ...(signedT6PostGate ? { branchWaiverParentRunId: state.runId } : {}),
             researchEdgeDecisionRegistry: options.researchEdgeDecisionRegistry,
-            inheritedCap: runCap?.effective,
+            inheritedCap: nodeEffectiveCap(graph, runCap, completedNodeId),
             loopBudgetScopes,
             deps: options.deps }); }
           finally { fanOutDailyBudgetExemptRunIds.delete(runId); }
@@ -5621,12 +5826,22 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   }
   await lifecycleObserverQueue;
   emitGraphRunIdleWake(state);
+  if (state.status === 'done' || state.status === 'failed' || state.status === 'cancelled') {
+    await emitChildRunTerminalHook({
+      graphId,
+      runId,
+      status: state.status,
+      ...(state.reason ? { reason: state.reason } : {}),
+      output: state.nodes.at(-1)?.output,
+    });
+  }
   return state;
   } finally {
     await lifecycleObserverQueue;
     disposeGraphSubscriptions();
     disposeReleaseGraphEventAdapters();
     disposeAdaptiveGateHealAdapter();
+    disposeAppBuildArgAdapter();
     if (options.resumeRunId && existsSync(resumeLock)) rmdirSync(resumeLock);
     // A launcher that failed (not crashed) before its ledger releases its claim; a crash leaves it for the stale rule.
     if (launchClaimDir) rmSync(launchClaimDir, { recursive: true, force: true });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-NODE-KIND-CATALOG": {
+      "expect": "red",
+      "reason": "The catalog reaches the harness wizard, but not the graph variant planner's model prompt.",
+      "redReason": "graph variant planner prompt lacks catalog guidance"
+    }
+  }
+}

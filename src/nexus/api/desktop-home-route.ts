@@ -64,6 +64,8 @@ export interface DesktopHomeWork {
   readonly body: string;
   readonly since: string;
   readonly needsYou: boolean;
+  /** A known parent conversation, not a generic fanout or capsule id. */
+  readonly sessionId?: string | null;
   /** Where Watch goes (organ rows): the PWA route of the Work view. */
   readonly watch?: string;
 }
@@ -81,9 +83,13 @@ export interface DesktopHomeBody {
   readonly noticed: Panel<never>;
 }
 
-/** A decision is a Needs-you card only when it is a closed choice: two or three options. */
+/** Closed, actionable alternatives only. Generic permission prompts are not decision cards. */
 export function isClosedChoice(decision: OpenDecisionLike): boolean {
-  return Array.isArray(decision.options) && decision.options.length >= 2 && decision.options.length <= 3;
+  if (!Array.isArray(decision.options) || decision.options.length < 2 || decision.options.length > 3) return false;
+  const options = decision.options;
+  if (options.some(option => !option.id?.trim() || !option.label?.trim()) || new Set(options.map(option => option.id)).size !== options.length) return false;
+  const permission = /^(approve|approved|allow|continue|yes|reject|decline|deny|cancel|stop|no|승인|허용|계속|예|네|거부|반려|취소|중단|아니요)$/i;
+  return !options.every(option => permission.test(option.label.trim()));
 }
 
 function card(decision: OpenDecisionLike): DesktopHomeCard {
@@ -125,6 +131,7 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
         body: row.kind,
         since: row.updatedAt,
         needsYou: row.actualState === 'needs-approval',
+        sessionId: (row.kind === 'inline-agent' || row.kind === 'pane-agent') && row.fanout && row.fanout === row.owner ? row.fanout : null,
       }));
       workers = { source: 'worker-registry', ok: true, items, total: items.length };
     } catch (error) {
@@ -144,6 +151,7 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
         body: 'elan',
         since: row.lastTickAt,
         needsYou: false,
+        sessionId: null,
       }));
       elans = { source: 'elan-ledger', ok: true, items, total: items.length };
     } catch (error) {

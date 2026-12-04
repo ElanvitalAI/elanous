@@ -7,7 +7,10 @@ import { listChecklist, parseTargetPathHintLine, setItem, type ChecklistItem } f
 import { judgeLandedCell } from './landed-to-green.js';
 import { evidencePlan, landedButYellow, type MergedChecklistPr } from './landed-but-yellow.js';
 import { assignedVersions, evidenceAdd } from './feature-store.js';
-import { boundMergedTaskCells, candidateMergedTaskCells, closeMergedTaskCard, recordMergedTaskImplFindings } from '../task-agent/postland-card.js';
+import type { boundMergedTaskCells, candidateMergedTaskCells, closeMergedTaskCard, recordMergedTaskImplFindings } from '../task-agent/postland-card.js';
+// CLI-LAZY-IMPORT — postland-card closes TA cards on a merged PR (task-agent board → the TA/graph web). `release checklist
+// status` loads this file for its stale-merged sweep; require the card door only where a merged PR actually closes a card.
+const postland = () => require('../task-agent/postland-card.js') as typeof import('../task-agent/postland-card.js');
 
 export interface MergedPrChecklistDeps {
   readPr?: (number: number, cwd: string) => { state: string; baseRefName: string; title: string; body: string | null; mergedAt: string; url?: string; headRefOid?: string; files?: Array<{ path: string }> };
@@ -209,12 +212,12 @@ export function syncMergedPrChecklist(number: number, cwd: string, goalFile?: st
   let taBoundIds = new Set<string>();
   let taBindingUnreadable = false;
   try {
-    taBoundIds = new Set((deps.candidateTaskCells ?? candidateMergedTaskCells)(number));
-    if (pr.url && pr.headRefOid) for (const id of (deps.boundTaskCells ?? boundMergedTaskCells)({ number, url: pr.url })) taBoundIds.add(id);
+    taBoundIds = new Set((deps.candidateTaskCells ?? postland().candidateMergedTaskCells)(number));
+    if (pr.url && pr.headRefOid) for (const id of (deps.boundTaskCells ?? postland().boundMergedTaskCells)({ number, url: pr.url })) taBoundIds.add(id);
   } catch (error) { taBindingUnreadable = true; log('release.checklist', 'postland-binding-unreadable', { pr: number, error: String(error) }); }
   if (pr.url && pr.headRefOid && !taBindingUnreadable) {
     try {
-      taClosedId = (deps.closeTaskCard ?? closeMergedTaskCard)({ ...pr, number, url: pr.url, headRefOid: pr.headRefOid }, cwd, { versions: [...new Set(versions)] });
+      taClosedId = (deps.closeTaskCard ?? postland().closeMergedTaskCard)({ ...pr, number, url: pr.url, headRefOid: pr.headRefOid }, cwd, { versions: [...new Set(versions)] });
       if (taClosedId) taBoundIds.add(taClosedId);
     } catch (error) { log('release.checklist', 'postland-card-error', { pr: number, ids: [...taBoundIds], error: String(error) }); }
   }
@@ -282,7 +285,7 @@ export async function syncMergedPrChecklistWithFeedback(
   const pr = (deps.readPr ?? readMergedPr)(number, cwd);
   syncMergedPrChecklist(number, cwd, goalFile, { ...deps, readPr: () => pr });
   if (pr.url && pr.headRefOid) {
-    return await recordMergedTaskImplFindings({ ...pr, number, url: pr.url, headRefOid: pr.headRefOid }, cwd,
+    return await postland().recordMergedTaskImplFindings({ ...pr, number, url: pr.url, headRefOid: pr.headRefOid }, cwd,
       { ...(deps.feedbackStatePath ? { statePath: deps.feedbackStatePath } : {}),
         ...(deps.feedbackFollowUp ? { followUp: deps.feedbackFollowUp } : {}) });
   }

@@ -7,7 +7,7 @@
 // remark-wiki-link([[...]]) + remark-callout(> [!note]). 헤더/테이블은 typography 플러그인
 // 부재로 명시적 components 스타일(h1>h2>h3 크기·테이블 보더). wikilink 는 클릭 네비.
 
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkWikiLink from 'remark-wiki-link';
 import remarkCallout from 'remark-callout';
@@ -45,7 +45,7 @@ export function mermaidSourceFromPre(node: HastLike | undefined): string | null 
 }
 
 /** 명시적 컴포넌트 스타일 — typography 플러그인 없이 헤더 크기·테이블·리스트 렌더. */
-function makeComponents(onWikilink?: (target: string) => void): Components {
+function makeComponents(onWikilink?: (target: string) => void, imageSrc?: (src: string) => string): Components {
   return {
     h1: ({ children }) => <h1 className="mb-3 mt-5 border-b border-border pb-1 text-2xl font-bold">{children}</h1>,
     h2: ({ children }) => <h2 className="mb-2 mt-5 text-xl font-bold">{children}</h2>,
@@ -74,7 +74,12 @@ function makeComponents(onWikilink?: (target: string) => void): Components {
       if (mermaidSource !== null) return <MermaidDiagram source={mermaidSource} />;
       return <pre className="my-3 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 text-xs">{children}</pre>;
     },
-    img: ({ src, alt }) => <img src={typeof src === 'string' ? src : ''} alt={alt ?? ''} className="my-2 max-w-full rounded" />,
+    // DESKTOP-NOTE-MARKDOWN-PREVIEW — a note's own pictures (![](pics/a.png) · ![[a.png]]) come from its folder: the
+    // caller maps the written src to a URL it can load (imageSrc); without one the src is used as written.
+    img: ({ src, alt }) => {
+      const raw = typeof src === 'string' ? src : '';
+      return <img src={imageSrc ? imageSrc(raw) : raw} alt={alt ?? ''} className="my-2 max-w-full rounded" />;
+    },
     a: ({ href, children }) => {
       const h = href ?? '';
       if (h.startsWith(WIKILINK_HREF)) {
@@ -98,12 +103,22 @@ const WIKI_OPTS = {
   hrefTemplate: (permalink: string) => `${WIKILINK_HREF}${encodeURIComponent(permalink)}`,
 };
 
-export function VaultMarkdown({ markdown, onWikilink }: { markdown: string; onWikilink?: (target: string) => void }) {
+/**
+ * react-markdown drops any URL whose scheme it does not know (its safe default) — that turned every [[wikilink]] into
+ * `href=""`, so a click never reached onWikilink (DESKTOP-NOTE-MARKDOWN-PREVIEW). Our own `wikilink:` scheme is kept
+ * (the `a` renderer turns it into a button, never a navigation); every other URL keeps the safe default.
+ */
+export function vaultUrlTransform(url: string): string {
+  return url.startsWith(WIKILINK_HREF) ? url : defaultUrlTransform(url);
+}
+
+export function VaultMarkdown({ markdown, onWikilink, imageSrc }: { markdown: string; onWikilink?: (target: string) => void; imageSrc?: (src: string) => string }) {
   return (
     <div className="text-sm text-foreground/90">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkCallout, [remarkWikiLink, WIKI_OPTS]]}
-        components={makeComponents(onWikilink)}
+        components={makeComponents(onWikilink, imageSrc)}
+        urlTransform={vaultUrlTransform}
       >
         {markdown}
       </ReactMarkdown>

@@ -9,7 +9,7 @@ import { parse as parseYaml } from 'yaml';
 import { fromInvestRun, investRunLive, type InvestLiveNode, type InvestNodeState, type InvestRunDashboard } from '../../src/tui/widgets/scenes/invest-run.js';
 import type { InvestResearchModel } from '../../src/tui/widgets/scenes/invest-research.js';
 import type { ElsResult } from '../../src/els/core.js';
-import type { ElsRequest } from '../../src/els/server.js';
+import type { ElsRequest } from '../../src/els/protocol.js';
 import type { ParentRunSources } from './parent-run-sources.js';
 
 interface Binding { runtime?: string; model?: string }

@@ -7,7 +7,7 @@ import { detectDistroFamily, toolInstallLine, type DistroFamily } from '../cli/d
 import { debug } from '../debug/log.js';
 import { emitDecision, type DecisionEvent } from '../live/detail-switch.js';
 import { checkClaudeSubscription } from './claude-subscription.js';
-import { claudeBackend, codexBackend, resolveBackendSpawn } from './driver.js';
+import { claudeBackend, codexBackend, resolveBackendSpawn } from './backends.js';
 
 type RemedyTool = 'gh' | 'rg' | 'node' | 'codex' | 'jq' | 'ffmpeg';
 export type SmokeTool = RemedyTool | 'git';

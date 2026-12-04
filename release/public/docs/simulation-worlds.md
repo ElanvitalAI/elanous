@@ -11,7 +11,7 @@ TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
 elanous --test="$TEST_ROOT" sim world run memory --seed 1
 ```
 
-The command prints a JSON evidence summary containing `ok`, scene counts (`pass`, `fail`, `xfail`), and `summaryPath`. Always inspect the summary file before signing off: a zero exit code can still include tracked `xfail` scenes.
+The command prints a JSON evidence summary containing `ok`, scene counts, and `summaryPath`. Read `ok` and the summary file before signing off. On the installed 0.4.3-dev.0 build checked on 2026-12-03, `sim world run memory --seed 1` in a fresh `--test` directory exited 1 with `ok: false`: 101 pass, 7 xfail, and 3 regression. A non-zero exit or `ok: false` is a failed suite, not a clean walkthrough. Tracked `xfail` scenes can also appear in a summary that otherwise looks successful, so the counts are the evidence.
 
 Built-in suites include:
 
@@ -47,3 +47,16 @@ Worlds also support **snapshot**, **restore**, and **fork** operations so you ca
 - [Chaos and fault library](simulation-chaos-library.md)
 - YAML definitions — inspect definitions with `elanous def schema|lint|show` (`elanous def --help`)
 - [Build a loop agent](build-a-loop-agent.md)
+
+## Test your own bundle without using production
+
+When you have a bundle rather than a scene suite, start with the definition preflight and bundle simulator:
+
+```bash
+elanous def check-bundle path/to/bundle
+elanous def simulate-bundle path/to/bundle
+```
+
+The simulator places supported bundle units into a newly created temporary simulation universe. It does not start a runtime or run a judge. Use a declarative world and scene when you need to exercise scenario behavior, and keep the state root isolated with `--test` as shown above. A green scene or successful bundle installation only supports the result it reports; it does not validate live credentials, network services, or production deployment.
+
+If you need a simulated judge, the separate command `elanous def simulate-judge <path> --response <text>` uses a deterministic synthetic transport. It is judge-only, not a runtime bootstrap; supply a representative synthetic response and inspect the JSON result.

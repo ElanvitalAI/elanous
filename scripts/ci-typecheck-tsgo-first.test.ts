@@ -62,6 +62,28 @@ test('tsgo crash / unavailable (no verdict) → tsc for that run, recorded', () 
   expect(r.logs).toContain('[tsc-gate] tsgo 못 잼(tsc 실행 실패 (signal=SIGSEGV code=undefined status=null)) (tsconfig.gate.json) → tsc 로 확정한다.');
 });
 
+test('whole-repository promotion: the base baseline is read lazily with tsgo — a tsgo PASS never runs a tsc base (12-04 900 s timeouts)', () => {
+  const cwd = tree();
+  const calls: string[] = []; const baselines: string[] = []; const exits: number[] = [];
+  try {
+    runGate({
+      cwd, env: {},
+      changedTsFiles: () => new Set(['src/model.ts']),
+      requiredExportFields: () => [{ typeName: 'Model', fieldName: 'required' }],
+      literalUnionMembers: () => [],
+      resolveTscScript: () => '/fake/typescript/bin/tsc',
+      tsgoScript: '/fake/native-preview/bin/tsgo',
+      readBaselineDiagnostics: (_base, command) => { baselines.push(command.includes('/fake/native-preview/bin/tsgo') ? 'tsgo' : 'tsc'); return { diagnostics: [] }; },
+      runTscCmd: (command) => { calls.push(command.includes('/fake/native-preview/bin/tsgo') ? 'tsgo' : 'tsc'); return { ran: true, out: '' }; },
+      log: () => {}, warn: () => {}, error: () => {},
+      exit: ((code: number) => { exits.push(code); return undefined as never; }) as never,
+    });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+  expect(calls).toEqual(['tsgo', 'tsgo', 'tsgo']);
+  expect(baselines).toEqual(['tsgo', 'tsgo', 'tsgo']);
+  expect(exits).toEqual([]);
+});
+
 test('tsc-only error (tsgo misses it) → the gate passes on tsgo; the daily main full-tsc safety net is the catch', () => {
   const r = gate((c) => (c === 'tsc' ? { ran: true, out: "src/model.ts(1,7): error TS2345: Argument of type 'x' is not assignable.\n" } : { ran: true, out: '' }));
   expect(r.calls).toEqual(['tsgo tsconfig.gate.json', 'tsgo tsconfig.pwa-env.json']);

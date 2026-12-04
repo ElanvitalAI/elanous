@@ -42,7 +42,7 @@ export async function liveMapReducePorts(): Promise<MapReducePorts> {
   const overflow = await import('../worker/subagent-overflow.js');
   const nested = Number(process.env.ELANOUS_SUBAGENT_DEPTH ?? '0') >= 1;
   const o = loadSubagentScaleOutPolicy().overflow;
-  const port = nested ? null : overflow.activeSubagentOverflow() ?? overflow.createLiveSubagentOverflow({ perHostSlots: o.perHostSlots, timeoutMs: o.remoteTimeoutMin * 60_000 });
+  const port = nested ? null : overflow.activeSubagentOverflow() ?? overflow.createLiveSubagentOverflow({ timeoutMs: o.remoteTimeoutMin * 60_000 });
   let snapshot: readonly OverflowHost[] = [];
   try { snapshot = port ? await port.hosts() : []; } catch { snapshot = []; }
   const live: Record<string, number> = {};

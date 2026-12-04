@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/CODEX-HAND-TURN-STOP": {
+      "expect": "red",
+      "reason": "Three failed continuation deliveries produce no DSP reassignment card.",
+      "redReason": "three failed continuations do not trigger DSP reassignment"
+    }
+  }
+}

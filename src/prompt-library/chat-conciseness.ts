@@ -1,4 +1,4 @@
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import type { ChatConcisenessConfig } from '../user-config/chat.js';
 
 export interface BuildConcisenessSystemMessagesOpts {

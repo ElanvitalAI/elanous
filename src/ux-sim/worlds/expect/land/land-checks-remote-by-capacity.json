@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CHECKS-REMOTE-BY-CAPACITY": {
+      "expect": "green",
+      "reason": "Capacity and memory slots select remote hosts; the direct-land graph routes checks remotely before merge.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

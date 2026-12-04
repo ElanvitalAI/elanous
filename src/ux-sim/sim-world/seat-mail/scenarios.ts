@@ -15,7 +15,7 @@ import { createSeatMailArrivalWatcher } from '../../../tui/seat-mail-arrival.js'
 import { createSeatMailAdapter, MAIL_BACKOFF_BASE_MS } from '../../../tui/turn-events/mail-adapter.js';
 import { createLedgerReceiptWriter, readSeatMailMessages } from '../../../tui/seat-message-receipts.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 import { wakeRecipient } from '../../../loops/msg-wake.js';
 import { setUserConfigOverlay } from '../../../user-config.js';
 import { createFakeHerdr } from '../../fake-herdr.js';

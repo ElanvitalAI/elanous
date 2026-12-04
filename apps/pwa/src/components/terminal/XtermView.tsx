@@ -47,6 +47,8 @@ interface Props {
   terminalId: string;
   /** DESKTOP-PANE-SPLIT — the folder a NEW shell starts in (a split shell opens where the clicked pane is). Ignored on attach. */
   cwd?: string;
+  /** DESKTOP-TERM-SPLIT — typed into a NEW shell once it is ready (e.g. `codex\r`): the pane's chosen agent. Never on attach. */
+  startLine?: string;
   clearRequest?: number;
   sharedFontSize?: number | null;
   onFontSizeChange?: (size: number) => void;
@@ -63,7 +65,7 @@ interface Props {
 /** 새 셸의 «첫 출력»을 기다리는 입력 관문의 상한(ms). */
 export const SHELL_READY_CAP_MS = 2_000;
 
-export function XtermView({ sessionId, terminalId, cwd, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
+export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const termRef = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
@@ -244,6 +246,8 @@ export function XtermView({ sessionId, terminalId, cwd, clearRequest = 0, readOn
     //   붙은(attached) 셸은 바로 · 새로 뜬(spawned) 셸은 첫 출력(프롬프트)에서 · 그래도 20초면 연다 · 실패면 연다(오류 표시는 기존대로).
     let openShell: (via: string) => void = () => {};
     let waitingFirstOutput = false;
+    // DESKTOP-TERM-SPLIT — the start line goes through the input sender (queued until the shell is ready).
+    let pushStartLine: ((data: string) => void) | null = null;
     const shellWaitStart = Date.now();
     const shellReady = new Promise<void>((resolve) => {
       let opened = false;
@@ -279,6 +283,10 @@ export function XtermView({ sessionId, terminalId, cwd, clearRequest = 0, readOn
       // (프롬프트 전) 새 셸과 같이 첫 출력을 기다린다(09-28 격리 실측: 새 탭이 attached 로 84ms 에 관문을 열었다).
       const blank = typeof r.snapshot !== 'string' || r.snapshot.trim().length === 0;
       if (r.status === 'spawned' || (r.status === 'attached' && blank)) waitingFirstOutput = true;
+      if (r.status === 'spawned' && startLine && pushStartLine) {
+        debugLog('webterm.spawn.start-line', { terminalId, bytes: startLine.length });
+        pushStartLine(startLine);
+      }
       else openShell(r.status === 'attached' ? 'attached' : `status:${String(r.status)}`);
       // 크기 동기 — 데몬의 attach 경로는 spawn 의 cols/rows 를 무시하고, fit() 은 onResize 구독 «전»에
       // 돌았으므로 그 뒤 그리드가 안 바뀌면 resize 가 한 번도 안 간다. 그러면 PTY 는 80×24 로 남고
@@ -353,6 +361,7 @@ export function XtermView({ sessionId, terminalId, cwd, clearRequest = 0, readOn
       },
     });
     confirmInputSession = inputSender.confirmSession;
+    pushStartLine = inputSender.push;
     const unregisterInput = readOnly ? null : registerTerminalInput(terminalId, inputSender.push);
     const unregisterHistoryView = readOnly ? null : registerTerminalHistoryView(terminalId, term);
 

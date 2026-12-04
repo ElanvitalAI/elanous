@@ -8,6 +8,7 @@
 // (defaults in code ⊕ `res.policy` overrides in the operating config) / 수복과 인계 = allow → act without asking ·
 // deny → refuse with alternatives · ask → one «[수호자 · RES]» exception card (RES tab, or OP when RES is dormant).
 import { debug } from '../debug/log.js';
+import type { ResConfigSection } from './config-section.js';
 import { hostsFor, hqHosts, paidHostsFor } from '../kit/resource-facts/index.js';
 
 export type ResVerdict = 'allow' | 'deny' | 'ask';
@@ -114,17 +115,8 @@ export const DEFAULT_RES_POLICY: ResPolicy = {
   credentials: { expiryWarnHours: 4, quotaWarnUsedPercent: 85 },
 };
 
-export interface ResConfigSection {
-  /** Guardian patrol mode: shadow (default) records VM start/stop as «would»; live executes them within budget. */
-  readonly mode?: 'shadow' | 'live';
-  /** RES tab not resident: exception cards go to OP and judgment is a capsule spawned on demand. */
-  readonly dormant?: boolean;
-  /** Commands the patrol runs in live mode for an allowed VM change; `{host}` is replaced by the host name. */
-  readonly vmStartCommand?: string;
-  readonly vmStopCommand?: string;
-  /** Overrides of DEFAULT_RES_POLICY (same shape · partial per section · ill-typed fields ignored). */
-  readonly policy?: Readonly<Record<string, unknown>>;
-}
+// ResConfigSection lives in a leaf type module so user-config/schema.ts can name it without loading this policy (CHAIN-CUT-4).
+export type { ResConfigSection } from './config-section.js';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const num = (v: unknown, fallback: number): number => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;

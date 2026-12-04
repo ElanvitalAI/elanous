@@ -158,6 +158,8 @@ describe('handleSessionDelete · abort wire', () => {
 describe('NEXUS boot — DELETE → ACP abort wire (source-grep)', () => {
   const nexusIndex = readSource('src/nexus/index.ts');
   const metaApi = readSource('src/nexus/api/meta-api.ts');
+  // CHAIN-CUT-META-API — the option bag lives in its own leaf.
+  const metaApiOpts = readSource('src/nexus/api/meta-api-opts.ts');
   const acpServer = readSource('src/acp/server.ts');
 
   test('NEXUS declares an acpAbortHolder (no-op default)', () => {
@@ -175,7 +177,7 @@ describe('NEXUS boot — DELETE → ACP abort wire (source-grep)', () => {
   });
 
   test('MetaApiOpts declares the optional abortSession field', () => {
-    expect(metaApi).toMatch(/abortSession\?\s*:\s*\(sessionId:\s*string\)\s*=>\s*boolean/);
+    expect(metaApiOpts).toMatch(/abortSession\?\s*:\s*\(sessionId:\s*string\)\s*=>\s*boolean/);
   });
 
   test('AcpServerOptions declares onAbortHandle + runAcpServer invokes it', () => {

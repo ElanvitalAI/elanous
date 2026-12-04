@@ -63,7 +63,14 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
       if (pulse && pulse.lands !== null && pulse.from.startsWith('pulse')) {
         k.landedPerHour = pulse.lands; k.landed = Math.round(pulse.lands * k.hours);
         note = `(light · landed/h from the ${pulse.from} throughput row · idle-with-work from facts only — \`eln fed kpi --advanced\` for git ⊕ the board walk)`;
-      } else note = '(light · landed/h from the fact ledger · idle-with-work from facts only — `eln fed kpi --advanced` for git ⊕ the board walk)';
+      } else {
+        // KPI-MEASURE-GIT-FIRST (12-04 18:43): a stale pulse row is a stopped writer, not zero lands — read main's first-parent log
+        // (one local git call) · git unreadable → say «unmeasured», never the land-less fact ledger's 0.
+        const kpiMod = require('./kpi.js') as typeof import('./kpi.js');
+        const g = window === '1h' ? kpiMod.gitLandCount(new Date(now.getTime() - 3_600_000), now) : null;
+        if (g !== null) { k.landedPerHour = g; k.landed = g; note = '(light · landed/h from git origin/main first-parent 1h (pulse row stale) · idle-with-work from facts only — `eln fed kpi --advanced` for the board walk)'; }
+        else note = '(light · landed/h UNMEASURED — pulse row stale and git unreadable; the fact ledger carries no land facts · `eln fed kpi --advanced`)';
+      }
     }
   }
   // OP-TURN-STATE-FIRST — the saved snapshot's ranked blocker ⊕ «blockers closed without OP» lead the KPIs (one latest.json).

@@ -13,7 +13,6 @@ import {
   commandAction,
   __resetHarnessCommandStartForTesting,
   inspectHarnessCommandWriteTargets,
-  formatUnknownCommandWriteReject,
   HARNESS_BOUNDARY_REQUESTS_ENV,
   renderShellSyntaxToken,
 } from './harness-write-boundary.js';
@@ -38,6 +37,33 @@ import { resolve, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { __setProtectedZonesPolicyForTesting, loadProtectedZonesPolicy } from './protected-zones.js';
+
+/** The `opaque-allow` observation an undecided-but-allowed command leaves (HARNESS-PROTECTED-ZONES). */
+function opaqueAllowRecord(run: () => string | null): Record<string, unknown> {
+  const log = spyOn(debug, 'log').mockImplementation(() => {});
+  try {
+    expect(run()).toBeNull();
+    const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'opaque-allow')?.[2] as Record<string, unknown> | undefined;
+    expect(record).toBeDefined();
+    return record!;
+  } finally {
+    log.mockRestore();
+  }
+}
+import { afterAll, beforeAll } from 'bun:test';
+
+// HARNESS-PROTECTED-ZONES (대표 12-04 15:28): production protects declared zones (graphs/policies/harness-protected-zones.yaml).
+// This suite pins the path-judgement machinery (canonicalisation · symlinks · cd tracking · redirects · git refs), so its
+// fixtures declare «everything under the temp dir outside the own boundary» as the protected zone — every «outside» dir
+// these tests build is then a zone, exactly the shape the machinery must keep refusing.
+beforeAll(() => __setProtectedZonesPolicyForTesting({
+  ...loadProtectedZonesPolicy(),
+  zones: [{ id: 'test-outside', kind: 'path', paths: [`${realpathSync(tmpdir())}/**`], hint: 'test zone' }],
+}));
+afterAll(() => __setProtectedZonesPolicyForTesting(null));
+const zoneRefusal = (target: string, boundary: string, kind = 'self-implement'): string =>
+  `보호 구역 쓰기 거부(test-outside·${kind}): ${target}. test zone. 보호 구역(다른 라이브 체크아웃·자격 증명·시스템 경로·운영 저장소) 밖이면 어디든 쓸 수 있다 — 자기 worktree(${boundary}) · /tmp · ~/Documents · 다른 폴더.`;
 
 const harnessEnv = (over: Record<string, string> = {}): NodeJS.ProcessEnv => ({
   [HARNESS_SPACE_ENV]: 'self-implement',
@@ -126,7 +152,7 @@ describe('harnessMainTreeReject — 명시 마커 앵커(cwd 무관)', () => {
   it('명시 마커: 경계 밖(정본) write 거부·경계 안 허용 — cwd 가 정본이어도', () => {
     const env = harnessEnv({ [HARNESS_BOUNDARY_ENV]: wt });
     // cwd 를 정본(main)으로 줘도 경계는 마커(wt) → 정본 write 거부(리뷰 must-fix: 정본 부팅 방어).
-    expect(harnessMainTreeReject(join(main, 'src', 'x.ts'), env, main)).toContain('격리 경계 밖');
+    expect(harnessMainTreeReject(join(main, 'src', 'x.ts'), env, main)).toContain('보호 구역 쓰기 거부');
     expect(harnessMainTreeReject(join(wt, 'src', 'x.ts'), env, main)).toBeNull();
   });
 
@@ -134,7 +160,7 @@ describe('harnessMainTreeReject — 명시 마커 앵커(cwd 무관)', () => {
     const link = join(wt, 'escape');
     symlinkSync(main, link); // wt/escape → main(정본)
     const env = harnessEnv({ [HARNESS_BOUNDARY_ENV]: wt });
-    expect(harnessMainTreeReject(join(link, 'x.ts'), env, wt)).toContain('격리 경계 밖');
+    expect(harnessMainTreeReject(join(link, 'x.ts'), env, wt)).toContain('보호 구역 쓰기 거부');
   });
 
   it('작업 위치 자체가 경계 밖이면 수복 불가 관측·실제 부모 기록 문장을 더해도 거부한다', () => {
@@ -144,8 +170,8 @@ describe('harnessMainTreeReject — 명시 마커 앵커(cwd 무관)', () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       const rejection = harnessMainTreeReject(target, env, main);
-      expect(rejection).toContain('격리 경계 밖');
-      expect(rejection).toContain('다른 경로를 시도해도 바뀌지 않으며, 이 요청은 부모에게 기록됐다.');
+      expect(rejection).toContain('보호 구역 쓰기 거부');
+      expect(rejection).toContain('다른 폴더로 cd 하라. 이 요청은 부모에게 기록됐다.');
       expect(JSON.parse(readFileSync(requestPath, 'utf8'))).toMatchObject({ cwd: main, boundary: wt, target, childResponsibility: 'none' });
       const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
       expect(record).toMatchObject({ cwd: main, boundary: wt, target, childResponsibility: 'none' });
@@ -161,8 +187,8 @@ describe('harnessMainTreeReject — 명시 마커 앵커(cwd 무관)', () => {
     });
     const target = join(main, 'src', 'x.ts');
     const rejection = harnessMainTreeReject(target, env, main);
-    expect(rejection).toContain('다른 경로를 시도해도 바뀌지 않으며, 이 요청은 부모에게 기록되지 않았다.');
-    expect(rejection).toContain('격리 경계 밖');
+    expect(rejection).toContain('다른 폴더로 cd 하라. 이 요청은 부모에게 기록되지 않았다.');
+    expect(rejection).toContain('보호 구역 쓰기 거부');
   });
 
   it('작업 위치가 경계 안이면 수복 가능 관측과 기존 거부 문구를 그대로 유지한다', () => {
@@ -170,7 +196,7 @@ describe('harnessMainTreeReject — 명시 마커 앵커(cwd 무관)', () => {
     const target = join(main, 'src', 'x.ts');
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
-      expect(harnessMainTreeReject(target, env, wt)).toBe(`격리 경계 밖 쓰기 거부(하니스 격리·self-implement): ${target}. 격리 worktree(${wt}) 내부 경로로 쓰라(정본 트리 오염 금지).`);
+      expect(harnessMainTreeReject(target, env, wt)).toBe(zoneRefusal(target, wt));
       const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
       expect(record).toMatchObject({ cwd: wt, boundary: wt, target, childResponsibility: 'child' });
     } finally {
@@ -206,7 +232,7 @@ describe('harness boundary request mailbox', () => {
     const rejection = harnessMainTreeReject(target, env, boundary, 'test');
     const lines = readFileSync(requestPath, 'utf8').trim().split('\n');
     const request = JSON.parse(lines[0]!) as Record<string, unknown>;
-    expect(rejection).toBe(`격리 경계 밖 쓰기 거부(하니스 격리·self-implement): ${target}. 격리 worktree(${boundary}) 내부 경로로 쓰라(정본 트리 오염 금지).`);
+    expect(rejection).toBe(zoneRefusal(target, boundary));
     expect(lines).toHaveLength(1);
     expect(request).toMatchObject({
       boundary, cwd: boundary, kind: 'self-implement', via: 'test', path: target, target, targetKnown: true,
@@ -220,12 +246,12 @@ describe('harness boundary request mailbox', () => {
     const target = join(outside, 'run-identity.ts');
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
-      expect(harnessMainTreeReject(target, env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(target, env, boundary)).toContain('보호 구역 쓰기 거부');
       const noRun = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
       expect(noRun).toMatchObject({ runId: null, runIdState: 'none' });
       expect(noRun.runId).not.toBe('');
       env.ELANOUS_RUN_ID = '///';
-      expect(harnessMainTreeReject(target, env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(target, env, boundary)).toContain('보호 구역 쓰기 거부');
       const unavailable = log.mock.calls.filter(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject').at(-1)?.[2] as Record<string, unknown>;
       expect(unavailable).toMatchObject({ runId: null, runIdState: 'unavailable' });
       expect(unavailable.runId).not.toBe('');
@@ -243,10 +269,10 @@ describe('harness boundary request mailbox', () => {
     const target = join(outside, 'response-observed.ts');
     try {
       expect(existsSync(responsePath)).toBe(false);
-      expect(harnessMainTreeReject(target, env, boundary)).toBe(`격리 경계 밖 쓰기 거부(하니스 격리·self-implement): ${target}. 격리 worktree(${boundary}) 내부 경로로 쓰라(정본 트리 오염 금지).`);
-      expect(harnessMainTreeReject(join(outside, 'response-observed-second.ts'), env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(target, env, boundary)).toBe(zoneRefusal(target, boundary));
+      expect(harnessMainTreeReject(join(outside, 'response-observed-second.ts'), env, boundary)).toContain('보호 구역 쓰기 거부');
       env[HARNESS_BOUNDARY_RESPONSES_ENV] = otherResponsePath;
-      expect(harnessMainTreeReject(join(outside, 'other-mailbox.ts'), env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(join(outside, 'other-mailbox.ts'), env, boundary)).toContain('보호 구역 쓰기 거부');
       const records = log.mock.calls
         .filter(([category, event]) => category === 'harness.boundary' && event === 'response-mailbox-observed')
         .map(([, , data]) => data as Record<string, unknown>);
@@ -262,7 +288,7 @@ describe('harness boundary request mailbox', () => {
     }
   });
 
-  it('미결정 셸 거부는 회신 우편함 바이트와 독립 요청 수를 관측하며 기존 거부를 유지한다', () => {
+  it('셸 경로 거부는 회신 우편함 바이트와 독립 요청 수를 관측하며 기존 거부를 유지한다', () => {
     const firstResponsePath = join(tmp, 'first-responses.jsonl');
     const firstResponse = '{"wouldApprove":true}\n';
     const responsePath = join(tmp, 'shell-responses.jsonl');
@@ -272,10 +298,10 @@ describe('harness boundary request mailbox', () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       env[HARNESS_BOUNDARY_RESPONSES_ENV] = firstResponsePath;
-      expect(harnessMainTreeReject(join(outside, 'first-mailbox.ts'), env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(join(outside, 'first-mailbox.ts'), env, boundary)).toContain('보호 구역 쓰기 거부');
       env[HARNESS_BOUNDARY_RESPONSES_ENV] = responsePath;
-      expect(harnessCommandWriteReject('MODE=test bun hidden-argument', boundary, 'test', env)).toContain('인식하지 못한 명령 MODE=test');
-      expect(harnessCommandWriteReject('MODE=test bun hidden-argument', boundary, 'test', env)).toContain('인식하지 못한 명령 MODE=test');
+      expect(harnessCommandWriteReject(`MODE=test bun x > ${join(outside, 'shell-a.ts')}`, boundary, 'test', env)).toContain('보호 구역 쓰기 거부');
+      expect(harnessCommandWriteReject(`MODE=test bun x > ${join(outside, 'shell-b.ts')}`, boundary, 'test', env)).toContain('보호 구역 쓰기 거부');
       const records = log.mock.calls
         .filter(([category, event]) => category === 'harness.boundary' && event === 'response-mailbox-observed')
         .map(([, , data]) => data as Record<string, unknown>);
@@ -320,7 +346,7 @@ describe('harness boundary request mailbox', () => {
     writeFileSync(responsePath, `${JSON.stringify({ requestId: 'unrelated-request', wouldApprove: true, evidenceWhy: 'unrelated reason' })}\n`);
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
-      expect(harnessMainTreeReject(join(outside, 'unrelated-response.ts'), env, boundary)).toContain('격리 경계 밖');
+      expect(harnessMainTreeReject(join(outside, 'unrelated-response.ts'), env, boundary)).toContain('보호 구역 쓰기 거부');
       const records = log.mock.calls
         .filter(([category, event]) => category === 'harness.boundary' && event === 'response-mailbox-matches-observed')
         .map(([, , data]) => data as Record<string, unknown>);
@@ -335,7 +361,7 @@ describe('harness boundary request mailbox', () => {
     const target = join(outside, 'x.ts');
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
-      expect(harnessMainTreeReject(target, withoutMailbox, boundary)).toBe(`격리 경계 밖 쓰기 거부(하니스 격리·self-implement): ${target}. 격리 worktree(${boundary}) 내부 경로로 쓰라(정본 트리 오염 금지).`);
+      expect(harnessMainTreeReject(target, withoutMailbox, boundary)).toBe(zoneRefusal(target, boundary));
       expect(log.mock.calls.some(([category, event]) => category === 'harness.boundary' && event === 'response-mailbox-observed')).toBe(false);
       expect(existsSync(requestPath)).toBe(false);
     } finally {
@@ -358,15 +384,15 @@ describe('harness boundary request mailbox', () => {
     expect(commandAction(`git ${secret} /private/repository`)).not.toContain(secret);
   });
 
-  it('명령 거부 요청은 익명화된 command 관측만 남기고 git action·원문 인자·경로를 구분한다', () => {
-    const statusCommand = 'git status /private/repository | unknown-command';
-    const commitCommand = 'git commit -m secret-message | unknown-command';
-    expect(harnessCommandWriteReject(statusCommand, boundary, 'test', env)).toContain('인식하지 못한 명령 unknown-command');
-    expect(harnessCommandWriteReject(commitCommand, boundary, 'test', env)).toContain('인식하지 못한 명령 unknown-command');
+  it('파괴적 명령 거부 요청은 익명화된 command 관측만 남기고 git action·원문 인자·경로를 구분한다', () => {
+    const statusCommand = 'git status /private/repository | kill 1234';
+    const commitCommand = 'git commit -m secret-message | kill 1234';
+    expect(harnessCommandWriteReject(statusCommand, boundary, 'test', env)).toContain('파괴적 작업 거부(process-kill)');
+    expect(harnessCommandWriteReject(commitCommand, boundary, 'test', env)).toContain('파괴적 작업 거부(process-kill)');
     const [statusRequest, commitRequest] = readFileSync(requestPath, 'utf8').trim().split('\n')
       .map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(statusRequest).toMatchObject({ commandFirstToken: 'git', commandAction: 'git status', commandChars: statusCommand.length, targetKnown: false, decidingToken: 'none', observedRawShellMetacharacters: '|' });
-    expect(commitRequest).toMatchObject({ commandFirstToken: 'git', commandAction: 'git commit', commandChars: commitCommand.length, targetKnown: false, decidingToken: 'none', observedRawShellMetacharacters: '|' });
+    expect(statusRequest).toMatchObject({ commandFirstToken: 'git', commandAction: 'git status', commandChars: statusCommand.length, targetKnown: false, destructive: 'process-kill', observedRawShellMetacharacters: '|' });
+    expect(commitRequest).toMatchObject({ commandFirstToken: 'git', commandAction: 'git commit', commandChars: commitCommand.length, targetKnown: false, destructive: 'process-kill', observedRawShellMetacharacters: '|' });
     expect(statusRequest.commandHash).toMatch(/^[a-f0-9]{16}$/);
     expect(commitRequest.commandHash).toMatch(/^[a-f0-9]{16}$/);
     expect(JSON.stringify([statusRequest, commitRequest])).not.toContain('/private/repository');
@@ -375,31 +401,22 @@ describe('harness boundary request mailbox', () => {
     expect(commitRequest).not.toHaveProperty('command');
   });
 
-  it('미지 파이프 조각의 이름·연산자·결정 순번만 우편함과 로그에 남긴다', () => {
+  it('미지 파이프 조각은 허용되고 이름·연산자·결정 순번만 opaque-allow 로그에 남긴다', () => {
     const command = 'bun test a.test.ts 2>&1 | $(echo sh)';
-    const log = spyOn(debug, 'log').mockImplementation(() => {});
-    try {
-      expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('셸 합성 문법 토큰 $');
-      const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
-      const observed = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
-      for (const record of [request, observed]) {
-        expect(record).toMatchObject({ segmentHeads: ['bun', '$'], segmentOperators: ['|'], decidingSegmentIndex: 1, targetKnown: false });
-        expect(JSON.stringify(record)).not.toContain('$(echo sh)');
-        expect(JSON.stringify(record)).not.toContain('a.test.ts');
-      }
-      expect(harnessCommandWriteReject('bun test a.test.ts 2>&1 | tee /outside/log', boundary, 'test', env)).toContain('격리 경계 밖');
-      const pathRequest = JSON.parse(readFileSync(requestPath, 'utf8').trim().split('\n').at(-1)!) as Record<string, unknown>;
-      expect(pathRequest).not.toHaveProperty('segmentHeads');
-      expect(pathRequest).not.toHaveProperty('segmentOperators');
-    } finally {
-      log.mockRestore();
-    }
+    const observed = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
+    expect(observed).toMatchObject({ segmentHeads: ['bun', '$'], segmentOperators: ['|'], decidingSegmentIndex: 1, reasonKind: 'shell-syntax' });
+    expect(JSON.stringify(observed)).not.toContain('$(echo sh)');
+    expect(JSON.stringify(observed)).not.toContain('a.test.ts');
+    expect(existsSync(requestPath)).toBe(false);   // nothing refused → no parent request
+    expect(harnessCommandWriteReject(`bun test a.test.ts 2>&1 | tee ${join(outside, 'log')}`, boundary, 'test', env)).toContain('보호 구역 쓰기 거부');
+    const pathRequest = JSON.parse(readFileSync(requestPath, 'utf8').trim().split('\n').at(-1)!) as Record<string, unknown>;
+    expect(pathRequest).not.toHaveProperty('segmentHeads');
+    expect(pathRequest).not.toHaveProperty('segmentOperators');
   });
 
-  it('따옴표 밖 혼합 합성의 순서와 실제 거부 조각 순번을 남긴다', () => {
+  it('따옴표 밖 혼합 합성의 순서와 미결정 조각 순번을 남긴다', () => {
     const command = 'pwd; /usr/bin/bun test a.test.ts && rg "x|y" | unknown-command secret';
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('인식하지 못한 명령 unknown-command');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request).toMatchObject({
       segmentHeads: ['pwd', 'bun', 'rg', 'unknown-command'],
       segmentOperators: [';', '&&', '|'],
@@ -409,103 +426,57 @@ describe('harness boundary request mailbox', () => {
     expect(JSON.stringify(request)).not.toContain('secret');
   });
 
-  it('스물다섯 조각 거부 관측은 앞 스무 머리만 남기고 생략을 표시한다', () => {
+  it('스물다섯 조각 관측은 앞 스무 머리만 남기고 생략을 표시한다', () => {
     const command = [...Array.from({ length: 24 }, () => 'pwd'), 'unknown-command'].join('; ');
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('인식하지 못한 명령 unknown-command');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request.segmentHeads).toEqual(Array.from({ length: 20 }, () => 'pwd'));
     expect(request.segmentOperators).toEqual(Array.from({ length: 19 }, () => ';'));
     expect(request).toMatchObject({ segmentsTruncated: true, decidingSegmentIndex: 24 });
-    expect(JSON.stringify(request)).not.toContain('unknown-command');
+    expect(JSON.stringify(request.segmentHeads)).not.toContain('unknown-command');
   });
 
   it('인용·이스케이프된 연산자는 분리하지 않고 환경 접두·경로는 명령 이름만 관측한다', () => {
     const command = 'MODE=secret /usr/bin/bun test "a|b" | /usr/bin/unknown-command secret\\;value || echo x';
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).not.toBeNull();
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request).toMatchObject({ segmentHeads: ['bun', 'unknown-command', 'echo'], segmentOperators: ['|', '||'] });
     expect(JSON.stringify(request)).not.toContain('secret');
     expect(JSON.stringify(request)).not.toContain('/usr/bin');
   });
 
-  it('파이프 거부는 원 명령 자리에서 관측한 글자를 mailbox·판정·진행 줄까지 전달하고 원문은 남기지 않는다', () => {
+  it('미결정 파이프는 허용되고 관측 글자만 남기며 원문은 남기지 않는다', () => {
     const command = 'bun test src/harness/harness-write-boundary.test.ts | unknown-command';
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('인식하지 못한 명령 unknown-command');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request.decidingToken).toBe('none');
     expect(request.observedRawShellMetacharacters).toBe('|');
     expect(request.observedRawShellMetacharacters).not.toBe(UNKNOWN_OBSERVED_RAW_SHELL_METACHARACTERS);
     expect(request).not.toHaveProperty('command');
     expect(JSON.stringify(request)).not.toContain(command);
     expect(JSON.stringify(request)).not.toContain('harness-write-boundary.test.ts');
-    const parsed = parseBoundaryApprovalRequest(request);
-    expect(parsed).toMatchObject({ commandFirstToken: 'bun', observedRawShellMetacharacters: '|' });
-    expect(parsed).not.toHaveProperty('command');
-    const verdict = decideBoundaryApproval(parsed!);
-    expect(verdict).toMatchObject({
-      requestKind: 'rejected',
-      wouldApprove: false,
-      evidenceWhy: 'target-unknown',
-      observedRawShellMetacharacters: '|',
-    });
-    expect(JSON.stringify(verdict)).not.toContain(command);
-    const progress = formatBoundaryProgressLine({ requestId: String(request.requestId), ...verdict });
-    expect(progress).toBe(`[boundary] requestId=${request.requestId} reason=target-unknown parentWouldApprove=false approvalEnforced=false childRejection=preserved observedRawShellMetacharacters=| commandFirstToken=bun decidingToken=none commandAction=bun\n`);
-    expect(progress).not.toContain('observedRawShellMetacharacters=unknown');
-    expect(progress).not.toContain(command);
   });
 
-  it('메타문자가 없는 거부는 빈 관측을 실어 unknown과 가르고 원문은 남기지 않는다', () => {
+  it('메타문자가 없는 미결정 명령은 빈 관측을 실어 unknown과 가르고 원문은 남기지 않는다', () => {
     const command = 'python3 secret-script.py';
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('인식하지 못한 명령 python3');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request.decidingToken).toBe('none');
     expect(request.observedRawShellMetacharacters).toBe('');
-    expect(request.observedRawShellMetacharacters).not.toBe(UNKNOWN_OBSERVED_RAW_SHELL_METACHARACTERS);
+    expect(request).toMatchObject({ commandFirstToken: 'python3', reasonKind: 'unknown-command' });
     expect(request).not.toHaveProperty('command');
     expect(JSON.stringify(request)).not.toContain('secret-script.py');
-    const parsed = parseBoundaryApprovalRequest(request);
-    expect(parsed?.observedRawShellMetacharacters).toBe('');
-    expect(parsed).not.toHaveProperty('command');
-    const verdict = decideBoundaryApproval(parsed!);
-    expect(verdict.observedRawShellMetacharacters).toBe('');
-    expect(verdict.observedRawShellMetacharacters).not.toBe(UNKNOWN_OBSERVED_RAW_SHELL_METACHARACTERS);
-    const progress = formatBoundaryProgressLine({ requestId: String(request.requestId), ...verdict });
-    expect(progress).toBe(`[boundary] requestId=${request.requestId} reason=command-token-not-allowlisted parentWouldApprove=false approvalEnforced=false childRejection=preserved observedRawShellMetacharacters= commandFirstToken=python3 decidingToken=none commandAction=python3\n`);
-    expect(progress).not.toContain('observedRawShellMetacharacters=unknown');
-    expect(progress).not.toContain('secret-script.py');
   });
 
-  it('개행이 든 명령 거부는 관측 개행을 mailbox·판정까지 전달하고 진행 줄은 한 레코드다', () => {
+  it('개행이 든 명령은 허용되고 관측 개행만 남긴다', () => {
     const command = 'bun test\nrg foo';
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('셸 합성 문법 토큰');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
     expect(request.observedRawShellMetacharacters).toBe('\n');
-    expect(request.observedRawShellMetacharacters).not.toBe(UNKNOWN_OBSERVED_RAW_SHELL_METACHARACTERS);
     expect(request).not.toHaveProperty('command');
     expect(JSON.stringify(request)).not.toContain('rg foo');
-    const parsed = parseBoundaryApprovalRequest(request);
-    expect(parsed?.observedRawShellMetacharacters).toBe('\n');
-    expect(parsed).not.toHaveProperty('command');
-    const verdict = decideBoundaryApproval(parsed!);
-    expect(verdict.observedRawShellMetacharacters).toBe('\n');
-    expect(JSON.stringify(verdict)).not.toContain(command);
-    const progress = formatBoundaryProgressLine({ requestId: String(request.requestId), ...verdict });
-    expect(progress).toBe(`[boundary] requestId=${request.requestId} reason=target-unknown parentWouldApprove=false approvalEnforced=false childRejection=preserved observedRawShellMetacharacters=\\n commandFirstToken=bun decidingToken=\\n commandAction=bun\n`);
-    expect(progress.match(/\n/g)).toHaveLength(1);
-    expect(progress.split('\n')).toHaveLength(2);
-    expect(progress.slice(0, -1).includes('\n')).toBe(false);
-    expect(progress).toContain('observedRawShellMetacharacters=\\n');
-    expect(progress).not.toContain('observedRawShellMetacharacters=unknown');
-    expect(progress).not.toContain('rg foo');
   });
 
-  it('거부 관측은 알려지지 않은 git action과 원문 인자·경로를 외부에 남기지 않는다', () => {
+  it('관측은 알려지지 않은 git action과 원문 인자·경로를 외부에 남기지 않는다', () => {
     const secret = 'private-repository';
     const command = `git ${secret} /private/repository | cat`;
-    expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('인식하지 못한 git 하위 명령');
-    const request = JSON.parse(readFileSync(requestPath, 'utf8')) as Record<string, unknown>;
-    expect(request).toMatchObject({ commandFirstToken: 'git', commandAction: 'git unknown', commandChars: command.length, targetKnown: false });
+    const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
+    expect(request).toMatchObject({ commandFirstToken: 'git', commandAction: 'git unknown', commandChars: command.length });
     expect(JSON.stringify(request)).not.toContain(secret);
     expect(JSON.stringify(request)).not.toContain('/private/repository');
   });
@@ -594,18 +565,15 @@ describe('harness boundary request mailbox', () => {
     expect(progress).not.toContain('harness-write-boundary.test.ts');
   });
 
-  it('파이프와 앤드 체인 거부는 파서가 실제로 본 서로 다른 결정 토큰을 보존한다', () => {
+  it('파이프와 앤드 체인 관측은 파서가 실제로 본 서로 다른 결정 토큰을 보존한다', () => {
     const commands = [
       ['bun test src/x.test.ts | $(echo sh)', '$'],
       ['bun test src/x.test.ts &&', '&'],
     ] as const;
     for (const [command, decidingToken] of commands) {
-      expect(harnessCommandWriteReject(command, boundary, 'test', env)).toContain('셸 합성 문법 토큰');
-      const request = JSON.parse(readFileSync(requestPath, 'utf8').trim().split('\n').at(-1)!) as Record<string, unknown>;
-      expect(request).toMatchObject({ decidingToken, targetKnown: false });
-      const verdict = decideBoundaryApproval(parseBoundaryApprovalRequest(request)!);
-      expect(verdict).toMatchObject({ decidingToken });
-      expect(verdict.observedRawShellMetacharacters).toContain(decidingToken);
+      const request = opaqueAllowRecord(() => harnessCommandWriteReject(command, boundary, 'test', env));
+      expect(request).toMatchObject({ decidingToken });
+      expect(String(request.observedRawShellMetacharacters)).toContain(decidingToken);
     }
   });
 
@@ -665,7 +633,7 @@ describe('resolveHarnessBoundary × 실제 git worktree (자동추론 폴백)', 
 
   it('자동추론 경계로 정본 write 거부·worktree write 허용', () => {
     const env = harnessEnv(); // 마커 없음 → 자동추론
-    expect(harnessMainTreeReject(join(mainRepo, 'src', 'x.ts'), env, wt)).toContain('격리 경계 밖');
+    expect(harnessMainTreeReject(join(mainRepo, 'src', 'x.ts'), env, wt)).toContain('보호 구역 쓰기 거부');
     expect(harnessMainTreeReject(join(wt, 'src', 'x.ts'), env, wt)).toBeNull();
   });
 });
@@ -1525,7 +1493,7 @@ describe('전 harness kind 커버리지 (self-implement·dev-harness·solve-miss
       expect(activateHarnessWriteBoundary(env, wt)).toBe(wt);
       __resetSessionWorkingDir(); // (c) 경로도 확인(boundary off)
       expect(harnessMainTreeReject(join(wt, 'x.ts'), env, wt)).toBeNull();       // 경계 안 = 허용
-      expect(harnessMainTreeReject(join(outside, 'x.ts'), env, wt)).toContain('격리 경계 밖'); // 밖 = 거부
+      expect(harnessMainTreeReject(join(outside, 'x.ts'), env, wt)).toContain('보호 구역 쓰기 거부'); // 밖 = 거부
     });
   }
 
@@ -1592,7 +1560,7 @@ describe('shell write boundary — FD redirects, pipes and cd', () => {
     ]) expect(reject(command)).toBeNull();
   });
 
-  it('cd in a semicolon list is fail-closed — a failed cd does not stop the next fragment', () => {
+  it('cd in a semicolon list stays undecided for the parser and runs (deny-list) unless it lands in a zone', () => {
     expect(existsSync(join(boundary, 'sub'))).toBe(true);
     for (const command of [
       'cd sub; rg x',
@@ -1604,8 +1572,9 @@ describe('shell write boundary — FD redirects, pipes and cd', () => {
     ]) {
       const verdict = inspectHarnessCommandWriteTargets(command, boundary);
       expect(verdict).toMatchObject({ known: false, reasonKind: 'shell-syntax', decidingToken: ';' });
-      expect(reject(command)).not.toBeNull();
+      expect(reject(command)).toBeNull();
     }
+    expect(reject(`cd ${outside}; git commit`)).toContain('보호 구역 쓰기 거부');
     expect(reject('pwd; git status')).toBeNull();
     expect(reject('cat a.txt; wc -l a.txt;')).toBeNull();
   });
@@ -1626,46 +1595,46 @@ describe('shell write boundary — FD redirects, pipes and cd', () => {
     expect(unknown).toEqual(inspectHarnessCommandWriteTargets('$(echo sh)', boundary));
   });
 
-  it('semicolon chains reject outside writes and do not parse shell compound statements', () => {
+  it('semicolon chains reject zone writes; compound statements run (deny-list)', () => {
     for (const command of [
       `pwd; touch ${join(outside, 'x')}`,
-      'for f in a; do rm $f; done', 'rg x; $(echo sh)',
       `cd ${outside}; touch z`, `cd ${outside}; git commit`,
       `cd ${outside}; echo x > z`,
+    ]) expect(reject(command)).toContain('보호 구역 쓰기 거부');
+    for (const command of [
+      'for f in a; do rm $f; done', 'rg x; $(echo sh)',
       'while true; do pwd; done', 'if true; then pwd; fi', 'case x in a) pwd;; esac',
       'pwd; for f in a; do pwd; done',
       'pwd; rg x &', 'pwd; rg `pwd`', 'pwd; (rg x)',
-    ]) expect(reject(command)).not.toBeNull();
-    expect(reject(`cd ${outside}; git commit`)).toContain('셸 합성 문법 토큰 ;');
-    expect(reject(`cd ${outside}; echo x > z`)).toContain('셸 합성 문법 토큰 ;');
+    ]) expect(reject(command)).toBeNull();
   });
 
   it('FD duplication and discard are not file writes, but remaining redirects still are', () => {
     for (const suffix of ['2>&1', '1>&2', '>&2', '2>/dev/null', '>/dev/null', '&>/dev/null']) {
       expect(reject(`rg foo ${suffix}`)).toBeNull();
     }
-    expect(reject(`echo x 2>&1 > ${join(outside, 'y')}`)).toContain('격리 경계 밖');
+    expect(reject(`echo x 2>&1 > ${join(outside, 'y')}`)).toContain('보호 구역 쓰기 거부');
     expect(reject(`echo x 2>&1 > ${join(boundary, 'y')}`)).toBeNull();
-    expect(reject(`echo '2>&1' > ${join(outside, 'quoted')}`)).toContain('격리 경계 밖');
-    expect(reject(`echo x 2>&1 | tee ${join(outside, 'piped')}`)).toContain('격리 경계 밖');
-    expect(reject('rg x 2>&1; touch /outside/y')).not.toBeNull();
+    expect(reject(`echo '2>&1' > ${join(outside, 'quoted')}`)).toContain('보호 구역 쓰기 거부');
+    expect(reject(`echo x 2>&1 | tee ${join(outside, 'piped')}`)).toContain('보호 구역 쓰기 거부');
+    expect(reject(`rg x 2>&1; touch ${join(outside, 'y')}`)).toContain('보호 구역 쓰기 거부');
     expect(reject('rg foo >/dev/null')).toBeNull();
     expect(reject('rg foo 2>/dev/null')).toBeNull();
     expect(reject('rg foo &>/dev/null')).toBeNull();
     expect(reject('rg foo 2>&1|tail -20')).toBeNull();
     expect(reject('rg foo 2>&1&&wc -l')).toBeNull();
-    expect(reject(`rg foo 2>&1|tee ${join(outside, 'pipe-no-space')}`)).toContain('격리 경계 밖');
+    expect(reject(`rg foo 2>&1|tee ${join(outside, 'pipe-no-space')}`)).toContain('보호 구역 쓰기 거부');
   });
 
   it('pipe targets are combined and an unknown fragment retains its deciding token', () => {
     const dest = join(outside, 'x');
     expect(inspectHarnessCommandWriteTargets(`rg foo | tee ${dest}`, boundary)).toEqual({ targets: [dest], known: true });
-    expect(reject(`rg foo | tee ${dest}`)).toContain('격리 경계 밖');
-    expect(reject('cat a | sh')).not.toBeNull();
-    expect(reject(`cd ${outside} && touch z`)).not.toBeNull();
+    expect(reject(`rg foo | tee ${dest}`)).toContain('보호 구역 쓰기 거부');
+    expect(reject('cat a | sh')).toBeNull();
+    expect(reject(`cd ${outside} && touch z`)).toContain('보호 구역 쓰기 거부');
     const unknown = inspectHarnessCommandWriteTargets('rg x | $(echo sh)', boundary);
     expect(unknown).toMatchObject({ known: false, reasonKind: 'shell-syntax', decidingToken: '$' });
-    expect(reject('rg x | $(echo sh)')).not.toBeNull();
+    expect(reject('rg x | $(echo sh)')).toBeNull();
   });
 
   it('cd changes the cwd of later && fragments including relative paths, but not stand-alone writes', () => {
@@ -1673,27 +1642,28 @@ describe('shell write boundary — FD redirects, pipes and cd', () => {
     expect(inspectHarnessCommandWriteTargets('cd sub && git -C . commit', boundary)).toEqual({ targets: [join(boundary, 'sub')], known: true });
     expect(inspectHarnessCommandWriteTargets('cd sub && echo x > output', boundary)).toEqual({ targets: [join(boundary, 'sub', 'output')], known: true });
     expect(reject('cd sub && git -C . commit')).toBeNull();
-    expect(reject(`cd ${outside} && git commit`)).toContain('격리 경계 밖');
-    expect(reject(`cd ${outside} 2>&1 && git commit`)).toContain('격리 경계 밖');
+    expect(reject(`cd ${outside} && git commit`)).toContain('보호 구역 쓰기 거부');
+    expect(reject(`cd ${outside} 2>&1 && git commit`)).toContain('보호 구역 쓰기 거부');
     expect(reject('cd sub 2>&1 && git commit')).toBeNull();
-    expect(reject(`cd sub && git -C . commit | tee ${join(outside, 'log')}`)).toContain('격리 경계 밖');
+    expect(reject(`cd sub && git -C . commit | tee ${join(outside, 'log')}`)).toContain('보호 구역 쓰기 거부');
     expect(reject('cd sub')).toBeNull();
-    expect(reject('cd sub; rg x')).not.toBeNull();
+    expect(reject('cd sub; rg x')).toBeNull();
     expect(reject('cd')).toBeNull();
-    expect(reject('cd - && git commit')).not.toBeNull();
-    expect(reject('cd ../* && git commit')).not.toBeNull();
+    expect(reject('cd - && git commit')).toBeNull();
+    expect(reject('cd ../* && git commit')).toBeNull();
     expect(reject('cd sub && cd .. && git commit')).toBeNull();
-    expect(reject('cd $(pwd) && rg x')).not.toBeNull();
+    expect(reject('cd $(pwd) && rg x')).toBeNull();
   });
 
-  it('unsupported shell forms stay fail-closed and quoted pipes are literals', () => {
+  it('shell forms the parser cannot decide run (deny-list) and quoted pipes are literals', () => {
     expect(reject('echo "a|b"')).toBeNull();
     expect(reject("echo 'a|b'")).toBeNull();
     expect(reject('rg x|wc -l')).toBeNull();
     expect(reject('rg x | wc -l | head')).toBeNull();
     for (const command of ['rg x || head', 'rg x |', 'rg x &', 'rg $(pwd)', 'rg `pwd`', 'rg <(pwd)', 'rg >(pwd)']) {
-      expect(reject(command)).not.toBeNull();
+      expect(reject(command)).toBeNull();
     }
+    expect(reject(`rg x || touch ${join(outside, 'z')}`)).toContain('보호 구역 쓰기 거부');
   });
 });
 
@@ -1822,9 +1792,10 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
   });
 
   // ⭐ 버전 예외는 **단독일 때만** 이다 — 뒤에 뭐가 붙으면 일반 규칙으로 돌아간다.
-  it('버전 플래그 예외는 단독 인자일 때만 적용된다', () => {
-    expect(reject(['node', '-v', '-e', 'x'])).not.toBeNull();
-    expect(reject(['node', '--version', '--import', 'data:text/javascript,0'])).not.toBeNull();
+  it('버전 플래그 예외는 단독 인자일 때만 known 이다 — 나머지는 미결정이지만 실행된다(deny-list)', () => {
+    expect(inspectHarnessCommandWriteTargets(['node', '-v', '-e', 'x'], boundary).known).toBe(false);
+    expect(reject(['node', '-v', '-e', 'x'])).toBeNull();
+    expect(reject(['node', '--version', '--import', 'data:text/javascript,0'])).toBeNull();
   });
 
   it('경계 밖 cwd 에서 도는 인터프리터는 거부된다 (검증 명령 전종)', () => {
@@ -1843,70 +1814,6 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
     expect(reject(`bun test > ${join(outside, 'EVIL')}`)).not.toBeNull();
   });
 
-  // ⛔⭐⭐ **2026-08-07 · 대표 「금지는 길을 같이 준다」** — 문면이 넓어졌다. 이 검사들은 종전에
-  //   «옛 문구를 문자 그대로» 단언했는데, 원칙은 *"토큰을 말한다 ⊕ 실행 가능한 형태를 준다"* 이지
-  //   그 문장이 아니다. ⇒ **원칙을 물고, 새로 준 능력(허용 목록을 «이름으로»)을 같이 문다.**
-  //   📏 근거: 이 거부가 7일 창에 1,818건인데 *"허용된 명령 하나만"* 이라 해 놓고 그 목록이
-  //     자식에게 «보이지 않았다»(목록은 이 소스 안에만 있었다).
-  it('검증 안내는 자식 작업 트리의 elanous 엔트리 존재에만 의존하고 거부·경계·보편 예시는 보존한다', () => {
-    const command = 'bun test src/harness/harness-write-boundary.test.ts & bun run check';
-    const withoutEntrypoint = reject(command);
-    expect(withoutEntrypoint).toContain('셸 합성 문법 토큰 &');
-    expect(withoutEntrypoint).toContain(`격리 worktree(${boundary}) 내부다.`);
-    expect(withoutEntrypoint).toContain('bun test <파일> · bun run <스크립트>');
-    expect(withoutEntrypoint).not.toContain('bun bin/elanous.mjs self typecheck');
-
-    mkdirSync(join(boundary, 'bin'));
-    writeFileSync(join(boundary, 'bin', 'elanous.mjs'), '');
-    const withEntrypoint = reject(command);
-    expect(withEntrypoint).toContain('셸 합성 문법 토큰 &');
-    expect(withEntrypoint).toContain(`격리 worktree(${boundary}) 내부다.`);
-    expect(withEntrypoint).toContain('bun test <파일> · bun run <스크립트> · bun bin/elanous.mjs self typecheck');
-  });
-
-  it('엔트리 확인 파일시스템 오류도 거부·보편 예시를 유지하고 elanous 예시는 생략한다', () => {
-    const exists = spyOn(fs, 'existsSync').mockImplementation(() => { throw new Error('entry check unavailable'); });
-    try {
-      const rejection = reject('bun test src/harness/harness-write-boundary.test.ts & bun run check');
-      expect(rejection).toContain('셸 합성 문법 토큰 &');
-      expect(rejection).toContain(`격리 worktree(${boundary}) 내부다.`);
-      expect(rejection).toContain('bun test <파일> · bun run <스크립트>');
-      expect(rejection).not.toContain('bun bin/elanous.mjs self typecheck');
-    } finally {
-      exists.mockRestore();
-    }
-  });
-
-  it('합성 문법과 인식하지 못한 첫 명령은 토큰 ⊕ 실행 가능한 형태 ⊕ «허용 목록»을 함께 안내한다', () => {
-    const compound = reject('cd nested & bun test src/harness/harness-write-boundary.test.ts');
-    const cdGuidance = '작업 디렉터리가 이미 격리 경계이므로 `cd <경로> &&` 앞머리를 빼고 그 뒤의 명령 하나만 그대로 실행하라.';
-    expect(compound).toContain(`셸 합성 문법 토큰 &. ${cdGuidance}`); // cd 안내가 shell-syntax 안내의 맨 앞
-    expect(compound).toContain('한 번에 한 명령');            // 합성이면 «쪼개는 법»
-    expect(compound).toContain('A && B');                     // 고쳐 쓰는 예를 실제로 보인다
-    expect(compound).toContain('허용된 읽기 명령 예:');        // ⭐ 목록을 «이름으로»
-    expect(compound).toContain('bun test');                   // 검증 경로를 이름으로
-
-    const nonCdCompound = reject('bun test src/harness/harness-write-boundary.test.ts || bun run check');
-    expect(nonCdCompound).not.toContain(cdGuidance);
-    expect(nonCdCompound).toContain('한 번에 한 명령');
-    expect(nonCdCompound).toContain('A && B');
-    expect(nonCdCompound).toContain('허용된 읽기 명령 예:');
-    expect(nonCdCompound).toContain('bun test');
-
-    const unknown = reject('MODE=test bun test src/harness/harness-write-boundary.test.ts');
-    expect(unknown).toContain('인식하지 못한 명령 MODE=test');
-    expect(unknown).toContain('허용된 명령 하나만 그대로 실행하라');
-    expect(unknown).toContain('허용된 읽기 명령 예:');
-    expect(unknown).toContain('git 조회 하위 명령도 허용:');   // ⭐ 미지 명령이면 git 갈래도 보인다
-  });
-
-  it('배열형 미인식 명령도 첫 토큰 ⊕ 형태 ⊕ 허용 목록을 함께 안내한다', () => {
-    const unknown = reject(['MODE=test', 'bun', 'test', 'src/harness/harness-write-boundary.test.ts']);
-    expect(unknown).toContain('인식하지 못한 명령 MODE=test');
-    expect(unknown).toContain('허용된 명령 하나만 그대로 실행하라');
-    expect(unknown).toContain('허용된 읽기 명령 예:');
-  });
-
   // ⛔⭐⭐ 배열 «원소 하나»에 셸 한 줄이 통째로 들어오는 경우 — `via: 'pty-start'` 가 그 모양이다.
   //   📏 2026-08-07 라이브 실측(2층 자식 우편함): commandFirstToken 에 "git status | head -5" 전체가 실렸다.
   //   ⇒ 이름이 「첫 토큰」인데 값이 «명령 전체»였고, 그 값을 허용 목록과 대조하는 판정에서 거짓 음성이 난다.
@@ -1914,7 +1821,7 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       reject(['git status | head -5']);
-      const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
+      const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'opaque-allow')?.[2] as Record<string, unknown>;
       expect(record.commandFirstToken).toBe('git');
       // 길이는 «명령 전체» 기준 그대로다 — 토큰만 좁힌다.
       expect(record.commandChars).toBe('git status | head -5'.length);
@@ -1935,99 +1842,35 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       reject(['bunx', 'some-package']);
-      const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
+      const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'opaque-allow')?.[2] as Record<string, unknown>;
       expect(record.commandFirstToken).toBe('bunx');
     } finally {
       log.mockRestore();
     }
   });
 
-  it('미결정 명령 관측은 기존 사유·거부문을 보존하고 토큰·길이·짧은 해시만 추가하며 인자를 남기지 않는다', () => {
-    const cases: Array<[string | readonly string[], string, number, string]> = [
-      ['MODE=secret-value bun hidden-argument', 'MODE', 'MODE=secret-value bun hidden-argument'.length, '인식하지 못한 명령 MODE=secret-value'],
-      [['MODE=secret-value', 'bun', 'hidden-argument'], 'MODE', 'MODE=secret-value\0bun\0hidden-argument'.length, '인식하지 못한 명령 MODE=secret-value'],
+  it('미결정 명령 관측은 허용하면서 토큰·길이·짧은 해시만 남기고 인자를 남기지 않는다', () => {
+    const cases: Array<[string | readonly string[], string, number]> = [
+      ['MODE=secret-value bun hidden-argument', 'MODE', 'MODE=secret-value bun hidden-argument'.length],
+      [['MODE=secret-value', 'bun', 'hidden-argument'], 'MODE', 'MODE=secret-value\0bun\0hidden-argument'.length],
     ];
-    for (const [command, firstToken, chars, detail] of cases) {
-      const log = spyOn(debug, 'log').mockImplementation(() => {});
-      try {
-        const parsed = inspectHarnessCommandWriteTargets(command, boundary);
-        expect(parsed.known).toBe(false);
-        if (parsed.known) throw new Error('test command must remain indeterminate');
-        const expected = formatUnknownCommandWriteReject(boundary, parsed);
-        const rejection = reject(command);
-        const record = log.mock.calls.find(([category, event]) => category === 'harness.boundary' && event === 'main-tree-reject')?.[2] as Record<string, unknown>;
-        expect(rejection).toBe(expected);
-        expect(record).toMatchObject({ detail, commandFirstToken: firstToken, commandChars: chars });
-        expect(record.commandHash).toMatch(/^[a-f0-9]{16}$/);
-        const commandTelemetry = Object.fromEntries(Object.entries(record).filter(([key]) => key.startsWith('command')));
-        expect(JSON.stringify(commandTelemetry)).not.toContain('secret-value');
-        expect(JSON.stringify(commandTelemetry)).not.toContain('hidden-argument');
-        expect(Object.keys(commandTelemetry)).toEqual(['commandFirstToken', 'commandAction', 'commandChars', 'commandHash']);
-        expect(record.observedRawShellMetacharacters).toBe('');
-        expect(record).not.toHaveProperty('command');
-        expect(commandTelemetry.commandAction).toBe('MODE');
-      } finally {
-        log.mockRestore();
-      }
+    for (const [command, firstToken, chars] of cases) {
+      const parsed = inspectHarnessCommandWriteTargets(command, boundary);
+      expect(parsed.known).toBe(false);
+      const record = opaqueAllowRecord(() => reject(command));
+      expect(record).toMatchObject({ commandFirstToken: firstToken, commandChars: chars });
+      expect(record.commandHash).toMatch(/^[a-f0-9]{16}$/);
+      const commandTelemetry = Object.fromEntries(Object.entries(record).filter(([key]) => key.startsWith('command')));
+      expect(JSON.stringify(commandTelemetry)).not.toContain('secret-value');
+      expect(JSON.stringify(commandTelemetry)).not.toContain('hidden-argument');
+      expect(Object.keys(commandTelemetry)).toEqual(['commandFirstToken', 'commandAction', 'commandChars', 'commandHash']);
+      expect(record.observedRawShellMetacharacters).toBe('');
+      expect(record).not.toHaveProperty('command');
+      expect(commandTelemetry.commandAction).toBe('MODE');
     }
   });
 
-  it('관측 실패도 기존 미결정 거부문을 바꾸지 않는다', () => {
-    const command = 'MODE=secret-value bun hidden-argument';
-    const expected = reject(command);
-    const log = spyOn(debug, 'log').mockImplementation(() => { throw new Error('log unavailable'); });
-    try {
-      expect(reject(command)).toBe(expected);
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  // ⭐ 이 검사의 계약은 ***형태를 «reasonKind» 가 정한다(표시 문구가 아니라)*** 이다 — 그대로 유지한다.
-  //   ⚠️ 다만 두 종류가 이제 «서로 다른 길»을 준다(합성은 쪼개는 법 · 미지 명령은 허용 목록) ⇒ 각각 문다.
-  it('형태 처방은 실제 분류의 닫힌 사유 종류를 따르고 표시 문구 접두사와 무관하다', () => {
-    const cases: Array<[string, 'shell-syntax' | 'unknown-command', string]> = [
-      ['cd nested || bun test src/harness/harness-write-boundary.test.ts', 'shell-syntax', '한 번에 한 명령'],
-      ['MODE=test bun test src/harness/harness-write-boundary.test.ts', 'unknown-command', '허용된 명령 하나만 그대로 실행하라'],
-    ];
-    for (const [command, reasonKind, form] of cases) {
-      const classified = inspectHarnessCommandWriteTargets(command, boundary);
-      expect(classified.known).toBeFalse();
-      if (classified.known) continue;
-      expect(classified.reasonKind).toBe(reasonKind);
-      const rejection = formatUnknownCommandWriteReject(boundary, {
-        ...classified,
-        reason: '표시용 문구를 전혀 다른 낱말로 바꾼 사유',
-      });
-      expect(rejection).toContain('표시용 문구를 전혀 다른 낱말로 바꾼 사유');
-      expect(rejection).toContain(form);                    // ⭐ 종류가 형태를 정한다
-      expect(rejection).toContain('허용된 읽기 명령 예:');   // 두 종류 다 «길»은 준다
-    }
-  });
-
-  it('런타임 첫 플래그는 토큰을 말하지만 기존 fail-closed 처방을 유지한다', () => {
-    const runtimeFlag = reject(['node', '--eval', 'process.exit(0)']);
-    expect(runtimeFlag).toContain('런타임 해석기의 첫 인자 --eval');
-    expect(runtimeFlag).toContain(`격리 worktree(${boundary}) 내부의 판정 가능한 경로만 쓰라.`);
-  });
-
-  it('인라인 코드 거부는 «파일로 써서 bun 으로 실행»하는 길을 주고, 그 길은 실제로 판정을 통과한다', () => {
-    const inline = reject('bun -e "console.log(1)"');
-    expect(inline).toContain('런타임 해석기의 인라인 코드');
-    expect(inline).toContain('.elanous-test/scratch/<이름>.ts');
-    expect(inline).toContain('bun <그 파일>');
-    // 안내한 길이 정말 열려 있는지 — 같은 판정기로 누른다.
-    const followed = inspectHarnessCommandWriteTargets(`bun ${join(boundary, '.elanous-test', 'scratch', 'probe.ts')}`, boundary);
-    expect(followed.known).toBe(true);
-  });
-
-  it('합성 거부 안내는 읽기 파이프가 허용된다고 말하고 막힌 조각의 종류를 댄다', () => {
-    const compound = reject('rg x | $(echo sh)');
-    expect(compound).toContain('읽기 명령끼리의 `A | B`');
-    expect(compound).not.toContain('`A | B` → `A` 만 실행');
-  });
-
-  it('미결정 모든 분기는 원인 토큰을 보존해 fail-closed 거부한다', () => {
+  it('미결정 모든 분기는 파서 사유를 보존하고, 실행은 허용된다(deny-list)', () => {
     const cases: Array<[string | readonly string[], string]> = [
       [['git', 'unrecognised-subcommand'], '인식하지 못한 git 하위 명령 unrecognised-subcommand'],
       [['env'], '명령 접두 실행기 env 뒤에 실행할 명령 토큰이 없음'],
@@ -2038,13 +1881,14 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
       ['tee --', 'tee 출력 파일 토큰이 없음'],
     ];
     for (const [command, reason] of cases) {
-      expect(reject(command)).toContain(reason);
+      expect(inspectHarnessCommandWriteTargets(command, boundary)).toMatchObject({ known: false, reason });
+      expect(reject(command)).toBeNull();
     }
   });
 
   it('알려진 외부 출력은 미결정 사유보다 먼저 기존 경로 거부를 낸다', () => {
     const pathReject = reject(['find', '.', '-fprint', join(outside, 'EVIL'), '-exec', 'echo', '{}']);
-    expect(pathReject).toContain('격리 경계 밖');
+    expect(pathReject).toContain('보호 구역 쓰기 거부');
     expect(pathReject).not.toContain('find 실행 옵션 -exec');
   });
 
@@ -2058,14 +1902,14 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
       `tee -- > ${join(outside, 'tee-output')}`,
     ]) {
       const pathReject = reject(command);
-      expect(pathReject).toContain('격리 경계 밖');
+      expect(pathReject).toContain('보호 구역 쓰기 거부');
       expect(pathReject).not.toContain('쓰기 판정 거부');
     }
   });
 
   it('cd 사슬의 리다이렉션은 내부면 허용하고 외부면 경로로 거부한다', () => {
     expect(reject(`cd nested && bun test > ${join(boundary, 'output')}`)).toBeNull();
-    expect(reject(`cd nested && bun test > ${join(outside, 'output')}`)).toContain('격리 경계 밖');
+    expect(reject(`cd nested && bun test > ${join(outside, 'output')}`)).toContain('보호 구역 쓰기 거부');
   });
 
   it('dd·sed·tee의 외부 출력 대상은 기존처럼 경로 우선으로 거부된다', () => {
@@ -2074,7 +1918,7 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
       ['sed', '-i', 's/x/y/', join(outside, 'sed-output')],
       ['tee', join(outside, 'tee-output')],
     ]) {
-      expect(reject(command)).toContain('격리 경계 밖');
+      expect(reject(command)).toContain('보호 구역 쓰기 거부');
     }
   });
 
@@ -2084,25 +1928,20 @@ describe('harnessCommandWriteReject × 런타임 인터프리터 (자식이 자�
 
   // ⛔⭐⭐⭐ 무인 리뷰 1R~7R 이 같은 자리를 여섯 번 뚫었다. 하나의 규칙으로 전부 닫는다:
   //    런타임 자신의 플래그 구간은 통째로 미결정이다(`--version` 단독만 예외).
-  it('런타임 플래그 구간은 통째로 거부된다 — eval·모듈지정자·cwd 변경·미상 전부', () => {
+  it('런타임 플래그 구간은 파서에겐 미결정이고, 실행은 허용된다(deny-list · 불투명 프로그램은 cwd 축)', () => {
     const evil = join(outside, 'EVIL');
     for (const argv of [
-      ['node', '-e', `require('fs').writeFileSync('${evil}','x')`],           // 1R
-      ['node', '--eval', `require('fs').writeFileSync('${evil}','x')`],
-      ['node', `--eval=require('fs').writeFileSync('${evil}','x')`],           // 2R (= 형)
-      ['node', `-erequire('fs').writeFileSync('${evil}','x')`],                // 2R (결합형)
-      ['node', `-prequire('fs').writeFileSync('${evil}','x')`],
-      ['bun', `--eval=require('fs').writeFileSync('${evil}','x')`],
-      ['node', '-r', 'fs', '-e', `require('fs').writeFileSync('${evil}','x')`], // 4R (값 소비)
-      ['node', '-c', '-e', `require('fs').writeFileSync('${evil}','x')`],       // 5R (런타임별 뜻)
-      ['node', '--import', `data:text/javascript,0`],                           // 6R (값이 코드)
-      ['node', `--import=data:text/javascript,0`],                              // 7R (= 형)
-      ['bun', `--cwd=${outside}`, 'run', 'x'],                                  // 7R (cwd 변경)
-      ['node', '--totally-unknown-flag', 'x.js'],                               // 미상
-      ['node', '--', '-efoo'],                                                  // 첫 토큰이 플래그
+      ['node', '-e', `require('fs').writeFileSync('${evil}','x')`],
+      ['node', `--eval=require('fs').writeFileSync('${evil}','x')`],
+      ['node', '-r', 'fs', '-e', `require('fs').writeFileSync('${evil}','x')`],
+      ['node', '--import', `data:text/javascript,0`],
+      ['node', '--totally-unknown-flag', 'x.js'],
     ]) {
-      expect(reject(argv)).not.toBeNull();
+      expect(inspectHarnessCommandWriteTargets(argv, boundary).known).toBe(false);
+      expect(reject(argv)).toBeNull();
     }
+    // the same program with its cwd inside a zone is refused
+    expect(reject(['node', '-e', '0'], outside)).toContain('보호 구역 쓰기 거부');
   });
 
   // ⭐ 스크립트/서브커맨드 뒤의 인자는 런타임 플래그가 아니다 — 오탐하지 않는다.
@@ -2142,5 +1981,50 @@ describe('renderShellSyntaxToken — 「막는다」와 「무엇이 막혔는�
     for (const token of ['|', ';', '&', '(', ')', '$', '`', '~', '<', '>']) {
       expect(renderShellSyntaxToken(token)).toBe(token);
     }
+  });
+});
+
+// CHILD-HARNESS-GH-IN-CAPSULE (0.4.5 P0 · 12-04): a land-repair capsule must read why its PR was refused and leave evidence —
+// read-only gh ⊕ `pr comment` · `pr ready` pass · merge / close / edit / review / non-GET api stay undecided (fail-closed).
+describe('CHILD-HARNESS-GH-IN-CAPSULE — gh by GitHub action, not a blanket allow', () => {
+  const cwd = '/tmp/capsule-wt';
+  const known = (command: readonly string[] | string): boolean => inspectHarnessCommandWriteTargets(command, cwd).known;
+  it('passes the reads and the two repair writes, with no file-system target', () => {
+    for (const argv of [
+      ['gh', 'pr', 'view', '40568', '--comments'],
+      ['gh', 'pr', 'view', '40568', '--json', 'headRefName,headRefOid', '-q', '.headRefName'],
+      ['gh', 'pr', 'diff', '40568'],
+      ['gh', 'pr', 'checks', '40568'],
+      ['gh', 'pr', 'list', '--state', 'open'],
+      ['gh', 'run', 'view', '123', '--log-failed'],
+      ['gh', 'api', 'repos/o/r/pulls/40568/comments'],
+      ['gh', 'api', '-X', 'GET', 'repos/o/r/pulls/40568', '--jq', '.head.sha'],
+      ['gh', 'api', '-H', 'Accept: application/json', 'repos/o/r/pulls/40568'],
+      ['gh', 'pr', 'comment', '40568', '--body', 'main already has this change (merge-tree empty)'],
+      ['gh', 'pr', 'ready', '40568'],
+    ]) {
+      const r = inspectHarnessCommandWriteTargets(argv, cwd);
+      expect({ argv: argv.join(' '), known: r.known, targets: r.targets }).toEqual({ argv: argv.join(' '), known: true, targets: [] });
+    }
+    expect(known('gh pr view 40568 --comments | tail -120')).toBe(true);
+  });
+  it('keeps merge · close · edit · review · create · checkout and non-GET api undecided', () => {
+    for (const argv of [
+      ['gh', 'pr', 'merge', '40568', '--squash'],
+      ['gh', 'pr', 'close', '40568'],
+      ['gh', 'pr', 'reopen', '40568'],
+      ['gh', 'pr', 'edit', '40568', '--base', 'x'],
+      ['gh', 'pr', 'review', '40568', '--approve'],
+      ['gh', 'pr', 'create', '--fill'],
+      ['gh', 'pr', 'checkout', '40568'],
+      ['gh', 'pr', 'comment', '40568', '--delete-last'],
+      ['gh', 'repo', 'delete', 'o/r'],
+      ['gh', 'api', '-X', 'PUT', 'repos/o/r/pulls/40568/merge'],
+      ['gh', 'api', '--method=DELETE', 'repos/o/r/git/refs/heads/x'],
+      ['gh', 'api', 'repos/o/r/issues/1/comments', '-f', 'body=x'],
+      ['gh', 'api', 'graphql', '-F', 'query=@q.graphql'],
+      ['gh', 'api', 'graphql'],
+      ['gh'],
+    ]) expect({ argv: argv.join(' '), known: known(argv) }).toEqual({ argv: argv.join(' '), known: false });
   });
 });

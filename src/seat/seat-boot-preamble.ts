@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { buildSeatRoleCardBlock } from './seat-role-card.js';
 import { SEAT_FIRST_ANSWER_LINE, SEAT_NO_CAUSE_CONTINUE } from './seat-turn-prose.js';

@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+# SPOT-SHIP-VIA-HQ — a preemptible capsule never pushes or opens a PR · HQ fetches its branch, pushes it, opens the draft PR → pregate
+scenarios:
+  - id: SPOT-SHIP-VIA-HQ
+    module: src/ux-sim/sim-world/fleet/spot-ship-via-hq.ts

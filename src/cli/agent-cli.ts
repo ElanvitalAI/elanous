@@ -16,6 +16,7 @@ import { buildPlanTool, buildMarkStepDoneTool, dispatchPlan, dispatchMarkStepDon
 import { applyDocumentReferences, applyHarnessPolicy, DOCUMENT_REFERENCES_ENV, HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 import { inspectActiveProvider, oneLineProvider } from '../provider-summary.js';
 import { writeStdoutJson } from './stdout-json.js';
+import type { BackgroundTaskView } from '../worker/capsule-background-wait.js';
 import { debug } from '../debug/log.js';
 import * as ui from '../ui.js';
 import { isPotentiallyDestructiveShellCommand } from './shell-confirmation-policy.js';
@@ -174,6 +175,9 @@ export function registerAgentCommands(program: Command): void {
       // commander stores --no-tools as `tools: false`, plain absence as undefined → default true here.
       enableTools: opts.tools !== false,
     });
+    // CHILD-HARNESS-BG-SUBAGENT-WAIT: in a non-interactive capsule child, turn end = work end — wait for live background
+    // subagents and hand their results to one more same-session turn (each turn writes its own JSON line; the parent reads the last).
+    if (opts.json === true && opts.tools !== false) await continueAfterBackgroundSubagents(refreshed);
     // runChatTurnCli has already flushed its JSON reply. Let clean turns exit
     // naturally; a referenced child/socket/timer left by a tool gets one second
     // before we log the surviving handles and end this standalone process.
@@ -447,6 +451,35 @@ tierCmd
     console.log(m.TIER_PROVIDERS.join('\n'));
   });
 
+}
+
+/** CHILD-HARNESS-BG-SUBAGENT-WAIT — after a capsule child's turn, wait for its live background subagents (bounded by
+ *  worker-fleet.yaml drivers.child-harness.background_wait) and run one more same-session turn with their results, up to
+ *  max_rounds. Not a capsule child, or no live background subagent → returns at once (unchanged behaviour). Fail-open: a
+ *  policy or registry error leaves the turn as it ended. */
+async function continueAfterBackgroundSubagents(cfg: ReturnType<typeof reloadUserConfig>): Promise<void> {
+  try {
+    const bg = await import('../worker/capsule-background-wait.js');
+    if (!bg.isCapsuleChild(process.env[HARNESS_POLICY_ENV])) return;
+    const { globalAgentRegistry } = await import('../agent/registry.js');
+    const { workerFleetPolicyPath } = await import('../worker/fleet.js');
+    const policy = bg.loadBackgroundWaitPolicy(workerFleetPolicyPath());
+    for (let round = 1; round <= policy.maxRounds; round++) {
+      const live = bg.liveBackgroundTasks(globalAgentRegistry.list() as unknown as BackgroundTaskView[]);
+      if (live.length === 0) return;
+      debug.log('agent.capsule', 'background-wait', { round, live: live.map((t) => t.id) });
+      const waited = await bg.waitForBackgroundTasks({ ids: live.map((t) => t.id), get: (id) => globalAgentRegistry.get(id) as unknown as BackgroundTaskView | undefined, policy });
+      const sessionId = getActiveSessionId();
+      if (!sessionId) return;
+      await runChatTurnCli({
+        cfg, userText: bg.backgroundResultsTurn(waited.finished, waited.stillRunning, policy.resultChars),
+        explicitSessionId: sessionId, reuseActive: false, forceNew: false, json: true, surface: 'agent',
+        confirmBashCommand: cliConfirmBashCommandForTesting, enableTools: true,
+      });
+    }
+  } catch (error) {
+    debug.log('agent.capsule', 'background-wait-failed', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+  }
 }
 
 /** Single-turn CLI driver shared by `elanous ask` and `elanous chat`.
@@ -828,7 +861,9 @@ export function buildCliAgentTools(
     emitFeedback: (env: import('../feedback/envelope.js').FeedbackEnvelope) => void;
   },
   trustedWorkingDirectory?: string,
-  pluginRuntimeOptions?: import('./child-plugin-runtime.js').ChildPluginRuntimeOptions,
+  // CHAIN-CUT-1: the caller injects the child plugin runtime (child-plugin-runtime.ts `childPluginRuntimeBinding`) so this
+  // module never imports the tool-runtime registration barrel.
+  childPluginRuntime?: import('./child-plugin-routes.js').ChildPluginRuntimeBinding,
 ): {
   specs: import('../llm/tool-spec.js').LLMToolSpec[];
   dispatch: (name: string, args: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -891,7 +926,7 @@ export function buildCliAgentTools(
   //   게이트. [[project_skill_native_duplication_surface_gating]].
   const shared = (require('../agent/shared-app-tools.js') as typeof import('../agent/shared-app-tools.js')).buildSharedAppTools(cfg,
     // APP-BUILD-LOCAL-PATH: only a host that opted in (localAppBuildCwd) builds locally without a member connection.
-    pluginRuntimeOptions?.localAppBuildCwd ? { localAppBuildCwd: dispatchWorkingDirectory() } : {});
+    childPluginRuntime?.options.localAppBuildCwd ? { localAppBuildCwd: dispatchWorkingDirectory() } : {});
   for (const s of shared.specs) specs.push(s);
   for (const name of shared.names) dispatchByName.set(name, async (args, signal) => shared.dispatch(name, args, { surface: 'tui', signal }));
   // Installed knowledge is queryable in CLI chat as well as the dashboard runtime.
@@ -931,9 +966,8 @@ export function buildCliAgentTools(
       planCtx,
     ));
   }
-  const childBridge = pluginRuntimeOptions === undefined ? undefined
-    : (require('./child-plugin-runtime.js') as typeof import('./child-plugin-runtime.js'))
-      .createChildPluginRuntimeContract(pluginRuntimeOptions);
+  const childBridge = childPluginRuntime === undefined ? undefined
+    : childPluginRuntime.create(childPluginRuntime.options);
   if (childBridge) {
     const childCatalog = sr.buildSubagentSessionRuntimeToolSpecs({
       hostTools: childBridge.hostTools, runtimeTools: childBridge.runtimeTools, optionalTools: specs,
@@ -962,7 +996,7 @@ export function buildCliAgentTools(
         modelFamily: undefined,
         agentHostTools: specs,
         agentDispatchTool: dispatch,
-        buildChildToolCatalog: (childCwd: string) => buildCliAgentTools(cfg, undefined, childCwd, pluginRuntimeOptions),
+        buildChildToolCatalog: (childCwd: string) => buildCliAgentTools(cfg, undefined, childCwd, childPluginRuntime),
         searchPlannerState: plannerState,
         turnIndex: undefined,
         ptyDashboardOn: false,

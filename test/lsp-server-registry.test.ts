@@ -73,12 +73,6 @@ describe('resolveLanguageByName · defaults', () => {
     expect(entry!.extensions).toEqual(['rs']);
   });
 
-  test('master enabled:false → all languages disabled', () => {
-    writeConfig({ lsp: { enabled: false } });
-    expect(resolveLanguageByName('typescript')).toBeNull();
-    expect(resolveLanguageByName('python')).toBeNull();
-    expect(resolveLanguageByName('rust')).toBeNull();
-  });
 });
 
 describe('resolveLanguageByName · per-language disable', () => {
@@ -115,25 +109,5 @@ describe('resolveLanguageForFile · extension routing', () => {
   test('disabled language returns null even when extension matches', () => {
     writeConfig({ lsp: { python: false } });
     expect(resolveLanguageForFile('/p/x.py')).toBeNull();
-  });
-});
-
-describe('resolveLanguageForFile · config override', () => {
-  test('custom extensions list is respected', () => {
-    writeConfig({
-      lsp: {
-        typescript: { command: 'tsserver', args: ['--stdio'], extensions: ['ts', 'vue'] },
-      },
-    });
-    expect(resolveLanguageForFile('/p/Component.vue')?.language).toBe('typescript');
-    expect(resolveLanguageForFile('/p/bare.jsx')).toBeNull();   // default-only ext removed
-  });
-
-  test('custom command passes through', () => {
-    writeConfig({
-      lsp: { typescript: { command: '/opt/tsls/bin/server', extensions: ['ts'] } },
-    });
-    const entry = resolveLanguageByName('typescript');
-    expect(entry!.command).toBe('/opt/tsls/bin/server');
   });
 });

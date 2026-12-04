@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ORGAN-FROM-PLUGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "An empty universe installs the research-brief organ pack; the organ loads from the plugin, runs and delivers signed; remove takes it away."
+    },
+    "elan/ELAN-ORGAN-PLUGIN-SHADOW": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A pack naming a repo organ is listed as shadowed and never loaded."
+    }
+  }
+}

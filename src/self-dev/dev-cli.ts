@@ -15,6 +15,7 @@ import { DEFAULT_BRANCH_WORKTREE_BASE, linkWorktreeDependencies } from '../git-f
 import { runGitCommand } from '../git-fs/runner.js';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { readAllOpenPrs } from '../kit/work-pull/open-pr-pages.js';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { getHarnessSpace, normalizeSpaceId } from '../harness/harness-space.js';
@@ -22,7 +23,7 @@ import { writeHarnessStageFrame } from '../harness/harness-screen.js';
 import { readSoftStopRequest } from '../harness/control-inbox.js';
 import { pressDecisionSignals, type DecisionSignalPressResult } from '../self-implement/decision-signal-press.js';
 import { inspectDecisionObservations, inspectDecisionSignalKinds, inspectDecisionSignalObservations } from '../../scripts/ask-marker-check.js';
-import type { EvidenceMode } from '../agent-mission/driver.js';
+import type { EvidenceMode } from '../agent-mission/driver-types.js';
 import type { PreparedDevWorktree } from '../harness/harness-worktree-auto.js';
 import type { ChildLlmEffort, ChildLlmSelection } from '../agent/run-context.js';
 import { reasoningEffortCeiling, childLlmEffortProblem, type ReasoningEffortCeiling } from '../intelligence-map/model-catalog.js';
@@ -262,41 +263,37 @@ export interface DraftPrInventory {
   readonly complete: boolean;
 }
 
-/** A paginated GitHub snapshot. A partial page or failed response must never authorize a close. */
+/**
+ * GH-QUOTA-BURN-1204: open drafts come from the host's shared open-PR snapshot (one GraphQL list per host per 60s, shared by every
+ * process); merged twins come from ONE GraphQL page of the most recent merges. The old reader paged every closed PR over REST
+ * (40k+ PRs → hundreds of REST calls per `dev --implement`), which emptied the account's REST quota. A failed read still never
+ * authorizes a close (undefined), and a shorter merged list only means fewer «superseded» closes — the safe direction.
+ */
 export function queryDraftPrInventory(repository: string, timeoutMs: number): DraftPrInventory | undefined {
   if (IN_TEST_PROCESS() || timeoutMs <= 0 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return undefined;
-  const deadline = Date.now() + timeoutMs;
-  const fetch = (state: 'open' | 'closed'): unknown[] | undefined => {
-    const rows: unknown[] = [];
-    for (let page = 1; ; page += 1) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return undefined;
-      const response = spawnSync('gh', ['api', `repos/${repository}/pulls?state=${state}&per_page=100&page=${page}`, '-H', 'Accept: application/vnd.github+json'], { encoding: 'utf8', timeout: remaining, maxBuffer: 16 * 1024 * 1024 });
-      if (response.status !== 0) return undefined;
-      const parsed: unknown = JSON.parse(response.stdout);
-      if (!Array.isArray(parsed)) return undefined;
-      rows.push(...parsed);
-      if (parsed.length < 100) return rows;
-    }
-  };
   try {
-    const open = fetch('open');
-    const closed = fetch('closed');
-    if (!open || !closed) return undefined;
+    const openRows = readAllOpenPrs({ args: ['--repo', repository] }, timeoutMs);
+    if (!Array.isArray(openRows)) return undefined;
+    const merged = spawnSync('gh', ['pr', 'list', '--repo', repository, '--state', 'merged', '--limit', '200', // one GraphQL page of recent merges
+      '--json', 'number,title,headRefName,url,createdAt,labels'], { encoding: 'utf8', timeout: Math.max(1, timeoutMs), maxBuffer: 16 * 1024 * 1024 });
+    if (merged.status !== 0) return undefined;
+    const mergedRows: unknown = JSON.parse(merged.stdout);
+    if (!Array.isArray(mergedRows)) return undefined;
     const parse = (row: unknown): (DraftTriagePr & { url: string; openedAtMs: number; runId?: string | null }) | undefined => {
       if (!row || typeof row !== 'object') return undefined;
-      const pr = row as { number?: unknown; title?: unknown; html_url?: unknown; created_at?: unknown; head?: { ref?: unknown }; labels?: Array<{ name?: unknown }> };
-      const openedAtMs = Date.parse(String(pr.created_at));
-      const url = typeof pr.html_url === 'string' ? draftPrTargetFromUrl(pr.html_url) : null;
-      if (!Number.isInteger(pr.number) || typeof pr.title !== 'string' || !url || url.repository !== repository || url.number !== pr.number || typeof pr.head?.ref !== 'string' || !Number.isFinite(openedAtMs) || !Array.isArray(pr.labels) || pr.labels.some((label) => typeof label?.name !== 'string')) return undefined;
-      return { number: pr.number as number, title: pr.title, url: pr.html_url as string, branch: pr.head.ref, openedAtMs, labels: pr.labels.map((label) => label.name as string) };
+      const pr = row as { number?: unknown; title?: unknown; url?: unknown; createdAt?: unknown; headRefName?: unknown; labels?: Array<{ name?: unknown }> };
+      const openedAtMs = Date.parse(String(pr.createdAt));
+      const url = typeof pr.url === 'string' ? pr.url : `https://github.com/${repository}/pull/${String(pr.number)}`;
+      const target = draftPrTargetFromUrl(url);
+      const labels = pr.labels ?? [];
+      if (!Number.isInteger(pr.number) || typeof pr.title !== 'string' || !target || target.repository !== repository || target.number !== pr.number
+        || typeof pr.headRefName !== 'string' || !Number.isFinite(openedAtMs) || !Array.isArray(labels) || labels.some((label) => typeof label?.name !== 'string')) return undefined;
+      return { number: pr.number as number, title: pr.title, url, branch: pr.headRefName, openedAtMs, labels: labels.map((label) => label.name as string) };
     };
-    if ([...open, ...closed].some((row) => !parse(row) || (typeof (row as { draft?: unknown }).draft !== 'boolean') || (typeof (row as { merged_at?: unknown }).merged_at !== 'string' && (row as { merged_at?: unknown }).merged_at !== null))) return undefined;
-    return {
-      open: open.filter((row) => (row as { draft?: boolean }).draft === true).map((row) => parse(row)!),
-      merged: closed.filter((row) => (row as { merged_at?: string | null }).merged_at != null).map((row) => parse(row)!),
-      complete: true,
-    };
+    const open = openRows.filter((row) => (row as { isDraft?: unknown }).isDraft === true).map(parse);
+    const twins = mergedRows.map(parse);
+    if (open.some((row) => !row) || twins.some((row) => !row)) return undefined;
+    return { open: open.map((row) => row!), merged: twins.map((row) => row!), complete: true };
   } catch { return undefined; }
 }
 

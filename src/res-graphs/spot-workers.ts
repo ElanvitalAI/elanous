@@ -1,0 +1,1251 @@
+/**
+ * GUARDIAN-SPOT-WORKERS (0.4.5 P0 · 대표 12-04 05:46 «클라우드에서도 언제든지 종료될 수 있는 VM 싸게 파는 것처럼 느슨한 연합이 리질리언스를
+ * 키울 수 있도록») — node bodies of two graphs over graphs/policies/guardian-spot-workers.yaml:
+ *
+ *   guardian-spot-workers (graphs/triggers/guardian-spot-workers.yaml · 10 min)
+ *     facts   (code)      fleet ledger ⊕ vm-autoscale pressure/candidates ⊕ month VM spend ⊕ load of ready spot workers ⊕ leases
+ *     guard   (code)      launch: sustained pressure ⊕ on-demand pool exhausted ⊕ fleet < max ⊕ cooldown ⊕ mass-preemption hold ⊕ budget
+ *                         retire: idle ≥ idle_min · past max_life_h and idle · gone/drained · stuck in join/onboard
+ *     decide  (decision)  Jev closed choice launch | retire | keep (kit/jev-decide site guardian.spot-workers) · Jev away → rule
+ *     launch  (code)      offers in order: price (live spot price · spike vs on-demand) ⊕ budget → spot-actuator launch · exit 4 (no
+ *                         stock) → next offer · spot out → on-demand offer within budget · meter row (cloud-meter.jsonl · source guardian-spot)
+ *     join    (code)      spot-actuator join: tailnet (fresh identity) ⊕ mesh keys ⊕ notice watcher ⊕ HQ ssh alias
+ *     onboard (verify)    the existing door: detect → sanitize → catchup → auth → smoke (one real pregate PASS) → ready pool
+ *                         (resource-onboard-verify-first — a spot worker takes no work before this PASS)
+ *     retire  (code)      spot-actuator terminate (owner mark only) · out of the ready pool · meter stop row · cost on the ledger
+ *     report  (code)      last.json (the graph goal)
+ *   guardian-spot-watch (graphs/triggers/guardian-spot-watch.yaml · 1 min)
+ *     watch   (code)      each live spot worker: the watcher's notice file (ssh) ⊕ the cloud state → the «going away» world fact
+ *                         {RES graph-state}/going-away/<host>.json (shape agreed with UNIFIED-FLEET-POOL · readGoingAwayFacts) ·
+ *                         the worker → draining (out of the ready pool at once) · a gone host → gone ⊕ meter stop row
+ *     verify  (verify)    every draining worker has its fact on disk
+ *
+ * 세 얼굴: 관측 = spot-workers/{fleet.json,facts.json,candidates.json,decision.json,events.jsonl,last.json} ⊕ going-away/*.json /
+ *          판단 근거 = the policy ⊕ guards ⊕ Jev probabilities / 수복과 인계 = drain by fact · retire by owner mark · incident GUARDIAN (card OP).
+ */
+import { spawnSync } from 'node:child_process';
+import { spawnElanousSync } from '../instance/spawn-elanous';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import { loadLeases, markReady, resRoot, unregisterBurstHost, type Lease } from './burst.js';
+import { readSpotAsk } from './kpi-capacity.js';
+import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
+import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
+import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
+import type { ResourceFacts } from '../kit/resource-facts/types.js';
+import { onboardHost, type OnboardOutcome } from './onboard-door.js';
+import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
+import { kstDay, loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const spotPolicyPath = (repo = resolve(HERE, '..', '..')): string => join(repo, 'graphs', 'policies', 'guardian-spot-workers.yaml');
+const DEFAULT_SPOT_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+const DEFAULT_RES_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'res-actuator.sh');
+
+// ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface SpotOffer {
+  id: string; provider: 'aws' | 'gcp'; market: 'spot' | 'on-demand'; region: string; zone: string; type: string;
+  imageFamily: string; subnet: string | null; maxHourlyUsd: number;
+}
+export type SpotPhase = 'hq_on_cloud' | 'hq_local';
+export interface DecisionCard { key: string; title: string; category: string; s: string; c: string; pendingQuestion: string; options: string[]; recommend: string; why: string }
+export interface StepdownStep { step: number; onDemandWorkersMax: number; spotFloor: number; spotMax: number }
+export interface StepdownPlan { approvedBy: string; steps: StepdownStep[]; kpi: { landedRatioMin: number; waitRiseMax: number; stages: string[]; flatH: number; localLoadPerCpuMax: number }; drain: { quietChecks: number; maxWaitMin: number } }
+export interface SpotPolicy {
+  launchWhen: { autoscaleDir: string; requireOnDemandPoolExhausted: boolean; maxFactAgeMin: number };
+  /** demand → how many spot workers (the guardian's stage-slots · stages in priority order · only stages that are on count) */
+  demand: { waitPerSlotTarget: number; slotsPerWorker: number; drainTargetMin: number; gateTime: { windowH: number; fallbackMin: number }; stages: Array<{ stage: string; on: boolean }> };
+  /** the federation phase (대표 12-04 07:11): HQ on a paid cloud VM (the HQ-move special case) vs HQ back on a local host */
+  phases: Record<SpotPhase, { minWorkers: number; spotFirst: boolean }>;
+  /** 대표 decision cards raised once when the phase turns hq_local (stop the cloud HQ · delete replaced disks) */
+  hqLocalCards: DecisionCard[];
+  /** the approved step-down (대표 12-04 07:15): on-demand workers out, spot by demand, KPI-gated steps · null = no plan */
+  stepdown: StepdownPlan | null;
+  /** the 30-min status line to the coordinator (spot count · $/h vs on-demand · landed/h vs before) */
+  report: { from: string; to: string; everyMin: number; landedBaselineH: number };
+  fleet: { minWorkers: number; floorDailyCapUsd: number; maxWorkers: number; launchCooldownMin: number; idleLoadPerCpuMax: number; idleMin: number; maxLifeH: number; joinTimeoutMin: number };
+  massPreemption: { count: number; windowMin: number; holdMin: number };
+  price: { spikeRatio: number; onDemandFallback: boolean; zoneCooloffH: number };
+  budget: { monthlyKrw: number; krwPerUsd: number; horizonH: number };
+  offers: SpotOffer[];
+  drillOffer: SpotOffer;
+  /** same-shape spot for an on-demand host being replaced (대표 12-04 07:02) — launched by id, never by demand */
+  replaceOffers: SpotOffer[];
+  providers: { sshKey: string; repoSubdir: string; joinBucket: string; joinRegion: string; aws: { keyName: string; securityGroup: string; user: string }; gcp: { project: string; impersonate: string; user: string; diskGb: number } };
+  /** worker mesh = the world registry's healthy, non-HQ hosts holding any of these roles (no host literal in the policy) */
+  meshPeerRoles: string[];
+  /** SPOT-IMPLEMENT-ROLE: `hand` in registerRoles is written only after one real fleet capsule PASSed on a worker of the same image
+   *  family (proof file) and the brain key is leased to the host (`eln secret lease` ids) — resource-onboard-verify-first */
+  onboard: { smokeTests: string[]; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[] } | null };
+  drillTasks: string[][];
+  goingAway: { dir: string; keepAfterGoneMin: number; goneGraceS: number };
+  decide: { jevSite: string; ruleFallback: boolean };
+  incident: { owner: string; coordinator: string; severity: string };
+}
+type Rec = Record<string, unknown>;
+const fail = (m: string): never => { throw new Error(`guardian-spot-workers policy: ${m}`); };
+const rec = (v: unknown, w: string): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? v as Rec : fail(`${w} must be a mapping`));
+const num = (o: Rec, k: string, w: string, pos = false): number => {
+  const v = o[k]; return typeof v === 'number' && Number.isFinite(v) && v >= 0 && (!pos || v > 0) ? v : fail(`${w}.${k} must be a ${pos ? 'positive' : 'non-negative'} number`);
+};
+const str = (o: Rec, k: string, w: string): string => { const v = o[k]; return typeof v === 'string' && v ? v : fail(`${w}.${k} must be a non-empty string`); };
+const strList = (v: unknown, w: string): string[] => (Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string' && x) ? v as string[] : fail(`${w} must be a non-empty string list`));
+const bool = (o: Rec, k: string, w: string): boolean => { const v = o[k]; return typeof v === 'boolean' ? v : fail(`${w}.${k} must be a boolean`); };
+function offerOf(v: unknown, w: string): SpotOffer {
+  const o = rec(v, w);
+  const provider = str(o, 'provider', w); const market = str(o, 'market', w);
+  if (provider !== 'aws' && provider !== 'gcp') fail(`${w}.provider must be aws|gcp`);
+  if (market !== 'spot' && market !== 'on-demand') fail(`${w}.market must be spot|on-demand`);
+  if (provider === 'aws' && typeof o.subnet !== 'string') fail(`${w}.subnet is required for aws`);
+  return { id: str(o, 'id', w), provider: provider as SpotOffer['provider'], market: market as SpotOffer['market'], region: str(o, 'region', w), zone: str(o, 'zone', w),
+    type: str(o, 'type', w), imageFamily: str(o, 'image_family', w), subnet: typeof o.subnet === 'string' ? o.subnet : null, maxHourlyUsd: num(o, 'max_hourly_usd', w, true) };
+}
+/** Strict loader — a missing or malformed field throws (the graph fails; it never launches on guessed numbers). */
+export function parseSpotPolicy(text: string): SpotPolicy {
+  const d = rec(parseYaml(text), 'root');
+  if (d.schema !== 1) fail('schema must be 1');
+  const lw = rec(d.launch_when, 'launch_when'); const fl = rec(d.fleet, 'fleet'); const idle = rec(fl.idle, 'fleet.idle');
+  const mp = rec(d.mass_preemption, 'mass_preemption'); const pr = rec(d.price, 'price'); const b = rec(d.budget, 'budget');
+  const pv = rec(d.providers, 'providers'); const aws = rec(pv.aws, 'providers.aws'); const gcp = rec(pv.gcp, 'providers.gcp');
+  const ob = rec(d.onboard, 'onboard');
+  const dm = rec(d.demand, 'demand'); const rp = rec(d.report, 'report'); const ph = rec(d.phases, 'phases');
+  const phaseOf = (k: SpotPhase) => { const r = rec(ph[k], `phases.${k}`); return { minWorkers: num(r, 'min_workers', `phases.${k}`), spotFirst: bool(r, 'spot_first', `phases.${k}`) }; };
+  const cards = (Array.isArray(ph.on_hq_local_cards) ? ph.on_hq_local_cards as unknown[] : []).map((x, i) => {
+    const r = rec(x, `phases.on_hq_local_cards[${i}]`); const w = `phases.on_hq_local_cards[${i}]`;
+    return { key: str(r, 'key', w), title: str(r, 'title', w), category: str(r, 'category', w), s: str(r, 's', w), c: str(r, 'c', w), pendingQuestion: str(r, 'pending_question', w),
+      options: strList(r.options, `${w}.options`), recommend: str(r, 'recommend', w), why: str(r, 'why', w) };
+  });
+  if (!Array.isArray(dm.stages) || dm.stages.length === 0) fail('demand.stages must be a non-empty list');
+  const stages = (dm.stages as unknown[]).map((x, i) => { const r = rec(x, `demand.stages[${i}]`); return { stage: str(r, 'stage', `demand.stages[${i}]`), on: bool(r, 'on', `demand.stages[${i}]`) }; });
+  const ga = rec(d.going_away, 'going_away'); const de = rec(d.decide, 'decide'); const inc = rec(d.incident, 'incident');
+  if (!Array.isArray(d.offers) || d.offers.length === 0) fail('offers must be a non-empty list');
+  const offers = (d.offers as unknown[]).map((o, i) => offerOf(o, `offers[${i}]`));
+  if (new Set(offers.map(o => o.id)).size !== offers.length) fail('offers ids must be unique');
+  const mesh = rec(d.mesh_peers, 'mesh_peers');
+  return {
+    launchWhen: { autoscaleDir: str(lw, 'autoscale_dir', 'launch_when'), requireOnDemandPoolExhausted: bool(lw, 'require_on_demand_pool_exhausted', 'launch_when'), maxFactAgeMin: num(lw, 'max_fact_age_min', 'launch_when', true) },
+    fleet: { minWorkers: num(fl, 'min_workers', 'fleet'), floorDailyCapUsd: num(fl, 'floor_daily_cap_usd', 'fleet'), maxWorkers: num(fl, 'max_workers', 'fleet'), launchCooldownMin: num(fl, 'launch_cooldown_min', 'fleet'), idleLoadPerCpuMax: num(idle, 'load_per_cpu_max', 'fleet.idle'),
+      idleMin: num(idle, 'idle_min', 'fleet.idle', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true) },
+    demand: { waitPerSlotTarget: num(dm, 'wait_per_slot_target', 'demand'), slotsPerWorker: num(dm, 'slots_per_worker', 'demand', true), drainTargetMin: num(dm, 'drain_target_min', 'demand', true),
+      gateTime: { windowH: num(rec(dm.gate_time, 'demand.gate_time'), 'window_h', 'demand.gate_time', true), fallbackMin: num(rec(dm.gate_time, 'demand.gate_time'), 'fallback_min', 'demand.gate_time', true) }, stages },
+    phases: { hq_on_cloud: phaseOf('hq_on_cloud'), hq_local: phaseOf('hq_local') }, hqLocalCards: cards,
+    stepdown: d.stepdown === undefined || d.stepdown === null ? null : (() => {
+      const sd = rec(d.stepdown, 'stepdown'); const k = rec(sd.kpi, 'stepdown.kpi'); const dr = rec(sd.drain, 'stepdown.drain');
+      if (!Array.isArray(sd.steps) || sd.steps.length === 0) fail('stepdown.steps must be a non-empty list');
+      const steps = (sd.steps as unknown[]).map((x, i) => { const r = rec(x, `stepdown.steps[${i}]`); const w = `stepdown.steps[${i}]`;
+        return { step: num(r, 'step', w), onDemandWorkersMax: num(r, 'on_demand_workers_max', w), spotFloor: num(r, 'spot_floor', w), spotMax: num(r, 'spot_max', w) }; });
+      return { approvedBy: str(sd, 'approved_by', 'stepdown'), steps,
+        kpi: { landedRatioMin: num(k, 'landed_ratio_min', 'stepdown.kpi'), waitRiseMax: num(k, 'wait_rise_max', 'stepdown.kpi', true), stages: strList(k.stages, 'stepdown.kpi.stages'), flatH: num(k, 'flat_h', 'stepdown.kpi', true), localLoadPerCpuMax: num(k, 'local_load_per_cpu_max', 'stepdown.kpi', true) },
+        drain: { quietChecks: num(dr, 'quiet_checks', 'stepdown.drain', true), maxWaitMin: num(dr, 'max_wait_min', 'stepdown.drain', true) } };
+    })(),
+    report: { from: str(rp, 'from', 'report'), to: str(rp, 'to', 'report'), everyMin: num(rp, 'every_min', 'report', true), landedBaselineH: num(rp, 'landed_baseline_h', 'report', true) },
+    massPreemption: { count: num(mp, 'count', 'mass_preemption', true), windowMin: num(mp, 'window_min', 'mass_preemption', true), holdMin: num(mp, 'hold_min', 'mass_preemption') },
+    price: { spikeRatio: num(pr, 'spike_ratio', 'price', true), onDemandFallback: bool(pr, 'on_demand_fallback', 'price'), zoneCooloffH: num(pr, 'zone_cooloff_h', 'price', true) },
+    budget: { monthlyKrw: num(b, 'monthly_krw', 'budget', true), krwPerUsd: num(b, 'krw_per_usd', 'budget', true), horizonH: num(b, 'horizon_h', 'budget') },
+    offers, drillOffer: offerOf(d.drill_offer, 'drill_offer'),
+    replaceOffers: (Array.isArray(d.replace_offers) ? d.replace_offers as unknown[] : []).map((o, i) => offerOf(o, `replace_offers[${i}]`)),
+    providers: { sshKey: str(pv, 'ssh_key', 'providers'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
+      gcp: { project: str(gcp, 'project', 'providers.gcp'), impersonate: str(gcp, 'impersonate', 'providers.gcp'), user: str(gcp, 'user', 'providers.gcp'), diskGb: num(gcp, 'disk_gb', 'providers.gcp', true) } },
+    meshPeerRoles: strList(mesh.world_roles, 'mesh_peers.world_roles'),
+    onboard: { smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
+      hand: ob.hand === undefined ? null : ((h) => ({ role: str(h, 'role', 'onboard.hand'), proofDir: str(h, 'proof_dir', 'onboard.hand'), secretLeases: strList(h.secret_leases, 'onboard.hand.secret_leases') }))(rec(ob.hand, 'onboard.hand')) },
+    drillTasks: Array.isArray(d.drill_tasks) && d.drill_tasks.length ? (d.drill_tasks as unknown[]).map((t, i) => strList(t, `drill_tasks[${i}]`)) : fail('drill_tasks must be a non-empty list of test lists'),
+    goingAway: { dir: str(ga, 'dir', 'going_away'), keepAfterGoneMin: num(ga, 'keep_after_gone_min', 'going_away'), goneGraceS: num(ga, 'gone_grace_s', 'going_away') },
+    decide: { jevSite: str(de, 'jev_site', 'decide'), ruleFallback: bool(de, 'rule_fallback', 'decide') },
+    incident: { owner: str(inc, 'owner', 'incident'), coordinator: str(inc, 'coordinator', 'incident'), severity: str(inc, 'severity', 'incident') },
+  };
+}
+/** The worker checkout a golden image carries: `~/<HQ root segment (registry default)>/<providers.repo_subdir>`. */
+export function workerRepoDir(pol: SpotPolicy): string { return `~/${DEFAULT_SEAT_STATE_SEGMENTS[0]}/${pol.providers.repoSubdir}`; }
+/** The world registry's healthy, non-HQ, non-spot hosts with any of the roles — read per launch, so a host joining or leaving the fleet is picked up. */
+export function meshPeersFromWorld(roles: readonly string[], facts: ResourceFacts = resourceFacts()): string[] {
+  const want = new Set(roles);
+  return facts.hosts.filter(h => h.health === 'healthy' && !h.hq && !h.host.startsWith('spot-') && h.roles.some(r => want.has(r))).map(h => h.host);
+}
+export function loadSpotPolicy(path = spotPolicyPath()): SpotPolicy { return parseSpotPolicy(readFileSync(path, 'utf8')); }
+
+/** The actuator's offer JSON (camelCase · provider plumbing folded in). */
+export function offerArg(o: SpotOffer, pol: SpotPolicy, maxPriceUsd?: number): Record<string, unknown> {
+  const p = o.provider === 'aws' ? pol.providers.aws : pol.providers.gcp;
+  return { ...o, ...(o.provider === 'aws' ? { keyName: pol.providers.aws.keyName, securityGroup: pol.providers.aws.securityGroup }
+    : { project: pol.providers.gcp.project, impersonate: pol.providers.gcp.impersonate, diskGb: pol.providers.gcp.diskGb }),
+    user: p.user, sshKey: pol.providers.sshKey, joinBucket: pol.providers.joinBucket, joinRegion: pol.providers.joinRegion, repoDir: workerRepoDir(pol), ...(maxPriceUsd !== undefined ? { maxPriceUsd: String(maxPriceUsd) } : {}) };
+}
+
+// ── the fleet ledger ────────────────────────────────────────────────────────────────────────────────────────────────
+export type SpotState = 'launching' | 'joining' | 'onboarding' | 'ready' | 'draining' | 'gone' | 'failed' | 'retired';
+export const LIVE_SPOT: readonly SpotState[] = ['launching', 'joining', 'onboarding', 'ready', 'draining'];
+export interface SpotWorker {
+  host: string; offerId: string; provider: SpotOffer['provider']; market: SpotOffer['market']; region: string; zone: string; type: string;
+  instanceId: string | null; publicIp: string | null; tailnetIp: string | null; hourlyUsd: number;
+  state: SpotState; launchedAt: string; stateAt: string; why?: string;
+  notice?: GoingAwayFact; endedAt?: string; costUsd?: number;
+  /** first window this ready worker was seen idle (no load · no lease) — cleared when busy */
+  idleSince?: string;
+  /** the world-registry roles written at onboarding (SPOT-IMPLEMENT-ROLE: hand only after the image's capsule proof) ⊕ cpus seen */
+  roles?: string[]; ncpu?: number;
+}
+export interface SpotFleet { workers: SpotWorker[]; preemptions: Array<{ host: string; at: string; source: string }>; lastLaunchAt: string | null; massHoldUntil?: string | null }
+export const emptyFleet = (): SpotFleet => ({ workers: [], preemptions: [], lastLaunchAt: null, massHoldUntil: null });
+const live = (w: SpotWorker): boolean => LIVE_SPOT.includes(w.state);
+
+/** The «going away» world fact — shape agreed with UNIFIED-FLEET-POOL (src/worker/fleet-pool-live.ts readGoingAwayFacts). */
+export interface GoingAwayFact {
+  schema: 1; host: string; reason: 'spot-preempt' | 'maintenance' | 'budget' | 'manual'; source: string;
+  noticeAt: string; goneBy: string; provider: string; writer: 'guardian.spot-watch';
+}
+const minutesBetween = (a: Date, b: Date): number => (a.getTime() - b.getTime()) / 60_000;
+const parseTs = (s: string | null | undefined): Date | null => { if (!s) return null; const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d; };
+
+/** The notice file a worker's watcher wrote (or a sim/cloud notice) → the world fact · null = no notice / unreadable. */
+export function noticeToFact(stdout: string, w: Pick<SpotWorker, 'host' | 'provider'>): GoingAwayFact | null {
+  const line = stdout.trim().split('\n').filter(Boolean).at(-1);
+  if (!line) return null;
+  try {
+    const n = JSON.parse(line) as Partial<GoingAwayFact> & { notice?: null };
+    if (n.schema !== 1 || n.host !== w.host || !parseTs(n.noticeAt) || !parseTs(n.goneBy)) return null;
+    const reason = n.reason === 'maintenance' ? 'maintenance' : 'spot-preempt';
+    return { schema: 1, host: w.host, reason, source: String(n.source ?? 'watcher'), noticeAt: n.noticeAt!, goneBy: n.goneBy!, provider: w.provider, writer: 'guardian.spot-watch' };
+  } catch { return null; }
+}
+
+/** One atomic write per host (tmp ⊕ rename) — the pool never reads a torn file. */
+export function writeGoingAway(dir: string, fact: GoingAwayFact): string {
+  mkdirSync(dir, { recursive: true });
+  const p = join(dir, `${fact.host}.json`); const t = `${p}.${process.pid}.tmp`;
+  writeFileSync(t, `${JSON.stringify(fact)}\n`); renameSync(t, p); return p;
+}
+/** Facts past goneBy + keep are removed (the host is gone; the pool already judges it by census). Returns removed hosts. */
+export function pruneGoingAway(dir: string, keepAfterGoneMin: number, now: Date): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const f of readdirSync(dir).filter(x => x.endsWith('.json'))) {
+    try {
+      const g = parseTs((JSON.parse(readFileSync(join(dir, f), 'utf8')) as GoingAwayFact).goneBy);
+      if (g && minutesBetween(now, g) > keepAfterGoneMin) { rmSync(join(dir, f), { force: true }); out.push(f.replace(/\.json$/, '')); }
+    } catch { /* unreadable → the pool counts it; left for a person */ }
+  }
+  return out;
+}
+
+// ── guard ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface SpotFacts {
+  at: string;
+  /** vm-autoscale candidates.json: pressure and the on-demand start candidates of this window · null = missing/stale */
+  autoscale: { at: string; pressureOn: boolean; sustained: boolean; why: string; onDemandStartAllowed: boolean } | null;
+  monthSpendUsd: number;
+  /** load per core of each ready spot worker (ssh signal) · null = unreadable */
+  load: Record<string, number | null>;
+  leases: Lease[];
+  /** demand → workers wanted (stage-slots) · null = no stage-slots file */
+  demand?: { extra: number; why: string } | null;
+  /** $/h of the on-demand VMs running now (vm-roster snapshot) · null = unknown → no launch on a guessed pace */
+  runRateUsd?: number | null;
+  /** hours left in the KST month */
+  hoursLeft?: number;
+  /** spot spend this month so far (ended rows' cost ⊕ live rows' hours × $/h) */
+  spotMonthUsd?: number;
+  /** hq_on_cloud = the registry's HQ host is a paid cloud VM · hq_local = it is a local machine · null = unknown (→ hq_on_cloud) */
+  phase?: SpotPhase | null;
+  /** the step-down step in force (stepdown.json) · null = no plan running */
+  step?: StepdownStep | null;
+}
+export interface SpotCandidate { action: 'launch' | 'retire'; host: string | null; allowed: boolean; deny?: string; why: string }
+
+const liveSpendUsd = (fleet: SpotFleet, h: number): number => fleet.workers.filter(live).reduce((a, w) => a + w.hourlyUsd * h, 0);
+export const budgetUsd = (pol: SpotPolicy): number => pol.budget.monthlyKrw / pol.budget.krwPerUsd;
+const liveHourly = (fleet: SpotFleet): number => fleet.workers.filter(live).reduce((a, w) => a + w.hourlyUsd, 0);
+
+export type StageSlots = { stages?: Record<string, { cap?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
+/**
+ * Demand → workers wanted, coupled to gate time (대표 12-04 07:02 «타입 검사 게이팅이 줄어들면 더 줄여주세요»): for each «on» stage blocked by
+ * host room with wait/slot above target, the queued work beyond target = (wait/slot − target) × cap items, each taking gate_min on a
+ * slot; enough workers to drain it within drain_target_min = ⌈excess × gate_min ÷ (slots_per_worker × drain_target_min)⌉. A faster gate
+ * (e.g. changed-tsc 25–40 s) shrinks the pool by itself — no fixed count.
+ */
+export function demandExtra(slots: StageSlots, pol: SpotPolicy, gateMin: number = pol.demand.gateTime.fallbackMin): { extra: number; why: string } | null {
+  if (!slots?.stages) return null;
+  let extra = 0; const why: string[] = [];
+  for (const { stage, on } of pol.demand.stages) {
+    const st = slots.stages[stage]; const w = st?.kpi?.waitPerSlot;
+    if (!st || typeof w !== 'number') continue;
+    if (!on) { if (w > pol.demand.waitPerSlotTarget) why.push(`${stage} ${w}/slot (off)`); continue; }
+    if (w <= pol.demand.waitPerSlotTarget || st.blocked !== 'host-room') continue;
+    const excess = (w - pol.demand.waitPerSlotTarget) * Math.max(1, st.cap ?? 1);
+    const add = Math.ceil((excess * gateMin) / (pol.demand.slotsPerWorker * pol.demand.drainTargetMin));
+    extra += add; why.push(`${stage} ${w}/slot × cap ${st.cap ?? 1} · gate ${gateMin}분 → +${add}`);
+  }
+  return { extra, why: why.join(' · ') || 'no stage waiting on host room' };
+}
+/**
+ * KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25): the hourly capacity controller (src/res-graphs/kpi-capacity.ts) may ask for a worker
+ * count while the federation is behind its target and a stage waits for host room. The ask only raises the demand — every guard here
+ * (max_workers · budget pace · idle rule · offers' max $/h) still decides. An expired ask is ignored.
+ */
+export function withCapacityAsk(demand: { extra: number; why: string } | null, ask: { extra: number; why: string; until: string } | null): { extra: number; why: string } | null {
+  if (!ask) return demand;
+  const base = demand ?? { extra: 0, why: 'no stage waiting on host room' };
+  return ask.extra > base.extra ? { extra: ask.extra, why: `${base.why} · capacity ask ${ask.extra} (${ask.why} · until ${ask.until.slice(11, 16)}Z)` } : base;
+}
+/** Mean minutes of the light pregates that went green inside the window (receipt SUMMARY.json files) · none → null. */
+export function gateMinutes(summaries: Array<{ mtimeMs: number; minutes: unknown }>, windowH: number, now: Date): number | null {
+  const m = summaries.filter(x => now.getTime() - x.mtimeMs <= windowH * 3_600_000 && typeof x.minutes === 'number' && x.minutes > 0).map(x => x.minutes as number);
+  return m.length ? Math.round((m.reduce((a, b) => a + b, 0) / m.length) * 100) / 100 : null;
+}
+/** The month at today's pace: spent (on-demand samples ⊕ spot) ⊕ (on-demand run rate ⊕ live spot ⊕ add) × hours left · null = run rate unknown. */
+export function paceUsd(facts: SpotFacts, fleet: SpotFleet, addHourly = 0): number | null {
+  if (facts.runRateUsd === null || facts.runRateUsd === undefined || facts.hoursLeft === undefined) return null;
+  return facts.monthSpendUsd + (facts.spotMonthUsd ?? 0) + (facts.runRateUsd + liveHourly(fleet) + addHourly) * facts.hoursLeft;
+}
+/** The policy as the phase reads it: the floor and spot-first come from the phase (the HQ-move special case vs local HQ). */
+export function phasePolicy(pol: SpotPolicy, phase: SpotPhase | null | undefined, step?: StepdownStep | null): SpotPolicy {
+  const p = pol.phases[phase ?? 'hq_on_cloud'];
+  // the step-down plan rules the HQ-move phase only; once the HQ is home the phase (local first) rules
+  const s = phase !== 'hq_local' ? step ?? null : null;
+  return { ...pol, fleet: { ...pol.fleet, minWorkers: s ? s.spotFloor : p.minWorkers, maxWorkers: s ? Math.min(pol.fleet.maxWorkers, s.spotMax) : pol.fleet.maxWorkers },
+    launchWhen: { ...pol.launchWhen, requireOnDemandPoolExhausted: !p.spotFirst } };
+}
+
+// ── the step-down (대표 12-04 07:15 · each on-demand stop of the plan pre-approved · stop, never delete) ───────────────
+export interface StepdownLedger {
+  startedAt: string; step: number; stepAt: string;
+  /** KPI at the step start: landed/h baseline and the stage wait p50 */
+  base: { landedPerH: number | null; waitP50: number | null };
+  draining: Record<string, { since: string; quiet: number }>;
+  stopped: Array<{ host: string; at: string; usdH: number | null; step: number }>;
+  holds: Array<{ at: string; step: number; why: string }>;
+}
+export interface OnDemandVm { host: string; status: string; hourlyUsd: number | null; inMap: boolean; protect: boolean; provider: string }
+/** On-demand workers the plan may stop: running · in the host table · not protected · not the HQ · not spot · not azure (windows proofs). */
+export function onDemandWorkers(vms: readonly OnDemandVm[], hqHosts: readonly string[]): OnDemandVm[] {
+  return vms.filter(v => v.status === 'running' && v.inMap && !v.protect && v.provider !== 'azure' && !hqHosts.includes(v.host) && !v.host.startsWith('spot-'))
+    .sort((a, b) => (b.hourlyUsd ?? 0) - (a.hourlyUsd ?? 0));
+}
+/** Pure (대표 07:17 «시계만으로는 한 단계도 안 간다»): the next step only when the current one has held ≥ flat_h AND landings/h ≥ ratio ×
+ *  base AND the gate wait has not risen AND the local hosts still have room (mean load/cpu ≤ max). Otherwise stay or hold. */
+export function stepDecision(plan: StepdownPlan, led: StepdownLedger, now: Date, kpi: { landedLastH: number | null; landedPerH: number | null; waitP50: number | null; localLoad?: number | null }):
+  { choice: 'advance' | 'hold' | 'stay'; to: number; why: string } {
+  const next = plan.steps.find(s => s.step === led.step + 1);
+  const held = minutesBetween(now, parseTs(led.stepAt) ?? now) / 60;
+  if (!next) return { choice: 'stay', to: led.step, why: `last step ${led.step}` };
+  if (held < plan.kpi.flatH) return { choice: 'stay', to: led.step, why: `step ${led.step} held ${held.toFixed(1)}/${plan.kpi.flatH}h` };
+  const ratio = kpi.landedLastH !== null && led.base.landedPerH ? kpi.landedLastH / led.base.landedPerH : null;
+  const rise = kpi.waitP50 !== null && led.base.waitP50 ? kpi.waitP50 / led.base.waitP50 : null;
+  if (ratio === null) return { choice: 'hold', to: led.step, why: 'landings unreadable — hold' };
+  if (ratio < plan.kpi.landedRatioMin) return { choice: 'hold', to: led.step, why: `landed ${kpi.landedLastH}/h < ${plan.kpi.landedRatioMin} × base ${led.base.landedPerH}/h — hold` };
+  if (rise !== null && rise > plan.kpi.waitRiseMax) return { choice: 'hold', to: led.step, why: `gate wait p50 ${kpi.waitP50} > ${plan.kpi.waitRiseMax} × base ${led.base.waitP50} — hold` };
+  if (kpi.localLoad === null || kpi.localLoad === undefined) return { choice: 'hold', to: led.step, why: 'local load unreadable — hold' };
+  if (kpi.localLoad > plan.kpi.localLoadPerCpuMax) return { choice: 'hold', to: led.step, why: `local load/cpu ${kpi.localLoad} > ${plan.kpi.localLoadPerCpuMax} — local hosts full, hold` };
+  return { choice: 'advance', to: next.step, why: `landed ${kpi.landedLastH}/h (base ${led.base.landedPerH}) · wait ${kpi.waitP50 ?? '?'} (base ${led.base.waitP50 ?? '?'}) · local ${kpi.localLoad}` };
+}
+/** Hours left in the KST month of `now`. */
+export function hoursLeftInMonth(now: Date): number {
+  const k = new Date(now.getTime() + 9 * 3_600_000);
+  const end = Date.UTC(k.getUTCFullYear(), k.getUTCMonth() + 1, 1) - 9 * 3_600_000;
+  return Math.max(0, (end - now.getTime()) / 3_600_000);
+}
+/** Spot spend this KST month: ended rows' costUsd ⊕ live rows' hours so far × $/h. */
+export function spotMonthUsd(fleet: SpotFleet, now: Date): number {
+  const month = kstDay(now).slice(0, 7);
+  return fleet.workers.filter(w => kstDay(new Date(w.launchedAt)).slice(0, 7) === month)
+    .reduce((a, w) => a + (live(w) ? w.hourlyUsd * Math.max(0, minutesBetween(now, parseTs(w.launchedAt) ?? now)) / 60 : (w.costUsd ?? 0)), 0);
+}
+
+function activeLease(leases: readonly Lease[], host: string, now: Date): Lease | null {
+  return leases.find(l => l.host === host && ['requested', 'active', 'draining'].includes(l.state) && (l.state === 'requested' || !l.endsAt || (parseTs(l.endsAt) ?? now) >= now)) ?? null;
+}
+
+/** Mass preemption: ≥ count notices inside window_min → hold spot launches for hold_min (mutates fleet.massHoldUntil). */
+export function massHold(fleet: SpotFleet, pol: SpotPolicy, now: Date): string | null {
+  // A global spot hold only when the cloud takes back DIFFERENT pools (type @ zone) together — the whole region is short. One pool
+  // reclaimed at once (08:03 live: two r8g.2xlarge in 2c) is that pool's problem: the launch ranks its zone last (zone_cooloff_h)
+  // and the placement score steers to spare capacity. Derived from the preemption rows (no stored clock to go stale).
+  const pool = new Map(fleet.workers.map(w => [w.host, `${w.type}@${w.zone}`]));
+  const rows = fleet.preemptions.map(p => ({ t: parseTs(p.at), pool: pool.get(p.host) ?? p.host })).filter((r): r is { t: Date; pool: string } => !!r.t).sort((a, b) => a.t.getTime() - b.t.getTime());
+  let until: Date | null = null; let n = 0;
+  for (const r of rows) {
+    const win = rows.filter(x => x.t <= r.t && minutesBetween(r.t, x.t) <= pol.massPreemption.windowMin);
+    const pools = new Set(win.map(x => x.pool));
+    if (pools.size >= pol.massPreemption.count) { const u = new Date(r.t.getTime() + pol.massPreemption.holdMin * 60_000); if (!until || u > until) { until = u; n = pools.size; } }
+  }
+  if (until && until > now) { fleet.massHoldUntil = until.toISOString(); return `mass preemption (${n} pools in ${pol.massPreemption.windowMin}분) — spot held to ${fleet.massHoldUntil}`; }
+  return null;
+}
+
+/** Candidates ⊕ guards — pure apart from the clocks it keeps on the ledger (idleSince · massHoldUntil). */
+export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date): SpotCandidate[] {
+  const out: SpotCandidate[] = [];
+  // how many workers the federation wants: the floor ⊕ demand ⊕ one more for sustained autoscale pressure the on-demand pool cannot meet
+  const a0 = facts.autoscale;
+  const a0Fresh = !!a0 && !!parseTs(a0.at) && minutesBetween(now, parseTs(a0.at)!) <= pol.launchWhen.maxFactAgeMin;
+  const count = fleet.workers.filter(live).length;
+  const pressureWants = a0Fresh && a0!.pressureOn && a0!.sustained && !(pol.launchWhen.requireOnDemandPoolExhausted && a0!.onDemandStartAllowed) ? count + 1 : 0;
+  const target = Math.min(pol.fleet.maxWorkers, Math.max(pol.fleet.minWorkers, facts.demand?.extra ?? 0, pressureWants));
+  let liveN = count;
+  // budget pace breach → shrink above the floor: the newest ready worker without a lease goes (the floor is the approved pilot,
+  // held by its own daily cap — the lever under it is the on-demand VMs, which the report names)
+  const pace = paceUsd(facts, fleet);
+  if (pace !== null && pace > budgetUsd(pol) && count > pol.fleet.minWorkers) {
+    const newest = fleet.workers.filter(w => w.state === 'ready' && !activeLease(facts.leases, w.host, now)).sort((x, y) => y.launchedAt.localeCompare(x.launchedAt))[0];
+    if (newest) { out.push({ action: 'retire', host: newest.host, allowed: true, why: `budget pace $${pace.toFixed(0)} > $${budgetUsd(pol).toFixed(0)} (월 ${pol.budget.monthlyKrw}원) — shrink` }); liveN -= 1; }
+  }
+  // retire side first: a ledger row that must end
+  for (const w of fleet.workers) {
+    if (!live(w)) continue;
+    const age = minutesBetween(now, parseTs(w.launchedAt) ?? now);
+    const lease = activeLease(facts.leases, w.host, now);
+    if (w.state === 'draining') {
+      const goneBy = parseTs(w.notice?.goneBy);
+      if (goneBy && goneBy <= now) out.push({ action: 'retire', host: w.host, allowed: true, why: `drained (goneBy ${w.notice!.goneBy})` });
+      continue;
+    }
+    if (w.state !== 'ready') {
+      if (minutesBetween(now, parseTs(w.stateAt) ?? now) >= pol.fleet.joinTimeoutMin) out.push({ action: 'retire', host: w.host, allowed: true, why: `stuck ${w.state} ≥ ${pol.fleet.joinTimeoutMin}분` });
+      continue;
+    }
+    const lpc = facts.load[w.host];
+    const idle = lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax && !lease;
+    const old = age >= pol.fleet.maxLifeH * 60;
+    if (!idle) { delete w.idleSince; continue; }
+    w.idleSince ??= now.toISOString();
+    const idleFor = minutesBetween(now, parseTs(w.idleSince) ?? now);
+    if ((idleFor >= pol.fleet.idleMin && liveN > target) || old) { liveN -= 1; out.push({ action: 'retire', host: w.host, allowed: true, why: old ? `life ${Math.round(age / 60)}h ≥ ${pol.fleet.maxLifeH}h · idle` : `idle ${Math.round(idleFor)}/${pol.fleet.idleMin}분 · live ${count} > want ${target}` }); }
+  }
+  // launch side — one launch per run while live < target. Above the floor a new spot needs every ready one busy (대표 12-04 «idle →
+  // don't add more»): an idle ready spot means the demand is not real work yet.
+  const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => w.state === 'ready' && typeof facts.load[w.host] === 'number' && facts.load[w.host]! < pol.fleet.idleLoadPerCpuMax) : undefined;
+  const why = `spot ${count} → want ${target} (floor ${pol.fleet.minWorkers}${facts.demand ? ` · demand ${facts.demand.extra}: ${facts.demand.why}` : ''}${a0 ? ` · autoscale ${a0.why}` : ''})`;
+  let deny: string | null = null;
+  if (count >= target) {
+    // nothing more wanted — say why autoscale pressure did not turn into a spot worker
+    deny = !a0Fresh ? (pol.fleet.minWorkers === 0 && !facts.demand ? 'autoscale facts missing/stale' : null)
+      : !a0!.pressureOn ? null
+      : !a0!.sustained ? 'pressure not sustained'
+      : pol.launchWhen.requireOnDemandPoolExhausted && a0!.onDemandStartAllowed ? 'the on-demand start pool can still start a VM'
+      : count >= pol.fleet.maxWorkers ? `fleet full ${count}/${pol.fleet.maxWorkers}` : null;
+    if (deny) out.push({ action: 'launch', host: null, allowed: false, deny, why });
+    return out;
+  }
+  const since = fleet.lastLaunchAt ? minutesBetween(now, parseTs(fleet.lastLaunchAt) ?? now) : Infinity;
+  const spent = facts.monthSpendUsd + liveSpendUsd(fleet, pol.budget.horizonH);
+  const cheapest = Math.min(...pol.offers.map(o => o.maxHourlyUsd));
+  const paceWith = paceUsd(facts, fleet, cheapest);
+  const floorDay = (liveHourly(fleet) + cheapest) * 24;
+  deny = since < pol.fleet.launchCooldownMin && count >= pol.fleet.minWorkers ? `launch cooldown ${Math.round(since)}/${pol.fleet.launchCooldownMin}분`
+    : count < pol.fleet.minWorkers ? (floorDay > pol.fleet.floorDailyCapUsd ? `floor cap: $${floorDay.toFixed(2)}/day > $${pol.fleet.floorDailyCapUsd}/day` : null)
+    : spent + cheapest * pol.budget.horizonH > budgetUsd(pol) ? `budget: $${(spent + cheapest * pol.budget.horizonH).toFixed(0)} > $${budgetUsd(pol).toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
+    : paceWith === null ? 'budget pace unknown (vm-roster snapshot) — no launch on a guessed pace'
+    : paceWith > budgetUsd(pol) ? `budget pace: $${paceWith.toFixed(0)} > $${budgetUsd(pol).toFixed(0)} at month end (월 ${pol.budget.monthlyKrw}원)`
+    : idleSpot ? `spot ${idleSpot.host} idle (load/cpu ${facts.load[idleSpot.host]!.toFixed(2)}) — no add above the floor`
+    : null;
+  out.push(deny ? { action: 'launch', host: null, allowed: false, deny, why } : { action: 'launch', host: null, allowed: true, why });
+  return out;
+}
+
+/** The rule proposal: a due retire first (money · a gone host), else an allowed launch, else keep. */
+export function ruleSpot(c: readonly SpotCandidate[]): { choice: 'launch' | 'retire' | 'keep'; host: string | null; why: string } {
+  const r = c.find(x => x.action === 'retire' && x.allowed); if (r) return { choice: 'retire', host: r.host, why: r.why };
+  const l = c.find(x => x.action === 'launch' && x.allowed); if (l) return { choice: 'launch', host: null, why: l.why };
+  return { choice: 'keep', host: null, why: 'no allowed candidate' };
+}
+
+/** Offers in policy order, judged: price (live spot price · cap · spike vs on-demand) ⊕ budget ⊕ mass hold. */
+export function rankOffers(pol: SpotPolicy, input: { prices: Record<string, number | null>; onDemand: Record<string, number | null>; hold: string | null; spentUsd: number;
+  /** live spot workers per zone · zones preempted within price.zone_cooloff_h (12-04 live: both pilots in 2c went together) */
+  liveByZone?: Record<string, number>; preemptedZones?: ReadonlySet<string>;
+  /** the cloud's spot placement score per offer id (1–10 · higher = more spare capacity) · absent = unknown (ranks after known) */
+  scores?: Record<string, number | null> }):
+  { usable: Array<{ offer: SpotOffer; hourlyUsd: number }>; skipped: Array<{ id: string; why: string }> } {
+  const usable: Array<{ offer: SpotOffer; hourlyUsd: number }> = []; const skipped: Array<{ id: string; why: string }> = [];
+  for (const o of pol.offers) {
+    if (o.market === 'on-demand' && !pol.price.onDemandFallback) { skipped.push({ id: o.id, why: 'on-demand fallback off' }); continue; }
+    if (o.market === 'spot' && input.hold) { skipped.push({ id: o.id, why: input.hold }); continue; }
+    const od = input.onDemand[o.type] ?? null;
+    // the price we may be charged: aws spot = the live price · gcp spot = no live API → the on-demand rate (upper bound) · on-demand = the table rate
+    const price = o.market === 'spot' ? (input.prices[o.id] ?? (o.provider === 'gcp' ? od : null)) : od;
+    if (price === null) { skipped.push({ id: o.id, why: 'price unknown (spot price history · OP/cloud-rates.tsv) — never invented' }); continue; }
+    if (price > o.maxHourlyUsd) { skipped.push({ id: o.id, why: `price $${price}/h > cap $${o.maxHourlyUsd}` }); continue; }
+    if (o.market === 'spot' && od !== null && price > od * pol.price.spikeRatio) { skipped.push({ id: o.id, why: `spike: $${price} > ${pol.price.spikeRatio} × on-demand $${od}` }); continue; }
+    if (input.spentUsd + price * pol.budget.horizonH > budgetUsd(pol)) { skipped.push({ id: o.id, why: `budget: $${(input.spentUsd + price * pol.budget.horizonH).toFixed(0)} > $${budgetUsd(pol).toFixed(0)}` }); continue; }
+    usable.push({ offer: o, hourlyUsd: price });
+  }
+  // spot first, then on-demand (the fallback). Among spot: a zone not preempted lately first, then the zone holding fewer live
+  // workers (spread — one zone's reclaim takes one worker, not the fleet), then policy order (stable sort).
+  const cool = (o: SpotOffer) => Number(o.market === 'spot' && (input.preemptedZones?.has(o.zone) ?? false));
+  const held = (o: SpotOffer) => (o.market === 'spot' ? input.liveByZone?.[o.zone] ?? 0 : 0);
+  const score = (o: SpotOffer) => (o.market === 'spot' ? input.scores?.[o.id] ?? 0 : 0);
+  usable.sort((a, b) => Number(a.offer.market === 'on-demand') - Number(b.offer.market === 'on-demand') || score(b.offer) - score(a.offer)
+    || cool(a.offer) - cool(b.offer) || held(a.offer) - held(b.offer) || a.hourlyUsd - b.hourlyUsd);
+  return { usable, skipped };
+}
+
+/** cloud-rates.tsv → on-demand $/h per type (linux). */
+export function onDemandRates(ratesTsv: string, kind = 'vm'): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const l of ratesTsv.split('\n')) { const c = l.split('\t'); if (c[0] === kind && c[3] === 'linux' && Number(c[4]) > 0) out[c[1]] = Number(c[4]); }
+  return out;
+}
+
+// ── graph nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────
+type ActResult = { status: number | null; stdout: string; stderr: string };
+export interface SpotDeps {
+  now: Date; root: string; seatState: string; policy: SpotPolicy;
+  /** scripts/res/spot-actuator.sh <step> <host> <offer-json> */
+  spot(step: string, host: string, offer: Record<string, unknown> | null): ActResult;
+  /** scripts/res/res-actuator.sh <step> <host> <tag> (signal · the onboarding door) */
+  res(step: string, host: string, tag: string): ActResult;
+  leases(): Lease[];
+  jev: JevAsk;
+  incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string } | null;
+  /** OP/cloud-meter.jsonl append (one JSON row) */
+  meter(row: Record<string, unknown>): void;
+  ratesTsv(): string;
+  rosterSampleMin(): number;
+  /** the onboarding door (default: onboardHost over `res`) */
+  onboard?(host: string): OnboardOutcome;
+  /** the world registry row of a spot host (resource-facts policy.json hosts.<host>) — pregate facts and the fleet pool read it */
+  facts: { register(host: string, row: Record<string, unknown>): void; retire(host: string): void };
+  /** new host name (sims pass a fixed one) */
+  newHost?(offer: SpotOffer): string;
+  /** the worker mesh whose public keys a new spot worker trusts (default: none) */
+  meshPeers?(): string[];
+  /** the guardian's stage-slots (demand) · null = none */
+  stageSlots?(): StageSlots;
+  /** $/h of the on-demand VMs running now · null = unknown */
+  runRateUsd?(): number | null;
+  /** mean gate minutes of recent green pregates · null = none in the window */
+  gateMinutes?(): number | null;
+  /** the vm-roster snapshot rows (on-demand VMs) · the registry's HQ hosts */
+  onDemandVms?(): OnDemandVm[] | null;
+  hqHosts?(): string[];
+  /** hosts the world registry marks reserved */
+  reservedHosts?(): string[];
+  /** world registry: mark a host reserved (no new work) */
+  reserveHost?(host: string, note: string): void;
+  /** stop an on-demand VM of the approved plan (keep-on label off ⊕ cloud-vm.sh stop · meter rows) · true = stopped */
+  stopOnDemand?(host: string, reason: string): boolean;
+  /** pregate receipt dirs (GREEN ⊕ RED · name `<pr>-<sha>-<host>` · mtime) — jobs per spot host */
+  receiptDirs?(): Array<{ name: string; mtimeMs: number }>;
+  /** mean load/cpu of the healthy local (unpaid, non-HQ) hosts — world registry load1 ÷ ncpu · null = unmeasured */
+  localLoad?(): number | null;
+  /** stage wait p50 now (stage-slots) for the KPI stages · null = unreadable */
+  waitP50?(stages: string[]): number | null;
+  /** the registry's HQ host: paid cloud VM? · null = no HQ row */
+  hqPaid?(): boolean | null;
+  /** raise one 대표 decision card · true = raised */
+  raiseCard?(card: DecisionCard): boolean;
+  /** landed PRs on main in the last `hours` · null = unreadable */
+  landed?(hours: number): number | null;
+  /** one status line to the coordinator (mail) · true = posted */
+  post?(from: string, to: string, body: string): boolean;
+  /** SPOT-IMPLEMENT-ROLE: lease static keys (`eln secret lease <id> --to <host>`) to one of the guardian's live spot hosts · absent = none */
+  lease?(host: string, ids: readonly string[]): Promise<{ ok: boolean; detail: string }>;
+  /** SPOT-IMPLEMENT-ROLE: a fleet batch's `eln fleet batch --json` output on the host (`<remote_work>/<batch>/batch.out`) · null = none */
+  readBatch?(host: string, batchId: string): string | null;
+  /** SPOT-SHIP-VIA-HQ: the goals of that batch the HQ fleet conductor shipped to a PR (a preemptible capsule never opens its own — its
+   *  «done ⊕ PR» is the conductor ledger's row: status done ⊕ ship.pr) · absent = none */
+  shippedBatch?(host: string, batchId: string): HandProof['envelopes'];
+}
+type Out = Record<string, unknown> & { outcome: string };
+const dirOf = (d: Pick<SpotDeps, 'root'>): string => join(d.root, 'spot-workers');
+const goingAwayDir = (d: SpotDeps): string => join(d.root, d.policy.goingAway.dir);
+function readJson<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
+function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recursive: true }); const t = `${p}.${process.pid}.tmp`; writeFileSync(t, `${JSON.stringify(v, null, 1)}\n`); renameSync(t, p); }
+function event(d: SpotDeps, row: Record<string, unknown>): void { mkdirSync(dirOf(d), { recursive: true }); appendFileSync(join(dirOf(d), 'events.jsonl'), `${JSON.stringify({ ts: d.now.toISOString(), ...row })}\n`); }
+const readFleet = (root: string): SpotFleet => ({ ...emptyFleet(), ...readJson<Partial<SpotFleet>>(join(root, 'spot-workers', 'fleet.json'), {}) });
+/** What each worker row looked like when this process read it — a save writes back only the rows it changed. */
+const baseline = new WeakMap<SpotFleet, Map<string, string>>();
+export const loadFleet = (root: string): SpotFleet => {
+  const f = readFleet(root);
+  baseline.set(f, new Map(f.workers.map(w => [w.host, JSON.stringify(w)])));
+  return f;
+};
+const sleepMs = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+/**
+ * Two graphs (watch every minute · workers every 10 min) and a person's drill write one ledger. A save never writes a stale copy:
+ * under a short O_EXCL lock it re-reads the file and merges — the rows this process changed (by host), the preemptions (union),
+ * the launch clock and the mass hold (latest). Cloud calls happen outside the lock. A lock older than 30 s is a dead holder's.
+ */
+export function saveFleet(d: Pick<SpotDeps, 'root' | 'now'>, f: SpotFleet): void {
+  mkdirSync(dirOf(d), { recursive: true });
+  const lock = join(dirOf(d), 'fleet.lock');
+  for (let i = 0; ; i++) {
+    try { closeSync(openSync(lock, 'wx')); break; }
+    catch {
+      try { if (Date.now() - statSync(lock).mtimeMs > 30_000) { rmSync(lock, { force: true }); continue; } } catch { continue; }
+      if (i > 400) throw new Error('spot fleet ledger lock held > 20 s');
+      sleepMs(50);
+    }
+  }
+  try {
+    const base = baseline.get(f) ?? new Map<string, string>();
+    const disk = readFleet(d.root);
+    for (const w of f.workers) {
+      if (base.get(w.host) === JSON.stringify(w)) continue;   // untouched here — the disk row (maybe newer) stands
+      const i = disk.workers.findIndex(x => x.host === w.host);
+      if (i >= 0) disk.workers[i] = w; else disk.workers.push(w);
+    }
+    const seen = new Set(disk.preemptions.map(p => `${p.host}|${p.at}`));
+    for (const p of f.preemptions) if (!seen.has(`${p.host}|${p.at}`)) disk.preemptions.push(p);
+    disk.preemptions = disk.preemptions.filter(p => minutesBetween(d.now, parseTs(p.at) ?? d.now) <= 24 * 60);
+    const later = (a: string | null | undefined, b: string | null | undefined): string | null => (!a ? b ?? null : !b ? a : (Date.parse(a) >= Date.parse(b) ? a : b));
+    disk.lastLaunchAt = later(disk.lastLaunchAt, f.lastLaunchAt);
+    disk.massHoldUntil = later(disk.massHoldUntil, f.massHoldUntil);
+    writeJson(join(dirOf(d), 'fleet.json'), disk);
+    writePoolBodies(d, disk);
+    baseline.set(f, new Map(f.workers.map(w => [w.host, JSON.stringify(w)])));
+  } finally { rmSync(lock, { force: true }); }
+}
+/** The fleet pool's join rows (graphs/policies/fleet-pool.yaml preempt.join_file = this dir's pool-bodies.yaml): one preemptible
+ *  child-harness body per READY spot worker — written with the ledger, so an onboard PASS adds it and a drain/retire removes it. */
+export const POOL_BODIES_FILE = 'pool-bodies.yaml';
+export function poolBodies(f: SpotFleet): Array<{ id: string; kind: 'child-harness'; host: string; universe: 'prod'; preemptible: true }> {
+  return f.workers.filter(w => w.state === 'ready').map(w => ({ id: `${w.host}/child-harness`, kind: 'child-harness' as const, host: w.host, universe: 'prod' as const, preemptible: true as const }));
+}
+function writePoolBodies(d: Pick<SpotDeps, 'root'>, f: SpotFleet): void {
+  const tmp = join(dirOf(d), `${POOL_BODIES_FILE}.tmp`);
+  writeFileSync(tmp, `# written by the guardian (spot-workers.ts writePoolBodies) — ready spot workers as preemptible fleet bodies\n${JSON.stringify({ join: poolBodies(f) }, null, 2)}\n`);
+  renameSync(tmp, join(dirOf(d), POOL_BODIES_FILE));
+}
+/** Pure: jobs a spot host ran since it was launched — pregate receipts (GREEN ⊕ RED dir names end with -<host>). */
+export function jobsByHost(receiptDirs: readonly { name: string; mtimeMs: number }[], workers: readonly SpotWorker[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const w of workers) {
+    const since = Date.parse(w.launchedAt);
+    out[w.host] = receiptDirs.filter(r => r.name.endsWith(`-${w.host}`) && r.mtimeMs >= since).length;
+  }
+  return out;
+}
+const lastJson = (r: ActResult): Rec => { try { return JSON.parse(r.stdout.trim().split('\n').filter(Boolean).at(-1) ?? '{}') as Rec; } catch { return {}; } };
+const tailOf = (r: ActResult): string => (r.stderr || r.stdout).trim().split('\n').filter(Boolean).at(-1)?.slice(0, 200) ?? `exit ${r.status}`;
+const offerById = (pol: SpotPolicy, id: string): SpotOffer | undefined => [...pol.offers, pol.drillOffer, ...pol.replaceOffers].find(o => o.id === id);
+const setState = (w: SpotWorker, s: SpotState, now: Date, why?: string): void => { w.state = s; w.stateAt = now.toISOString(); if (why) w.why = why.slice(0, 300); };
+const kstStamp = (d: Date): string => kstDay(d).slice(5).replace('-', '') + new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(d).replace(':', '');
+export const spotHostName = (o: SpotOffer, now: Date, salt = Math.random().toString(36).slice(2, 6)): string => `spot-${o.provider}-${kstStamp(now)}-${salt}`;
+
+function meterRow(d: SpotDeps, w: SpotWorker, action: 'start' | 'stop', reason: string): void {
+  d.meter({ ts: d.now.toISOString(), host: w.host, provider: w.provider, instanceId: w.instanceId ?? '', instanceType: w.type, action, result: 'confirmed',
+    hourlyUsd: w.hourlyUsd, market: w.market, reason, source: 'guardian-spot' });
+}
+function closeCost(w: SpotWorker, now: Date): void {
+  if (w.endedAt) return;
+  w.endedAt = now.toISOString();
+  w.costUsd = Math.round(w.hourlyUsd * Math.max(0, minutesBetween(now, parseTs(w.launchedAt) ?? now)) / 60 * 10000) / 10000;
+}
+
+export function nodeFacts(d: SpotDeps): Out {
+  const fleet = loadFleet(d.root);
+  const cand = readJson<{ ts?: string; candidates?: Array<{ action: string; allowed: boolean }>; pressure?: { on: boolean; sustained: boolean; why: string } } | null>(
+    join(d.root, d.policy.launchWhen.autoscaleDir, 'candidates.json'), null);
+  const autoscale = cand?.ts && cand.pressure ? { at: cand.ts, pressureOn: cand.pressure.on, sustained: cand.pressure.sustained, why: cand.pressure.why,
+    onDemandStartAllowed: (cand.candidates ?? []).some(c => c.action === 'start' && c.allowed) } : null;
+  const samples = existsSync(join(d.root, 'vm-roster', 'samples.jsonl')) ? readFileSync(join(d.root, 'vm-roster', 'samples.jsonl'), 'utf8') : '';
+  const load: Record<string, number | null> = {};
+  let rosterPol: ReturnType<typeof loadVmRosterPolicy> | null = null;
+  for (const w of fleet.workers.filter(x => x.state === 'ready')) {
+    const r = d.res('signal', w.host, 'spot-workers');
+    const lines = r.stdout.split('\n'); const l1 = Number(lines[0]?.split(/\s+/)[0]); const n = Number(lines[1]);
+    load[w.host] = r.status === 0 && Number.isFinite(l1) && n > 0 ? l1 / n : null;
+    try { rosterPol ??= loadVmRosterPolicy(); const s = parseWorkSignal(r.stdout, rosterPol); if (s?.busy && load[w.host] !== null) load[w.host] = Math.max(load[w.host]!, 1); } catch { /* load only */ }
+  }
+  const facts: SpotFacts = { at: d.now.toISOString(), autoscale, monthSpendUsd: monthSpendUsd(samples, d.rosterSampleMin(), d.now), load, leases: d.leases(),
+    demand: withCapacityAsk(demandExtra(d.stageSlots?.() ?? null, d.policy, d.gateMinutes?.() ?? d.policy.demand.gateTime.fallbackMin), readSpotAsk(d.root, d.now)), runRateUsd: d.runRateUsd ? d.runRateUsd() : null, hoursLeft: hoursLeftInMonth(d.now), spotMonthUsd: spotMonthUsd(fleet, d.now),
+    phase: (() => { const h = d.hqPaid?.(); return h === undefined || h === null ? null : h ? 'hq_on_cloud' : 'hq_local'; })(),
+    step: (() => { const l = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null); return l && d.policy.stepdown ? d.policy.stepdown.steps.find(s => s.step === l.step) ?? null : null; })() };
+  writeJson(join(dirOf(d), 'facts.json'), facts);
+  return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null };
+}
+
+export function nodeGuard(d: SpotDeps): Out {
+  const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
+  if (!facts) return { outcome: 'none', why: 'no facts' };
+  const fleet = loadFleet(d.root);
+  const candidates = guardSpot(fleet, facts, phasePolicy(d.policy, facts.phase, facts.step), d.now);
+  saveFleet(d, fleet);
+  writeJson(join(dirOf(d), 'candidates.json'), { ts: d.now.toISOString(), candidates });
+  for (const c of candidates) if (c.deny) event(d, { kind: 'guard-deny', action: c.action, host: c.host, deny: c.deny, why: c.why });
+  return { outcome: candidates.some(c => c.allowed) ? 'candidates' : 'none', allowed: candidates.filter(c => c.allowed).map(c => `${c.action}:${c.host ?? '-'}`) };
+}
+
+export async function nodeDecide(d: SpotDeps): Promise<Out> {
+  const c = readJson<{ ts: string; candidates: SpotCandidate[] } | null>(join(dirOf(d), 'candidates.json'), null);
+  if (!c || minutesBetween(d.now, new Date(c.ts)) > d.policy.launchWhen.maxFactAgeMin) return { outcome: 'keep', why: 'no fresh candidates' };
+  const rule = ruleSpot(c.candidates);
+  let decision: { choice: 'launch' | 'retire' | 'keep'; host: string | null; decidedBy: string; confidence: number | null; why: string };
+  if (rule.choice === 'keep') decision = { ...rule, decidedBy: 'no-candidate', confidence: null };
+  else {
+    const allowed = { launch: c.candidates.some(x => x.action === 'launch' && x.allowed), retire: c.candidates.find(x => x.action === 'retire' && x.allowed)?.host ?? null };
+    const r = await d.jev({ facts: c.candidates, allowed, rule });
+    if (!r.ok) decision = d.policy.decide.ruleFallback ? { ...rule, decidedBy: 'rule-fallback', confidence: null, why: `Jev ${r.reason} → rule: ${rule.why}` }
+      : { choice: 'keep', host: null, decidedBy: 'rule-fallback', confidence: null, why: `Jev ${r.reason} · fallback off` };
+    else {
+      let word: string | null = null; let p = 0;
+      for (const [w, v] of Object.entries(r.probabilities)) if (Number.isFinite(v) && v > p) { word = w; p = v; }
+      if (!word || p < r.threshold) decision = { choice: 'keep', host: null, decidedBy: 'jev-low-confidence', confidence: p, why: `Jev top ${word ?? '-'} ${p.toFixed(2)} < ${r.threshold}` };
+      else if (word === 'launch' && allowed.launch) decision = { choice: 'launch', host: null, decidedBy: 'jev', confidence: p, why: `Jev launch ${p.toFixed(2)}` };
+      else if (word === 'retire' && allowed.retire) decision = { choice: 'retire', host: allowed.retire, decidedBy: 'jev', confidence: p, why: `Jev retire ${allowed.retire} ${p.toFixed(2)}` };
+      else decision = { choice: 'keep', host: null, decidedBy: word === 'keep' ? 'jev' : 'jev-not-allowed', confidence: p, why: `Jev ${word} ${p.toFixed(2)}` };
+    }
+  }
+  writeJson(join(dirOf(d), 'decision.json'), { ts: d.now.toISOString(), ...decision, rule });
+  event(d, { kind: 'decision', ...decision });
+  return { outcome: decision.choice, host: decision.host, decidedBy: decision.decidedBy };
+}
+
+/** launch — offers in order (price · spike · budget · mass hold) · exit 4 → the next offer · all out → `none`. */
+export function nodeLaunch(d: SpotDeps, only?: SpotOffer): Out {
+  const fleet = loadFleet(d.root);
+  const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
+  const hold = only ? null : massHold(fleet, d.policy, d.now);
+  const prices: Record<string, number | null> = {};
+  const pol = only ? { ...d.policy, offers: [only] } : d.policy;
+  for (const o of pol.offers) {
+    if (o.market !== 'spot' || o.provider !== 'aws') continue;
+    const u = lastJson(d.spot('price', '-', offerArg(o, d.policy))).usd; prices[o.id] = typeof u === 'number' ? u : null;
+  }
+  // capacity-optimized: one placement score per (type · zone) of the aws spot offers — the cloud's own view of spare capacity
+  const scores: Record<string, number | null> = {};
+  for (const o of pol.offers) if (o.market === 'spot' && o.provider === 'aws' && prices[o.id] !== null) { const s = lastJson(d.spot('score', '-', offerArg(o, d.policy))).score; scores[o.id] = typeof s === 'number' ? s : null; }
+  // gcp spot has no live price API — the catalog spot rate (cloud-rates.tsv `vm-spot` rows) stands in; none → the on-demand upper bound
+  const gSpot = onDemandRates(d.ratesTsv(), 'vm-spot');
+  for (const o of pol.offers) if (o.market === 'spot' && o.provider === 'gcp' && gSpot[o.type] !== undefined) prices[o.id] = gSpot[o.type];
+  const spent = (facts?.monthSpendUsd ?? 0) + liveSpendUsd(fleet, d.policy.budget.horizonH);
+  const liveByZone: Record<string, number> = {};
+  for (const w of fleet.workers.filter(live)) liveByZone[w.zone] = (liveByZone[w.zone] ?? 0) + 1;
+  const zoneOf = new Map(fleet.workers.map(w => [w.host, w.zone]));
+  const preemptedZones = new Set(fleet.preemptions.filter(p => !p.source.startsWith('sim') && minutesBetween(d.now, parseTs(p.at) ?? d.now) <= d.policy.price.zoneCooloffH * 60)
+    .map(p => zoneOf.get(p.host)).filter((z): z is string => !!z));
+  const ranked = rankOffers(pol, { prices, onDemand: onDemandRates(d.ratesTsv()), hold, spentUsd: spent, liveByZone, preemptedZones, scores });
+  const skipped = ranked.skipped;
+  // the approved floor rides its own daily cap: only offers that keep (live spot + this one) x 24 h under it
+  const floor = !only && fleet.workers.filter(live).length < phasePolicy(d.policy, facts?.phase, facts?.step).fleet.minWorkers;
+  const usable = floor ? ranked.usable.filter(u => {
+    const day = (liveHourly(fleet) + u.hourlyUsd) * 24;
+    if (day > d.policy.fleet.floorDailyCapUsd) { skipped.push({ id: u.offer.id, why: `floor cap: $${day.toFixed(2)}/day > $${d.policy.fleet.floorDailyCapUsd}` }); return false; }
+    return true;
+  }) : ranked.usable;
+  for (const s of skipped) event(d, { kind: 'offer-skip', ...s });
+  const tried: string[] = [];
+  for (const { offer, hourlyUsd } of usable) {
+    const host = d.newHost?.(offer) ?? spotHostName(offer, d.now);
+    const w: SpotWorker = { host, offerId: offer.id, provider: offer.provider, market: offer.market, region: offer.region, zone: offer.zone, type: offer.type,
+      instanceId: null, publicIp: null, tailnetIp: null, hourlyUsd, state: 'launching', launchedAt: d.now.toISOString(), stateAt: d.now.toISOString() };
+    fleet.workers.push(w); saveFleet(d, fleet);   // on the ledger before the cloud call — a crash leaves a row to retire, never an orphan
+    const r = d.spot('launch', host, { ...offerArg(offer, d.policy, offer.market === 'spot' ? offer.maxHourlyUsd : undefined), meshPeers: d.meshPeers?.() ?? [] });
+    if (r.status === 0) {
+      const j = lastJson(r);
+      w.instanceId = typeof j.instanceId === 'string' ? j.instanceId : null; w.publicIp = typeof j.publicIp === 'string' ? j.publicIp : null;
+      setState(w, 'joining', d.now, `launched ${offer.id} $${hourlyUsd}/h`);
+      fleet.lastLaunchAt = d.now.toISOString(); saveFleet(d, fleet);
+      meterRow(d, w, 'start', `spot launch ${offer.id}`);
+      event(d, { kind: 'launch', host, offer: offer.id, market: offer.market, hourlyUsd, instanceId: w.instanceId, tried });
+      return { outcome: 'ok', host, offer: offer.id, market: offer.market, hourlyUsd };
+    }
+    setState(w, 'failed', d.now, `launch ${offer.id} exit ${r.status}: ${tailOf(r)}`); closeCost(w, d.now); w.costUsd = 0; saveFleet(d, fleet);
+    tried.push(`${offer.id}:${r.status === 4 ? 'no-stock' : `exit ${r.status}`}`);
+    event(d, { kind: 'launch-fail', host, offer: offer.id, exit: r.status, tail: tailOf(r) });
+    if (r.status !== 4) {
+      // not a stock answer (credentials · quota of the account · a bug) — make sure nothing half-made lives, then stop trying
+      d.spot('terminate', host, offerArg(offer, d.policy));
+      return { outcome: 'fail', host, tried, error: tailOf(r) };
+    }
+  }
+  return { outcome: 'none', tried, skipped: skipped.length, why: usable.length ? 'every offer out of stock' : 'no usable offer (price · budget · hold)' };
+}
+
+export function nodeJoin(d: SpotDeps): Out {
+  const fleet = loadFleet(d.root);
+  const w = fleet.workers.filter(x => x.state === 'joining').at(-1);
+  if (!w) return { outcome: 'fail', why: 'no joining worker' };
+  const offer = offerById(d.policy, w.offerId);
+  if (!offer) { setState(w, 'failed', d.now, `offer ${w.offerId} left the policy`); saveFleet(d, fleet); return { outcome: 'fail', host: w.host }; }
+  const r = d.spot('join', w.host, offerArg(offer, d.policy));
+  if (r.status !== 0) { setState(w, 'failed', d.now, `join: ${tailOf(r)}`); saveFleet(d, fleet); event(d, { kind: 'join-fail', host: w.host, tail: tailOf(r) }); return { outcome: 'fail', host: w.host, error: tailOf(r) }; }
+  const j = lastJson(r); w.tailnetIp = typeof j.tailnetIp === 'string' ? j.tailnetIp : null;
+  setState(w, 'onboarding', d.now); saveFleet(d, fleet);
+  event(d, { kind: 'join', host: w.host, tailnetIp: w.tailnetIp });
+  return { outcome: 'ok', host: w.host, tailnetIp: w.tailnetIp };
+}
+
+/** The existing door (resource-onboard-verify-first): a spot worker is usable only after sanitize ⊕ one real task PASS. */
+// ── SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도») ────────────────────────────────────────────────────────────
+/** The capsule proof of one image family: a real fleet capsule PASSed end to end on a spot worker built from it. */
+export interface HandProof { imageFamily: string; host: string; batch: string; at: string; envelopes: Array<{ id: string; state: string; pr: number | null }> }
+const proofPath = (d: Pick<SpotDeps, 'root' | 'policy'>, family: string): string | null =>
+  d.policy.onboard.hand ? join(d.root, 'spot-workers', d.policy.onboard.hand.proofDir, `${family.replace(/[^A-Za-z0-9._-]/g, '-')}.json`) : null;
+/** The proof of an image family · null = none yet. */
+export function readHandProof(d: Pick<SpotDeps, 'root' | 'policy'>, family: string): HandProof | null {
+  const p = proofPath(d, family); return p ? readJson<HandProof | null>(p, null) : null;
+}
+/** The roles this worker gets now: `hand` only with its image's proof AND the key lease done (else held · with why). */
+async function handGate(d: SpotDeps, w: SpotWorker, offer: SpotOffer | undefined): Promise<{ roles: string[]; held: string | null }> {
+  const h = d.policy.onboard.hand;
+  const all = d.policy.onboard.registerRoles;
+  if (!h || !all.includes(h.role)) return { roles: [...all], held: null };
+  const without = all.filter(r => r !== h.role);
+  const family = offer?.imageFamily ?? null;
+  if (!family || !readHandProof(d, family)) return { roles: without, held: `no fleet capsule PASS yet on image ${family ?? '?'} (spot-workers hand-proof)` };
+  if (!d.lease) return { roles: without, held: 'no lease port' };
+  const l = await d.lease(w.host, h.secretLeases);
+  return l.ok ? { roles: [...all], held: null } : { roles: without, held: `secret lease: ${l.detail.slice(0, 160)}` };
+}
+function registerSpotRow(d: SpotDeps, w: SpotWorker, roles: string[], ncpu: number | null): void {
+  d.facts.register(w.host, { roles, paid: true, paidApproved: true, preemptible: true, ...(ncpu !== null ? { ncpu } : {}), priority: 40,
+    note: `guardian-spot ${w.market} ${w.offerId} ${w.instanceId ?? ''} · $${w.hourlyUsd}/h · disposable (going-away facts)` });
+  w.roles = roles; if (ncpu !== null) w.ncpu = ncpu;
+}
+/** Pure: a batch output → the proof envelopes (done ⊕ a PR) · empty = no PASS. */
+export function passedEnvelopes(batchOut: string): HandProof['envelopes'] {
+  const b = parseBatchOut(batchOut);
+  if (!b) return [];
+  return b.envelopes.filter(e => e.state === 'done').map(e => {
+    const url = /\/pull\/(\d+)\b/.exec(e.summary);
+    return { id: e.id, state: e.state, pr: childResultOf(e.summary)?.pr ?? (url ? Number(url[1]) : null) };
+  }).filter(e => e.pr !== null);
+}
+/** hand-lease <host> — the brain keys onto one ready spot worker (before its proof capsule) · hand-proof <host> <batch> — a PASS on it
+ *  writes the image's proof and gives the host the hand role (lease first). Only rows of the guardian's own fleet, never a host name. */
+export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', host: string, batchId?: string): Promise<Out> {
+  const h = d.policy.onboard.hand;
+  if (!h) return { outcome: 'error', error: 'onboard.hand not in the policy' };
+  const fleet = loadFleet(d.root);
+  const w = fleet.workers.find(x => x.host === host && x.state === 'ready');
+  if (!w) return { outcome: 'error', error: `${host} is not a ready spot worker of the guardian's fleet` };
+  if (!d.lease) return { outcome: 'error', error: 'no lease port' };
+  if (step === 'hand-lease') {
+    const l = await d.lease(host, h.secretLeases);
+    event(d, { kind: 'hand-lease', host, ok: l.ok, detail: l.detail.slice(0, 200) });
+    return { outcome: l.ok ? 'ok' : 'fail', detail: l.detail };
+  }
+  if (!batchId || !/^[A-Za-z0-9._-]+$/.test(batchId)) return { outcome: 'error', error: 'batch id required' };
+  const out = d.readBatch?.(host, batchId) ?? null;
+  const own = out ? passedEnvelopes(out) : [];
+  const shipped = (d.shippedBatch?.(host, batchId) ?? []).filter(e => !own.some(o => o.id === e.id));
+  const passed = [...own, ...shipped];
+  if (!passed.length) { event(d, { kind: 'hand-proof', host, batch: batchId, ok: false }); return { outcome: 'fail', why: out ? 'no done envelope with a PR (and no HQ-shipped PR)' : 'no batch output' }; }
+  const offer = offerById(d.policy, w.offerId);
+  if (!offer) return { outcome: 'error', error: `unknown offer ${w.offerId}` };
+  const proof: HandProof = { imageFamily: offer.imageFamily, host, batch: batchId, at: d.now.toISOString(), envelopes: passed };
+  writeJson(proofPath(d, offer.imageFamily)!, proof);
+  const gate = await handGate(d, w, offer);
+  registerSpotRow(d, w, gate.roles, w.ncpu ?? null); saveFleet(d, fleet);
+  event(d, { kind: 'hand-proof', host, batch: batchId, ok: true, imageFamily: offer.imageFamily, prs: passed.map(e => e.pr), roles: gate.roles, ...(gate.held ? { handHeld: gate.held } : {}) });
+  return { outcome: gate.held ? 'held' : 'ok', proof, roles: gate.roles, ...(gate.held ? { handHeld: gate.held } : {}) };
+}
+
+export async function nodeOnboard(d: SpotDeps): Promise<Out> {
+  const fleet = loadFleet(d.root);
+  const w = fleet.workers.filter(x => x.state === 'onboarding').at(-1);
+  if (!w) return { outcome: 'fail', why: 'no onboarding worker' };
+  // The door's steps through the spot seams: detect · sanitize = the machine (res actuator) · catch-up = the daily golden image's eln
+  // runs (rail-catchup.py admits a fixed host list) · auth = the repo remote answers · smoke = ONE real task (origin/main worktree ⊕
+  // bun install ⊕ the policy's focused test) on the worker itself. The door skips smoke when ELANOUS_RES_SMOKE_PR is unset (its test
+  // universe) — a spot worker never skips it, so the variable is held for this one call.
+  const offer = offerById(d.policy, w.offerId);
+  const actuate = (step: string, host: string, tag: string): ActResult =>
+    step === 'catchup' ? d.spot('version', host, null)
+      : step === 'auth' ? d.spot('auth', host, { repoDir: workerRepoDir(d.policy) })
+      : step === 'smoke' ? d.spot('smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), repoDir: workerRepoDir(d.policy), tests: d.policy.onboard.smokeTests })
+      : d.res(step, host, tag);
+  const prevPr = process.env.ELANOUS_RES_SMOKE_PR;
+  process.env.ELANOUS_RES_SMOKE_PR = 'spot-task';
+  let o: OnboardOutcome;
+  try { o = d.onboard ? d.onboard(w.host) : onboardHost(d.root, w.host, { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }, { actuate, now: () => d.now }); }
+  finally { if (prevPr === undefined) delete process.env.ELANOUS_RES_SMOKE_PR; else process.env.ELANOUS_RES_SMOKE_PR = prevPr; }
+  let held: string | null = null;
+  if (o.outcome === 'registered') {
+    // the world registry: the guardian's own spot host row (roles ⊕ paid ⊕ preemptible) — pregate world facts, the fleet pool and the
+    // fleet conductor's brain pin see it from now. The hand role waits for its proof ⊕ the key lease (SPOT-IMPLEMENT-ROLE).
+    const gate = await handGate(d, w, offer);
+    held = gate.held;
+    try { registerSpotRow(d, w, gate.roles, o.detection.cpus); }
+    catch (e) { o = { outcome: 'incident', host: w.host, step: 'register', rc: 1, reason: `world facts: ${e instanceof Error ? e.message : String(e)}` }; }
+  }
+  if (o.outcome !== 'registered') {
+    setState(w, 'failed', d.now, `onboard ${o.step} exit ${o.rc}: ${o.reason}`); saveFleet(d, fleet);
+    event(d, { kind: 'onboard-fail', host: w.host, step: o.step, rc: o.rc, reason: o.reason.slice(0, 200) });
+    return { outcome: 'fail', host: w.host, step: o.step };
+  }
+  setState(w, 'ready', d.now, `onboarded ${o.detection.os}/${o.detection.cpus}c/${o.detection.ramGiB}G`); saveFleet(d, fleet);
+  event(d, { kind: 'onboard', host: w.host, steps: o.steps.map(s => s.step), roles: w.roles, ...(held ? { handHeld: held } : {}) });
+  return { outcome: 'ok', host: w.host, roles: w.roles, ...(held ? { handHeld: held } : {}) };
+}
+
+/** retire — the decided host, else every failed/stuck row that may still hold a cloud instance. Owner mark only (actuator). */
+export function nodeRetire(d: SpotDeps, hostArg?: string): Out {
+  const fleet = loadFleet(d.root);
+  const dec = readJson<{ host?: string | null; choice?: string } | null>(join(dirOf(d), 'decision.json'), null);
+  const want = new Set<string>([hostArg ?? (dec?.choice === 'retire' ? dec.host ?? '' : '')].filter(Boolean));
+  for (const w of fleet.workers) if (w.state === 'failed' && !w.endedAt) want.add(w.host);
+  const done: string[] = []; const failed: string[] = [];
+  for (const w of fleet.workers.filter(x => want.has(x.host))) {
+    const offer = offerById(d.policy, w.offerId);
+    const r = offer ? d.spot('terminate', w.host, offerArg(offer, d.policy)) : { status: 2, stdout: '', stderr: 'offer gone' };
+    if (r.status !== 0) { failed.push(w.host); event(d, { kind: 'retire-fail', host: w.host, exit: r.status, tail: tailOf(r) }); continue; }
+    unregisterBurstHost(d.root, w.host);
+    try { d.facts.retire(w.host); } catch { /* the row stays until the next retire — the cloud instance is already gone */ }
+    if (w.state === 'ready' || w.state === 'draining') markReady(d.root, w.host, 'failed', `spot worker retired (${w.why ?? w.state})`, d.now);
+    // a row the watch already closed (gone · its stop row written then) gets no second stop row (12-04 live: two stop rows per preempted spot)
+    if ((w.state !== 'failed' || w.instanceId) && !w.endedAt) meterRow(d, w, 'stop', `spot retire (${w.state})`);
+    closeCost(w, d.now);
+    if (w.state !== 'gone') setState(w, w.state === 'failed' ? 'failed' : 'retired', d.now);
+    done.push(w.host);
+    event(d, { kind: 'retire', host: w.host, costUsd: w.costUsd });
+  }
+  saveFleet(d, fleet);
+  if (failed.length) {
+    d.incident?.raise({ key: `spot-retire:${failed.join(',')}`, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator, severity: d.policy.incident.severity,
+      detail: `[GUARDIAN-SPOT] terminate failed: ${failed.join(', ')} — the instance may still bill`, by: 'graph:guardian-spot-workers', refs: ['graphs/policies/guardian-spot-workers.yaml'] }, d.now);
+    return { outcome: 'fail', done, failed };
+  }
+  return { outcome: 'ok', done };
+}
+
+export function nodeReport(d: SpotDeps, path: string[]): Out {
+  const fleet = loadFleet(d.root);
+  const line = { ts: d.now.toISOString(), path, live: fleet.workers.filter(live).map(w => `${w.host}:${w.state}`),
+    spentUsd: Math.round(fleet.workers.reduce((a, w) => a + (w.costUsd ?? 0), 0) * 100) / 100 };
+  writeJson(join(dirOf(d), 'last.json'), line);
+  return { outcome: 'ok', ...line };
+}
+
+/** The 30-min status (대표 12-04 06:41 «비용 절약 + 아웃풋 더»): spot count · spot $/h vs on-demand $/h · month pace vs budget ·
+ *  landed/h now vs the baseline before · the on-demand stop candidates when the pace is over (stops are 대표's call — named, not done). */
+export function nodeStatus(d: SpotDeps): Out {
+  const fleet = loadFleet(d.root);
+  const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
+  const lv = fleet.workers.filter(live);
+  const spotH = liveHourly(fleet);
+  const od = facts?.runRateUsd ?? null;
+  const pace = facts ? paceUsd(facts, fleet) : null;
+  const budget = budgetUsd(d.policy);
+  const now1 = d.landed?.(1) ?? null; const base = d.landed?.(d.policy.report.landedBaselineH) ?? null;
+  const baseH = base === null ? null : Math.round((base / d.policy.report.landedBaselineH) * 10) / 10;
+  const over = pace !== null && pace > budget;
+  const led = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null);
+  const gm = d.gateMinutes?.() ?? null;
+  const prev = readJson<{ gateMin?: number | null } | null>(join(dirOf(d), 'status.json'), null)?.gateMin ?? null;
+  const jobs = jobsByHost(d.receiptDirs?.() ?? [], lv);
+  const busy = Object.fromEntries(lv.filter(w => w.state === 'ready').map(w => [w.host, facts?.load[w.host] ?? null]));
+  const wait = d.waitP50?.(d.policy.stepdown?.kpi.stages ?? ['test', 'land']) ?? null;
+  const waitPrev = readJson<{ waitP50?: number | null } | null>(join(dirOf(d), 'status.json'), null)?.waitP50 ?? null;
+  const status = { jobs, busy, waitP50: wait, waitPrevP50: waitPrev, gateMin: gm, gatePrevMin: prev, step: led?.step ?? null, stopped: led?.stopped.map(s => s.host) ?? [], ts: d.now.toISOString(), spot: lv.length, ready: lv.filter(w => w.state === 'ready').length, draining: lv.filter(w => w.state === 'draining').length,
+    spotUsdH: Math.round(spotH * 1000) / 1000, onDemandUsdH: od === null ? null : Math.round(od * 1000) / 1000, paceUsd: pace === null ? null : Math.round(pace), budgetUsd: Math.round(budget),
+    landedLastH: now1, landedBaselinePerH: baseH, hold: fleet.massHoldUntil ?? null };
+  writeJson(join(dirOf(d), 'status.json'), status);
+  const body = `[수호자 · 스팟 ${d.policy.report.everyMin}분] 스팟 ${status.spot}대(ready ${status.ready} · draining ${status.draining}) $${status.spotUsdH}/h`
+    + ` · 온디맨드 $${status.onDemandUsdH ?? '?'}/h · 월말 페이스 $${status.paceUsd ?? '?'} / 예산 $${status.budgetUsd}${over ? ' ⚠ 초과 — 스팟은 바닥만 · 온디맨드 정지 후보는 👑 결정' : ''}`
+    + ` · 착지 지난 1h ${now1 ?? '?'} / 이전 ${d.policy.report.landedBaselineH}h 평균 ${baseH ?? '?'}/h${status.hold ? ` · 대량 선점 보류 ~${status.hold}` : ''}`
+    + ` · 스팟별 ${lv.map(w => `${w.host.replace(/^spot-/, '')}: 작업 ${jobs[w.host] ?? 0}건 ${typeof busy[w.host] === 'number' ? (busy[w.host]! < d.policy.fleet.idleLoadPerCpuMax ? '유휴' : `바쁨 ${busy[w.host]!.toFixed(2)}`) : w.state}`).join(' · ') || '없음'}`
+    + ` · 게이트 대기 p50 ${wait ?? '?'}(직전 ${waitPrev ?? '?'})${wait !== null && waitPrev !== null ? (wait > waitPrev ? ' ↑' : wait < waitPrev ? ' ↓' : ' →') : ''}`
+    + ` · 로컬 load/cpu ${d.localLoad?.() ?? '?'} · 게이트 ${gm ?? '?'}분(직전 ${prev ?? '?'})${led ? ` · 단계 ${led.step}${led.stopped.length ? ` · 정지 ${led.stopped.map(s => `${s.host}(−$${s.usdH ?? '?'}/h)`).join(' ')}` : ''}${led.holds.length ? ` · 보류 ${led.holds.at(-1)!.why}` : ''}` : ''}`;
+  // the HQ came home (hq_local): raise each 대표 card once (stop the cloud HQ after the handback is verified · delete the replaced
+  // on-demand disks) — a card is a decision, never an action here
+  const raised: string[] = [];
+  if (facts?.phase === 'hq_local') {
+    const done = readJson<Record<string, string>>(join(dirOf(d), 'cards-raised.json'), {});
+    for (const c of d.policy.hqLocalCards) if (!done[c.key] && d.raiseCard?.(c)) { done[c.key] = d.now.toISOString(); raised.push(c.key); }
+    if (raised.length) writeJson(join(dirOf(d), 'cards-raised.json'), done);
+  }
+  const posted = d.post?.(d.policy.report.from, d.policy.report.to, `${body} · 국면 ${facts?.phase ?? '?'}${raised.length ? ` · CEO 카드 ${raised.join(',')}` : ''}`) ?? false;
+  event(d, { kind: 'status', posted, ...status });
+  return { outcome: 'ok', posted, body };
+}
+
+/** The step-down node (15 min): start the plan once (step 0 · KPI baseline), advance when due AND the KPI holds, keep the
+ *  on-demand worker count at the step's max — reserve (no new work) → wait until quiet (work signal) → stop (never delete). */
+export function nodeStepdown(d: SpotDeps): Out {
+  const plan = d.policy.stepdown; if (!plan) return { outcome: 'none', why: 'no stepdown plan' };
+  const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
+  if (facts?.phase === 'hq_local') return { outcome: 'none', why: 'HQ home — the plan ended (phase hq_local)' };
+  const p = join(dirOf(d), 'stepdown.json');
+  const base = (): StepdownLedger['base'] => {
+    const b = d.landed?.(d.policy.report.landedBaselineH) ?? null;
+    return { landedPerH: b === null ? null : Math.round((b / d.policy.report.landedBaselineH) * 10) / 10, waitP50: d.waitP50?.(plan.kpi.stages) ?? null };
+  };
+  let led = readJson<StepdownLedger | null>(p, null);
+  if (!led) { led = { startedAt: d.now.toISOString(), step: 0, stepAt: d.now.toISOString(), base: base(), draining: {}, stopped: [], holds: [] }; event(d, { kind: 'stepdown-start', base: led.base }); }
+  const dec = stepDecision(plan, led, d.now, { landedLastH: d.landed?.(1) ?? null, landedPerH: led.base.landedPerH, waitP50: d.waitP50?.(plan.kpi.stages) ?? null, localLoad: d.localLoad?.() ?? null });
+  if (dec.choice === 'advance') { led.step = dec.to; led.stepAt = d.now.toISOString(); led.base = base(); event(d, { kind: 'stepdown-advance', to: dec.to, why: dec.why }); }
+  if (dec.choice === 'hold' && led.holds.at(-1)?.why !== dec.why) { led.holds.push({ at: d.now.toISOString(), step: led.step, why: dec.why }); event(d, { kind: 'stepdown-hold', why: dec.why }); }
+  const step = plan.steps.find(s => s.step === led!.step)!;
+  // the on-demand workers over the step's max, most expensive first; draining ones keep their place
+  const vms = d.onDemandVms?.() ?? null; const acts: string[] = [];
+  if (vms) {
+    const od = onDemandWorkers(vms, d.hqHosts?.() ?? []);
+    const over = Math.max(0, od.length - step.onDemandWorkersMax);
+    // draining first, then the ones a person already reserved in the world registry (대표 07:17 named aws1), then the most expensive
+    const res = d.reservedHosts?.() ?? [];
+    const rank = (v: OnDemandVm) => (led!.draining[v.host] ? 0 : res.includes(v.host) ? 1 : 2);
+    const pick = [...od].sort((a, b) => rank(a) - rank(b)).slice(0, over);
+    for (const v of pick) {
+      const dr = led.draining[v.host] ??= { since: d.now.toISOString(), quiet: 0 };
+      if (dr.quiet === 0 && minutesBetween(d.now, parseTs(dr.since) ?? d.now) < 0.5) { d.reserveHost?.(v.host, `guardian stepdown step ${led.step} (${plan.approvedBy}) — 드레인 중 · 정지 예정 · 삭제는 CEO`); acts.push(`reserve ${v.host}`); }
+      const sig = d.res('signal', v.host, 'spot-stepdown');
+      let busy = true; try { busy = parseWorkSignal(sig.stdout, loadVmRosterPolicy())?.busy ?? true; } catch { /* unreadable = busy */ }
+      dr.quiet = busy ? 0 : dr.quiet + 1;
+      const waited = minutesBetween(d.now, parseTs(dr.since) ?? d.now);
+      if (dr.quiet >= plan.drain.quietChecks || waited >= plan.drain.maxWaitMin) {
+        if (d.stopOnDemand?.(v.host, `${plan.approvedBy} stepdown step ${led.step}${dr.quiet >= plan.drain.quietChecks ? '' : ` · drain cap ${plan.drain.maxWaitMin}분`}`)) {
+          led.stopped.push({ host: v.host, at: d.now.toISOString(), usdH: v.hourlyUsd, step: led.step }); delete led.draining[v.host]; acts.push(`stop ${v.host} −$${v.hourlyUsd ?? '?'}/h`);
+          event(d, { kind: 'stepdown-stop', host: v.host, usdH: v.hourlyUsd, step: led.step });
+        } else acts.push(`stop ${v.host} failed`);
+      } else acts.push(`drain ${v.host} quiet ${dr.quiet}/${plan.drain.quietChecks}`);
+    }
+  }
+  writeJson(p, led);
+  return { outcome: 'ok', step: led.step, decision: dec.choice, why: dec.why, acts };
+}
+
+// ── guardian-spot-watch ─────────────────────────────────────────────────────────────────────────────────────────────
+/** Every live spot worker: watcher notice (ssh) ⊕ cloud state → going-away fact ⊕ draining ⊕ out of the ready pool. */
+export function nodeWatch(d: SpotDeps): Out {
+  const fleet = loadFleet(d.root);
+  const dir = goingAwayDir(d);
+  const wrote: string[] = []; const gone: string[] = [];
+  for (const w of fleet.workers.filter(x => live(x) && x.state !== 'launching')) {
+    const offer = offerById(d.policy, w.offerId);
+    let fact: GoingAwayFact | null = null;
+    const n = d.spot('notice', w.host, offer ? offerArg(offer, d.policy) : null);
+    if (n.status === 0) fact = noticeToFact(n.stdout, w);
+    let cloudGone = false;
+    if (!fact && offer) {
+      const c = lastJson(d.spot('cloud', w.host, offerArg(offer, d.policy)));
+      const st = String(c.state ?? '');
+      if (['gone', 'terminated', 'shutting-down', 'stopping', 'stopped', 'suspended'].includes(st)) {
+        cloudGone = true;
+        const at = d.now.toISOString();
+        fact = { schema: 1, host: w.host, reason: 'spot-preempt', source: `cloud-api:${st}${c.reason ? `:${String(c.reason)}` : ''}`, noticeAt: at,
+          goneBy: new Date(d.now.getTime() + d.policy.goingAway.goneGraceS * 1000).toISOString(), provider: w.provider, writer: 'guardian.spot-watch' };
+      }
+    }
+    if (!fact) continue;
+    if (w.state !== 'draining' || !w.notice) {
+      writeGoingAway(dir, fact); wrote.push(w.host);
+      w.notice = fact;
+      fleet.preemptions.push({ host: w.host, at: fact.noticeAt, source: fact.source });
+      unregisterBurstHost(d.root, w.host);    // no new pregate on it from this minute
+      try { d.facts.retire(w.host); } catch { /* the going-away fact still drains it */ }
+      if (w.state === 'ready') markReady(d.root, w.host, 'failed', `going away (${fact.source} · goneBy ${fact.goneBy})`, d.now);
+      setState(w, 'draining', d.now, `notice ${fact.source}`);
+      event(d, { kind: 'going-away', host: w.host, source: fact.source, goneBy: fact.goneBy });
+    }
+    if (cloudGone && fact.source.startsWith('cloud-api:') && /gone|terminated/.test(fact.source)) {
+      meterRow(d, w, 'stop', `spot ${fact.source}`); closeCost(w, d.now); setState(w, 'gone', d.now, fact.source); gone.push(w.host);
+    }
+  }
+  fleet.preemptions = fleet.preemptions.filter(p => minutesBetween(d.now, parseTs(p.at) ?? d.now) <= 24 * 60);
+  saveFleet(d, fleet);
+  const pruned = pruneGoingAway(dir, d.policy.goingAway.keepAfterGoneMin, d.now);
+  writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned });   // the watch graph goal
+  return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned };
+}
+
+export function nodeWatchVerify(d: SpotDeps): Out {
+  const fleet = loadFleet(d.root);
+  const missing = fleet.workers.filter(w => w.state === 'draining' && !existsSync(join(goingAwayDir(d), `${w.host}.json`)) && parseTs(w.notice?.goneBy) && parseTs(w.notice?.goneBy)! > d.now).map(w => w.host);
+  if (!missing.length) return { outcome: 'ok' };
+  for (const w of fleet.workers.filter(x => missing.includes(x.host))) writeGoingAway(goingAwayDir(d), w.notice!);
+  return { outcome: 'fail', rewrote: missing };
+}
+
+/** One atomic edit of the resource-facts policy file's `hosts` map (the guardian's spot rows only — callers check the note). */
+export function editFactsPolicy(path: string, edit: (hosts: Record<string, unknown>) => void): void {
+  const doc = readJson<Rec>(path, {});
+  const hosts = (doc.hosts && typeof doc.hosts === 'object' ? doc.hosts : {}) as Record<string, unknown>;
+  edit(hosts); doc.hosts = hosts; writeJson(path, doc);
+}
+
+// ── live wiring ─────────────────────────────────────────────────────────────────────────────────────────────────────
+interface NodeContext { input?: { vars?: { stateRoot?: string; seatState?: string } } }
+export function liveDeps(ctx: NodeContext = {}): SpotDeps {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
+  const seatState = ctx.input?.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
+  const root = resRoot(seatState);
+  const policy = loadSpotPolicy();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const stateRoot = ctx.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
+  const run = (bin: string, args: string[], timeout: number): ActResult => {
+    const r = spawnSync(bin, args, { encoding: 'utf8', timeout });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
+  };
+  // 출처: spot-actuator.sh waits — launch ≤ 90 s API + 300 s running · join ≤ 5 min ssh + tailnet · terminate ≤ 60 s
+  const t: Record<string, number> = { price: 60_000, launch: 480_000, join: 900_000, notice: 20_000, cloud: 60_000, terminate: 180_000, simulate: 30_000, list: 60_000 };
+  return {
+    now: new Date(), root, seatState, policy,
+    spot: (step, host, offer) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000),
+    res: (step, host, tag) => run(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
+    leases: () => loadLeases(root),
+    meshPeers: () => meshPeersFromWorld(policy.meshPeerRoles),
+    stageSlots: () => readJson<StageSlots>(join(stateRoot, 'loop-agents', 'guardian', 'stage-slots.json'), null),
+    runRateUsd: () => {
+      // the on-demand VMs running now (vm-roster snapshot · every provider the roster probes) — a stale snapshot = unknown
+      const snap = readJson<{ ts?: string; vms?: Array<{ host: string; status: string; hourlyUsd: number | null }> } | null>(join(root, 'vm-roster', 'snapshot.json'), null);
+      if (!snap?.ts || minutesBetween(new Date(), new Date(snap.ts)) > policy.launchWhen.maxFactAgeMin) return null;
+      return (snap.vms ?? []).filter(v => v.status === 'running' && !v.host.startsWith('spot-')).reduce((a, v) => a + (v.hourlyUsd ?? 0), 0);
+    },
+    gateMinutes: () => {
+      const dir = join(seatState, 'RES', 'evidence', 'PREGATE-GREEN'); const rows: Array<{ mtimeMs: number; minutes: unknown }> = [];
+      try {
+        const cut = Date.now() - policy.demand.gateTime.windowH * 3_600_000;
+        for (const e of readdirSync(dir)) {
+          const f = join(dir, e, 'SUMMARY.json');
+          try { const st = statSync(f); if (st.mtimeMs < cut) continue; rows.push({ mtimeMs: st.mtimeMs, minutes: (JSON.parse(readFileSync(f, 'utf8')) as { minutes?: unknown }).minutes }); } catch { /* not a receipt */ }
+        }
+      } catch { return null; }
+      return gateMinutes(rows, policy.demand.gateTime.windowH, new Date());
+    },
+    onDemandVms: () => readJson<{ vms?: OnDemandVm[] } | null>(join(root, 'vm-roster', 'snapshot.json'), null)?.vms ?? null,
+    reservedHosts: () => { try { return resourceFacts().hosts.filter(x => x.health === 'reserved').map(x => x.host); } catch { return []; } },
+    hqHosts: () => { try { return resourceFacts().hosts.filter(x => x.hq).map(x => x.host); } catch { return []; } },
+    reserveHost: (host, note) => editFactsPolicy(policyPath(), (hosts) => { const r = ((hosts[host] ??= {}) as Rec); r.health = 'reserved'; r.note = `${note} · 이전: ${String(r.note ?? '')}`.slice(0, 600); }),
+    stopOnDemand: (host, reason) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, ['od-stop', host, JSON.stringify({ reason, seatState })], 600_000).status === 0,
+    waitP50: (stages) => {
+      const s = readJson<{ stages?: Record<string, { kpi?: { waitP50?: number | null } }> } | null>(join(stateRoot, 'loop-agents', 'guardian', 'stage-slots.json'), null);
+      const v = stages.map(k => s?.stages?.[k]?.kpi?.waitP50).filter((x): x is number => typeof x === 'number');
+      return v.length ? Math.max(...v) : null;
+    },
+    receiptDirs: () => {
+      const out: Array<{ name: string; mtimeMs: number }> = [];
+      for (const k of ['PREGATE-GREEN', 'PREGATE-RED']) {
+        const dir = join(seatState, 'RES', 'evidence', k);
+        try { for (const e of readdirSync(dir)) { try { out.push({ name: e, mtimeMs: statSync(join(dir, e)).mtimeMs }); } catch { /* raced */ } } } catch { /* none */ }
+      }
+      return out;
+    },
+    localLoad: () => {
+      try {
+        const v = resourceFacts().hosts.filter(h => !h.paid && !h.hq && h.health === 'healthy' && typeof h.load1 === 'number' && h.ncpu).map(h => (h.load1 as number) / (h.ncpu as number));
+        return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 100) / 100 : null;
+      } catch { return null; }
+    },
+    hqPaid: () => { try { const h = resourceFacts().hosts.find(x => x.hq); return h ? h.paid : null; } catch { return null; } },
+    raiseCard: (c) => spawnElanousSync(['decisions', 'raise', '--title', c.title, '--category', c.category, '--s', c.s, '--c', c.c, '--pending-question', c.pendingQuestion,
+      ...c.options.flatMap(o => ['--option', o]), '--recommend', c.recommend, '--why', c.why, '--no-xcheck', 'guardian card from policy (phase hq_local)', '--agent', 'GUARDIAN'],
+    { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).status === 0,
+    post: (from, to, body) => spawnElanousSync(['msg', 'post', '--from', from, '--to', to, '--kind', 'info', '--body', body], { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).status === 0,
+    landed: (hours) => {
+      // first-parent merges on origin/main of the HQ checkout (<seat-state>/../<providers.repo_subdir> · git, never the GitHub API)
+      const r = spawnSync('git', ['-C', join(dirname(seatState), policy.providers.repoSubdir), 'log', '--first-parent', '--oneline', `--since=${hours} hours ago`, 'origin/main'], { encoding: 'utf8', timeout: 30_000 });
+      return r.status === 0 ? r.stdout.split('\n').filter(Boolean).length : null;
+    },
+    jev: kitJevAsk(policy.decide.jevSite),
+    incident: (() => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const k = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const lv = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+        const io = lv.liveIncidentIo(process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot(), lv.msgStoreMail('GUARDIAN'));
+        return io ? { raise: (input, now) => k.raise(io, input, now).outcome } : null;
+      } catch { return null; }
+    })(),
+    meter: (row) => { const p = join(seatState, 'OP', 'cloud-meter.jsonl'); mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, `${JSON.stringify(row)}\n`); },
+    ratesTsv: () => { try { return readFileSync(join(seatState, 'OP', 'cloud-rates.tsv'), 'utf8'); } catch { return ''; } },
+    rosterSampleMin: () => loadVmRosterPolicy().sampleMin,
+    // SPOT-IMPLEMENT-ROLE: the static-key lease door (src/secret/static-lease.ts — tailnet identity ⊕ stdin only · value never printed).
+    // Its allowlist here = this one host, which the callers (onboard · hand-lease · hand-proof) already found in the guardian's own fleet.
+    lease: async (host, ids) => {
+      const { issueStaticLease } = await import('../secret/static-lease.js');
+      const lines: string[] = [];
+      for (const id of ids) {
+        const r = await issueStaticLease({ id, to: host }, { policy: () => ({ allowedHosts: [host.toLowerCase()] }) });
+        if (!r.ok) return { ok: false, detail: `${id}: ${r.reason} ${r.detail}` };
+        lines.push(`${r.record.id}/${r.record.envName} ${r.action} until ${r.record.expiresAt} fp=${r.record.fingerprint8}`);
+      }
+      return { ok: true, detail: lines.join(' · ') };
+    },
+    shippedBatch: (host, batchId) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fc = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+      try { return fc.shippedOf(fc.readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }), host, batchId); } catch { return []; }
+    },
+    readBatch: (host, batchId) => {
+      if (!/^[A-Za-z0-9._-]+$/.test(host) || !/^[A-Za-z0-9._-]+$/.test(batchId)) return null;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { loadFleetConductorPolicy } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+      const pl = loadFleetConductorPolicy().placement;
+      const r = spawnSync(pl.sshArgv[0]!, [...pl.sshArgv.slice(1), host, `cat ${pl.remoteWork}/${batchId}/batch.out`], { encoding: 'utf8', timeout: pl.readTimeoutSec * 1000 });
+      return r.status === 0 && String(r.stdout ?? '').trim() ? String(r.stdout) : null;
+    },
+    facts: {
+      register: (host, row) => editFactsPolicy(policyPath(), (hosts) => { hosts[host] = row; }),
+      // only the guardian's own rows (note «guardian-spot …») — a person's host row is never touched
+      retire: (host) => editFactsPolicy(policyPath(), (hosts) => { if (String((hosts[host] as Rec | undefined)?.note ?? '').startsWith('guardian-spot')) delete hosts[host]; }),
+    },
+  };
+}
+
+export async function runSpotNode(command: string, d: SpotDeps, path: string[] = []): Promise<Out> {
+  switch (command) {
+    case 'facts': return nodeFacts(d);
+    case 'guard': return nodeGuard(d);
+    case 'decide': return nodeDecide(d);
+    case 'launch': return nodeLaunch(d);
+    case 'join': return nodeJoin(d);
+    case 'onboard': return nodeOnboard(d);
+    case 'retire': return nodeRetire(d);
+    case 'report': return nodeReport(d, path);
+    case 'status': return nodeStatus(d);
+    case 'stepdown': return nodeStepdown(d);
+    case 'watch': return nodeWatch(d);
+    case 'watch-verify': return nodeWatchVerify(d);
+    default: return { outcome: 'error', error: `unknown spot-workers node: ${command}` };
+  }
+}
+
+/**
+ * The live drill (대표 05:46 brief): ONE small spot worker from `drill_offer` → join → onboard (one real task PASS) → (the caller runs
+ * fleet goals on it) → `drill-notice` writes a sim notice ON the worker → `watch` turns it into the world fact → `drill-retire`.
+ * Same node bodies as the graph; only the launch is forced (no pressure needed) and limited to the drill offer.
+ */
+export async function runDrill(step: string, d: SpotDeps, host?: string): Promise<Out> {
+  switch (step) {
+    case 'drill-launch': {
+      nodeFacts(d);   // month spend for the budget check
+      // drill-launch [offerId] — the drill offer, or a replace offer by id (same-shape spot for an on-demand host · 대표 12-04 07:02)
+      const pick = host ? offerById(d.policy, host) : d.policy.drillOffer;
+      if (!pick) return { outcome: 'error', error: `unknown offer ${host}` };
+      const l = nodeLaunch(d, pick); if (l.outcome !== 'ok') return l;
+      const j = nodeJoin(d); if (j.outcome !== 'ok') return { ...j, launch: l };
+      return { ...(await nodeOnboard(d)), launch: l, join: j };
+    }
+    case 'drill-tasks': {
+      // the brief's «3 small goals» on the worker: each a real task (origin/main ⊕ bun install ⊕ focused tests) through the spot seam
+      if (!host) return { outcome: 'error', error: 'host required' };
+      const results = d.policy.drillTasks.map((tests, i) => {
+        const t0 = Date.now(); const r = d.spot('task', host, { repoDir: workerRepoDir(d.policy), tests });
+        return { i: i + 1, tests, ok: r.status === 0, secs: Math.round((Date.now() - t0) / 1000), line: String(lastJson(r).task ?? tailOf(r)) };
+      });
+      event(d, { kind: 'drill-tasks', host, results });
+      return { outcome: results.every(r => r.ok) ? 'ok' : 'fail', results };
+    }
+    case 'drill-notice': {
+      if (!host) return { outcome: 'error', error: 'host required' };
+      const s = d.spot('simulate', host, null);
+      return { outcome: s.status === 0 ? 'ok' : 'fail', notice: s.stdout.trim().split('\n').at(-1), watch: nodeWatch(d) };
+    }
+    case 'drill-retire': return host ? nodeRetire(d, host) : { outcome: 'error', error: 'host required' };
+    default: return { outcome: 'error', error: `unknown drill step ${step}` };
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const p = process.env.ELANOUS_GRAPH_CONTEXT;
+    const ctx = p && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as NodeContext : {};
+    const cmd = process.argv[2] ?? '';
+    const d = liveDeps(ctx);
+    console.log(JSON.stringify(cmd.startsWith('drill-') ? await runDrill(cmd, d, process.argv[3])
+      : cmd === 'hand-lease' || cmd === 'hand-proof' ? await nodeHand(d, cmd, process.argv[3] ?? '', process.argv[4])
+      : await runSpotNode(cmd, d)));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: error instanceof Error ? error.message : String(error) }));
+    process.exitCode = 1;
+  }
+}

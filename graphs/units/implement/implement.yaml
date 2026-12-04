@@ -3,9 +3,9 @@ version: 1
 unit:
   inputs: [goal, context, feedback, budget, checkpoint]
   outputs: [diff, evidence, result]
-  exits: [done, rework, failed]
+  exits: [done, rework, failed, sync, open]
 entry_node: implement
-terminal_nodes: [done, rework, failed]
+terminal_nodes: [done, rework, failed, sync, open]
 nodes:
   - node_id: implement
     kind: agent
@@ -15,5 +15,12 @@ nodes:
   - { node_id: done, kind: observe, recipe: none, max_visits: 1 }
   - { node_id: rework, kind: observe, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: sync, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: open, kind: observe, recipe: none, max_visits: 1 }
 edges:
-  - { from: implement, on: outcome, map: { done: done, rework: rework, failed: failed } }
+  - from: implement
+    on: outcome
+    map: { done: done, rework: rework, failed: failed }
+    fallback:
+      - { node: sync, requires: [mergeMain, commitWork] }
+      - { node: open, requires: [] }

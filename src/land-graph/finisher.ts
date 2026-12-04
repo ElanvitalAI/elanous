@@ -32,6 +32,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cancelSpeculativePregateLive, prepareSpeculativePregateLive, settleSpeculativePregateLive } from '../kit/predictive-prefetch/live.js';
 import type { PrInfo, RefusalClass } from './land-graph.js';
+import { launcherRefusal, loadRefusalHealPolicy, ownOnlyRevert } from './refusal-heal.js';
 
 /** Pregate steps whose red the autofix lane may read (src/land-graph/autofix.ts · anything else red = not mechanical). */
 export const AUTOFIX_STEPS: ReadonlySet<string> = new Set(['diff-check', 'rules-and-ratchets', 'public-leak-check']);
@@ -42,15 +43,21 @@ export const FINISH_JOB_MAX_MS = 75 * 60_000;
 export const STALE_PR_MS = 24 * 3_600_000;
 
 export type FinishKind = 'pregate' | 'refresh' | 'retarget' | 'pregate-retry' | 'rebuild' | 'autofix';
-export type FinishState = 'running' | 'pass' | 'failed' | 'refreshed' | 'conflict' | 'retargeted' | 'resolving' | 'fixed';
+/** retry = LAND-REFUSAL-SELF-HEAL ①: the pregate stopped before it measured the PR (launcher refusal) — relaunched next tick. */
+export type FinishState = 'running' | 'pass' | 'failed' | 'refreshed' | 'conflict' | 'retargeted' | 'resolving' | 'fixed' | 'retry';
 export interface FinishJob {
   pr: number; head: string; kind: FinishKind; state: FinishState; at: string; settledAt?: string; pid?: number; log?: string; newHead?: string; why?: string;
   /** 'baseline' = the head already had a receipt without the A244 name diff: PASS needs a receipt that carries it. */
   need?: 'receipt' | 'baseline';
+  /** Raw recovery must be proven by its own execution. */
+  rawMissing?: boolean;
   /** pregate-retry: the host whose changed-tsc timed out (the retry runs elsewhere). */
   avoidHost?: string;
   /** refresh / rebuild run by the SMART-MERGE ladder (absent = an older plain-merge job). */
   smart?: boolean;
+  /** LAND-REFUSAL-SELF-HEAL ①: relaunches of this pregate after a launcher refusal · the marker of the last one. */
+  relaunches?: number;
+  infra?: string;
 }
 export interface FinishBook { jobs: Record<string, FinishJob> }
 
@@ -78,8 +85,8 @@ export function writeBook(stateRoot: string, b: FinishBook): void {
 export const bookExists = (stateRoot: string) => existsSync(bookPath(stateRoot));
 
 /** Which finisher job a decision asks for (null = none: the hand or the gate owns it). */
-export function finishKindFor(cls: RefusalClass | undefined, o: { noBaselineInReceipt?: boolean; crossRepo?: boolean; redSteps?: readonly string[]; autofix?: boolean }): FinishKind | null {
-  if (cls === 'no-receipt' || cls === 'stale-head') return 'pregate';
+export function finishKindFor(cls: RefusalClass | undefined, o: { why?: string; noBaselineInReceipt?: boolean; crossRepo?: boolean; redSteps?: readonly string[]; autofix?: boolean }): FinishKind | null {
+  if (cls === 'no-receipt' || cls === 'stale-head' || cls === 'focused-unreadable') return 'pregate';
   // LAND10-AUTOFIX-LANE: a pregate RED on mechanical steps only — merge-main → smart-merge refresh · ratchets → autofix.
   if (cls === 'pregate-red' && !o.crossRepo && o.redSteps?.length) {
     if (o.redSteps.every(s => s === 'merge-main')) return 'refresh';
@@ -88,6 +95,9 @@ export function finishKindFor(cls: RefusalClass | undefined, o: { noBaselineInRe
   if (cls === 'tsc-timeout') return 'pregate-retry';
   // An old receipt (before pregate A244 ③) has no focused-vs-main name diff: a fresh pregate records it.
   if (cls === 'baseline-failing-focused' && o.noBaselineInReceipt) return 'pregate';
+  // LAND-REFUSAL-SELF-HEAL ③: a revert whose every hit is the PR's own change → no refresh (it cannot change the own diff ·
+  // #41990 12-04: 24 refreshed heads, 46 refusals) → null = the LAND-REPAIR cell (fleet conductor) owns it.
+  if (cls === 'stale-base-revert' && ownOnlyRevert(o.why)) return null;
   if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && !o.crossRepo) return 'refresh';
   return null;
 }
@@ -98,6 +108,7 @@ export interface FinishDeps {
   /** Detached `pregate <PR> --light` (least-loaded host). */
   launchPregate(pr: PrInfo, opts?: { avoidHost?: string }): { ok: boolean; pid?: number; log?: string; why?: string };
   alive(pid: number): boolean;
+  executionProof?(job: FinishJob): { exit: number; receiptBound: boolean; baseline?: boolean; tscTimeout?: boolean } | null;
   /** Same-head receipt on file now (the job's PASS evidence) · `baseline` = it carries pregate's focused-vs-main name diff. */
   hasReceipt(pr: number, head: string): { baseline: boolean; tscTimeout?: boolean } | null;
   /** SMART-MERGE (src/kit/smart-merge): rebuild after a squash or merge main · rerere + structural ladder · revert guard · plain push. */
@@ -106,6 +117,8 @@ export interface FinishDeps {
   launchResolve?(pr: PrInfo, ctx?: { parentHeads?: readonly string[] }): { ok: boolean; pid?: number; log?: string; why?: string };
   /** LAND10-AUTOFIX-LANE (src/land-graph/autofix.ts): fix the mechanical red of this RED receipt on the branch · plain push. */
   autofix?(pr: PrInfo, red: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> }): { result: AutofixOutcome; newHead?: string; why?: string };
+  /** LAND-REFUSAL-SELF-HEAL ①: the job's pregate log (null = unreadable) — a launcher refusal in it means «never measured». */
+  readLog?(path: string): string | null;
 }
 /** fixed = a fix commit pushed · semantic = not mechanical (the author's card) · author-active = the hand is still on it ·
  *  the rest are transient (retried next tick). */
@@ -118,8 +131,14 @@ export interface FinishOutcome { pr: number; head: string; kind: FinishKind; sta
   /** Pushed head SHA when a refresh / rebuild / autofix moved the branch this tick (LAND-DECIDE-INCREMENTAL). */
   newHead?: string }
 
+/** The launcher refusal of a pregate log under graphs/policies/land-refusal-heal.yaml · null = measured / policy unreadable. */
+function refusalOf(log: string | null): { marker: string; max: number } | null {
+  if (!log) return null;
+  try { const p = loadRefusalHealPolicy(); const m = launcherRefusal(log, p); return m ? { marker: m, max: p.maxRelaunches } : null; } catch { return null; }
+}
+
 /** Settle running jobs: dead pid / too old → pass (receipt on file) or failed. Returns the jobs that just finished. */
-export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now' | 'stateRoot'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
+export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now' | 'stateRoot' | 'executionProof' | 'readLog'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
   const done: FinishJob[] = [];
   const nowMs = d.now().getTime();
   for (const j of Object.values(book.jobs)) {
@@ -139,12 +158,22 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
     const alive = typeof j.pid === 'number' && d.alive(j.pid);
     if (alive) continue; // A receipt or timeout does not stop a still-live writer.
     const liveHead = d.headNow?.(j.pr);
-    const matched = receipt && (liveHead === undefined || liveHead === j.head);
+    const proof = j.rawMissing && !old && liveHead === j.head ? d.executionProof?.(j) : null;
+    const verified = j.rawMissing ? proof?.exit === 0 && proof.receiptBound && (j.need !== 'baseline' || proof.baseline) && (j.kind !== 'pregate-retry' || !proof.tscTimeout) : receipt;
+    const matched = !!verified && (liveHead === undefined || liveHead === j.head);
     if (d.stateRoot) {
       try { settleSpeculativePregateLive({ stateRoot: d.stateRoot, prNumber: j.pr, head: j.head, matched, nowMs }); }
       catch { /* speculative tracking never breaks job settlement */ }
     }
-    if (receipt) { j.state = 'pass'; j.why = 'same-head receipt on file'; done.push(j); continue; }
+    if (verified) { j.state = 'pass'; j.why = j.rawMissing ? 'pregate exited with execution-bound receipt proof' : 'same-head receipt on file'; done.push(j); continue; }
+    // LAND-REFUSAL-SELF-HEAL ①: a launcher refusal (not a git work tree · head missing · duplicate run · a hand's dirty tree)
+    // measured nothing — relaunch it (bounded) instead of booking a dead end that becomes a hand cell.
+    const infra = !old && j.log && d.readLog ? refusalOf(d.readLog(j.log)) : null;
+    if (infra && (j.relaunches ?? 0) < infra.max) {
+      j.state = 'retry'; j.infra = infra.marker; j.settledAt = d.now().toISOString();
+      j.why = `pregate stopped before measuring (${infra.marker}) — relaunch ${(j.relaunches ?? 0) + 1}/${infra.max} next tick`;
+      done.push(j); continue;
+    }
     j.state = 'failed'; j.why = old ? 'pregate ran past the bound' : `pregate exited without a green receipt${j.log ? ` (log ${j.log})` : ''}`; done.push(j);
   }
   return done;
@@ -154,19 +183,25 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
  * One finisher pass over this tick's candidates (in land order). `apply` = live: launch / push; otherwise report only.
  * Dedupe by (PR, head): a head that already had a job never gets a second one (a failed pregate → needs-finisher card).
  */
-export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; avoidHost?: string; parentHeads?: readonly string[]; speculative?: boolean; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
+export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; rawMissing?: boolean; avoidHost?: string; parentHeads?: readonly string[]; speculative?: boolean; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
 export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps, apply: boolean): FinishOutcome[] {
   const out: FinishOutcome[] = [];
   let running = Object.values(book.jobs).filter(j => j.state === 'running' || j.state === 'resolving').length;
   let refreshes = 0;
   let autofixes = 0;
   const at = d.now().toISOString();
-  for (const { pr, kind, need, avoidHost, parentHeads, speculative, red } of cands) {
-    const key = jobKey(pr.number, pr.head, kind);
+  for (const { pr, kind, need, rawMissing, avoidHost, parentHeads, speculative, red } of cands) {
+    const key = rawMissing && kind === 'pregate' ? `${jobKey(pr.number, pr.head, kind)}:raw-recovery` : jobKey(pr.number, pr.head, kind);
     // Old book rows: a refresh used to live under `pr@head` too — only a refresh/rebuild row there counts as a refresh.
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;
     let prev: FinishJob | undefined = book.jobs[key] ?? (legacy && (legacy.kind === 'refresh' || legacy.kind === 'rebuild') ? legacy : undefined);
     if (prev && staleRefreshJob(prev, d.now().getTime())) prev = undefined;
+    // LAND-REFUSAL-SELF-HEAL ①: «retry» relaunches (bound checked at settle) · a «failed» pregate booked before this heal whose
+    // log shows a launcher refusal is the same never-measured run → relaunched too, under the same bound.
+    const neverMeasured = prev?.state === 'retry' || (!!prev && prev.state === 'failed' && (prev.kind === 'pregate' || prev.kind === 'pregate-retry')
+      && !!prev.log && !!d.readLog && (() => { const r = refusalOf(d.readLog!(prev!.log!)); return !!r && (prev!.relaunches ?? 0) < r.max; })());
+    const relaunches = neverMeasured ? (prev!.relaunches ?? 0) + 1 : undefined;
+    if (neverMeasured) prev = undefined;
     if (prev) { out.push({ pr: pr.number, head: pr.head, kind: prev.kind, state: prev.state, why: prev.why ?? prev.state, cached: true }); continue; }
     if (kind === 'autofix') {
       if (!red || !d.autofix) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix dep or RED receipt missing' }); continue; }
@@ -210,7 +245,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
         out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `launch failed: ${r.why ?? '?'}` });
         continue;
       }
-      book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'running', at, ...(need ? { need } : {}), ...(avoidHost ? { avoidHost } : {}), ...(r.pid ? { pid: r.pid } : {}), ...(r.log ? { log: r.log } : {}), why: `${what} running` };
+      book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'running', at, ...(relaunches ? { relaunches } : {}), ...(need ? { need } : {}), ...(rawMissing ? { rawMissing: true } : {}), ...(avoidHost ? { avoidHost } : {}), ...(r.pid ? { pid: r.pid } : {}), ...(r.log ? { log: r.log } : {}), why: `${what} running` };
       running++;
       out.push({ pr: pr.number, head: pr.head, kind, state: 'queued', why: `${what} launched${r.pid ? ` pid ${r.pid}` : ''}` });
     } else if (kind === 'refresh' || kind === 'rebuild') {

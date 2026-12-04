@@ -22,7 +22,7 @@
 //   - sampling (temperature 1 / topP 0.95 / topK 64) for gemini-3.
 //   - MALFORMED_FUNCTION_CALL retry in streamGeminiEvents.
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 // GEMINI-FAMILY-OR-ID: split common tool-use discipline from member-only
 // analysis length floor (≥ 6,000 chars) so elanous seats running Gemini

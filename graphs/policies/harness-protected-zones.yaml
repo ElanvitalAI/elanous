@@ -1,0 +1,157 @@
+# harness-protected-zones — what a harness child (self-implement · dev-harness · solve-mission · land-repair capsule) may NOT touch.
+#
+# 대표 12-04 15:27 «불필요하게 권한 관문을 많이 만들어 놓은 상황 — 7동사(watch·research·decide·make·execute·verify·remember)를
+#     수행하는 데 문제가 없는지» · 15:28 «격리 폴더 역시 문제 — 앞으로 cwd 도 바뀌고 다양한 일을 해야 한다».
+# Standing policy (대표 11-23): security is relaxed by default — default ALLOW, refuse only what is destructive.
+#
+# The rule (src/harness/protected-zones.ts):
+#   · a write whose resolved target sits inside the capsule's own boundary            → allow
+#   · a write whose resolved target sits inside one of the `zones` below              → refuse (zone id + hint, logged harness.boundary)
+#   · a command that matches one of the `destructive` entries (any pipeline segment)  → refuse
+#   · everything else — any cwd, any folder (git or not), any tool, unknown commands → allow, and opaque commands are logged
+#
+# Path patterns: `~` = $HOME · `**` = any depth · `*` = one path segment · a pattern also matches the directory itself.
+version: 1
+cell: HARNESS-PROTECTED-ZONES
+
+zones:
+  # (a) concurrent-session safety — the original reason for the boundary. Structural: any git checkout that shares this
+  #     capsule's repository (main checkout · seat worktrees · other capsules' worktrees) but is not the capsule's own tree.
+  #     An unrelated repo (another project) is NOT a zone.
+  - id: other-live-checkout
+    kind: same-repo-checkout
+    hint: another session is working in that checkout — write inside your own worktree, or use eln msg / a PR to hand the change over
+  #     … and the declared live checkout roots ({hq} = the HQ folder under $HOME, from src/kit/resource-facts), for capsules whose own boundary is not a git worktree.
+  - id: declared-live-checkout
+    kind: path
+    paths:
+      - "{hq}/repo.git/**"
+      - "{hq}/seats/**"
+    hint: that is a live seat / main checkout — write inside your own worktree instead
+
+  # (b) credentials and auth
+  - id: credentials
+    kind: path
+    paths:
+      - ~/.ssh/**
+      - ~/.codex/auth*
+      - ~/.claude/.credentials*
+      - ~/.claude.json
+      - ~/.config/gh/**
+      - ~/.config/gcloud/**
+      - ~/.aws/credentials
+      - ~/.aws/config
+      - ~/.netrc
+      - ~/.gnupg/**
+      - ~/.elanous/secrets/**
+      - ~/.elanous/secret*
+      - ~/.elanous/**/*.key
+    hint: credentials are never written by a child — use `eln secret …` for keys
+  - id: env-file-outside-own-tree
+    kind: basename
+    names: [".env", ".env.*"]
+    hint: a .env outside your own tree belongs to another project or the operator — use `eln secret …`
+
+  # (c) system paths
+  - id: system
+    kind: path
+    paths:
+      - /etc/**
+      - /usr/**
+      - /bin/**
+      - /sbin/**
+      - /boot/**
+      - /lib/**
+      - /lib64/**
+      - /var/lib/**
+      - /System/**
+      - /Library/**
+      - /private/etc/**
+    hint: system paths are out of scope for a harness child
+
+  # (d) operating-universe stores — only through the eln CLI (eln msg · eln logs · eln release checklist · eln world …)
+  - id: operating-store
+    kind: path
+    paths:
+      - ~/.elanous/*.db
+      - ~/.elanous/*.db-*
+      - ~/.elanous/**/*.db
+      - ~/.elanous/**/*.db-*
+      - ~/.elanous/logs/**
+      - ~/.elanous/**/*ledger*
+      - ~/.elanous/config.json
+    hint: operating stores change only through the eln CLI (eln msg / eln logs / eln release checklist / eln world facts …)
+
+# (e) destructive operations — matched per pipeline segment (also inside `sh -c '…'`, `$(…)`, after env/nice/timeout prefixes).
+destructive:
+  - id: git-force-push
+    command: git
+    subcommand: push
+    flags_any: ["--force", "-f", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "-d", "--prune"]
+    refspec_prefix_any: ["+", ":"]
+    hint: force-push / remote branch delete is never done by a child — push a new branch and open a PR
+  - id: gh-destructive
+    command: gh
+    actions: ["pr merge", "pr close", "repo delete", "repo archive", "repo rename", "release delete", "issue delete", "secret set", "secret delete", "auth logout", "auth refresh"]
+    api_methods: ["DELETE"]
+    hint: landing goes through the land train (pr land) — a child never merges, closes or deletes on GitHub
+  - id: process-kill
+    commands: [kill, pkill, killall]
+    hint: stopping processes is the operator's job (exact-PID stop scripts only)
+  - id: power
+    commands: [shutdown, reboot, halt, poweroff]
+    hint: host power is the operator's job
+  - id: privilege
+    commands: [sudo, doas, su]
+    hint: no privilege escalation in a harness child
+  - id: disk-format
+    commands: [mkfs, fdisk, sfdisk, parted, wipefs]
+    command_prefixes: ["mkfs."]
+    dd_device_output: true
+    hint: disk formatting / raw device writes are never done by a child
+  - id: rm-root
+    rm_recursive_on_ancestors_of_home: true   # also: a recursive delete of a folder that contains a declared path zone
+    hint: recursive delete of /, $HOME, one of its ancestors, or a folder holding a protected zone — name the exact folder inside your work instead
+
+# The shell guardian (src/ask-user-question/guardian.ts) asks a human before these. Inside a harness child they are tree
+# housekeeping: when the zone judgement above found no zone and no destructive rule, the ask is waived (audit
+# source=harness-zones-clear). Every other guardian finding — sudo, piped into a shell, SQL DROP, host exposure — still asks.
+guardian_waived_when_zone_clear:
+  - recursive rm
+  - git reset --hard
+  - git clean -fd(x)
+  - git branch -D (force delete)
+  - truncate to zero
+  - chmod -R permissive/null
+
+# Tools whose operands name the files they write (used for commands the shell parser cannot otherwise decide).
+#   operands: all | first | last | all-but-first · value_flags: flags whose value is a written path
+writers:
+  - { command: mkdir, operands: all }
+  - { command: touch, operands: all }
+  - { command: truncate, operands: all }
+  - { command: rmdir, operands: all }
+  - { command: rm, operands: all }
+  - { command: unlink, operands: all }
+  - { command: mv, operands: all }
+  - { command: cp, operands: last }
+  - { command: ln, operands: last }
+  - { command: install, operands: last }
+  - { command: rsync, operands: last }
+  - { command: scp, operands: last }
+  - { command: chmod, operands: all-but-first }
+  - { command: chown, operands: all-but-first }
+  - { command: chgrp, operands: all-but-first }
+  - { command: ffmpeg, operands: last }
+  - { command: tar, value_flags: ["-C", "--directory"] }
+  - { command: unzip, value_flags: ["-d"] }
+  - { command: curl, value_flags: ["-o", "--output"] }
+  - { command: wget, value_flags: ["-O", "--output-document", "-P", "--directory-prefix"] }
+  - { command: pandoc, value_flags: ["-o", "--output"] }
+  - { command: soffice, value_flags: ["--outdir"] }
+  - { command: libreoffice, value_flags: ["--outdir"] }
+  - { command: pip, value_flags: ["--target", "-t", "--prefix"] }
+  - { command: pip3, value_flags: ["--target", "-t", "--prefix"] }
+  - { command: npm, value_flags: ["--prefix"] }
+  - { command: sqlite3, operands: first }
+  - { command: ssh-keygen, value_flags: ["-f"] }

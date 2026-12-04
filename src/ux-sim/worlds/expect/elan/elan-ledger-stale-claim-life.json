@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-LEDGER-STALE-CLAIM-LIFE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A dead process claim (pid gone on this host · lease lapsed on another host) is retired and a real Elan life starts on its area."
+    }
+  }
+}

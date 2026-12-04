@@ -5,6 +5,7 @@ import type { UserConfig } from '../user-config/types.js';
 import { debug } from '../debug/log.js';
 import { DECISION_DATA_PREFIX, DecisionCardService, ghPrReplier, type CardTransport, type CardView } from './decision-cards.js';
 import { ensureApprovalSigner } from './approval-signer.js';
+import { decisionSurfaces, decisionTier } from '../work-canvas/hitl.js';
 
 const TICK_MS = 20_000;
 let current: DecisionCardService | null = null;
@@ -60,6 +61,10 @@ export function attachTelegramDecisionCards(bot: TelegramBot, cfg: UserConfig, o
   const service = opts.service ?? new DecisionCardService({
     transport: telegramTransport(bot, owner),
     ownerIds: [owner],
+    // DESKTOP-HITL-CARD: Telegram carries only the tiers that earn it (graphs/policies/desktop-hitl-card.yaml) — a delegated
+    // Elan ask stays on the desktop (Work card · badge); every decision without a tier keeps today's card.
+    sendFilter: (entry) => decisionSurfaces(entry).telegram,
+    deferredReason: (entry) => `tier-${decisionTier(entry)}`,
     ...(typeof replyTarget === 'string' && replyTarget ? { replyToRaiser: ghPrReplier(replyTarget) } : {}),
   });
   current = service;

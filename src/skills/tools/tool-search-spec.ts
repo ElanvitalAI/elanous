@@ -83,17 +83,9 @@ export function buildToolSearchTool(): LLMToolSpec {
   return {
     name: TOOL_SEARCH_NAME,
     description:
-      'Fetch full schema definitions for deferred tools so they can be called. ' +
-      'Deferred tools are listed by name in the system prompt but their JSONSchema ' +
-      'bodies are withheld to save context; ToolSearch returns those bodies on demand. ' +
-      '\n\nQuery forms:\n' +
-      '  - "select:Foo,Bar,Baz" — fetch these exact tools by name or alias\n' +
-      '  - "keyword text"       — keyword fuzzy search, up to max_results best matches\n' +
-      '  - "+slack send"        — require "slack" in name/desc, rank by remaining terms\n' +
-      '  - "route:release status?" — route natural-language intent to the best plugin tool\n' +
-      '\nResult is one `<functions>{"description":..., "name":..., "parameters":{...}}</functions>` ' +
-      'block per match — same encoding as the base tool list, so once the schema ' +
-      'appears the tool is callable exactly like any pre-loaded tool.',
+      'Load the full input schema for a deferred tool — one whose name is listed but whose parameters have not been sent yet — so you can call it. '
+      + 'Query forms: `select:NameA,NameB` picks tools by exact name; any other text is a ranked keyword search; a `+word` term must appear in every match. '
+      + 'Each match comes back as one `<functions>` block in the same encoding as the starting tool list, and from then on it can be called like any tool you had from the start.',
     parameters: {
       type: 'object',
       properties: {

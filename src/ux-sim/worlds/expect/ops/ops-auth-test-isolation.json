@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-AUTH-TEST-ISOLATION": {
+      "expect": "red",
+      "reason": "Production auth and symlink protection, plus invalid Codex home diagnostics, are checked independently.",
+      "redReason": "usage tmp-child exit=0 red=false; setup tmp-child exit=0 red=false; usage missing exit=0 red=false; setup missing exit=0 red=false; usage tmp exit=0 red=false; setup tmp exit=0 red=false"
+    }
+  }
+}

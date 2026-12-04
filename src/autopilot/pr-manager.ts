@@ -21,7 +21,8 @@ import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
 import { isElanousRuntimeArtifactPath } from '../self-implement/gate-scope.js';
 import { isTransientExecutionFailure } from '../self-dev/execution-transient.js';
 import { withGhRestFallback } from './gh-rest-fallback.js';
-import { cardIdFromBody, cellIdFromBody, guardNewPr, hasCardMarker, parseDiffHunks, readOpenPrs, recordGuardUnmeasured, sharedCensusDiffCache, sliceMarkerFromBody, spawnParallelCommands, type GuardVerdict, type HunkOverlapMode, type PrToolParallelCommand, type Seat } from '../pr-tool/census.js';
+import { snapshotOpenPrSource } from '../kit/work-pull/open-pr-pages.js';
+import { cardIdFromBody, cellIdFromBody, gitLocalPatch, guardNewPr, hasCardMarker, parseDiffHunks, readOpenPrs, recordGuardUnmeasured, sharedCensusDiffCache, sliceMarkerFromBody, spawnParallelCommands, type GuardVerdict, type HunkOverlapMode, type PrToolParallelCommand, type Seat } from '../pr-tool/census.js';
 import { labelsForAxis, PR_LABEL_NAMES } from '../github/pr-labels.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { runSuffixKey } from '../self-implement/salvage-branches.js';
@@ -510,8 +511,10 @@ export function defaultPrCreateGuard(input: { cwd: string; base: string | undefi
   debug.log('pr.land', 'open-pr-census-start', { candidateFileCount: files?.length ?? null });
   let inventory: ReturnType<typeof readOpenPrs>;
   try {
+    // GH-QUOTA-BURN-1204: the real runner reads the shared open-PR snapshot ⊕ local git patches (REST 0); an injected runner keeps the REST census.
     inventory = readOpenPrs(run, { cwd: input.cwd, ...(files ? { candidateFiles: files } : {}),
-      runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache });
+      ...(run === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, sharedOpenPrs: snapshotOpenPrSource } : {}),
+      diffCache: sharedCensusDiffCache, localPatch: gitLocalPatch });
   } catch (error) {
     debug.log('pr.land', 'open-pr-census-end', { elapsedMs: Date.now() - censusStarted, ok: false,
       errorName: error instanceof Error ? error.name : 'unknown' });
@@ -1094,7 +1097,8 @@ export function makePrManager(
         };
         try {
           const inventory = readOpenPrs(run, { cwd,
-            ...(runner === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache } : {}),
+            ...(runner === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache,
+              sharedOpenPrs: snapshotOpenPrSource, localPatch: gitLocalPatch } : {}),
           });
           const head = run('git', ['-C', cwd, 'rev-parse', 'HEAD'], opts);
           observedHead = head.ok && head.out.trim() ? head.out.trim() : null;
@@ -1159,7 +1163,17 @@ export function makePrManager(
         const seat = input.seat ?? seatFromEnvironment();
         // Another run may open a PR after the early inventory and before this create.
         // Read the complete OPEN inventory again after push, immediately before create.
-        const verdict = checkCreate({ cwd, base: comparisonBase, seat, body: input.body }, run);
+        let verdict = checkCreate({ cwd, base: comparisonBase, seat, body: input.body }, run);
+        // GH-QUOTA-BURN-1204: an unreadable inventory (GitHub quota 0 · transport) is a HOLD, not a refusal — re-read it after a
+        // backoff (the shared snapshot / quota window may reopen), and only then fall back to the unmeasured draft below.
+        const inventoryUnknown = (v: GuardVerdict) => { const sv = siblingSliceAllowed(v);
+          return sv.status === 'unknown' && sv.reasons.length === 1 && sv.reasons[0]?.code === 'inventory-unknown'; };
+        for (const waitMs of runner === defaultCmdRunner ? [30_000, 60_000] : [0]) {
+          if (!inventoryUnknown(verdict)) break;
+          debug.log('pr-tool.open-guard', 'inventory-unknown-hold-retry', { seat, waitMs });
+          if (waitMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+          verdict = checkCreate({ cwd, base: comparisonBase, seat, body: input.body }, run);
+        }
         // sibling-slice: 같은 칸의 다른 조각이 inventories 사이 열려도 생성은 허용한다(위 분기와 동일 규칙).
         const siblingVerdict = siblingSliceAllowed(verdict);
         if (siblingVerdict.sameCellReuse)
@@ -1176,9 +1190,10 @@ export function makePrManager(
           } else {
             const count = recordUnmeasured({ seat, reason: siblingVerdict.reasons[0].detail });
             if (count.blocked) {
-              const alert = run('eln', ['msg', 'post', '--from', seat ?? 'HARNESS', '--to', 'OP', '--kind', 'alert', '--body', `PR open-guard 판정 불가 1시간 ${count.count}회 · ${candidateCardId ? '카드 후보는 draft 관측' : '새 PR 차단'} · ${count.reason ?? siblingVerdict.reasons[0].detail}`]);
+              // GH-QUOTA-BURN-1204: no hard block — the PR opens as a draft labelled pr-guard:unmeasured (it cannot land
+              // until a measured guard passes), and OP hears the rate once.
+              const alert = run('eln', ['msg', 'post', '--from', seat ?? 'HARNESS', '--to', 'OP', '--kind', 'alert', '--body', `PR open-guard 판정 불가 1시간 ${count.count}회 · 재조회 뒤에도 불가 → draft·pr-guard:unmeasured 로 보류 · ${count.reason ?? siblingVerdict.reasons[0].detail}`]);
               if (!alert.ok) debug.log('pr-tool.open-guard', 'op-alert-failed', { seat, reason: alert.err || alert.out || 'eln msg post 실패' });
-              if (!candidateCardId) return { ok: false, reason: 'guard', detail: `inventory-unknown: 1시간 ${count.count}회 · 새 PR 차단${count.reason ? ` (${count.reason})` : ''}` };
             }
           }
           guardUnmeasured = true;

@@ -470,6 +470,28 @@ describe('ratchet-preflight vs test-interference classification (TA-LAND-LAND-TE
     expect(interference.refused?.why).toContain('env-without-restore');
     expect(interference.posts.some(p => p.includes('[land-graph · test-interference]') && p.includes('env-without-restore'))).toBe(true);
   });
+
+  test('ALLOC-SIGNAL-GAP-CARRY: long tickLand emits periodic stageCarrySignal rows while running and clears timer on exit', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-carry-'));
+    const carried: Array<{ at: number; why: string }> = [];
+    let tickNow = Date.UTC(2026, 11, 1, 7, 23, 0);
+    await tickLand({
+      now: () => { tickNow += 5 * 60_000; return new Date(tickNow); },
+      stateRoot: root, mode: 'live', slots: 1,
+      org: { path: ORG }, listPrs: async () => [pr], prNow: async () => pr,
+      receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+      land: async () => { await new Promise((r) => setTimeout(r, 85)); return { rc: 0, text: 'MERGED' }; },
+      stageCarryIntervalMs: 20,
+      stageCarrySignal: (at, why) => { carried.push({ at: at.getTime(), why }); },
+      post: () => {}, record: () => {},
+    });
+    const afterTickCount = carried.length;
+    expect(afterTickCount).toBeGreaterThanOrEqual(2);
+    expect(carried.every((c) => c.why === 'land tick in progress')).toBe(true);
+    // Timer must be cleared in finally — no further carry signals after tick finishes.
+    await new Promise((r) => setTimeout(r, 60));
+    expect(carried.length).toBe(afterTickCount);
+  });
 });
 
 // LAND-LOCAL-GIT-FRESH · LAND-SIGNAL-AT-DECIDE (12-01 23:4x 실측: 70 min of «gh-error · pr re-read failed» on every ready PR

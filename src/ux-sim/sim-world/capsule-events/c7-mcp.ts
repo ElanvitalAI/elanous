@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
 import { createMcpProxyRuntime } from '../../../mcp/proxy-runtime.js';
 import { dispatchToolByName, registerToolRuntime, unregisterToolRuntime } from '../../../tool-runtime/registry.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 import type { SimWorldScenario } from '../types.js';
 
 const c7: SimWorldScenario = {

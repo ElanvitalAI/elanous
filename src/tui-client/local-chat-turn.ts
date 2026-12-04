@@ -924,6 +924,9 @@ async function runLocalChatTurnOnce(
 ): Promise<{ goalComplete: boolean; goalStopReason?: string; goalCompletionVia?: string; planOutcome?: PlanWire; processWait?: ProcessWaitState }> {
   if (signal.aborted) throw new Error('응답을 취소했습니다');
   if (!cli) throw new Error('elanous CLI entry is unavailable');
+  // SEAT-MODEL-DESIRED: a seat converges on its world-ledger model at this turn boundary (before the auth preflight reads the
+  // selection) — the same session selection /model sets, so the transcript and context stay; never throws.
+  await (await import('./seat-model-converge.js')).convergeSeatModelForSession(sessionId);
   // An auth refusal in the child can leave the Next TUI waiting indefinitely.
   // Resolve the same provider auth before starting the turn, request one bounded
   // owner mirror refresh on a missing mirror, then use the normal error card.

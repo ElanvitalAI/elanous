@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/ELANOUS-MAIL-PLUGIN": {
+      "expect": "red",
+      "reason": "The 24-hour two-hand pilot requires MCP consumption receipts for at least 95% of injections, request acknowledgement median at most 600000 ms, and zero unconfirmed informational messages.",
+      "redReason": "hook auto-consumes informational mail before MCP can record consumption"
+    }
+  }
+}

@@ -102,11 +102,11 @@ describe('gestures', () => {
     expect(parseCenterTerminalAction({ action: 'explode' })).toBeNull();
     expect(parseCenterTerminalAction(null)).toBeNull();
   });
-  test('keys: Ctrl+` everywhere, ⌘J on macOS only', () => {
+  test('keys: Ctrl+` everywhere, ⌘J reserved for attention', () => {
     const k = (key: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
       ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
     expect(isCenterTerminalToggleKey(k('`', { ctrlKey: true }), false)).toBe(true);
-    expect(isCenterTerminalToggleKey(k('j', { metaKey: true }), true)).toBe(true);
+    expect(isCenterTerminalToggleKey(k('j', { metaKey: true }), true)).toBe(false);
     expect(isCenterTerminalToggleKey(k('j', { metaKey: true }), false)).toBe(false);
     expect(isCenterTerminalToggleKey(k('`', { ctrlKey: true, shiftKey: true }), false)).toBe(false);
     expect(isCenterTerminalToggleKey(k('`'), false)).toBe(false);

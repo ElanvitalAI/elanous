@@ -31,6 +31,7 @@ import { getTurnDiffTracker } from './turn-diff-tracker.js';
 import { captureIfFirstMutationOfTurn } from '../undo-turn/index.js';
 import { getSessionCwd, getSessionBoundary } from '../session/working-dir.js';
 import { harnessMainTreeReject, canonicalizeForBoundary, isWithinBoundary } from '../harness/harness-write-boundary.js';
+import { getHarnessSpace } from '../harness/harness-space.js';
 import { debug } from '../debug/log.js';
 import { isAbsolute, resolve } from 'node:path';
 import {
@@ -124,6 +125,9 @@ function boundaryReject(absPath: string): string | null {
   // ★ 심링크 우회 봉쇄(#4 should-fix) — 판정 前 존재-조상 realpath 로 canonical 화. worktree 내부 심링크가
   //   정본을 가리켜도 canonical 로 펼쳐져 lexical prefix 판정이 안 뚫린다(①②공통 초크포인트).
   const canon = canonicalizeForBoundary(absPath);
+  // HARNESS-PROTECTED-ZONES (대표 12-04 15:28) — a harness child is judged by the protected zones (graphs/policies/
+  //   harness-protected-zones.yaml), not «inside the worktree»: ~/Documents · seat-state · a non-git folder are writable.
+  if (getHarnessSpace() !== null) return harnessMainTreeReject(canon);
   const boundary = getSessionBoundary();
   // ① 활성 boundary(worktree) 밖 거부. ⚠️ boundary **양쪽 모두** canonicalize 후 비교(리뷰 must-fix) —
   //   심링크 경로로 설정된 정상 boundary 안 쓰기를 canon(대상)만 펼치면 밖으로 오판하는 회귀 방지.

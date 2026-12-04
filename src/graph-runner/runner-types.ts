@@ -13,6 +13,7 @@ import type { LoopRelationsRegistryContext } from './loop-relations.js';
 import type { ReleaseStageState } from '../release-loop/stage-mail.js';
 import type { AcceptedRegression, GateExecutorOverride, GatePodPoolOverride, GateShardRerouteOverride } from '../../scripts/release-loop/resume-types.js';
 import type { AdaptiveGateHealAppendNodeRequest, AdaptiveGateHealRerunGateRequest } from '../../scripts/release-loop/adaptive-gate-heal-adapter.js';
+import type { AppBuildArgAppendNodeRequest, AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
 import type { ReleaseOpEvent } from '../release-loop/op-channel.js';
 import type { MsgStore } from '../msg/msg-store.js';
 import type { GraphMemoryIdentity } from './graph-memory.js';
@@ -20,6 +21,7 @@ import type { GraphMemoryBinding } from './graph-memory-port.js';
 import type { ResumeBlockedSummary, ResumePrecheckOptions, ResumePrecheckRecord } from './resume-precheck.js';
 import type { GraphToolNodeDeps } from './tool-node.js';
 import type { KgsPackBindingDeps, KgsPackBindingReceipt } from './kgs-pack-binding.js';
+import type { AppliedNodeCorrectionRecord } from './node-corrections.js';
 
 export type GraphGrowthScope = 'harness' | 'task-agent';
 /** Authenticated host policy; this is never read from graph input or model output. */
@@ -131,6 +133,8 @@ export interface GraphRunState {
     inputRequests: readonly { readonly kind: 'approval'; readonly prompt: string }[] }>;
   /** Release ARG append receipts keyed by the originating bus event identity. */
   adaptiveGateNodeAppends?: Array<{ eventId: string; request: AdaptiveGateHealAppendNodeRequest; graphRevision: number }>;
+  /** App-build ARG append receipts keyed by the originating bus event identity. */
+  adaptiveAppBuildNodeAppends?: Array<{ eventId: string; request: AppBuildArgAppendNodeRequest; graphRevision: number }>;
   /** Same-run host-to-Pod reruns are idempotent per gate failure event. */
   adaptiveGateReruns?: Array<{ eventId: string; request: AdaptiveGateHealRerunGateRequest }>;
   /** Monotonic revision for run-local graph appends; starts at 1 for the loaded graph. */
@@ -185,6 +189,8 @@ export interface GraphRunState {
   inputOverrides?: Array<GateExecutorOverride | GatePodPoolOverride | GateShardRerouteOverride>;
   /** GRAPH-KGS-PACK-RUNNER-BINDING-FU — run-level receipt of every KGS pack binding evaluation (selected & excluded provenance). */
   packBindings?: KgsPackBindingReceipt[];
+  /** GRAPH-NODE-CORRECTIONS — durable log of corrections drained from corrections.jsonl or supplied on resume. */
+  corrections?: AppliedNodeCorrectionRecord[];
   executed: number;
   dryRun: boolean;
   statePath: string;
@@ -204,6 +210,10 @@ export interface GraphRunOptions {
   s2CorrectionBudget?: S2CorrectionBudget;
   /** Merge a small compatibility repair into the saved input while holding the run's resume lock. */
   resumeInputPatch?: Record<string, unknown>;
+  /** GRAPH-NODE-CORRECTIONS — correction text appended to corrections.jsonl on --resume and injected at the next node boundary. */
+  resumeCorrection?: string;
+  /** Override path to the per-run corrections.jsonl file (defaults to `<statePath>.corrections.jsonl`). */
+  correctionsPath?: string;
   /** Abort an active graph command and stop before dispatching the next node. */
   signal?: AbortSignal;
   /** Bytes already checked by the tick gate, used for a current-graph start or legacy resume. */
@@ -291,6 +301,8 @@ export interface GraphRunOptions {
     releaseOpMode?: 'shadow' | 'operational' | (() => 'shadow' | 'operational');
     releaseOpDecisionObserver?: (event: { nodeId: string; decision: 'go' | 'no-go'; mode: 'shadow' | 'operational' }) => void;
     releaseGraphEventAdapters?: boolean;
+    /** Optional supervisor override for app-build ARG append proposals (tests / simulations). */
+    appBuildArgPropose?: (event: GraphEvent, planned: AppBuildArgPlan) => AppBuildArgPlan | Promise<AppBuildArgPlan>;
     dispatchGraphSubscription?: (dispatch: GraphSubscriptionDispatch) => void | Promise<void>;
     proposeGraphEdge?: GraphEdgeAdditionApi;
     /** Observer failures are isolated; returned promises are serialized off the graph execution path. */

@@ -10,7 +10,7 @@ import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidence
 import { collectStaleMergedChecklistProposals, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { userConfigPath } from '../user-config.js';
 import { hqLocalHostName } from '../hq/hq.js';
-import { hostNamesFor } from '../hq/promote.js';
+import { hostNamesFor } from '../hq/host-names.js';
 import { readHostLedgerStrict } from '../nexus/host-registry/store.js';
 import { CliUserError } from './cli-user-error.js';
 import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-remote.js';

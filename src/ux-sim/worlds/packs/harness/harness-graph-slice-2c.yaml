@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: HARNESS-GRAPH-SLICE-2C
+    module: src/ux-sim/sim-world/harness/harness-graph-slice-2c.ts

@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+# SPOT-IMPLEMENT-ROLE — deficit → spot ask → spot worker → hand only after a real capsule PASS ⊕ key lease → OpenRouter brain → harvested
+scenarios:
+  - id: SPOT-IMPLEMENT-ROLE
+    module: src/ux-sim/sim-world/fleet/spot-implement-role.ts

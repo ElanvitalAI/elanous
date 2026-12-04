@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: ELAN-ORGAN-AGGREGATE-CHECK
+    module: src/ux-sim/sim-world/elan-organ/elan-organ-aggregate-check.ts

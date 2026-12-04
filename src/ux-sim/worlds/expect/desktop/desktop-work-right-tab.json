@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WORK-RIGHT-TAB": {
+      "expect": "green",
+      "greenSince": "2026-12-04 DESKTOP-WORK-RIGHT-TAB (this PR)",
+      "reason": "browser, files and work open resolve to three tabs; the Work console badge line reaches the strip; reveal of a registered artifact path reaches the shell and opening a .sh file is refused and revealed"
+    }
+  }
+}

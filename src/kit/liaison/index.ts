@@ -233,6 +233,9 @@ export interface Situation {
   readonly resLoadPerCpuMax?: number | null; readonly resSubsBreached?: number | null; readonly resBurstReady?: number | null;
   /** REPAIR-LANE (landing-heal · R of the train manager) — <stateRoot>/land-graph/repair-lane.json · absent = not read. */
   readonly repairLane?: { readonly at: string; readonly waiting: number; readonly repairedToday: number; readonly unrepairable: number; readonly rework: number } | null;
+  /** HQ-STANDBY-READINESS-GRAPH — the board row hq_standby («대기 본부») from the READY source (<stateRoot>/hq-standby/ready.json ·
+   *  graphs/triggers/hq-standby.yaml) · absent / null = not read. */
+  readonly hqStandby?: import('../../hq/standby-readiness.js').HqStandbyRow | null;
   /** PIPELINE-RNR-ONE-STREAM (kit/pipeline · graphs/contracts/pipeline.yaml) — the review stage's wait the slots cannot take in one round
    *  (review stage ledger waiting − review slots · ≥ 0) · the COS balance breaches · the guardian supply lag · the board in one line ·
    *  absent / null = not read. */
@@ -343,8 +346,9 @@ export function situationBlock(dir: string, map: LiaisonMap | null = loadLiaison
     if (o.recipe !== false) try { recipe = (require('../recipe-book/live.js') as typeof import('../recipe-book/live.js')).liveRecipeReachLine({ dir }); } catch { recipe = ''; }
     const { repairLaneLine } = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
     const repair = repairLaneLine(s.repairLane);
+    const hq = (require('../../hq/standby-readiness.js') as typeof import('../../hq/standby-readiness.js')).hqStandbyLine(s.hqStandby);
     const aExec = aExecutionSituationLine(s.aExecutionKpi);
-    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : []), ...(repair ? [repair] : []), ...(aExec ? [aExec] : []), ...(recipe ? [recipe] : [])].join('\n');
+    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : []), ...(repair ? [repair] : []), ...(hq ? [hq] : []), ...(aExec ? [aExec] : []), ...(recipe ? [recipe] : [])].join('\n');
   } catch { return ''; }
 }
 

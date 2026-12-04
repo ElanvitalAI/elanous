@@ -97,7 +97,7 @@ if (import.meta.main) {
       const chunks: Buffer[] = [];
       for await (const c of process.stdin) chunks.push(c as Buffer);
       const svg = Buffer.concat(chunks).toString('utf8');
-      const { svgToPngBuffer } = await import('../tool-runtime/web-terminal-screenshot.js');
+      const { svgToPngBuffer } = await import('./terminal-svg-render.js');
       const png = await svgToPngBuffer(svg); // ← Pango abort 가능 지점(자식 격리라 부모 무해)
       // ★ flush 후 종료(must-fix) — process.exit 는 stdout(파이프) flush 를 안 기다려 PNG 가 잘릴 수 있다.
       //   write 콜백(=완전 flush)에서 exit. 콜백 미발화(부모 소멸) 시엔 부모 timeout 이 kill.

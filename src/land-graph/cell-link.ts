@@ -15,7 +15,6 @@
  * JUDGE-GREEN-PR-BINDING: the green side of the same rule — {@link prCellBinding} ⊕ {@link bindsCell} (below).
  */
 import type { ChecklistItem } from '../release-loop/checklist.js';
-import { landedButYellow } from '../release-loop/landed-but-yellow.js';
 import type { PrInfo } from './land-graph.js';
 
 export type CellBasis = 'already' | 'cell-line' | 'title-strong' | 'cell-ref' | 'title' | 'branch' | 'files';
@@ -29,6 +28,11 @@ export function matchCell(pr: PrInfo, items: readonly ChecklistItem[]): CellMatc
   const cited = items.find(i => ref.test(i.evidence ?? ''));
   if (cited) return { id: cited.id, basis: 'already' };
   const open = items.filter(i => i.status === 'yellow' || i.status === 'red');
+  // Lazy require — this was the ONLY land-graph → release-loop runtime edge (JUDGE-BUTLER-CIRC-IMPORT-MAIN):
+  // the static import re-entered checklist's web mid-init (pr-binding → cell-link → landed-but-yellow →
+  // checklist → … → done-when/cards) and left PR_BINDING_POLICY undefined at judge-butler/cards.ts:46
+  // whenever the web reached cards first · same lazy pattern as pr-binding.ts's checklist require.
+  const { landedButYellow } = require('../release-loop/landed-but-yellow.js') as typeof import('../release-loop/landed-but-yellow.js');
   const rows = landedButYellow(open, [{ number: pr.number, title: pr.title, body: pr.body ?? '', mergedAt: '' }]);
   for (const basis of ['cell-line', 'title-strong'] as const) {
     const hit = rows.find(r => r.prs.some(p => p.basis === basis));

@@ -2,20 +2,13 @@
 # Read by src/worker/subagent-scale-out.ts. An eln session's background subagents (the Agent tool · src/skills/tools/agent.ts)
 # run in-process; this file says how many fit on THIS host and where the rest go.
 #
-# local ceiling — same formula family as worker-fleet.yaml `batch:` (src/worker/fleet-batch.ts batchSlots):
-#   RAM slots = min(total − os_reserve_mb, available) ÷ subagent_rss_mb
-#   CPU slots = (cores − 1-min load) ÷ cpu_per_subagent
-#   ceiling   = clamp(min(RAM slots · CPU slots · max_slots), min_slots, max_slots)
-# min_slots = the measured floor the Agent tool always had (CAPSULE-POOL-SHORT-LANE: short lane 8 + long lane 3 = 11) — a loaded
-# host never gets fewer slots than before; a host with headroom gets more, up to max_slots.
-# 16 GiB · 4 cores · load 0 → RAM 12288÷160 = 76 · CPU 4÷0.25 = 16 → 16 · 4 cores · load 3 → CPU 4 → floor 11.
+# local ceiling — UNIFIED-FLEET-POOL (대표 12-04 05:44 «서브에이전트의 10여 개 제약은 왜 있나요?»): no count. The in-process body of
+# graphs/policies/fleet-pool.yaml (rss_mb 160 · cpu 0.25 · host.os_reserve_mb 4096) against this host's RAM and CPU:
+#   RAM slots = min(total − os_reserve_mb, available) ÷ rss_mb · CPU slots = (cores − 1-min load) ÷ cpu · ceiling = min(RAM · CPU)
+# The old floor 11 (8 short lane + 3 long lane, #40054) and cap 24 are gone. One liveness rule: never below 1 (a loaded host
+# still runs one at a time instead of deadlocking its queue).
+# 16 GiB · 4 cores · load 0 → RAM 12288÷160 = 76 · CPU 4÷0.25 = 16 → 16 · 4 cores · load 3 → CPU 4 → 4.
 version: 1
-local:
-  subagent_rss_mb: 160       # one in-process subagent (its context ⊕ tool output buffers) — no new process
-  os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to subagents
-  cpu_per_subagent: 0.25     # a subagent mostly waits on its LLM; its tool calls (Bash · Grep) take the rest
-  min_slots: 11
-  max_slots: 24
 
 # overflow — a launch past the local ceiling (or a heavy one) goes, with the SAME envelope, to a child harness on a worker host
 # or a Pod. The parent still receives exactly one task-notification per child — addressed by task id, never by body.
@@ -31,13 +24,9 @@ overflow:
   # after this many re-dispatches the launch is answered as failed (one notification) · with no host left at all it falls back
   # to the local queue.
   max_redispatch: 2
-  # remote child harnesses one session may have dispatched in total (budget cap) — past it, launches wait locally.
-  max_remote_per_session: 40
-  # remote child harnesses running at once for one session.
-  max_remote_live: 20
-  # the live port: child harnesses this process runs at once on ONE worker host (hosts = the worker census byHost, minus this
-  # host and the declared HQ), and the wall clock one remote child gets before it is stopped and answered as failed.
-  per_host_slots: 6
+  # No remote count (the old budget 40 · live 20 · per-host 6 are gone): a worker host takes child harnesses while its own RAM/CPU
+  # has room (fleet-pool.yaml child-harness rss_mb · cpu against the host's probed MemTotal · MemAvailable · nproc · load).
+  # The wall clock one remote child gets before it is stopped and answered as failed:
   remote_timeout_min: 30
 
 # nesting — a subagent never fans out again (Agent recursion is stripped from its tools). A launch that arrives with a depth

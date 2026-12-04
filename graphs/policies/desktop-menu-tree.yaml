@@ -18,22 +18,31 @@
 # Hidden is not deleted: every hidden entry comes back with the advanced toggle.
 version: 1
 
-# DESKTOP-HOME-FIRST-SCREEN (대표 12-03 22:49 «첫 화면부터 들어가고 싶지 않다» · 내부 문서 `DESKTOP-EXPERIENCE` §3·§4):
-# the desktop window opens on Home.
-default_route: /home
+# DESKTOP-OVERVIEW-GRID (대표 12-04 08:13 «기본 터미널을 한 번에 보고 오케스트레이션하는 요구사항을 충족시킨 다음 엘란 연합 등을
+# 보여줘야» · 내부 문서 `DESKTOP-SHELL-REDESIGN` §3a·§4c): the desktop window opens on Overview — every terminal pane
+# and chat of every project, a «Needs you» strip on top, the Elans after. Home (DESKTOP-HOME-FIRST-SCREEN) stays reachable.
+default_route: /overview
 
 # Left rail of the desktop window (PWA sidebar). Every sidebar route is listed; a route missing here is not shown on desktop.
 rail:
-  - { id: home, label: Home, route: /home, visible: true, requires: [] }
+  - { id: overview, label: Overview, route: /overview, visible: true, requires: [] }
+  - { id: home, label: Home, route: /home, visible: false, requires: [advanced] }
   # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
   - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
   - { id: chats, label: Chats, route: /chat, visible: true, requires: [] }
   # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59 «혼자 에이전트를 초대하고 슬랙형 인터페이스를 원하는 사람들을 위해서 ROOM 포함»):
   # Slack-style rooms under Chats for everyone — a personal space for one person and their agents, org rooms on top.
   - { id: rooms, label: Rooms, route: /rooms, visible: true, requires: [] }
+  # DESKTOP-HITL-CARD (대표 12-04 05:37): Work (board · Needs you · shelf) for everyone — its rail badge counts the open
+  # decisions that earn one (graphs/policies/desktop-hitl-card.yaml tiers.*.badge).
+  - { id: work, label: Work, route: /work, visible: true, requires: [] }
+  # DESKTOP-COPILOT-VIEW (대표 12-04 10:17 · 10:53): one goal → the conductor drives the bodies until the done-when holds.
+  - { id: copilot, label: Copilot, route: /copilot, visible: true, requires: [] }
   - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
   - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }
-  - { id: terminal, label: Terminal, route: /term, visible: false, requires: [advanced] }
+  # DESKTOP-TERMINAL-UNHIDE (DESKTOP-SHELL-REDESIGN §5 ③ · after DESKTOP-TERM-SPLIT): the terminal is back for everyone —
+  # panes split right/down with the agent picker; the sidebar's «New terminal ⌘T» opens one in the current project.
+  - { id: terminal, label: Terminal, route: /term, visible: true, requires: [] }
   - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
   - { id: apps, label: Apps, route: /apps, visible: false, requires: [advanced] }
   - { id: design-check, label: Design direction, route: /design-check, visible: false, requires: [advanced] }
@@ -44,12 +53,13 @@ rail:
 
 # The Electron application menu (Elanous menu). Shortcuts are fixed per entry; hiding one never renumbers another.
 menu:
-  - { id: home, label: Home, route: /home, accelerator: CmdOrCtrl+0, visible: true, requires: [] }
+  - { id: overview, label: Overview, route: /overview, accelerator: CmdOrCtrl+0, visible: true, requires: [] }
   - { id: chats, label: Chats, route: /chat, accelerator: CmdOrCtrl+1, visible: true, requires: [] }
   - { id: space, label: Space, route: /space, accelerator: CmdOrCtrl+2, visible: false, requires: [advanced] }
-  - { id: terminal, label: Terminal, route: /term, accelerator: CmdOrCtrl+3, visible: false, requires: [advanced] }
+  - { id: terminal, label: Terminal, route: /term, accelerator: CmdOrCtrl+3, visible: true, requires: [] }
   - { id: agents, label: Agents, route: /agents, accelerator: CmdOrCtrl+4, visible: false, requires: [advanced] }
   - { id: project, label: Project, route: /project, accelerator: CmdOrCtrl+5, visible: true, requires: [] }
+  - { id: copilot, label: Copilot, route: /copilot, accelerator: CmdOrCtrl+6, visible: true, requires: [] }
 
 # Pieces of the window chrome.
 chrome:

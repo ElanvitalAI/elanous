@@ -885,8 +885,9 @@ test('scenario executor rejects traversal versions and missing or misordered obs
 });
 
 test.skipIf(process.platform !== 'darwin')('world CLI sandbox denies network access at the operating-system boundary', () => {
+  // (출처: #39456 WC-C1) 러너 프로파일과 동일하게 loopback만 허용 — 외부는 여전 차단이어야 한다.
   const result = spawnSync('/usr/bin/sandbox-exec', [
-    '-p', '(version 1)(allow default)(deny network*)', process.execPath, '-e',
+    '-p', '(version 1)(allow default)(deny network*)(allow network-bind)(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))', process.execPath, '-e',
     "fetch('https://example.com').then(() => { console.log('OPEN'); process.exit(3); }).catch(() => console.log('BLOCKED'))",
   ], { encoding: 'utf8', timeout: 10_000 });
   expect(result.error).toBeUndefined();

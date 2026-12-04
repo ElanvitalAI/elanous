@@ -791,8 +791,8 @@ export async function runEvalPrompt(opts: EvalPromptOpts): Promise<EvalPromptRes
   const measurementOnlyMode = opts.measurementRouteTools !== undefined || opts.measurementOnlyToolNames !== undefined;
   const assembledTools = [...surfaceTools, ...measurementRouteTools];
   // Wave 8 (2026-05-04) — apply user-config tool deny list. Empty
-  // list = no-op. ref/claude-code-fork `filterToolsByDenyRules`
-  // (`src/tools.ts:262-269`) pattern.
+  // list = no-op. Behaviour modelled on Claude Code's tool deny
+  // rules (independent implementation, no code taken).
   const tools = filterToolsByDeny(assembledTools, denyList) ?? assembledTools;
   const toolSearchAllowed = (filterToolsByDeny([buildToolSearchTool()], denyList) ?? [buildToolSearchTool()]).length > 0;
   // The assertion catalog and JSON audit fields must describe the exact

@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, type FleetSpawnRequest, type WorkerFleetPolicy } from '../../../worker/fleet.js';
-import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost } from '../../../worker/fleet-child-harness.js';
+import { loadFleetBatchPolicy, runFleetBatch, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
 import { createSubagentFleetDriver, type SubagentPort } from '../../../worker/fleet-subagent.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -52,7 +53,7 @@ function simPolicy(): WorkerFleetPolicy {
   const p = loadWorkerFleetPolicy();
   const ch = p.drivers['child-harness']!;
   return { ...p, drivers: { ...p.drivers, 'child-harness': { ...ch, runtimes: {
-    'sim-commit': ['sh', '-c', `echo "{goal}" > change.txt && git add change.txt && git ${GIT_ID.join(' ')} commit -qm "{goal}" && echo '{"reply":"committed {goal}"}'`],
+    'sim-commit': ['sh', '-c', `echo "{goal}" > change.txt && git add change.txt && git ${GIT_ID.join(' ')} commit -qm "{goal}" && echo '{"reply":"committed {goal} https://github.com/example/repo/pull/1"}'`],
     'sim-hold': ['sh', '-c', 'echo wip > wip.txt && sleep 30'],
   } } } };
 }
@@ -78,7 +79,7 @@ async function runLadder(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
       ? { candidates: ['ta', 'child-harness', 'hand', 'subagent'], reason: 'short lookup' }
       : { candidates: ['ta', 'child-harness'], reason: 'code change + test' });
     const fleet = createWorkerFleet({ store, policy: simPolicy(), select,
-      drivers: [createSubagentFleetDriver(subs.port), createChildHarnessFleetDriver()] });
+      drivers: [createSubagentFleetDriver(subs.port), createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: () => true })] });
 
     // ① ladder picks
     const sub = await fleet.spawn({ target: 'auto', owner: 'OP', cellId: `LOOKUP-${ctx.seed}`, goal: 'which file owns the stop door' });
@@ -102,7 +103,7 @@ async function runLadder(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
     const aEnded = await waitFor(() => { const o = fleet.observe(chA.workerId); return 'state' in o && o.state === 'done'; });
     if (!aEnded) return fail('a-end', JSON.stringify(fleet.observe(chA.workerId)));
     const aOut = await fleet.collect(chA.workerId);
-    if ('refused' in aOut || aOut.result?.summary !== `committed fix ${ctx.seed}` || !aOut.cleanup) return fail('a-collect', JSON.stringify(aOut));
+    if ('refused' in aOut || aOut.result?.summary !== `committed fix ${ctx.seed} https://github.com/example/repo/pull/1` || !aOut.cleanup) return fail('a-collect', JSON.stringify(aOut));
     const aSalvage = aOut.cleanup.salvaged.map((p) => p.split('/').at(-1));
     if (JSON.stringify(aSalvage) !== JSON.stringify([`0001-fix-${ctx.seed}.patch`])) return fail('a-salvage', JSON.stringify(aOut.cleanup));
     if (aOut.cleanup.left.length !== 0 || aOut.cleanup.removed.length !== 1 || existsSync(aOut.cleanup.removed[0]!)) return fail('a-removed', JSON.stringify(aOut.cleanup));
@@ -128,7 +129,28 @@ async function runLadder(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
     const want = ['capsule:pane-agent:done', 'capsule:pane-agent:failed', 'sub:inline-agent:done'];
     if (JSON.stringify(rows) !== JSON.stringify(want)) return fail('rows', JSON.stringify(rows));
 
-    ctx.recorder.event('fleet-capsule-ladder:run', { seed: ctx.seed, engine: ctx.engine, ended: kpi.capsulesEnded, left: kpi.worktreesLeft, unmeasured: kpi.unmeasured });
+    // Exercise the actual batch boundary with three deterministic capsule measurements and both cleanup outcomes.
+    const batch = async (leak: boolean) => {
+      let next = 0;
+      const fake: RunFleetBatchInput['fleet'] = {
+        async spawn() { return { ok: true, workerId: `fake:${++next}`, driver: 'child-harness', selection: null }; },
+        async collect(workerId) {
+          const left = leak && workerId === 'fake:2' ? [{ path: '/fake/2', reason: 'busy' }] : [];
+          return { workerId, state: 'done', final: true, result: { ok: true, outputPr: `example/repo#${workerId.split(':')[1]}`, summary: `https://github.com/example/repo/pull/${workerId.split(':')[1]} reference https://github.com/example/repo/pull/999` }, tail: null,
+            cleanup: { salvaged: [], removed: left.length ? [] : [workerId], left },
+            measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'fake' } };
+        },
+        async stop() { return { ok: true, detail: 'stopped' }; },
+      };
+      return runFleetBatch({ goals: [{ goal: 'one' }, { goal: 'two' }, { goal: 'three' }], kind: 'child-harness', fleet: fake,
+        host: { hostname: 'sim', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 }, policy: loadFleetBatchPolicy() });
+    };
+    const clean = await batch(false);
+    const leaked = await batch(true);
+    if (clean.envelopes.length !== 3 || clean.envelopes.some((e) => e.measurement?.rss_mb !== 1024 || e.measurement.minutes !== 60)
+      || !clean.summary.includes('GB·h/PR 1.0000 · idle RSS unmeasured · worktrees left 0')
+      || !leaked.summary.includes('worktrees left 1 · RED')) return fail('batch-kpi', `${clean.summary} / ${leaked.summary}`);
+    ctx.recorder.event('fleet-capsule-ladder:run', { seed: ctx.seed, engine: ctx.engine, ended: kpi.capsulesEnded, left: kpi.worktreesLeft, unmeasured: kpi.unmeasured, clean: clean.summary, leaked: leaked.summary });
     return { ok: true };
   } finally {
     store.close();

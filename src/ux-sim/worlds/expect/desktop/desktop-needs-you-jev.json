@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NEEDS-YOU-JEV": {
+      "expect": "green",
+      "greenSince": "DESKTOP-NEEDS-YOU-JEV (this PR)",
+      "reason": "Home exposes closed-choice cards, excludes operational approvals and records decisions through the real APIs."
+    }
+  }
+}

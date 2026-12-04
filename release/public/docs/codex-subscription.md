@@ -51,6 +51,20 @@ base-branch selection degrades to the default branch and says so
 (`base-selection=pr-lookup-failed`); nothing crashes, but install the GitHub
 CLI if you want the harness to open and track pull requests.
 
+### Keep paid usage predictable
+
+Use the subscription path before adding a metered API key. A subscription may have its own plan limits, and exhausted subscription headroom can still lead to a configured fallback. Review the routing policy and provider credentials before you run work that could use paid credits:
+
+```bash
+elanous login status
+elanous usage
+elanous policy show
+```
+
+With automatic provider selection, the documented order prefers eligible subscription headroom, then follows the configured fallback chain. `policy show` prints the plan; read it rather than assuming an API key will never be selected. Check provider pricing and set an intentional fallback chain or disable paid credentials you do not want used. Subscription-first routing reduces avoidable paid-credit use when subscription headroom is available; it is not a promise that every task is free or that a given plan has remaining quota.
+
+`elanous usage` is an account/quota view, not an exact forecast for a future task. If it shows `unavailable (auth)` for Codex, use the explanation below before treating that as proof the Elanous login failed.
+
 ⛔ **On Linux the harness additionally needs the Codex CLI itself.** `elanous
 login openai-codex` stores a token for elanous's own LLM layer but prints, and
 means, this:

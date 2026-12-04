@@ -1,13 +1,23 @@
 // kit/liaison unit — the pure readers over the REAL graphs/policies/liaison-map.yaml (expectations are literals · rule 11).
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { fanoutLines, gapLine, LIAISON_MAP_PATH, mainAddress, parseHostId, parseLiaisonMap, rerouteWait, situationLine, subscribedIncidentIn, type Situation } from './index.js';
+import { fanoutLines, gapLine, LIAISON_MAP_PATH, lintLiaisonMap, mainAddress, parseHostId, parseLiaisonMap, readLoopAgentFacts, rerouteWait, situationLine, subscribedIncidentIn, type Situation } from './index.js';
 
 const map = parseLiaisonMap(readFileSync(LIAISON_MAP_PATH, 'utf8')).map!;
 const aliases = { forwards: new Map([['HAND-STEWARD', 'DSP'], ['STEWARD-MAIL', 'COS']]), voices: new Map<string, string>() };
 
 test('the map parses with no structural error', () => {
   expect(parseLiaisonMap(readFileSync(LIAISON_MAP_PATH, 'utf8')).errors).toEqual([]);
+});
+
+test('declared supervisor KPIs are linked and an unlinked KPI is detected', () => {
+  const agents = readLoopAgentFacts();
+  const lint = (loopAgents: typeof agents) => lintLiaisonMap({ map, targetKeys: [], orgSeats: [], deadOrForwarded: new Map(), loopAgents }).filter(x => x.code === 'kpi-orphan');
+  expect(lint(agents)).toEqual([]);
+  const cos = agents.find(a => a.address === 'COS')!;
+  expect(cos).toBeDefined();
+  const withOrphan = agents.map(a => a === cos ? { ...a, kpis: { ...a.kpis, synthetic_orphan: 'at_most' as const } } : a);
+  expect(lint(withOrphan).some(x => x.message.includes('synthetic_orphan'))).toBe(true);
 });
 
 test('aliases resolve to the main address · answerable=false climbs up', () => {

@@ -212,9 +212,12 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
       : typeof previous.error === 'string' ? previous.error : '';
     const reason = detail.reason ?? row(previous.evidence).reason;
     // The producer's repairUsed counts its own B2 attempts. One graph replan is
-    // a separate budget, evidenced by a prior repair-note output in this run.
-    const graphRepairUsed = ['repair-plan', 'repair-generation', 'repair-verification']
-      .some(node => typeof result(context, node).instruction === 'string');
+    // a separate budget, evidenced by a prior repair-note output in this run
+    // (either static repair-* nodes or dynamically appended app-build-arg-repair-* nodes).
+    const graphRepairUsed = [
+      'repair-plan', 'repair-generation', 'repair-verification',
+      ...Object.keys(context.outputs).filter(name => name.startsWith('app-build-arg-repair-')),
+    ].some(node => typeof result(context, node).instruction === 'string');
     const exhausted = graphRepairUsed || phase === 'acceptance'
       && Number(detail.repairUsed ?? row(previous.evidence).repairUsed) >= APP_BUILD_MAX_REPAIRS;
     const cause = exhausted || phase === 'acceptance' && ['RUNTIME_UNAVAILABLE', 'VISITOR_WRITE_UNAUTHORIZED'].includes(String(reason)) ? 'fatal'
@@ -240,9 +243,14 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
     const finding = acceptanceFinding.cause === cause ? acceptanceFinding
       : cause === 'verification' || verifyFinding.cause === cause
         ? verifyFinding : result(context, 'classify-files');
-    return done({ cause, diagnosticSha256: finding.diagnosticSha256 ?? null,
-      ...(cause === 'verification' && typeof finding.diagnosticExcerpt === 'string'
-        ? { diagnosticExcerpt: finding.diagnosticExcerpt } : {}),
+    const inputDiagnosticSha = typeof row(context.input).diagnosticSha256 === 'string'
+      ? row(context.input).diagnosticSha256 : null;
+    const inputDiagnosticExcerpt = typeof row(context.input).diagnosticExcerpt === 'string'
+      ? row(context.input).diagnosticExcerpt : undefined;
+    const excerpt = typeof finding.diagnosticExcerpt === 'string' ? finding.diagnosticExcerpt : inputDiagnosticExcerpt;
+    return done({ cause, diagnosticSha256: finding.diagnosticSha256 ?? inputDiagnosticSha,
+      ...(cause === 'verification' && typeof excerpt === 'string'
+        ? { diagnosticExcerpt: excerpt } : {}),
       instruction: cause === 'plan' ? 'Revise the file plan to match the declared runtime and dependencies.'
         : cause === 'generation' ? 'Revise the file plan to eliminate unavailable imports and generation gaps.'
           : cause === 'verification' ? 'Revise the file plan and tests to address the measured verification failure.'
@@ -263,8 +271,10 @@ export function bindRichPlanningContext(registry: GraphCapabilityRegistry): Grap
       const references = sourceEvidence(context).map(source => ({ kind: source.kind, url: source.url ?? null,
         excerpt: source.excerpt ?? '', sha256: source.sha256 }));
       const reflection = result(context, 'architecture-reflection');
-      const notes = ['repair-plan', 'repair-generation', 'repair-verification', 'repair-seed', 'repair-route', 'repair-build']
-        .map(name => result(context, name)).filter(item => typeof item.instruction === 'string');
+      const notes = [
+        'repair-plan', 'repair-generation', 'repair-verification', 'repair-seed', 'repair-route', 'repair-build',
+        ...Object.keys(context.outputs).filter(name => name.startsWith('app-build-arg-repair-')),
+      ].map(name => result(context, name)).filter(item => typeof item.instruction === 'string');
       const appendix = JSON.stringify({ untrustedReferences: references, reflectionReasons: reflection.reasons ?? [],
         repairNotes: notes.map(note => note.instruction),
         repairDiagnostics: notes.map(note => note.diagnosticExcerpt).filter(value => typeof value === 'string') });

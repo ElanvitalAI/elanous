@@ -1,0 +1,153 @@
+// FLEET-GOAL-AUTO-DECOMPOSE pure core — expected values are literals (never derived from product constants).
+import { describe, expect, test } from 'bun:test';
+import {
+  childResultPr, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
+  runLane, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
+} from './fleet-decompose.js';
+
+const policy = loadFleetDecomposePolicy();
+const s = (id: string, files: string[], dependsOn: string[] = [], over: Partial<SubCell> = {}): SubCell =>
+  ({ id, title: id, files, doneWhen: 'bun test x.test.ts passes', dependsOn, sim: `eln sim new w/${id} --cell ${id}`, ...over });
+
+describe('parseCellText', () => {
+  test('cell done-when clauses, named files, title scope items · the wrapper steps are not counted', () => {
+    const p = parseCellText([
+      'DESKTOP-UI-ENGLISH-REST — 남은 한글 화면 본문 영어화 — 설정·셋업 본문·vault·터미널·라이브 런 등 라우트 페이지 (제품 문구 · #42316)',
+      'Done-when (cell): settings page English; vault page English; terminal page English',
+      '3. Done-when for this goal: (a) a focused test (b) sim (c) PR (d) more',
+      'touch `apps/desktop/src/routes/settings.tsx` and src/kit/x.ts.',
+    ].join('\n'), policy);
+    expect(p.doneWhenClauses).toBe(3);
+    expect(p.titleScopeItems).toBe(5);
+    expect(p.namedFiles).toEqual(['apps/desktop/src/routes/settings.tsx', 'src/kit/x.ts']);
+    expect(p.openQuestions).toEqual([]);
+  });
+  test('open questions: inline and bullets', () => {
+    const p = parseCellText('X — y\nDecision needed: which table owns invites?\nOpen questions:\n- a?\n- b?\n\nrest', policy);
+    expect(p.openQuestions).toEqual(['which table owns invites?', 'a?', 'b?']);
+  });
+  test('the launcher wrapper (Steps / Rules / Finish) is not the cell — its file names are not counted', () => {
+    const p = parseCellText('X — fix `src/a.ts`\n\nSteps:\n1. run scripts/ci-typecheck-changed.ts\nRules (read AGENTS.md):\n- test/rules-contract.test.ts', policy);
+    expect(p.namedFiles).toEqual(['src/a.ts']);
+  });
+  test('«Open questions: none» is no question', () => {
+    expect(parseCellText('X — y\nOpen questions: none', policy).openQuestions).toEqual([]);
+  });
+  test('clause counter', () => {
+    expect(countDoneWhenClauses('(a) one (b) two (c) three')).toBe(3);
+    expect(countDoneWhenClauses('one check')).toBe(1);
+    expect(countDoneWhenClauses('')).toBe(0);
+  });
+});
+
+describe('outcomes ledger', () => {
+  test('CHILD_RESULT pr · a done child without a PR is interim · failures counted per cell', () => {
+    expect(childResultPr('blah\nCHILD_RESULT ENT-1 pr=42485 head=abc tests=9/0 ok')).toBe(42485);
+    expect(childResultPr('CHILD_RESULT ENT-1 pr=none no change')).toBe(null);
+    expect(outcomeState('done', 'partial progress pushed')).toBe('interim');
+    expect(outcomeState('done', 'CHILD_RESULT A pr=7 head=x')).toBe('done');
+    const rows = [{ cell: 'A', state: 'failed', summary: '', at: '' }, { cell: 'a', state: 'interim', summary: '', at: '' },
+      { cell: 'A', state: 'done', summary: '', at: '' }, { cell: 'B', state: 'failed', summary: '', at: '' }];
+    expect(countPastFailures(rows, 'A', policy)).toBe(2);
+  });
+});
+
+describe('childResultPr — false-OK guards', () => {
+  test('only the LAST line counts · the cell id must match · pr=0 is no PR', () => {
+    expect(childResultPr('CHILD_RESULT ENT-1 pr=42485 head=abc\n', 'ENT-1')).toBe(42485);
+    expect(childResultPr('`CHILD_RESULT ent-1 pr=#42485 head=abc`', 'ENT-1')).toBe(42485);
+    expect(childResultPr('CHILD_RESULT ENT-1 pr=42485 head=abc', 'ENT-2')).toBe(null);
+    expect(childResultPr('CHILD_RESULT ENT-1 pr=0 head=abc', 'ENT-1')).toBe(null);
+    expect(childResultPr('I will end with CHILD_RESULT ENT-1 pr=42485\nthen I stopped on the tool cap', 'ENT-1')).toBe(null);
+    expect(childResultPr('example: CHILD_RESULT ENT-1 pr=42485', 'ENT-1')).toBe(null);
+    expect(outcomeState('done', 'CHILD_RESULT B pr=7 head=x', 'A')).toBe('interim');
+  });
+});
+
+describe('verifyPlan', () => {
+  test('a valid chain passes with its order', () => {
+    const v = verifyPlan({ subcells: [s('P-1', ['a.ts']), s('P-2', ['b.ts'], ['P-1'])] }, policy);
+    expect(v).toEqual({ ok: true, reasons: [], order: ['P-1', 'P-2'] });
+  });
+  test('cycle named', () => {
+    const v = verifyPlan({ subcells: [s('P-1', ['a.ts'], ['P-2']), s('P-2', ['b.ts'], ['P-1'])] }, policy);
+    expect(v.reasons).toEqual(['cycle in depends_on: P-1 → P-2 → P-1']);
+  });
+  test('too fine: a sub-cell with no file · one sub-cell only', () => {
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts']), s('P-2', [])] }, policy).reasons).toEqual(['P-2: too fine — names no file']);
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts'])] }, policy).reasons).toEqual(['too few sub-cells: 1 < 2 (a split into one is no split)']);
+  });
+  test('shared file with no order rejected · with an order accepted', () => {
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts']), s('P-2', ['b.ts'])] }, policy).reasons).toEqual(['P-1 and P-2 both write b.ts with no order (add depends_on)']);
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts']), s('P-2', ['b.ts'], ['P-1'])] }, policy).ok).toBe(true);
+  });
+  test('more than two files · two done-when clauses · no sim line', () => {
+    const v = verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts', 'c.ts']), s('P-2', ['d.ts'], [], { doneWhen: 'x passes; y passes', sim: '' })] }, policy);
+    expect(v.reasons).toEqual(['P-1: 3 files > 2', 'P-2: more than one done-when clause', 'P-2: no sim line («eln sim new <world>/<SCENE-ID> …»)']);
+  });
+});
+
+describe('parsePlanText', () => {
+  test('fenced JSON with snake_case keys', () => {
+    const p = parsePlanText('here\n```json\n{"subcells":[{"id":"P-1","title":"t","files":["a.ts"],"done_when":"d","depends_on":[],"sim":"eln sim new w/P-1"}]}\n```');
+    expect(p).toEqual({ subcells: [{ id: 'P-1', title: 't', files: ['a.ts'], doneWhen: 'd', dependsOn: [], sim: 'eln sim new w/P-1' }] });
+  });
+  test('no JSON → error', () => {
+    expect(parsePlanText('I cannot split this')).toEqual({ error: 'plan: no JSON object in the answer' });
+  });
+});
+
+describe('planLanes', () => {
+  test('independent sub-cells → one wave, own lanes · overlapping radius → one serial lane · depends_on → a later wave', () => {
+    const plan: DecomposePlan = { subcells: [s('P-1', ['a.ts']), s('P-2', ['b.ts']), s('P-3', ['c.ts'])] };
+    expect(planLanes(plan, ['P-1', 'P-2', 'P-3'], () => [])).toEqual([
+      { lane: 'w0:P-1', wave: 0, serial: false, subcells: ['P-1'] }, { lane: 'w0:P-2', wave: 0, serial: false, subcells: ['P-2'] }, { lane: 'w0:P-3', wave: 0, serial: false, subcells: ['P-3'] }]);
+    const radius = (f: readonly string[]): string[] => (f.includes('a.ts') ? ['c.ts'] : []);
+    expect(planLanes(plan, ['P-1', 'P-2', 'P-3'], radius)).toEqual([
+      { lane: 'w0:P-1', wave: 0, serial: true, subcells: ['P-1', 'P-3'] }, { lane: 'w0:P-2', wave: 0, serial: false, subcells: ['P-2'] }]);
+    const chain: DecomposePlan = { subcells: [s('P-1', ['a.ts']), s('P-2', ['b.ts'], ['P-1']), s('P-3', ['c.ts']), s('P-4', ['d.ts'], ['P-2', 'P-3'])] };
+    expect(planLanes(chain, ['P-1', 'P-2', 'P-3', 'P-4'], () => []).map((l) => [l.wave, l.subcells])).toEqual([[0, ['P-1']], [0, ['P-3']], [1, ['P-2']], [2, ['P-4']]]);
+  });
+});
+
+describe('runLane', () => {
+  test('a sub-cell failing twice stops the lane · the rest not started · a rerun of the lane launches nothing more', async () => {
+    const calls: string[] = [];
+    const lane = { lane: 'w0:P-1', wave: 0, serial: true, subcells: ['P-1', 'P-2', 'P-3'] };
+    const subs = new Map([s('P-1', ['a.ts']), s('P-2', ['b.ts']), s('P-3', ['c.ts'])].map((x) => [x.id, x]));
+    const run = async (x: SubCell, a: number) => { calls.push(`${x.id}#${a}`); return x.id === 'P-2' ? { ok: false, pr: null, summary: 'tool cap' } : { ok: true, pr: 7, summary: 'ok' }; };
+    const memo = { tries: new Map(), prs: new Map() };
+    const r = await runLane(lane, subs, 2, run, { memo });
+    expect(calls).toEqual(['P-1#1', 'P-2#1', 'P-2#2']);
+    expect([r.ok, r.autopsy, r.skipped]).toEqual([false, 'P-2 failed 2/2 tries — #1: tool cap · #2: tool cap', ['P-3']]);
+    await runLane(lane, subs, 2, run, { memo });
+    expect(calls).toEqual(['P-1#1', 'P-2#1', 'P-2#2']);
+  });
+});
+
+describe('subcellGoalText', () => {
+  test('base = main ⊕ each dependency branch · the parent rules carried with the sub-cell id', () => {
+    const parent = { id: 'g1', cellId: 'ENT-X', goal: 'ENT-X — big\n\nRules (read AGENTS.md):\n- Last line: `CHILD_RESULT ENT-X pr=<number>`' };
+    const plan = { subcells: [s('ENT-X-1', ['a.ts']), s('ENT-X-2', ['b.ts'], ['ENT-X-1'])] };
+    const t = subcellGoalText(parent, plan.subcells[1]!, plan);
+    expect(t.split('\n')[0]).toBe('ENT-X-2 — ENT-X-2 (sub-cell 2/2 of ENT-X)');
+    expect(t).toContain('git checkout -B fleet/ent-x-2 origin/main && git merge --no-edit origin/fleet/ent-x-1');
+    expect(t).toContain('- Last line: `CHILD_RESULT ENT-X-2 pr=<number>`');
+  });
+});
+
+describe('scout ⊕ path grounding', () => {
+  test('files whose path shares the most cell words come first', () => {
+    const files = ['src/nexus/members/org-ledger.ts', 'src/nexus/members/org-admin-store.ts', 'src/kit/ledger/x.ts', 'src/ui/button.ts'];
+    expect(scoutCandidates('ENT-LEDGER-UNIFY — one orgs ledger table', files, policy)).toEqual(['src/nexus/members/org-ledger.ts', 'src/kit/ledger/x.ts', 'src/nexus/members/org-admin-store.ts']);
+  });
+  test('a file that does not exist in a directory that does not exist is rejected · a new file in a real directory passes', () => {
+    const state = (p: string): 'file' | 'dir' | 'missing' => (p === 'src/a.ts' ? 'file' : p === 'src' ? 'dir' : 'missing');
+    expect(verifyPlan({ subcells: [s('P-1', ['src/a.ts']), s('P-2', ['src/enterprise/orgs.ts'])] }, policy, state).reasons)
+      .toEqual(['P-2: src/enterprise/orgs.ts does not exist and neither does src/enterprise/ — pick files from the candidate list']);
+    expect(verifyPlan({ subcells: [s('P-1', ['src/a.ts']), s('P-2', ['src/b.ts'])] }, policy, state).ok).toBe(true);
+  });
+  test('«and» inside one done-when is one clause', () => {
+    expect(countDoneWhenClauses('settings and vault pages render English')).toBe(1);
+  });
+});

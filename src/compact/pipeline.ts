@@ -5,7 +5,7 @@
 // Layer 4 (verify probe · Wave 5) plug in over this same orchestrator
 // once their provider contract lands.
 
-import type { ContentBlock, LLMMessage } from '../llm.js';
+import type { ContentBlock, LLMMessage } from '../llm/types.js';
 import { applyMicrocompact } from './microcompact.js';
 import { applyToolOutputBudget } from './tool-output-budget.js';
 import type { CompactProvider } from './provider.js';

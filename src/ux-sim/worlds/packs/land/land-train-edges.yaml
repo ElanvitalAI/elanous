@@ -1,0 +1,43 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-TRAIN-EDGE-MAIN-MOVES
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-LOCK-HELD
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-HOST-DIES
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-SAME-FILE
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-HUB-ARRIVES
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-HEAD-CHANGED
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-CONFLICT-MARKERS
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-STALE-BASE
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-MAIN-RED-BEFORE
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-FLAKY-TWICE
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-ALL-EJECTED
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-RECEIPT-EXPIRED
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-GITHUB-DOWN
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-QUEUE-LINES
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-KILL-MID-LAND
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-REAL-GIT
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-STACK-RELEASE
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-MIRROR-LAGS
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-CONFLICT-NO-HOTLOOP
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
+  - id: LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP
+    module: src/ux-sim/sim-world/land/land-train-edges.ts

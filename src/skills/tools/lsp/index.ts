@@ -9,7 +9,6 @@ import type { LLMToolSpec } from '../../../llm/tool-spec.js';
 
 import { fileURLToPath } from 'node:url';
 import { debug } from '../../../debug/log.js';
-import { getUserConfig } from '../../../user-config/reader.js';
 
 import type { LLMToolDef } from '../../../plugins/core/types.js';
 import { getSessionCwd } from '../../../session/working-dir.js';
@@ -68,6 +67,7 @@ const ALL_OPERATIONS: LspOperation[] = [
 
 /** Default head_limit for multi-result operations. Matches Grep's
  *  250 — see src/skills/tools/grep.ts. */
+const WORKSPACE_SYMBOL_LANGUAGE = 'typescript';
 const DEFAULT_HEAD_LIMIT = 250;
 const MAX_HEAD_LIMIT = 5_000;
 
@@ -92,8 +92,7 @@ export function buildLspTool(): LLMToolSpec {
       'symbol resolution. Language is auto-detected from filePath extension; requires ' +
       'the matching language server on PATH: TypeScript/JavaScript → ' +
       '`typescript-language-server`, Python → `pyright-langserver`, Rust → ' +
-      '`rust-analyzer`. Override binaries / extensions / enable flags via ' +
-      'user-config.lsp.{typescript,python,rust}.',
+      '`rust-analyzer`. Individual languages can be disabled via user-config.lsp.',
     parameters: {
       type: 'object',
       properties: {
@@ -176,18 +175,14 @@ export async function dispatchLsp(args: Record<string, unknown>): Promise<LspRes
 
   // L4 — resolve the language via the server-registry (config-driven).
   // filePath-anchored ops use the extension; workspaceSymbol falls back
-  // to the configured default language.
-  const cfg = getUserConfig();
-  if (!cfg.lsp.enabled) {
-    throw new Error('Lsp: disabled via user-config.lsp.enabled = false');
-  }
+  // to the default language.
   let entry;
   if (op === 'workspaceSymbol') {
-    entry = resolveLanguageByName(cfg.lsp.workspaceSymbolLanguage);
+    entry = resolveLanguageByName(WORKSPACE_SYMBOL_LANGUAGE);
     if (!entry) {
       throw new Error(
-        `Lsp: workspaceSymbol default language '${cfg.lsp.workspaceSymbolLanguage}' ` +
-        `is disabled in user-config.lsp.${cfg.lsp.workspaceSymbolLanguage}`,
+        `Lsp: workspaceSymbol default language '${WORKSPACE_SYMBOL_LANGUAGE}' ` +
+        `is disabled in user-config.lsp.${WORKSPACE_SYMBOL_LANGUAGE}`,
       );
     }
   } else {
@@ -196,7 +191,7 @@ export async function dispatchLsp(args: Record<string, unknown>): Promise<LspRes
     if (!entry) {
       throw new Error(
         `Lsp: no configured language serves '${filePath}'. ` +
-        `Check user-config.lsp for per-language extension / enable settings.`,
+        `Check user-config.lsp for per-language disable settings.`,
       );
     }
   }

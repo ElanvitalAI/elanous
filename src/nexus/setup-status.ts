@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { buildUserConfig, resolveSkillSources } from '../user-config.js';
 import type { UserConfig as MainUserConfig } from '../user-config/types.js';
-import { decideProviderForConfig } from '../llm.js';
+import { codexOAuthAvailable, decideProviderForConfig } from '../llm.js';
 import { resolveGrokCredential } from '../grok/credential.js';
 import { authStorePath, loadTokens } from '../oauth/store.js';
 import {
@@ -170,6 +170,7 @@ export interface SetupCheckOpts {
   exists?: (path: string) => boolean;
   resolveGrokCredential?: typeof resolveGrokCredential;
   decideProviderForConfig?: typeof decideProviderForConfig;
+  codexOAuthAvailable?: typeof codexOAuthAvailable;
 }
 
 function hasText(value: unknown): boolean {
@@ -185,6 +186,7 @@ function checkLlm(
   cfg: MainUserConfig,
   resolveGrokCredentialDependency: typeof resolveGrokCredential,
   decideProviderForConfigDependency: typeof decideProviderForConfig,
+  codexOAuthAvailableDependency: typeof codexOAuthAvailable,
 ): SetupItem {
   const provider = cfg.llm.provider as string | undefined;
   let passed = false;
@@ -199,7 +201,7 @@ function checkLlm(
     if (provider === 'local') {
       passed = hasText(cfg.llm.baseUrl);
     } else if (provider === 'openai-codex') {
-      passed = hasText(cfg.llm.apiKey) || hasOAuthToken('openai-codex');
+      passed = hasText(cfg.llm.apiKey) || hasOAuthToken('openai-codex') || codexOAuthAvailableDependency();
     } else if (provider === 'anthropic') {
       passed = hasText(cfg.llm.apiKey) || hasOAuthToken('anthropic');
     } else if (provider === 'grok') {
@@ -300,7 +302,7 @@ export function checkSetupStatus(opts: SetupCheckOpts = {}): SetupCheckResult {
   const resolveGrokCredentialDependency = opts.resolveGrokCredential ?? resolveGrokCredential;
   const decideProviderForConfigDependency = opts.decideProviderForConfig ?? decideProviderForConfig;
   const required = [
-    checkLlm(cfg, resolveGrokCredentialDependency, decideProviderForConfigDependency),
+    checkLlm(cfg, resolveGrokCredentialDependency, decideProviderForConfigDependency, opts.codexOAuthAvailable ?? codexOAuthAvailable),
     checkPwaBuild(opts),
   ];
   const recommended = [

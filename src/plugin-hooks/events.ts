@@ -10,7 +10,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // need today (Turn / Message / ToolCall / SubagentSpawn / StateRestore).
 // UserPromptSubmit / SessionEnd / etc. are deferred.
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import type { AgentDefinition } from '../agent/types.js';
 
 export type HookEvent =

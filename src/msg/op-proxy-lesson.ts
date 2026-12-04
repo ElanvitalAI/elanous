@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { defaultMsgStorePath } from './msg-path.js';
-import { PROXY_PRINCIPAL } from '../proxy/proxy-identity.js';
+import { PROXY_PRINCIPAL } from '../proxy/proxy-principal.js';
 
 /** Only explicit, line-labelled source text is a lesson, not an inferred cause or prediction. */
 function sourceLesson(body: string): { why?: string; signal?: string; action?: string } {

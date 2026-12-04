@@ -13,6 +13,7 @@
 //   level.json       — live | L1 | shadow | off
 //   policy.json      — the bounded policy overlay (card.ts POLICY_KEYS)
 //   threads/<key>.jsonl — multi-turn conversation per channel thread
+import { classifyVoiceReply, replayableTurn } from './voice-refusal.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -219,7 +220,9 @@ export interface AgentState {
 }
 export const emptyAgentState = (): AgentState => ({ lastTickAt: null, ticks: 0, lastKpi: null, kpiOk: null, breachSince: null, kpiHistory: [], acted: {}, sent: {}, voiceTurns: [], patterns: {} });
 
-export interface ThreadTurn { readonly at: string; readonly from: string; readonly text: string; readonly reply: string }
+/** DSP-VOICE-REFUSAL-LOOP: `refused` = the voice refused its role (withheld · incident) · `folded` = a facts-only fold — neither is
+ *  replayed into the next prompt as precedent (thread()). */
+export interface ThreadTurn { readonly at: string; readonly from: string; readonly text: string; readonly reply: string; readonly refused?: boolean; readonly folded?: boolean }
 export interface KnowhowMeta { version: number; seedHash: string | null; history: Array<{ at: string; version: number; what: string; by: string }> }
 
 /** Lessons: at most this many active; unused for DECAY_DAYS → decayed. */
@@ -333,7 +336,9 @@ export function fileAgentMemory(stateRoot: string, id: string, supervisor: strin
     },
     policy() { try { return { ...emptyPolicy(), ...JSON.parse(readFileSync(p('policy.json'), 'utf8')) as Partial<Policy> }; } catch { return emptyPolicy(); } },
     writePolicy(pol) { ensure(); atomicWrite(p('policy.json'), JSON.stringify(pol, null, 1)); },
-    thread(key, limit = 8) { return readJsonl<ThreadTurn>(p(join('threads', threadFile(key))), limit); },
+    // DSP-VOICE-REFUSAL-LOOP: the replay is the last `limit` REPLAYABLE turns — a refusal / fold (marked, or a legacy refusal by
+    // its text) never becomes the next turn's precedent (12-03: 6 replayed refusals kept the DSP voice refusing for 9 h).
+    thread(key, limit = 8) { return readJsonl<ThreadTurn>(p(join('threads', threadFile(key))), Number.MAX_SAFE_INTEGER).filter(replayableTurn).slice(-limit); },
     appendThread(key, t) { ensure('threads'); appendFileSync(p(join('threads', threadFile(key))), `${JSON.stringify(t)}\n`); },
     threadKeys() { try { return readdirSync(p('threads')).filter(f => f.endsWith('.jsonl')).map(f => f.slice(0, -6)); } catch { return []; } },
     knowhow() {
@@ -460,7 +465,9 @@ export function recall(mem: AgentMemory, query: string, now: Date, opts: { budge
   const rows = mem.lessons();
   const active = rows.filter(r => r.status === 'active');
   const ranked = [...active].map((l, i) => ({ l, s: overlap(q, `${l.text} ${l.pattern}`), i })).sort((a, b) => b.s - a.s || b.i - a.i).slice(0, k).map(x => x.l);
-  const recent = mem.cases(12).reverse();
+  // DSP-VOICE-REFUSAL-LOOP: a refused voice turn is never recalled as precedent either (kind voice-refused · a legacy voice case
+  // whose reply was a refusal) — 12-03 the last 12 cases were refusals and the recall block re-taught them every turn.
+  const recent = mem.cases(40).filter(c => c.kind !== 'voice-refused' && !(c.kind === 'voice' && (c.extra?.withheld === true || classifyVoiceReply(c.why) === 'refusal'))).slice(-12).reverse();
   const out: string[] = []; let used = 0; const usedKh: string[] = []; const usedLessons: Lesson[] = []; let usedCases = 0;
   const push = (s: string): boolean => { if (used + s.length + 1 > budget) return false; out.push(s); used += s.length + 1; return true; };
   if (kh.length) push('## 노하우 팩');

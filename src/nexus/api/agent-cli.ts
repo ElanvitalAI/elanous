@@ -26,7 +26,8 @@
 // vision Q1 (agent CLI works inside monad-agent codebase by default).
 
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { globalDualRoleManager } from '../../acp/dual-role-manager.js';
 // 2026-05-15 — HITL adapter import 제거. agent-cli wire 의 default approver
 // 를 yolo (자동 grant) 으로 전환 — 추후 본격 권한 모드 wire 시 다시 import.

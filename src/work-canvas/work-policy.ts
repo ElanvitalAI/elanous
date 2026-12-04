@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
-export type BoardColumnId = 'todo' | 'doing' | 'review' | 'done';
+export type BoardColumnId = 'todo' | 'doing' | 'review' | 'needs' | 'done';
 export type CardStatus = 'waiting' | 'running' | 'needs-you' | 'failed' | 'verifying' | 'done';
 export type NodeKind = 'llm' | 'code' | 'decision' | 'verify' | 'human' | 'unit' | 'autopsy';
 export type PreviewKind = 'image' | 'video' | 'audio' | 'pdf' | 'html' | 'text';
@@ -33,7 +33,7 @@ export interface WorkCanvasPolicy {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const WORK_CANVAS_POLICY_PATH = resolve(repoRoot, 'graphs', 'policies', 'work-canvas.yaml');
 
-const COLUMN_IDS: readonly BoardColumnId[] = ['todo', 'doing', 'review', 'done'];
+const COLUMN_IDS: readonly BoardColumnId[] = ['todo', 'doing', 'review', 'needs', 'done'];
 const STATUSES: readonly CardStatus[] = ['waiting', 'running', 'needs-you', 'failed', 'verifying', 'done'];
 const KINDS: readonly NodeKind[] = ['llm', 'code', 'decision', 'verify', 'human', 'unit', 'autopsy'];
 const PREVIEWS: readonly PreviewKind[] = ['image', 'video', 'audio', 'pdf', 'html', 'text'];

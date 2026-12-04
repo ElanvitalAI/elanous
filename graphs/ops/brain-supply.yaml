@@ -1,0 +1,47 @@
+graph_id: brain-supply
+# GUARDIAN-BRAIN-ROUTER ② (대표 12-04 06:48 «LLM 공급자 분산·정상 동작 체크 = 수호자 몫 · 구독 잔량 확인 및 로테이션»): the guardian's brain
+# probes as a graph — no shell step. Every 15 minutes: sign-in of every brain on the guardian's host ⊕ one tiny turn for a signed-in
+# ACP brain with no fresh fact → the same on every world host (host-exec · that host's own `eln brain probe`) → a survey of the brain
+# door per (host, role). The facts are `brain-observed` lines of the resource ledger (kit/brain-door); between runs every consumer's
+# failure (Elan organ · fleet child · LLM turn) feeds the same facts (the receptor), so this graph is the slow half of the ledger.
+# Faces: observe = `eln brain status` ⊕ this run's survey result · judge = graphs/policies/brain-door.yaml · heal = the door routes
+# around a held brain at once; a (host, role) with no brain left → one incident to GUARDIAN (the door's all-out card says which).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Brain supply probe (15 min)
+  root: 수호자
+  owner: OP
+  description: >-
+    probe-local (sign-in ⊕ stale ping on this host) → probe-hosts (each world host the guardian probes, over host-exec) → survey (the
+    brain door per host × brain-door.yaml role). A role with no brain on some host raises one GUARDIAN incident; an unreachable host
+    is the pulse's to judge (host-availability), never this graph's failure.
+  trigger:
+    cron: '3,18,33,48 * * * *'
+    events: [manual]
+version: 1
+entry_node: probe-local
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: probe-local, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: probe-local, ping: true } }
+  - { node_id: probe-hosts, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: probe-hosts, ping: true } }
+  - { node_id: survey, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: survey } }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [all-served, some-out]
+      rules:
+        - { when: 'unserved >= 1', choice: some-out, rationale: 'a host × role has no brain that can think now' }
+      default_choice: all-served
+  - { node_id: all-out, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: brain-door-all-out, owner: GUARDIAN, severity: P1, detail: 'some host × role has no brain that can think now (eln brain status · the survey result of this run)' } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: probe-local, on: outcome, map: { ok: probe-hosts, partial: probe-hosts, fail: probe-hosts, error: probe-hosts } }
+  - { from: probe-hosts, on: outcome, map: { ok: survey, partial: survey, fail: survey, error: survey } }
+  - { from: survey, on: outcome, map: { ok: route, fail: failed, error: failed } }
+  - { from: route, on: outcome, map: { all-served: done, some-out: all-out, failed: failed, hitl: all-out } }
+  - { from: all-out, on: outcome, map: { ok: done, fail: done, error: done } }

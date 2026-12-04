@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-VIEW-CPU-DIET": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Loop-view cadence and reconciliation; same-workspace duplicates are closed since LOOP-VIEW-NO-GARBAGE. This does not measure CPU or test hand lifecycle."
+    }
+  }
+}

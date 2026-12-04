@@ -1,0 +1,321 @@
+// ELANOUS-BROWSER-ONE-CONTRACT — one browser contract over every body (desktop built-in · the person's browser through the
+// Elanous extension · ego lite · Aside). The agent names the action and the need; the router picks the body.
+// Policy (bodies · needs · numbers) = graphs/policies/browser-contract.yaml. The code keeps only the mapping.
+// Three faces: observe = each result carries {body, why, tried} and a `[browser-contract]` debug line; failures go to
+// <config dir>/browser-contract/friction.jsonl / judge = need order ⊕ demotion after repeated failures ⊕ sticky page body /
+// repair & hand-off = the next body in order takes a failed step; when none can, the answer says what the person can do.
+
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import policyPack from '../../graphs/policies/browser-contract.yaml';
+import { debug } from '../debug/log.js';
+
+export type ContractAction = 'state' | 'tabs' | 'open' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
+export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'handoff', 'takeover'];
+
+export interface ToolsBody { id: string; label: string; kind: 'tools'; session: string; actions: Record<string, string> }
+export interface VisitBody { id: string; label: string; kind: 'visit'; session: string; provider: string; actions: string[] }
+export type BodyDecl = ToolsBody | VisitBody;
+export interface NeedDecl { id: string; help: string; order: string[]; desktopImportsSession: boolean }
+
+export interface ContractPolicy {
+  bodies: Record<string, BodyDecl>;
+  needs: Record<string, NeedDecl>;
+  defaultNeed: string;
+  pageActions: string[];
+  stickyIdleMs: number;
+  demote: { failures: number; windowMs: number };
+  moveToDesktopImportsSession: boolean;
+  visit: { timeoutMs: number; textMaxChars: number };
+  ledger: { dir: string; friction: string };
+}
+
+function num(v: unknown, at: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`browser-contract policy: ${at} must be a number (graphs/policies/browser-contract.yaml)`);
+  return v;
+}
+function str(v: unknown, at: string): string {
+  if (typeof v !== 'string' || !v) throw new Error(`browser-contract policy: ${at} must be text (graphs/policies/browser-contract.yaml)`);
+  return v;
+}
+
+export function parseContractPolicy(raw: unknown = policyPack): ContractPolicy {
+  const p = raw as Record<string, any>;
+  const bodies: Record<string, BodyDecl> = {};
+  for (const [id, b] of Object.entries((p.bodies ?? {}) as Record<string, any>)) {
+    if (b.kind === 'tools') {
+      const actions: Record<string, string> = {};
+      for (const [a, tool] of Object.entries(b.actions ?? {})) actions[a] = str(tool, `bodies.${id}.actions.${a}`);
+      bodies[id] = { id, label: str(b.label, `bodies.${id}.label`), kind: 'tools', session: str(b.session, `bodies.${id}.session`), actions };
+    } else if (b.kind === 'visit') {
+      if (!Array.isArray(b.actions)) throw new Error(`browser-contract policy: bodies.${id}.actions must be a list`);
+      bodies[id] = { id, label: str(b.label, `bodies.${id}.label`), kind: 'visit', session: str(b.session, `bodies.${id}.session`), provider: str(b.provider, `bodies.${id}.provider`), actions: b.actions.map(String) };
+    } else {
+      throw new Error(`browser-contract policy: bodies.${id}.kind must be tools or visit`);
+    }
+  }
+  const needs: Record<string, NeedDecl> = {};
+  for (const [id, n] of Object.entries((p.needs ?? {}) as Record<string, any>)) {
+    if (!Array.isArray(n.order) || n.order.length === 0) throw new Error(`browser-contract policy: needs.${id}.order must be a non-empty list`);
+    for (const b of n.order) if (!bodies[b]) throw new Error(`browser-contract policy: needs.${id}.order names unknown body ${b}`);
+    needs[id] = { id, help: str(n.help, `needs.${id}.help`), order: n.order.map(String), desktopImportsSession: n.desktop_imports_session === true };
+  }
+  const defaultNeed = str(p.default_need, 'default_need');
+  if (!needs[defaultNeed]) throw new Error(`browser-contract policy: default_need ${defaultNeed} is not a need`);
+  return {
+    bodies,
+    needs,
+    defaultNeed,
+    pageActions: Array.isArray(p.page_actions) ? p.page_actions.map(String) : [],
+    stickyIdleMs: num(p.sticky_idle_ms, 'sticky_idle_ms'),
+    demote: { failures: num(p.demote?.failures, 'demote.failures'), windowMs: num(p.demote?.window_ms, 'demote.window_ms') },
+    moveToDesktopImportsSession: p.move?.to_desktop_imports_session === true,
+    visit: { timeoutMs: num(p.visit?.timeout_ms, 'visit.timeout_ms'), textMaxChars: num(p.visit?.text_max_chars, 'visit.text_max_chars') },
+    ledger: { dir: str(p.ledger?.dir, 'ledger.dir'), friction: str(p.ledger?.friction, 'ledger.friction') },
+  };
+}
+
+// --- ports: how a body is reached (tool runtimes · visit drivers) -------------------------------------------------------
+
+export type Out = Record<string, unknown>;
+
+export interface VisitDriverPort {
+  probe(): Promise<{ ok: true } | { ok: false; code: string; reason: string }>;
+  visit(req: { url: string; goal: string; screenshotPath: string; timeoutMs: number; textMaxChars: number }): Promise<{ url: string; title: string; text: string; screenshotPath: string | null; session: Record<string, unknown> }>;
+}
+
+export interface ContractPorts {
+  /** Run one existing tool runtime (desktop_browser_* · companion_browser_*). Never throws: {ok:false, code, output}. */
+  runTool(tool: string, args: Out): Promise<Out>;
+  /** Is a tools body reachable at all (bridge file · hub discovery) — cheap, no network. */
+  present(body: string): boolean;
+  /** Visit-body drivers (browser-workers.yaml providers), built lazily. */
+  visitDriver(provider: string): Promise<VisitDriverPort | null>;
+  /** Where visit screenshots go. */
+  shotPath(body: string): string;
+  /** <config dir> for the friction ledger (null = no ledger). */
+  configDir(): string | null;
+  now(): number;
+}
+
+export interface ActRequest {
+  action: ContractAction;
+  need?: string;
+  body?: string;
+  args?: Out;
+}
+
+export interface Tried { body: string; code: string; detail: string }
+
+export interface FrictionRow { at: string; body: string; action: string; code: string; detail: string }
+
+/** The one browser contract. One instance per process (sticky page body + recent failures live here). */
+export class BrowserContract {
+  private sticky: { body: string; at: number } | null = null;
+  private failures: Array<{ body: string; at: number }> = [];
+
+  constructor(readonly policy: ContractPolicy, private readonly ports: ContractPorts) {}
+
+  /** Bodies in the order this need would try them now (recent failures moved to the end) + why. */
+  order(needId: string): { need: NeedDecl; order: string[]; demoted: string[] } {
+    const need = this.policy.needs[needId];
+    if (!need) throw new Error(`unknown need ${needId}`);
+    const since = this.ports.now() - this.policy.demote.windowMs;
+    this.failures = this.failures.filter((f) => f.at >= since);
+    const count = (b: string) => this.failures.filter((f) => f.body === b).length;
+    const demoted = need.order.filter((b) => this.policy.demote.failures > 0 && count(b) >= this.policy.demote.failures);
+    return { need, order: [...need.order.filter((b) => !demoted.includes(b)), ...demoted], demoted };
+  }
+
+  supports(bodyId: string, action: string): boolean {
+    const b = this.policy.bodies[bodyId];
+    if (!b) return false;
+    return b.kind === 'tools' ? action in b.actions : b.actions.includes(action);
+  }
+
+  /** Can this body take a step right now? Tools bodies: present + (companion) paired with a shared tab. Visit: probe. */
+  async ready(bodyId: string): Promise<{ ok: true } | { ok: false; code: string; detail: string }> {
+    const b = this.policy.bodies[bodyId];
+    if (!b) return { ok: false, code: 'no-body', detail: `no body called ${bodyId}` };
+    if (b.kind === 'visit') {
+      const d = await this.ports.visitDriver(b.provider);
+      if (!d) return { ok: false, code: 'no-driver', detail: `${b.label} has no driver on this machine` };
+      const p = await d.probe();
+      return p.ok ? p : { ok: false, code: p.code, detail: p.reason };
+    }
+    if (!this.ports.present(bodyId)) {
+      return { ok: false, code: 'not-running', detail: bodyId === 'companion' ? 'the Elanous extension hub is not running' : `${b.label} is not running` };
+    }
+    if (b.actions.tabs) {
+      // The person's browser counts only when the extension is paired and at least one tab is shared.
+      const s = await this.ports.runTool(b.actions.state!, {});
+      if (s.ok !== true) return { ok: false, code: String(s.code ?? 'failed'), detail: String(s.output ?? s.error ?? 'state failed') };
+      if (!s.paired) return { ok: false, code: 'not-paired', detail: 'the Elanous extension is not paired' };
+      if (!Array.isArray(s.shared) || s.shared.length === 0) return { ok: false, code: 'not-shared', detail: 'no tab is shared from the person\'s browser' };
+    }
+    return { ok: true };
+  }
+
+  /** What answers now, and which body each need would pick (read-only). */
+  async bodies(): Promise<Out> {
+    const ready: Record<string, { ok: boolean; code?: string; detail?: string }> = {};
+    for (const id of Object.keys(this.policy.bodies)) {
+      const r = await this.ready(id);
+      ready[id] = r.ok ? { ok: true } : { ok: false, code: r.code, detail: r.detail };
+    }
+    const picks: Record<string, { body: string | null; why: string }> = {};
+    for (const needId of Object.keys(this.policy.needs)) {
+      const { need, order, demoted } = this.order(needId);
+      const first = order.find((b) => ready[b]?.ok) ?? null;
+      const skipped = order.filter((b) => b !== first && order.indexOf(b) < (first ? order.indexOf(first) : order.length)).map((b) => `${b}: ${ready[b]?.detail ?? 'unknown'}`);
+      picks[needId] = { body: first, why: first ? `${need.help} → ${this.policy.bodies[first]!.label}${skipped.length ? ` (skipped ${skipped.join('; ')})` : ''}${demoted.length ? ` · demoted after failures: ${demoted.join(', ')}` : ''}` : `no body can take it (${order.map((b) => `${b}: ${ready[b]?.detail}`).join('; ')})` };
+    }
+    const lines = [
+      ...Object.entries(ready).map(([id, r]) => `- ${id} (${this.policy.bodies[id]!.label}): ${r.ok ? 'ready' : `not ready — ${r.detail}`}`),
+      ...Object.entries(picks).map(([n, p]) => `need ${n}: ${p.body ?? 'none'} — ${p.why}`),
+      ...(this.sticky ? [`current page body: ${this.sticky.body}`] : []),
+    ];
+    return { ok: true, bodies: ready, picks, sticky: this.sticky?.body ?? null, output: lines.join('\n') };
+  }
+
+  /** One action; the router picks the body. */
+  async act(req: ActRequest): Promise<Out> {
+    const action = req.action;
+    if (!CONTRACT_ACTIONS.includes(action)) return fail('bad-request', `unknown action ${String(action)} — use one of ${CONTRACT_ACTIONS.join(', ')}`);
+    const needId = req.need ?? this.policy.defaultNeed;
+    if (!this.policy.needs[needId]) return fail('bad-request', `unknown need ${needId} — use one of ${Object.keys(this.policy.needs).join(', ')}`);
+    const args = req.args ?? {};
+    const now = this.ports.now();
+    if (this.sticky && now - this.sticky.at > this.policy.stickyIdleMs) this.sticky = null;
+
+    let candidates: string[];
+    let why: string;
+    if (req.body) {
+      if (!this.policy.bodies[req.body]) return fail('bad-request', `unknown body ${req.body} — use one of ${Object.keys(this.policy.bodies).join(', ')}`);
+      candidates = [req.body];
+      why = 'asked for by name';
+    } else if (this.policy.pageActions.includes(action) && this.sticky) {
+      // The page the agent is working on lives in one body: stay there.
+      candidates = [this.sticky.body];
+      why = `the current page is in ${this.policy.bodies[this.sticky.body]!.label}`;
+    } else {
+      const { need, order, demoted } = this.order(needId);
+      candidates = order;
+      why = `${need.help}${demoted.length ? ` · demoted after failures: ${demoted.join(', ')}` : ''}`;
+    }
+
+    const tried: Tried[] = [];
+    for (const bodyId of candidates) {
+      if (!this.supports(bodyId, action)) { tried.push({ body: bodyId, code: 'missing-feature', detail: `${this.policy.bodies[bodyId]!.label} cannot ${action}` }); continue; }
+      const ready = await this.ready(bodyId);
+      if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); continue; }
+      const out = await this.runOn(bodyId, action, args, needId);
+      if (out.ok === true) {
+        if (action === 'open' || action === 'visit') this.sticky = { body: bodyId, at: this.ports.now() };
+        else if (this.sticky?.body === bodyId) this.sticky.at = this.ports.now();
+        const skipped = tried.length ? ` (after ${tried.map((t) => `${t.body}: ${t.detail}`).join('; ')})` : '';
+        const whyFull = `${why} → ${this.policy.bodies[bodyId]!.label}${skipped}`;
+        this.flush(tried, action);
+        debug.log('browser-contract', 'act', { action, body: bodyId, need: needId, tried: tried.length });
+        return { ...out, body: bodyId, why: whyFull, tried, output: `[${this.policy.bodies[bodyId]!.label}] ${String(out.output ?? 'ok')}` };
+      }
+      const code = String(out.code ?? 'failed');
+      tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
+      this.noteFailure(bodyId, code);
+      // A handed-off tab or a refused step is an answer, not a body fault: never retry it on another body.
+      if (code === 'refused' || code === 'handed-off' || code === 'bad-request') {
+        this.flush(tried, action);
+        return { ...out, body: bodyId, why, tried };
+      }
+    }
+    this.flush(tried, action);
+    debug.log('browser-contract', 'no-body', { action, need: needId, tried: tried.map((t) => `${t.body}:${t.code}`).join(' ') });
+    return { ok: false, code: 'no-body', why, tried, error: noBodySentence(this.policy, tried), output: noBodySentence(this.policy, tried) };
+  }
+
+  /** Move the current task between bodies: «Continue in Elanous» (to desktop) · «Do this step in my browser» (to companion). */
+  async move(to: 'desktop' | 'companion', url?: string): Promise<Out> {
+    let target = url;
+    if (!target && this.sticky) {
+      const st = await this.runOn(this.sticky.body, 'state', {}, this.policy.defaultNeed);
+      target = typeof st.url === 'string' ? st.url : undefined;
+      if (!target && Array.isArray(st.shared)) target = (st.shared as Array<{ url?: string; active?: boolean }>).find((t) => t.active)?.url ?? (st.shared as Array<{ url?: string }>)[0]?.url;
+    }
+    if (!target) return fail('bad-request', 'no page to move — pass url, or open a page first');
+    if (to === 'desktop') {
+      const r = await this.act({ action: 'open', body: 'desktop', args: { url: target }, need: this.policy.moveToDesktopImportsSession ? 'signed-in' : this.policy.defaultNeed });
+      return r.ok === true ? { ...r, moved: 'desktop', output: `Continued in Elanous: ${String(r.output)}` } : r;
+    }
+    const r = await this.act({ action: 'open', body: 'companion', args: { url: target } });
+    return r.ok === true ? { ...r, moved: 'companion', output: `Moved to your browser: ${String(r.output)}` } : r;
+  }
+
+  private async runOn(bodyId: string, action: string, args: Out, needId: string): Promise<Out> {
+    const b = this.policy.bodies[bodyId]!;
+    if (b.kind === 'visit') {
+      const url = typeof args.url === 'string' ? args.url : '';
+      if (!/^https?:\/\//i.test(url)) return { ok: false, code: 'bad-request', output: `${action} needs an http(s) url` };
+      const d = await this.ports.visitDriver(b.provider);
+      if (!d) return { ok: false, code: 'no-driver', output: `${b.label} has no driver` };
+      try {
+        const v = await d.visit({ url, goal: typeof args.goal === 'string' ? args.goal : `read ${url}`, screenshotPath: this.ports.shotPath(bodyId), timeoutMs: this.policy.visit.timeoutMs, textMaxChars: this.policy.visit.textMaxChars });
+        return { ok: true, url: v.url, title: v.title, text: v.text, path: v.screenshotPath, session: v.session, output: `opened ${v.url}${v.title ? ` «${v.title}»` : ''}${v.screenshotPath ? ` · screenshot ${v.screenshotPath}` : ''}\n${v.text}` };
+      } catch (err) {
+        const code = (err as { code?: unknown }).code;
+        return { ok: false, code: typeof code === 'string' ? code : 'failed', output: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    const tool = b.actions[action === 'visit' ? 'open' : action];
+    if (!tool) return { ok: false, code: 'missing-feature', output: `${b.label} cannot ${action}` };
+    if ((action === 'open' || action === 'visit') && bodyId === 'desktop' && this.policy.needs[needId]?.desktopImportsSession && b.actions.import_session && typeof args.url === 'string') {
+      // Signed-in work on the built-in browser: bring that one site's sign-in over first (the person consents in the app).
+      const imp = await this.ports.runTool(b.actions.import_session, { url: args.url });
+      const opened = await this.ports.runTool(tool, { url: args.url });
+      if (opened.ok !== true) return opened;
+      return { ...opened, sessionImport: { ok: imp.ok === true, imported: imp.imported ?? 0, code: imp.code ?? null }, output: `${String(opened.output ?? '')}${imp.ok === true ? `\n(sign-in: ${String(imp.output ?? '')})` : `\n(sign-in not brought over: ${String(imp.output ?? imp.code ?? '')} — the page may ask the person to sign in; use handoff)`}` };
+    }
+    return this.ports.runTool(tool, action === 'visit' ? { url: args.url } : args);
+  }
+
+  private noteFailure(body: string, code: string): void {
+    this.failures.push({ body, at: this.ports.now() });
+    if (this.sticky?.body === body && (code === 'desktop-not-running' || code === 'hub-not-running')) this.sticky = null;
+  }
+
+  /** Every body that could not take the step (not «cannot do this action») is a friction row — the co-evolution feed. */
+  private flush(tried: Tried[], action: string): void {
+    for (const t of tried) if (t.code !== 'missing-feature') this.ledger({ body: t.body, action, code: t.code, detail: t.detail });
+  }
+
+  private ledger(row: Omit<FrictionRow, 'at'>): void {
+    const dir = this.ports.configDir();
+    if (!dir) return;
+    try {
+      const folder = join(dir, this.policy.ledger.dir);
+      mkdirSync(folder, { recursive: true });
+      appendFileSync(join(folder, this.policy.ledger.friction), `${JSON.stringify({ at: new Date(this.ports.now()).toISOString(), ...row })}\n`);
+    } catch (err) {
+      debug.log('browser-contract', 'friction-write-failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+}
+
+function fail(code: string, output: string): Out { return { ok: false, code, error: output, output }; }
+
+function noBodySentence(policy: ContractPolicy, tried: Tried[]): string {
+  const asks: string[] = [];
+  const codes = new Map(tried.map((t) => [t.body, t.code]));
+  if (codes.has('desktop')) asks.push('open the Elanous desktop app');
+  const c = codes.get('companion');
+  if (c === 'not-running' || c === 'hub-not-running') asks.push('run `elanous work browser companion serve` and pair the Elanous extension');
+  if (c === 'not-paired') asks.push('pair the Elanous extension (side panel → type the code)');
+  if (c === 'not-shared') asks.push('press «Share this tab» in the Elanous side panel');
+  const list = tried.map((t) => `${policy.bodies[t.body]?.label ?? t.body}: ${t.detail}`).join('; ');
+  return `No browser can take this step right now (${list}).${asks.length ? ` Ask the person to ${asks.join(', or ')}, then retry.` : ''}`;
+}
+
+/** Default visit-screenshot path. */
+export function defaultShotPath(body: string, now: number): string {
+  return join(tmpdir(), 'elanous-browser-contract', `${body}-${new Date(now).toISOString().replace(/[:.]/g, '-')}.png`);
+}

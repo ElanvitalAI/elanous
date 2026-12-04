@@ -23,9 +23,13 @@
 //     reload.
 
 import { useIsBareWebChat } from '@/lib/use-bare-webchat';
+import { useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
+import { useIsStageEmbed } from '@/components/chat/use-stage-link';
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { SidebarNav } from './SidebarNav';
+import { DesktopCommandPalette } from './DesktopCommandPalette';
+import { HitlNotifier } from '@/components/hitl/HitlNotifier';
 import { TopBar, useTopBarWakeLock } from './TopBar';
 import { CompactTopBar } from './CompactTopBar';
 import { MobileBottomTabs } from './MobileBottomTabs';
@@ -52,6 +56,12 @@ export function AppShell({
   const pathname = usePathname();
   const mobileChat = compact && isPwaRoute(pathname, '/chat');
   const bareWebChat = useIsBareWebChat();
+  // DESKTOP-WORK-RIGHT-TAB — inside the desktop's right panel (?embed=desktop) the page is the whole view: no top bar,
+  // sidebar or banners in a 500 px pane.
+  // DESKTOP-ELAN-STAGE — the Work board the stage keeps beside its tiles (?embed=stage) is bare the same way.
+  const inDesktopPane = useIsDesktopEmbed();
+  const inStagePane = useIsStageEmbed();
+  const desktopEmbed = inDesktopPane || inStagePane;
   const wakeControl = useTopBarWakeLock();
   const polled = useShellActivity();
   const activity = activityOverride ?? polled;
@@ -81,8 +91,18 @@ export function AppShell({
     }
   };
 
+  if (desktopEmbed) {
+    return (
+      <div className="flex h-screen w-full flex-col bg-background text-foreground">
+        <main className="flex-1 overflow-auto min-w-0">{children}</main>
+      </div>
+    );
+  }
+
   return (
       <div className="flex h-screen w-full flex-col bg-background text-foreground">
+        <DesktopCommandPalette compact={compact} />
+        <HitlNotifier />
         {/* On the chat the connect card says the same (WEB-CHAT-ACTIVITY-ERROR); other screens keep the banner. */}
         {!isPwaRoute(pathname, '/chat') && <AuthRequiredBanner />}
         {!mobileChat && <SkillProblemsBanner />}

@@ -19,6 +19,7 @@ import {
   BURST_HOSTS, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
   releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, writeBoard, type Lease,
 } from './burst.js';
+import { liveStepdownHold } from './od-stop-door.js';
 import { loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
 import { activeHolds, classifyStartFailure, readAbsent, redactTail } from '../kit/res-organs/index.js';
 import { readVmOrgans } from '../kit/res-organs/live.js';
@@ -29,6 +30,8 @@ export interface NodeContext {
   nodeInput?: Record<string, unknown>;
 }
 export interface NodeDeps {
+  /** OD-STOP-ONE-DOOR seam — absent = the live step-down ledger (od-stop-door.ts) */
+  stepdownHold?: (resRoot: string, host: string) => string | null;
   /** Explicit in-memory test universe only; never wired to a live actuator or production pools. */
   onboardSimulation?: import('./onboard-simulation.js').OnboardSimulation;
   now?: () => Date;
@@ -213,6 +216,15 @@ function burstReadySnapshot(r: string, maxAgeDays: number, now: Date): { at: str
 function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', deps: NodeDeps, now: Date): boolean {
   const r = root(ctx);
   const isLocal = loadLeases(r).find(l => l.id === run.leaseId)?.local === true;
+  // OD-STOP-ONE-DOOR: while the guardian step-down runs, a lease end releases the lease but never stops a host the plan keeps
+  const held = isLocal ? null : (deps.stepdownHold ?? liveStepdownHold)(r, run.host);
+  if (held) {
+    revokePermit(r, run.host); unregisterBurstHost(r, run.host);
+    updateLease(r, run.leaseId, { state: final, stoppedAt: now.toISOString(), note: `lease ended · host left running: ${held}` });
+    receipt(r, { kind: 'lease-end-held', lease: run.leaseId, host: run.host, why: held, final }, now);
+    writeBoard(r, now);
+    return true;
+  }
   const res = isLocal ? { status: 0, stdout: 'local lease: no stop', stderr: '' } : actuate(deps, 'stop', run.host, run.leaseId);
   revokePermit(r, run.host); unregisterBurstHost(r, run.host);
   const lease = loadLeases(r).find(l => l.id === run.leaseId);

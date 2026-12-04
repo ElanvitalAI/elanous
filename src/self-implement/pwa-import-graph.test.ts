@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pwaReachableSrcFiles, reverseImportAffectedRoots } from './pwa-import-graph.js';
 
 const reverseFixture = (files: Record<string, string>) => ({
@@ -75,6 +77,29 @@ test('reverseImportAffectedRoots: a relative augmentation is a root only when th
   // A changed augmentation reaches the augmented module's importers.
   const changedAug = reverseImportAffectedRoots('/fixture', new Set(['src/helper-aug.ts']), reverseFixture(files));
   expect([...(changedAug.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/helper-aug.ts', 'src/helper.ts']);
+});
+
+test('reverseImportAffectedRoots: the per-host scan cache gives the cold answer; a corrupt cache file is a cold scan (TSC-RADIUS)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-cache-'));
+  const cache = join(dir, 'cache', 'v1.json');
+  const prev = process.env.ELANOUS_IMPORT_SCAN_CACHE;
+  process.env.ELANOUS_IMPORT_SCAN_CACHE = cache;
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(dir, 'src/b.ts'), "import { a } from './a.js';\nexport const b = a;\n");
+    writeFileSync(join(dir, 'src/g.ts'), 'export {};\ndeclare global { var g: number; }\n');
+    const cold = reverseImportAffectedRoots(dir, new Set(['src/a.ts']));
+    expect([...(cold.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/b.ts', 'src/g.ts']);
+    expect(Object.keys(JSON.parse(readFileSync(cache, 'utf8'))).length).toBe(3);
+    const warm = reverseImportAffectedRoots(dir, new Set(['src/a.ts']));
+    expect([...(warm.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/b.ts', 'src/g.ts']);
+    writeFileSync(cache, '{broken');
+    expect([...(reverseImportAffectedRoots(dir, new Set(['src/a.ts'])).roots ?? [])].sort()).toEqual(['src/a.ts', 'src/b.ts', 'src/g.ts']);
+  } finally {
+    if (prev === undefined) delete process.env.ELANOUS_IMPORT_SCAN_CACHE; else process.env.ELANOUS_IMPORT_SCAN_CACHE = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 for (const [name, importer, reason] of [

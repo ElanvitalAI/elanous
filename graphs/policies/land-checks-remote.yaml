@@ -26,8 +26,11 @@ slots:
     tsc: 9                    # one full `tsc --noEmit` of this repo (7–9 GB measured 12-03 · NODE_OPTIONS 12 GB ceiling)
     isolation: 3              # one ci-isolation-hardcode-gate run on the merge result
 
-# Which host runs a check (src/land-graph/land-check-hosts.ts rankHostsByCapacity). Facts = `eln world facts get host.<h>`.
+# Which host runs a check — and, since HOST-CAPACITY-ORDER (대표 12-04 07:13), the order of every heavy route (hosts.pregate ·
+# hosts.tsc · full-gate · test-run · review · burst): src/kit/resource-facts/capacity.ts over the guardian's facts
+# (`eln world facts get host.<h>` · load1 · ncpu · memAvailGb · factsAt). A busy host is routed away (last), never dropped.
 capacity:
   min_free_cores: 4           # ncpu − load1 below this = busy (skipped)
   max_load_per_cpu: 0.85      # load1 / ncpu above this = busy (skipped)
   max_fact_age_min: 15        # an older load fact counts as unmeasured (ranked after the measured hosts, never dropped)
+  min_mem_avail_gb: 12        # free RAM below this = busy (one full tsc needs 7–9 GB ⊕ headroom)

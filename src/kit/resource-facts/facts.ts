@@ -110,6 +110,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(p.priority) !== null ? { priority: num(p.priority)! } : {}),
       ...(num(p.ncpu) !== null ? { ncpu: num(p.ncpu) } : {}),
       ...(typeof p.note === 'string' ? { note: p.note } : {}),
+      ...(typeof p.preemptible === 'boolean' ? { preemptible: p.preemptible } : {}),
       source: 'policy',
     });
     sources.add('policy');
@@ -137,6 +138,8 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
       // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
       ...(num(m.load1) !== null ? { load1: num(m.load1), loadAt: typeof m.factsAt === 'string' ? m.factsAt : null } : {}),
+      ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
+      ...(typeof m.preemptible === 'boolean' ? { preemptible: m.preemptible } : {}),
       health, note, source: 'ledger',
     });
     sources.add('ledger');

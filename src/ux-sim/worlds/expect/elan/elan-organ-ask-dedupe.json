@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ORGAN-ASK-DEDUPE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Three parts with the same declared card raise one decision card; the one answer reaches all three."
+    }
+  }
+}

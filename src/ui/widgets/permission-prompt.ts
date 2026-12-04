@@ -1,7 +1,8 @@
 // LC7 — PermissionPrompt widget.
 //
 // A SelectView preset for approval-style choices with an optional
-// feedback-text phase on denial (the claude-code-fork pattern).
+// feedback-text phase on denial (behaviour modelled on Claude Code's
+// UX; independent implementation, no code taken).
 // Internally it is literally a SelectView — PermissionPrompt only
 // wires the defaults (shortcut letters, feedbackPrompt with
 // optionalFor, footer hint). Wrapper stays under 80 LOC.

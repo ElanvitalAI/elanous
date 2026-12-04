@@ -4,8 +4,8 @@
 // layer of the resolver binding table. Each entry is validated via
 // validateRebind() before application; violations are logged (to the
 // supplied reporter) and the entry is skipped. Keeps default + runtime
-// layers intact, mirroring claude-code-fork's user-keybindings.json
-// hot-reload.
+// layers intact. Independent implementation; hot-reload behaviour
+// modelled on Claude Code's user keybindings UX (no code taken).
 //
 // File format (version 1):
 //

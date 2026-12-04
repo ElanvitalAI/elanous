@@ -71,7 +71,15 @@ export function syncKpiDrop(stateRoot: string, facts: { slots: number | null; id
     const k = require('../incident/index.js') as typeof import('../incident/index.js');
     const io = deps.io === undefined ? kpiDropIncidentIo(stateRoot, policy.mailPriority) : deps.io;
     if (!io) return 'none';
-    if (!v.open) return k.resolve(io, KPI_DROP_KEY, { by: 'THROUGHPUT', why: `KPI 회복 — 착지·초록 모두 목표 × ${policy.belowRatio} 이상(또는 ${policy.consecutive}회 연속 아님)` }, now) ? 'resolved' : 'none';
+    if (!v.open) {
+      // Insufficient or missing measurements are not evidence of recovery. Require the latest
+      // reading for both KPIs to be finite and above the line before closing a live incident.
+      const last = rows.at(-1);
+      if (!last || typeof last.lands !== 'number' || !Number.isFinite(last.lands) ||
+        typeof last.greens !== 'number' || !Number.isFinite(last.greens) ||
+        last.lands < targets.landsPerH * policy.belowRatio || last.greens < targets.greensPerH * policy.belowRatio) return 'none';
+      return k.resolve(io, KPI_DROP_KEY, { by: 'THROUGHPUT', why: `KPI 회복 — 착지·초록 모두 목표 × ${policy.belowRatio} 이상` }, now) ? 'resolved' : 'none';
+    }
     const cause: CauseFacts = { refusals: deps.refusals === undefined ? readRefusals(stateRoot, now.getTime(), policy.causeWindowMin) : deps.refusals,
       slots: facts.slots, idleHands: facts.idleHands, windowMin: policy.causeWindowMin };
     const { loadLiaisonMap, eventOf } = require('../liaison/index.js') as typeof import('../liaison/index.js');

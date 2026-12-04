@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HQ-MOVE-GRAPH-V2": {
+      "expect": "red",
+      "reason": "The current HQ move graph has no GUARDIAN supervisor receipt; preview cannot establish the remaining done-when evidence.",
+      "redReason": "no GUARDIAN supervisor receipt"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-YIELD-CAPACITY-MIX": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "The fleet conductor reads lands from git first-parent so the deficit is real, writes why the room is 0 (hosts, busy batches, waiting goals), asks for capacity on the spot path when no hand host is free under target, keeps a feature share of new board cells past a repair-filled queue, and treats a merged PR's pregate as done."
+    }
+  }
+}

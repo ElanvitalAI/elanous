@@ -1,0 +1,33 @@
+# DESKTOP-TERM-SPLIT (대표 12-04 08:13 «터미널 영역에서 오른쪽·아래로 분할 · 새 창마다 codex / claude / agy / elanous / 셸 중
+# 무엇을 띄울지 묻기 · 설치된 것만 · 한눈에 보는 그리드»).
+# What a new terminal pane of the desktop window can run. Each pane opens a shell in the project's folder (the daemon's PTY,
+# inside WSL on Windows) and, for an agent, types its command there — so the agent runs with the person's own login shell
+# environment, and the pane stays a shell after the agent exits.
+# Read by src/nexus/api/desktop-terminal-launchers-route.ts (daemon: which commands are on the shell's PATH) and by
+# apps/pwa/src/lib/terminal-pane-tree.ts (the page: the picker) — parsed and checked by
+# src/maturity/desktop-terminal-launchers.ts. A malformed file throws at load, naming the field.
+#
+# Fields: id (stable key) · label (English, shown) · command (typed in the new shell; empty = a plain shell) ·
+#         key (the picker's shortcut) · install (one English line shown when the command is not found).
+# DESKTOP-SHELL-REDESIGN §4b (#42635): one picker for every way a pane opens (⌘D · ⌘⇧D · ⌘T · pane «+» · sidebar New terminal)
+# — Claude Code · Codex · Antigravity · Elanous · Shell, Enter = the default (the last one picked, else the first installed).
+# The four agents are the desktop's AGENT_CLI_PROFILES (apps/desktop/src/agent-terminals.ts) — a test holds the two lists equal.
+version: 1
+launchers:
+  - { id: claude, label: Claude Code, command: claude, key: '1', install: 'curl -fsSL https://claude.ai/install.sh | bash' }
+  - { id: codex, label: Codex, command: codex, key: '2', install: 'npm install -g @openai/codex' }
+  - { id: agy, label: Antigravity, command: agy, key: '3', install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }
+  - { id: eln, label: Elanous, command: eln, key: '4', install: 'curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash' }
+  - { id: shell, label: Shell, command: '', key: '5', install: '' }
+panes:
+  # A pane never gets smaller than this (px) while its divider is dragged.
+  min_pane_px: 120
+  # Width/height of a divider between two panes (px).
+  divider_px: 4
+  # At most this many panes per project (2×2 · §4a); the split buttons grey out at the limit.
+  max_panes: 4
+  # Where each project's pane layout is remembered on this device (localStorage, one key per project).
+  storage_key: elanous.desktop.termPanes
+  # Sidebar status dot: a live pane that printed within this many seconds is «running», else «idle»; a pane whose shell is
+  # gone is «ended» (folded into one «n ended» line). «needs you» comes with DESKTOP-STATUS-VOCAB.
+  running_seconds: 10

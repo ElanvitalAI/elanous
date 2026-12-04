@@ -8,12 +8,15 @@ import {
   CODEX_AUTH_EVENTS,
   _setCodexAuthObserverForTesting,
 } from './codex.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
 import { CODEX_OWNER_MIRROR_REQUIRED, codexOwnerMirrorAuthPath } from './codex-owner-mirror.js';
-import { authStorePath } from './store.js';
+import { authStorePath, saveTokens } from './store.js';
+import { writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
+import { _resetCodexRotationPinForTesting, _setCodexAccountOutboundSenderForTesting, resolveCodexAccountForRun } from './codex-account-store.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { setUserConfigOverlay } from '../user-config.js';
 import { withFakeFetchDevice } from '../ux-sim/fake-fetch.js';
-import { isCodexUnauthorized } from './codex-account-health.js';
+import { isCodexUnauthorized, recordCodexUnauthorized } from './codex-account-health.js';
 import type { UserConfig } from '../user-config/types.js';
 import { getProviderForConfig } from '../llm.js';
 
@@ -231,16 +234,7 @@ describe('codex 갱신 관측 — 일곱 갈래를 «실제로 태워» 문다',
 
   // ⛔⭐ 커버를 «계산»한다 — 손으로 적으면 4라운드가 잡은 Goodhart 가 다시 난다.
   //   ⚠️ 이 테스트는 «래칫»이다: 커버가 늘면 계속 통과하고, 이미 덮은 갈래가 «퇴화»하면 실패한다.
-  test('⛔ 미커버 갈래는 «계산해서» 드러낸다 — 손으로 covered 를 적지 않는다', () => {
-    const uncovered = CODEX_AUTH_EVENTS.filter((e) => !observedEvents.has(e));
-    // 구조적으로 좁은 창 하나만 남아야 한다:
-    //   `refresh-failed-using-stale` 은 «reconciled 는 만료인데 state 는 아닌» 경우인데,
-    //   reconcile 은 «더 신선한» 미러만 채택하므로 그 조합을 자연스럽게 못 만든다.
-    //   ⇒ 「안 태웠다」가 아니라 ***「이 단위에서는 만들 수 없다」***이며, 그 사실을 값으로 남긴다.
-    // ⭐ 5라운드에 마지막 갈래까지 태웠다 ⇒ 미커버가 «없어야» 한다. 래칫을 «조인다».
-    expect(uncovered).toEqual([]);
-    expect(observedEvents.size).toBe(CODEX_AUTH_EVENTS.length);
-  });
+
 
   test('모든 관측이 provider 를 달고 이벤트가 «고정 어휘» 안에 있다', async () => {
     setStore(state(1_000));
@@ -265,3 +259,194 @@ describe('errorName 이 «고정 어휘»다', () => {
     expect(classifyAuthError(new TypeError('x')).errorName).toBe('TypeError');
   });
 });
+
+test('remote owner mirror rotates a rejected default without attempting refresh', async () => {
+  const saved = { state: process.env.ELANOUS_STATE_DIR, run: process.env.ELANOUS_RUN_ID };
+  process.env.ELANOUS_STATE_DIR = home;
+  process.env.ELANOUS_RUN_ID = 'remote-mirror-rotation-test';
+  process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+  _resetCodexRotationPinForTesting();
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    const mirror = codexOwnerMirrorAuthPath();
+    const teamHome = join(home, 'team');
+    mkdirSync(join(mirror, '..'), { recursive: true });
+    mkdirSync(teamHome, { recursive: true });
+    const mirrorState = (accessToken: string, codexHome?: string) => ({
+      source: 'mirror', authMode: 'chatgpt', lastRefresh: new Date().toISOString(), codexHome,
+      tokens: { accessToken, refreshToken: '', refresh_token: '', expiresAt: Date.now() + 3_600_000 },
+    });
+    writeFileSync(mirror, JSON.stringify({ version: 1, providers: {
+      'openai-codex': mirrorState('rejected-default'),
+      'openai-codex:team': mirrorState('healthy-team', teamHome),
+    } }));
+    writeQuotaSignal(undefined, 10, process.env.CODEX_HOME);
+    writeQuotaSignal(undefined, 20, teamHome);
+    recordCodexUnauthorized(mirror, 'openai-codex', 'rejected-default');
+    const selected: string[] = [];
+    const auth = await loadFreshCodexAuthState({ ownerMirrorPath: mirror, fetchImpl: failingFetch,
+      onSelectedAccount: (key) => selected.push(key) });
+    expect(selected).toEqual(['openai-codex:team']);
+    expect(auth?.tokens.accessToken).toBe('healthy-team');
+    expect(events()).not.toContain('refresh-start');
+  } finally {
+    if (saved.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = saved.state;
+    if (saved.run === undefined) delete process.env.ELANOUS_RUN_ID; else process.env.ELANOUS_RUN_ID = saved.run;
+    _resetCodexRotationPinForTesting();
+    _setCodexAccountOutboundSenderForTesting(null);
+  }
+});
+
+test('refresh server error does not mark the selected credential unauthorized or rotate', async () => {
+  const saved = { state: process.env.ELANOUS_STATE_DIR, run: process.env.ELANOUS_RUN_ID, home: process.env.ELANOUS_CODEX_HOME };
+  process.env.ELANOUS_STATE_DIR = home;
+  process.env.ELANOUS_RUN_ID = 'auth-refresh-server-error-test';
+  process.env.ELANOUS_CODEX_HOME = join(home, 'no-mirror');
+  _resetCodexRotationPinForTesting();
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    setStore(state(-1_000));
+    writeQuotaSignal(undefined, 10, process.env.CODEX_HOME);
+    expect(resolveCodexAccountForRun().storeKey).toBe('openai-codex');
+    const teamHome = join(home, 'team');
+    mkdirSync(teamHome, { recursive: true });
+    saveTokens('openai-codex:team', { ...state(3_600_000).tokens, accessToken: 'healthy-team' }, { mirrorCodex: false, codexHome: teamHome });
+    writeQuotaSignal(undefined, 20, teamHome);
+    const selected: string[] = [];
+    await expect(loadFreshCodexAuthState({
+      mirrorCodex: false,
+      onSelectedAccount: (key) => selected.push(key),
+      fetchImpl: (async () => new Response('service unavailable', { status: 503 })) as unknown as typeof fetch,
+    })).rejects.toThrow();
+    expect(selected).toEqual(['openai-codex']);
+    expect(isCodexUnauthorized(authStorePath(), 'openai-codex', REFRESH)).toBe(false);
+  } finally {
+    if (saved.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = saved.state;
+    if (saved.run === undefined) delete process.env.ELANOUS_RUN_ID; else process.env.ELANOUS_RUN_ID = saved.run;
+    if (saved.home === undefined) delete process.env.ELANOUS_CODEX_HOME; else process.env.ELANOUS_CODEX_HOME = saved.home;
+    _resetCodexRotationPinForTesting();
+    _setCodexAccountOutboundSenderForTesting(null);
+  }
+});
+
+test('refresh 401 rotates the same call to a healthy account', async () => {
+  const previousStateDir = process.env.ELANOUS_STATE_DIR;
+  const previousRunId = process.env.ELANOUS_RUN_ID;
+  const previousHome = process.env.ELANOUS_CODEX_HOME;
+  const tmp = home;
+  process.env.ELANOUS_STATE_DIR = tmp;
+  process.env.ELANOUS_RUN_ID = 'auth-refresh-rotation-test';
+  process.env.ELANOUS_CODEX_HOME = join(tmp, 'no-mirror');
+  _resetCodexRotationPinForTesting();
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    setStore(state(-1_000));
+    writeQuotaSignal(undefined, 10, process.env.CODEX_HOME);
+    expect(resolveCodexAccountForRun().storeKey).toBe('openai-codex');
+    const teamHome = join(tmp, 'team');
+    mkdirSync(teamHome, { recursive: true });
+    saveTokens('openai-codex:team', { ...state(3_600_000).tokens, accessToken: 'healthy-team' }, { mirrorCodex: false, codexHome: teamHome });
+    writeQuotaSignal(undefined, 20, teamHome);
+    const selected: string[] = [];
+    const result = await loadFreshCodexAuthState({
+      mirrorCodex: false,
+      onSelectedAccount: (key) => selected.push(key),
+      fetchImpl: (async () => new Response('invalid refresh token', { status: 401 })) as unknown as typeof fetch,
+    });
+    expect(selected).toEqual(['openai-codex', 'openai-codex:team']);
+    expect(result?.tokens.accessToken).toBe('healthy-team');
+    const cards = new DecisionLedger({ stateDir: join(home, 'config') }).list({ status: 'all' }).filter((card) => card.refs?.some((ref) => ref.startsWith('codex-default-relogin:')));
+    expect(cards).toHaveLength(1);
+    expect(JSON.stringify(cards)).not.toContain(REFRESH);
+    expect(JSON.stringify(cards)).not.toContain('SECRET-ACCESS');
+    expect(seen.filter(({ event }) => event === 'refresh-rejected-rotating').map(({ data }) => [data.storeKey, data.nextStoreKey])).toEqual([['openai-codex', 'openai-codex:team']]);
+    expectNoSecrets();
+  } finally {
+    if (previousStateDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousStateDir;
+    if (previousRunId === undefined) delete process.env.ELANOUS_RUN_ID; else process.env.ELANOUS_RUN_ID = previousRunId;
+    if (previousHome === undefined) delete process.env.ELANOUS_CODEX_HOME; else process.env.ELANOUS_CODEX_HOME = previousHome;
+    _resetCodexRotationPinForTesting();
+    _setCodexAccountOutboundSenderForTesting(null);
+  }
+});
+
+test('CODEX-DEFAULT-STALE-ROTATES: all rejected accounts terminate without retrying a credential', async () => {
+  const saved = { state: process.env.ELANOUS_STATE_DIR, run: process.env.ELANOUS_RUN_ID, home: process.env.ELANOUS_CODEX_HOME };
+  process.env.ELANOUS_STATE_DIR = home;
+  process.env.ELANOUS_RUN_ID = 'all-accounts-rejected-test';
+  process.env.ELANOUS_CODEX_HOME = join(home, 'no-mirror');
+  _resetCodexRotationPinForTesting();
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    setStore(state(-1_000));
+    writeQuotaSignal(undefined, 10, process.env.CODEX_HOME);
+    expect(resolveCodexAccountForRun().storeKey).toBe('openai-codex');
+    const teamHome = join(home, 'team');
+    mkdirSync(teamHome, { recursive: true });
+    saveTokens('openai-codex:team', { ...state(-1_000).tokens, refreshToken: 'team-refresh' }, { mirrorCodex: false, codexHome: teamHome });
+    writeQuotaSignal(undefined, 20, teamHome);
+    const selected: string[] = [];
+    const attempts: true[] = [];
+    await expect(loadFreshCodexAuthState({
+      mirrorCodex: false,
+      onSelectedAccount: (key) => selected.push(key),
+      fetchImpl: (async () => { attempts.push(true); return new Response('invalid refresh token', { status: 401 }); }) as unknown as typeof fetch,
+    })).rejects.toThrow();
+    expect(selected).toEqual(['openai-codex', 'openai-codex:team']);
+    expect(attempts).toHaveLength(2);
+    const cards = new DecisionLedger({ stateDir: join(home, 'config') }).list({ status: 'all' })
+      .filter((card) => card.refs?.some((ref) => ref.startsWith('codex-default-relogin:')));
+    expect(cards).toHaveLength(1);
+    expectNoSecrets();
+  } finally {
+    if (saved.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = saved.state;
+    if (saved.run === undefined) delete process.env.ELANOUS_RUN_ID; else process.env.ELANOUS_RUN_ID = saved.run;
+    if (saved.home === undefined) delete process.env.ELANOUS_CODEX_HOME; else process.env.ELANOUS_CODEX_HOME = saved.home;
+    _resetCodexRotationPinForTesting();
+    _setCodexAccountOutboundSenderForTesting(null);
+  }
+});
+
+test('default 401 card deduplicates a grant but alerts again after credential replacement', async () => {
+  const previousStateDir = process.env.ELANOUS_STATE_DIR;
+  const previousRunId = process.env.ELANOUS_RUN_ID;
+  const previousHome = process.env.ELANOUS_CODEX_HOME;
+  process.env.ELANOUS_STATE_DIR = home;
+  process.env.ELANOUS_RUN_ID = 'default-card-replacement-test';
+  process.env.ELANOUS_CODEX_HOME = join(home, 'no-mirror');
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    const reject = async (refreshToken: string) => {
+      setStore({ ...state(-1_000), tokens: { ...state(-1_000).tokens, refreshToken } });
+      _resetCodexRotationPinForTesting();
+      await expect(loadFreshCodexAuthState({
+        mirrorCodex: false,
+        fetchImpl: (async () => new Response('invalid refresh token', { status: 401 })) as unknown as typeof fetch,
+      })).rejects.toThrow();
+    };
+    await reject(REFRESH);
+    await reject(REFRESH);
+    await reject('SECRET-REFRESH-replacement');
+    const cards = new DecisionLedger({ stateDir: join(home, 'config') }).list({ status: 'all' })
+      .filter((card) => card.refs?.some((ref) => ref.startsWith('codex-default-relogin:')));
+    expect(cards).toHaveLength(2);
+    expect(JSON.stringify(cards)).not.toContain('SECRET-REFRESH');
+  } finally {
+    if (previousStateDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousStateDir;
+    if (previousRunId === undefined) delete process.env.ELANOUS_RUN_ID; else process.env.ELANOUS_RUN_ID = previousRunId;
+    if (previousHome === undefined) delete process.env.ELANOUS_CODEX_HOME; else process.env.ELANOUS_CODEX_HOME = previousHome;
+    _resetCodexRotationPinForTesting();
+    _setCodexAccountOutboundSenderForTesting(null);
+  }
+});
+
+test('⛔ 미커버 갈래는 «계산해서» 드러낸다 — 손으로 covered 를 적지 않는다', () => {
+    const uncovered = CODEX_AUTH_EVENTS.filter((e) => !observedEvents.has(e));
+    // 구조적으로 좁은 창 하나만 남아야 한다:
+    //   `refresh-failed-using-stale` 은 «reconciled 는 만료인데 state 는 아닌» 경우인데,
+    //   reconcile 은 «더 신선한» 미러만 채택하므로 그 조합을 자연스럽게 못 만든다.
+    //   ⇒ 「안 태웠다」가 아니라 ***「이 단위에서는 만들 수 없다」***이며, 그 사실을 값으로 남긴다.
+    // ⭐ 5라운드에 마지막 갈래까지 태웠다 ⇒ 미커버가 «없어야» 한다. 래칫을 «조인다».
+    expect(uncovered).toEqual([]);
+    expect(observedEvents.size).toBe(CODEX_AUTH_EVENTS.length);
+  });

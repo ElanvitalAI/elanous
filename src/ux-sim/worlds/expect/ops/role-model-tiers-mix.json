@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ROLE-MODEL-TIERS-MIX": {
+      "expect": "green",
+      "reason": "Actor and phase lint and synthetic model transition are implemented.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

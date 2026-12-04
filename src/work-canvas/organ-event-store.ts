@@ -43,6 +43,12 @@ export interface OrganEventStore {
   all(organ: string): readonly OrganEvent[] | null;
   meta(organ: string): OrganMeta | null;
   list(): OrganSummary[];
+  // Optional so a store written before the organs-list long-poll (or a test double) still type-checks; without them the
+  // list is answered at once with version 0 (a plain poll), which the stage treats as «look again later».
+  /** Appends since this daemon started (any organ) — the organs list's long-poll cursor (DESKTOP-ELAN-STAGE). */
+  version?(): number;
+  /** Resolves when the version passes `after` (now, if it already has or the daemon restarted below it), or at waitMs/abort. */
+  waitList?(after: number, waitMs: number, signal?: AbortSignal): Promise<number>;
 }
 
 interface Cached { size: number; events: OrganEvent[] }
@@ -50,11 +56,18 @@ interface Cached { size: number; events: OrganEvent[] }
 const isDone = (events: readonly OrganEvent[], gen: number): boolean =>
   events.some((e) => e.gen === gen && e.type === 'organ.dissolved');
 
-export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPolicy; ledger: ArtifactsLedger; now?: () => Date }): OrganEventStore {
+/** DESKTOP-HITL-CARD — turns one `human.needed` line (no decisionId yet) into its decision-ledger fields before it is
+ *  written (decisionId · options · default · dueAt · tier — src/work-canvas/hitl.ts). Null = the line is written as is. */
+export type OrganAskStamp = (event: OrganEvent) => Record<string, unknown> | null;
+
+export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPolicy; ledger: ArtifactsLedger; now?: () => Date; stampAsk?: OrganAskStamp }): OrganEventStore {
   const { dir, policy, ledger } = opts;
   const now = opts.now ?? (() => new Date());
   const cache = new Map<string, Cached>();
   const waiters = new Map<string, Set<() => void>>();
+  // Any-organ waiters (the chat's stage waits here for an organ to form) ⊕ the append counter they compare against.
+  let version = 0;
+  const listWaiters = new Set<() => void>();
   const fileOf = (organ: string) => join(dir, organ, 'events.jsonl');
   const metaFile = (organ: string) => join(dir, organ, 'meta.json');
 
@@ -112,7 +125,8 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
         const r = normalizeOrganEvent(line, organ, seq + 1, at);
         if ('error' in r) return { error: `event ${i}: ${r.error}` };
         seq += 1;
-        events.push(r.event);
+        const stamp = r.event.type === 'human.needed' && typeof r.event.decisionId !== 'string' && opts.stampAsk ? opts.stampAsk(r.event) : null;
+        events.push(stamp ? ({ ...r.event, ...stamp } as OrganEvent) : r.event);
       }
       const prior = readMeta(organ);
       const goal = events.find((e) => e.type === 'goal.received');
@@ -158,6 +172,8 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
 
       const set = waiters.get(organ);
       if (set) { waiters.delete(organ); for (const wake of set) wake(); }
+      version += 1;
+      for (const wake of [...listWaiters]) wake();
       return { appended: events.length, lastSeq: seq };
     },
     read(organ, after, limit = policy.store.pageMax) {
@@ -179,6 +195,19 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
         set.add(wake);
       });
       return store.read(organ, after);
+    },
+    version() { return version; },
+    async waitList(after, waitMs, signal) {
+      if (version !== after || waitMs <= 0) return version;
+      const ms = Math.min(waitMs, policy.store.waitMaxMs);
+      await new Promise<void>((done) => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const wake = () => { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', wake); listWaiters.delete(wake); done(); };
+        timer = setTimeout(wake, ms);
+        signal?.addEventListener('abort', wake);
+        listWaiters.add(wake);
+      });
+      return version;
     },
     all(organ) { return ORGAN_ID.test(organ) ? load(organ) : null; },
     meta(organ) { return ORGAN_ID.test(organ) ? readMeta(organ) : null; },

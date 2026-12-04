@@ -70,12 +70,6 @@ describe('LSP pool · config-driven branches', () => {
     );
   });
 
-  test('lsp.enabled:false → resolveLanguageByName returns null → getLspClient bypassed', async () => {
-    writeConfig({ lsp: { enabled: false } });
-    const { resolveLanguageByName } = await import('../src/skills/tools/lsp/server-registry');
-    expect(resolveLanguageByName('typescript')).toBeNull();
-  });
-
   test('__resetLspPoolForTests is idempotent on an empty pool', () => {
     __resetLspPoolForTests();
     expect(() => __resetLspPoolForTests()).not.toThrow();

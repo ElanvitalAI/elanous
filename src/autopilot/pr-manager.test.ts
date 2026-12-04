@@ -757,7 +757,7 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     expect(configuredHunkOverlapMode({ prTool: { hunkOverlap: 'block' } })).toBe('warn');
   });
 
-  it('열린 PR 조회 불가 세 번은 unmeasured 라벨로 진행하고 네 번째는 새 PR을 차단한다', () => {
+  it('열린 PR 조회 불가가 1시간 네 번을 넘어도 차단하지 않고 재조회 뒤 draft·unmeasured 로 보류한다(GH-QUOTA-BURN-1204)', () => {
     const { run, calls } = stubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': { ok: true, out: 'https://github.com/o/r/pull/91' } });
     let count = 0;
     const guard = () => guardNewPr({ files: ['src/new.ts'], seat: 'UX' }, { status: 'unknown', reason: 'network' });
@@ -767,16 +767,34 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     }
     const create = calls.find(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create');
       expect(create).toContain('pr-guard:unmeasured');
-    expect(manager.upsertPr({ ...input, seat: 'UX' })).toMatchObject({ ok: false, reason: 'guard', detail: expect.stringContaining('차단') });
-    expect(calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create')).toHaveLength(3);
+    expect(manager.upsertPr({ ...input, seat: 'UX' })).toMatchObject({ ok: true });
+    const creates = calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create');
+    expect(creates).toHaveLength(4);
+    expect(creates[3]).toContain('--draft');
+    expect(creates[3]).toContain('pr-guard:unmeasured');
     expect(calls.some(call => call[0] === 'eln' && call[1] === 'msg' && call[2] === 'post')).toBe(true);
+  });
+
+  it('조회 불가 뒤 재조회가 측정되면 보통 PR 로 연다 — 미측정 집계·draft 없음(GH-QUOTA-BURN-1204)', () => {
+    const { run, calls } = stubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': { ok: true, out: 'https://github.com/o/r/pull/93' } });
+    let reads = 0;
+    let recorded = 0;
+    const guard = () => (++reads === 1
+      ? guardNewPr({ files: ['src/new.ts'], seat: 'UX' }, { status: 'unknown', reason: 'GitHub REST core quota 0/5000' })
+      : guardNewPr({ files: ['src/new.ts'], seat: 'UX' }, { status: 'checked', prs: [] }));
+    const result = makePrManager(run, guard, () => { recorded += 1; return { count: 9, blocked: true }; }).upsertPr({ ...input, seat: 'UX' });
+    expect(result).toMatchObject({ ok: true, url: 'https://github.com/o/r/pull/93' });
+    expect(reads).toBe(2);
+    expect(recorded).toBe(0);
+    const create = calls.find(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create');
+    expect(create).not.toContain('pr-guard:unmeasured');
   });
 
   it('seat 미상인 네 번째 조회 실패도 HARNESS 신원으로 OP에 알린다', () => {
     const { run, calls } = stubRunner({ 'pr list': { ok: true, out: '' } });
     const guard = () => guardNewPr({ files: ['src/new.ts'] }, { status: 'unknown', reason: 'network' });
     const result = makePrManager(run, guard, () => ({ count: 4, blocked: true })).upsertPr(input);
-    expect(result).toMatchObject({ ok: false, reason: 'guard' });
+    expect(result).not.toMatchObject({ reason: 'guard' });
     const alert = calls.find(call => call[0] === 'eln' && call[1] === 'msg' && call[2] === 'post');
     expect(alert).toContain('HARNESS');
   });
@@ -1804,7 +1822,7 @@ describe('PR Manager bounded GitHub commands', () => {
 });
 
 it('ghAutomationEnv: App token when the caller set no GH_TOKEN · a caller GH_TOKEN wins · no App keeps the env', () => {
-  const env = { PATH: '/bin' } as NodeJS.ProcessEnv;
+  const env = { PATH: '/bin' } as unknown as NodeJS.ProcessEnv;
   expect(ghAutomationEnv(env, () => 'ghs_app').GH_TOKEN).toBe('ghs_app');
   expect(ghAutomationEnv({ ...env, GH_TOKEN: 'caller' }, () => 'ghs_app').GH_TOKEN).toBe('caller');
   expect(ghAutomationEnv(env, () => null)).toBe(env);

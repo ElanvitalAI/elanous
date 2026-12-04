@@ -183,7 +183,7 @@ async function buildPrTitle(objective: string, files: readonly string[], diff: s
   if (!llmReview) return fallback;
   try {
     // ★ C2(2026-07-25·diff-driven) — 제목이 objective 뿐 아니라 **실제 변경(파일+diff)**을 반영하게(conventional
-    //   type/scope 가 무엇이 바뀌었나에 맞음·리뷰#5343: 파일명만으론 부족). claude-code-fork 기법(diff→제목).
+    //   type/scope 가 무엇이 바뀌었나에 맞음·리뷰#5343: 파일명만으론 부족). 자체 구현(diff→제목 · Claude Code UX 와 비슷한 동작 · 코드 차용 없음).
     const fileList = files.slice(0, 25).map((f) => `- ${f}`).join('\n') || '(파일 목록 없음)';
     const raw = await llmReview(
       'You are naming a pull request. Output ONE line only — a concise PR title in the objective\'s language, '
@@ -197,7 +197,7 @@ async function buildPrTitle(objective: string, files: readonly string[], diff: s
 }
 
 /** PR 본문 — ★ C2(2026-07-25·diff-driven): llmReview 가 있으면 **실제 worktree diff** 를 리뷰어 LLM 에 먹여
- *  `## Summary`(불릿)+`## Why`+`## Test plan`(체크리스트)를 생성(claude-code-fork 기법). llmReview 미주입/
+ *  `## Summary`(불릿)+`## Why`+`## Test plan`(체크리스트)를 생성(자체 구현 · Claude Code UX 와 비슷한 동작). llmReview 미주입/
  *  diff 없음/오류 시 heuristic 폴백(objective+파일목록+요약·무회귀). shouldFix(§3.3)는 두 경로 공통으로 이양.
  *  ★ shouldFix: review warn(경미) findings 를 rework 로 막지 않고 PR 메모로 이양(비블로킹·머지 차단 아님). */
 async function buildPrBody(

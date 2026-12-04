@@ -3,8 +3,8 @@
 //      arms the canonical turn-boundary seat-stop door (createSeatControl + createSeatStopDriver),
 //      blocks queued-mail turns from jumping ahead, checkpoints, and exits cleanly at turn end.
 //   2. Next TUI child↔parent IPC round-trip (createReplSelfExitTool -> replyToSelfExitCall -> requestSeatStop)
-//      with human approval evidence.
-//   3. Fail-closed guards: missing/empty/symlink/unclosed HANDOFF, nonexistent/non-OP mail, wrong recipient,
+//      with verified human approval evidence.
+//   3. Fail-closed guards: missing/symlink HANDOFF, missing requested marker, non-OP mail, wrong recipient,
 //      missing human evidence, force mode refusal, and headless harness child refusal (0 stop calls).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -46,8 +46,10 @@ function makeFixture() {
     from: 'OP',
     to: 'SYNTH-SEAT',
     kind: 'decision',
+    refs: ['seat-self-exit:approved:SYNTH-SEAT'],
     body: '이관 마감 결정: HANDOFF 마감 확인 후 SeatSelfExit 로 정상 종료하라.',
   });
+  const humanMail = store.post({ from: 'human', to: 'SYNTH-SEAT', kind: 'decision', refs: ['seat-self-exit:approved:SYNTH-SEAT'], body: 'Approve graceful exit.' });
   const peerMail = store.post({
     from: 'SYNTH-PEER',
     to: 'SYNTH-SEAT',
@@ -62,7 +64,7 @@ function makeFixture() {
     body: '위임 결정: 정상 종료 승인',
   });
   store.close();
-  return { root, handoffPath, dbPath, opMailId: opMail.id, peerMailId: peerMail.id, crownMailId: crownMail.id };
+  return { root, handoffPath, dbPath, opMailId: opMail.id, humanMailId: humanMail.id, peerMailId: peerMail.id, crownMailId: crownMail.id };
 }
 
 describe('SEAT-SELF-EXIT-TOOL', () => {
@@ -90,6 +92,7 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
           reason: 'migration drain',
         },
         {
+          seat: 'SYNTH-SEAT',
           openStore: () => new MsgStore(f.dbPath),
           turnLifeLog: (event, data) => { turnLife.push({ event, data }); },
           id: () => 'fixed-1',
@@ -106,7 +109,7 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
         handoffPath: f.handoffPath,
         authority: { ok: true, kind: 'op-mail', opMailId: f.opMailId, from: 'OP', to: 'SYNTH-SEAT' },
       });
-      expect(res.closingLine).toContain('마감');
+      expect(res.closingLine).toBe('## HANDOFF COMPLETE: seat=SYNTH-SEAT authority=op-mail:#1 request=self-exit-fixed-1');
       expect(res.handoffSha256).toMatch(/^[a-f0-9]{64}$/);
       // Still mid-turn: checkpoint/exit have NOT interrupted the active turn.
       expect(events).toEqual([]);
@@ -133,7 +136,7 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
     }
   });
 
-  test('Next TUI child↔parent IPC round-trip works with human approval and accepts crown-delegated mail', async () => {
+  test('Next TUI child↔parent IPC round-trip works with verified human approval and rejects unverified delegation', async () => {
     const f = makeFixture();
     const stopCalls: Array<{ requestId: string; mode: string }> = [];
     const unregister = setSeatStopHandler(async (req) => {
@@ -146,7 +149,7 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
       const proc: SelfExitIpcProcess = {
         send: (msg) => {
           if (isSelfExitCallMessage(msg)) {
-            void replyToSelfExitCall(msg, (reply) => { for (const l of listeners) l(reply); });
+            void replyToSelfExitCall(msg, (reply) => { for (const l of listeners) l(reply); }, { env: {}, seat: 'SYNTH-SEAT', openStore: () => new MsgStore(f.dbPath) });
           }
           return true;
         },
@@ -162,15 +165,15 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
       const output = await replTool!.dispatch({
         handoffPath: f.handoffPath,
         approvalType: 'human',
-        approvalEvidence: 'user approved graceful exit in tab',
+        approvalEvidence: String(f.humanMailId),
         reason: 'session wrap-up',
       });
       expect(output).toContain('SeatSelfExit armed (waiting)');
-      expect(output).toContain('authority=human(user approved graceful exit in tab)');
+      expect(output).toContain(`authority=human(mail:#${f.humanMailId})`);
       expect(stopCalls).toHaveLength(1);
       expect(stopCalls[0]!.mode).toBe('quit');
 
-      // Crown-delegated mail also authorizes self-exit.
+      // An unverified crown directive is not authority.
       const crownRes = await dispatchSeatSelfExit(
         {
           handoffPath: f.handoffPath,
@@ -179,10 +182,10 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
           seat: 'SYNTH-SEAT',
           reason: 'crown-delegated shutdown',
         },
-        { openStore: () => new MsgStore(f.dbPath) },
+        { env: {}, seat: 'SYNTH-SEAT', openStore: () => new MsgStore(f.dbPath) },
       );
-      expect(crownRes.ok).toBe(true);
-      expect(stopCalls).toHaveLength(2);
+      expect(crownRes).toMatchObject({ ok: false, code: 'op-mail-unverified' });
+      expect(stopCalls).toHaveLength(1);
     } finally {
       unregister();
     }
@@ -201,50 +204,50 @@ describe('SEAT-SELF-EXIT-TOOL', () => {
 
     // 1. Missing HANDOFF file
     const missing = await dispatchSeatSelfExit(
-      { handoffPath: join(f.root, 'NO-SUCH-HANDOFF.md'), approvalType: 'human', approvalEvidence: 'approved', reason: 'exit' },
-      { requestStop, openStore },
+      { handoffPath: join(f.root, 'NO-SUCH-HANDOFF.md'), approvalType: 'human', approvalEvidence: String(f.humanMailId), reason: 'exit' },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
-    expect(missing).toMatchObject({ ok: false, code: 'handoff-closing-missing' });
+    expect(missing).toMatchObject({ ok: false, code: 'handoff-write-failed' });
 
     // 2. Symlink HANDOFF refused
     const symlinked = await dispatchSeatSelfExit(
-      { handoffPath: linkPath, approvalType: 'human', approvalEvidence: 'approved', reason: 'exit' },
-      { requestStop, openStore },
+      { handoffPath: linkPath, approvalType: 'human', approvalEvidence: String(f.humanMailId), reason: 'exit' },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
-    expect(symlinked).toMatchObject({ ok: false, code: 'handoff-closing-missing' });
+    expect(symlinked).toMatchObject({ ok: false, code: 'handoff-write-failed' });
 
-    // 3. HANDOFF missing closing line marker
+    // 3. Explicitly requested prior closing marker is absent
     const unclosed = await dispatchSeatSelfExit(
-      { handoffPath: unclosedPath, approvalType: 'human', approvalEvidence: 'approved', reason: 'exit' },
-      { requestStop, openStore },
+      { handoffPath: unclosedPath, closingMarker: 'HANDOFF COMPLETE', approvalType: 'human', approvalEvidence: String(f.humanMailId), reason: 'exit' },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
     expect(unclosed).toMatchObject({ ok: false, code: 'handoff-closing-missing' });
 
     // 4. Non-OP / non-crown mail refused
     const nonOp = await dispatchSeatSelfExit(
       { handoffPath: f.handoffPath, approvalType: 'op-mail', opMailId: f.peerMailId, seat: 'SYNTH-SEAT', reason: 'exit' },
-      { requestStop, openStore },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
     expect(nonOp).toMatchObject({ ok: false, code: 'op-mail-unverified' });
 
     // 5. Wrong seat recipient refused
     const wrongSeat = await dispatchSeatSelfExit(
       { handoffPath: f.handoffPath, approvalType: 'op-mail', opMailId: f.opMailId, seat: 'OTHER-SEAT', reason: 'exit' },
-      { requestStop, openStore },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
-    expect(wrongSeat).toMatchObject({ ok: false, code: 'op-mail-unverified' });
+    expect(wrongSeat).toMatchObject({ ok: false, code: 'seat-unverified' });
 
     // 6. Missing human approval evidence refused
     const noHuman = await dispatchSeatSelfExit(
       { handoffPath: f.handoffPath, approvalType: 'human', approvalEvidence: '   ', reason: 'exit' },
-      { requestStop, openStore },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
     expect(noHuman).toMatchObject({ ok: false, code: 'human-approval-missing' });
 
     // 7. Force mode refused
     const forceMode = await dispatchSeatSelfExit(
       { handoffPath: f.handoffPath, approvalType: 'human', approvalEvidence: 'approved', mode: 'force', reason: 'exit' },
-      { requestStop, openStore },
+      { env: {}, seat: 'SYNTH-SEAT', requestStop, openStore },
     );
     expect(forceMode).toMatchObject({ ok: false, code: 'invalid-mode' });
 

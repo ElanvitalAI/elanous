@@ -12,7 +12,7 @@
 //      (DoomLoopTracker etc.) never cross the boundary.
 
 import type { TurnUri } from '../mss/uri/brand.js';
-import type { LLMMessage, ContentBlock } from '../llm.js';
+import type { LLMMessage, ContentBlock } from '../llm/types.js';
 import { writeCheckpoint } from './store.js';
 import { consumePauseRequest, isPauseRequested } from './pause-flag.js';
 import type {

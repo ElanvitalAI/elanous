@@ -1,0 +1,76 @@
+# CLI-LAZY-IMPORT (0.4.5 P0) — the non-TUI light lane.
+# A command that never opens the TUI pays only for its own module graph. gcp1 HQ spent ~9 of 32 cores on short-lived
+# `eln` processes, each loading ~4,000 modules (1–3 s CPU · 300+ MB) before its first line of work.
+#
+# Read by src/cli/cli-lazy-import.sim.test.ts: every hot command below runs in an isolated universe through the real
+# entry (bin/elanous.mjs) and the modules it actually loads are checked against `forbidden` and its `budget`.
+# Budgets are fixed declarations with headroom (not ratchets — nothing tightens them automatically). Raising one is a
+# reviewed change of this file with the reason in the PR; a forbidden hit is fixed by a lazy import at the use site.
+version: 1
+
+# path = one exact file · prefix = everything under that directory. `why` is shown when the guard fails.
+forbidden:
+  - path: src/index.ts
+    why: the full command registry (88 static imports · ~4,000 modules) — the light entry exists to skip it
+  # TUI — a command that never opens the TUI loads none of the renderer, widgets, theme or session store.
+  - prefix: src/dashboard/
+    why: classic TUI (retired · delete-only)
+  - path: src/tui.ts
+    why: TUI renderer entry
+  - path: src/tui-render-cache.ts
+    why: TUI render cache
+  - prefix: src/tui/chat/
+    why: TUI chat log / cards renderer
+  - prefix: src/ui/
+    why: TUI widget and chrome layer (views · dialogs · printer)
+  - prefix: src/display/
+    why: TUI hit targets and layout
+  - prefix: src/theme/
+    why: TUI theme tokens
+  - prefix: src/themes/
+    why: TUI theme presets
+  - path: src/status/bar.ts
+    why: TUI status bar
+  - prefix: src/session-store/
+    why: TUI chat session store
+  - path: src/session-runtime/index.ts
+    why: agent chat session runtime (TUI turn engine)
+  - path: src/approval-modal.ts
+    why: TUI approval modal
+  - path: src/ask-user-question/modal.ts
+    why: TUI question modal
+  # Engines a ledger read never runs.
+  - path: src/graph-runner/runner.ts
+    why: graph runner — the hub that reaches ~1,900 modules (LLM providers · harness · self-implement)
+  - path: src/core-turn/run-core-turn.ts
+    why: LLM turn engine
+  - path: src/hq/promote.ts
+    why: HQ promotion web (a lease read or board write does not promote)
+  - path: src/hq/transfer.ts
+    why: HQ service transfer on a lease move
+  - path: src/task-agent/postland-card.ts
+    why: TA card close on a merged PR (only the merged sweep's close path)
+
+# Hot commands (the ones gcp1 runs dozens of times an hour). args run after the entry in an isolated universe.
+# env = extra environment for that run · budget = max src/ modules loaded (counted by the guard's onLoad hook — node_modules excluded).
+commands:
+  - args: [work, next, --json, --seat, CLI-LAZY-PROBE]
+    budget: 700
+  - args: [work, who, CLI-LAZY-PROBE-CELL, --json]
+    budget: 700
+  - args: [work, hq-tool, msg_list, --args-b64, eyJ0byI6IkNMSS1MQVpZLVBST0JFIn0=]   # {"to":"CLI-LAZY-PROBE"}
+    env: { ELANOUS_REMOTE_HOST: cli-lazy-probe }   # the door answers only a remote-hand wrapper call
+    budget: 700
+  - args: [work, --help]
+    budget: 40
+  - args: [release, checklist, status, --json]
+    budget: 700
+  - args: [release, checklist, set, --help]
+    budget: 700
+  - args: [side, ls, --json]
+    budget: 700
+  - args: [git, rev-parse, HEAD]
+    budget: 120
+  - args: [--help]
+    cached: true          # second run is served from the help cache
+    budget: 40

@@ -20,7 +20,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import type { DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
-import type { ChildPluginRoutes, ChildPluginRuntimeOptions } from '../../cli/child-plugin-runtime.js';
+import type { ChildPluginRoutes, ChildPluginRuntimeOptions } from '../../cli/child-plugin-routes.js';
 import type { ApprovalOutcome } from '../../graph-runner/approval-outcome.js';
 import {
   createAppBuildDeclineTurnGuard, isAppBuildDeclined, type AppBuildDeclineTurnGuard,
@@ -51,7 +51,7 @@ interface DispatchScope { ctx: DaemonToolDispatchCtx; outcomes: ApprovalOutcome[
 const dispatchScope = new AsyncLocalStorage<DispatchScope>();
 
 const defaultFactory: RoutesFactory = (options) =>
-  (require('../../cli/child-plugin-runtime.js') as typeof import('../../cli/child-plugin-runtime.js'))
+  (require('../../cli/child-plugin-routes.js') as typeof import('../../cli/child-plugin-routes.js'))
     .createChildPluginRoutes(options);
 let factory: RoutesFactory = defaultFactory;
 let cached: ChildPluginRoutes | undefined;
@@ -147,7 +147,7 @@ export function daemonPluginRoutes(): ChildPluginRoutes | undefined {
 export function daemonPluginRouteSpecs(exposedNames: ReadonlySet<string>): LLMToolSpec[] {
   const routes = daemonPluginRoutes();
   if (!routes) return [];
-  const { routeOnlyHostToolSpecs } = require('../../cli/child-plugin-runtime.js') as typeof import('../../cli/child-plugin-runtime.js');
+  const { routeOnlyHostToolSpecs } = require('../../cli/child-plugin-routes.js') as typeof import('../../cli/child-plugin-routes.js');
   const allowed = routes.hostTools.filter((tool) => DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST.has(tool.name));
   return routeOnlyHostToolSpecs(allowed, new Set(exposedNames));
 }

@@ -13,7 +13,7 @@
 //     returns success when the registered trigger has no `auth`, so an
 //     unauthenticated POST can still dispatch a workflow.
 
-export type PublicRouteMatch = 'exact' | 'prefix' | 'grant-id' | 'approval-id' | 'scrap-id';
+export type PublicRouteMatch = 'exact' | 'prefix' | 'grant-id' | 'approval-id' | 'share-token' | 'scrap-id';
 
 export interface PublicRoute {
   method: string;
@@ -295,6 +295,22 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     method: 'GET', match: 'prefix', path: '/v1/scraps/summary-requests/', selfVerified: true,
     why: 'share summary status verifies the member session and request owner before returning the result',
   },
+  {
+    method: 'POST', match: 'exact', path: '/v1/members/files/share-links', selfVerified: true,
+    why: 'member file share link issuance verifies the member session, owner prefix, and object generation',
+  },
+  {
+    method: 'POST', match: 'exact', path: '/v1/members/files/share-links/reissue', selfVerified: true,
+    why: 'member file share link reissue verifies the member session and record ownership before atomically superseding',
+  },
+  {
+    method: 'POST', match: 'exact', path: '/v1/members/files/share-links/revoke', selfVerified: true,
+    why: 'member file share link revocation verifies the member session and record ownership',
+  },
+  {
+    method: 'GET', match: 'share-token', path: '/v1/share-links/', selfVerified: true,
+    why: 'opaque 256-bit share token grants read-only access bound to a single immutable object generation',
+  },
 ];
 
 export interface PublicRouteContext {
@@ -319,6 +335,9 @@ export function isPublicRoute(
       if (pathname.startsWith(route.path)
         && new RegExp(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}${route.suffix ?? ''}$`)
           .test(pathname.slice(route.path.length))) return true;
+    } else if (route.match === 'share-token') {
+      if (pathname.startsWith(route.path)
+        && /^mfs1_[A-Za-z0-9_-]{20,128}$/.test(pathname.slice(route.path.length))) return true;
     } else if (route.match === 'scrap-id') {
       if (pathname.startsWith(route.path)
         && new RegExp(`^[a-f0-9]{16}${route.suffix ?? ''}$`)

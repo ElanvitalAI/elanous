@@ -154,7 +154,8 @@ describe('⑵ resolveBackend — ① 사람이 «명시»하면 체인을 타지
 });
 
 describe('⑶ 소스 계약 — 배선이 «지워지지» 않게 문다', () => {
-  const DRIVER = readFileSync(join(import.meta.dir, 'driver.ts'), 'utf-8');
+  // CHAIN-CUT-5: backend resolution moved verbatim from driver.ts to backends.ts — the contract reads both.
+  const DRIVER = readFileSync(join(import.meta.dir, 'driver.ts'), 'utf-8') + readFileSync(join(import.meta.dir, 'backends.ts'), 'utf-8');
   const STORE = readFileSync(join(import.meta.dir, '..', 'oauth', 'codex-account-store.ts'), 'utf-8');
 
   it('driver 의 「미지정」 분기가 resolveDefaultBackend 를 «부른다»', () => {

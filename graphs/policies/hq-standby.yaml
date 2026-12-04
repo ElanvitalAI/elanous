@@ -68,3 +68,17 @@ remote_hands:
   hq_address_source: federation.yaml
   auto_reconnect: true
   reconnect_backoff_sec: 5
+
+# HQ-STANDBY-READINESS-GRAPH — the standby readiness line («대기 본부» situation row · liaison-map situation_board hq_standby).
+# Reader: src/hq/standby-policy.ts (readiness section) → src/hq/standby-readiness.ts. Graphs: graphs/triggers/hq-standby.yaml
+# (readiness tick) · graphs/triggers/hq-standby-drill.yaml (weekly planned switch drill). Was hq-survival-backup.sh ready·lag·drill.
+readiness:
+  # Mirror lag past this many minutes is red («지연») and alerts the owner (대표 12-01 08:4x: 3 h → 30 min · HQ_LAG_WARN_MIN).
+  lag_warn_min: 30
+  # The same lag alert is mailed at most once per this many minutes; a recovery line is posted once when the lag clears.
+  lag_realert_min: 60
+  # The last OK planned switch drill (DRILL.tsv) older than this many days is red («연습»). The drill runs weekly (Sun 05:30).
+  drill_fresh_days: 7
+  # The incident hq-standby-not-ready (liaison-map events) — its owner (A of 임시 본부·비상 승격) and severity.
+  incident_owner: GUARDIAN
+  incident_severity: P1

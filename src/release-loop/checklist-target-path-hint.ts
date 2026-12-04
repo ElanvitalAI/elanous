@@ -11,3 +11,8 @@ export function parseTargetPathHintLine(text: string): TargetPathHintLine {
   if (!match) return { fragments: [], labelMissing: true };
   return { fragments: match[1]!.split(/[·,;]/), labelMissing: false };
 }
+
+/** The checklist title's declared target paths (backticks stripped) — moved verbatim from checklist.ts (re-exported there). */
+export function parseChecklistTargetPaths(text: string): string[] {
+  return parseTargetPathHintLine(text).fragments.map((fragment) => fragment.trim().replace(/^`+|`+$/g, ''));
+}

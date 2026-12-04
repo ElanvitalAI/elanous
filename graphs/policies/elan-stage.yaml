@@ -1,0 +1,88 @@
+# DESKTOP-ELAN-STAGE (내부 문서 `ELAN-STAGE-UX` §2·§4 · 대표 12-04 01:02 · 05:37 «바로 엘란 무대 시작»).
+# When an organ forms for the open chat, the chat blooms into Elan tiles; every movement on the stage comes from one
+# organ-event@1 line. Every number and word table of that stage lives here. Read by src/work-canvas/elan-stage-policy.ts
+# (validated · a malformed file throws at load) and served to the page by GET /v1/work/stage-policy — the page holds no
+# fallback numbers.
+version: 1
+
+tiles:
+  # Member tiles shown around the captain; the rest fold into one «+N» group tile (ELAN-STAGE-UX §2a · §6 «6 cap»).
+  membersMax: 6
+  # ⌘1…⌘N focus a tile (captain = 1).
+  focusKeys: 9
+  # The last output line on a tile is cut to this many characters.
+  lastLineMax: 120
+  # Event lines kept for the stage's one-line ticker (what was just drawn, newest last).
+  tickerMax: 6
+  # Progress ring: node.started sets `start`, each node.progress adds `step` up to `cap`; node.done fills it.
+  progress: { start: 0.15, step: 0.2, cap: 0.9 }
+
+bodies:
+  # Body badge words. organ-event@1 `member.body` (or `body` on node.started) names one directly.
+  labels:
+    subagent: Subagent
+    child-harness: Child harness
+    hand-tab: Hand tab
+    pod: Pod
+    resident: In process
+  # No body on the event: the brain route's scheme decides (marked derived on the badge, like the board's kind ✱).
+  # The KD driver starts each department Elan as an ACP session it spawns (a child harness).
+  fromRoute:
+    acp: child-harness
+    subagent: subagent
+    tab: hand-tab
+    pod: pod
+  # The captain runs inside the organ engine itself.
+  captain: resident
+
+effects:
+  # One kind of effect arriving more often than this within one second (event `at`) folds into the last one with a count.
+  burstPerSecond: 8
+  # Effects the stage state keeps (the renderer consumes them by id).
+  keep: 64
+  # A renderer starts queued effects at least this far apart so a burst of lines reads as a sequence.
+  staggerMs: 110
+  # Pulse dot radius ∝ log2(text length): base + perLog2 · log2(len + 2), clamped to [minSize, maxSize].
+  pulse: { base: 2.5, perLog2: 0.7, minSize: 3, maxSize: 8 }
+  rippleRings: 3
+  durationsMs:
+    bloom: 1200
+    join: 500
+    pulse: 1000
+    fly: 900
+    ripple: 1100
+    beam: 2400
+    divide: 1300
+    checks: 2200
+    flash: 600
+    shelf: 1100
+    autopsy: 900
+    collapse: 1300
+
+feed:
+  # The chat's read loop (one long-poll at a time): after a failed read (daemon restarting · network gone) it waits this
+  # long, shows «stale», and resumes from the last seq it saw.
+  retryMs: 5000
+
+link:
+  # The stage and the Work board are one view of the same run (대표 12-04 06:37): the stage tells Work which organ is live,
+  # which Elan the person looked at and which artifact just landed; Work tells the stage which card was clicked.
+  # Desktop: the right panel's Work tab (#42526) opens on the live organ by itself. Browser: the stage keeps the Work board
+  # beside the tiles in its own pane when the window is at least this wide.
+  sideMinWidthPx: 1360
+  # Share of the chat area the Work pane takes beside the tiles (percent).
+  sideWidthPct: 44
+  # How long a linked card / tile / shelf card stays highlighted after the other side pointed at it.
+  flashMs: 1800
+  # The query the stage adds to the Work page it embeds (the page drops its shell, like ?embed=desktop).
+  embedQuery: { embed: stage }
+
+colors:
+  # Status-only colours (DESKTOP-STATUS-VOCAB) — department colours come from organ.formed.
+  fail: "#e95047"
+  ask: "#e2412f"
+  ok: "#1f9d6a"
+  doctor: "#6b4bd0"
+  down: "#7a8196"
+  captainGlow: "#5b5bd6"
+  fallback: "#3f4a6b"

@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TRAIN-EDGE-MAIN-MOVES": {
+      "expect": "green",
+      "reason": "main moves between check and land (another lane lands): the cars still land on the receipt of the main they were checked on (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-LOCK-HELD": {
+      "expect": "green",
+      "reason": "the land lock is held by another lane: two trains in flight still land one car at a time (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-HOST-DIES": {
+      "expect": "green",
+      "reason": "the check host dies mid-run (ssh drop rc 255 · tsc no slot rc 2): unmeasured → every car back to the queue, no culprit (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-SAME-FILE": {
+      "expect": "green",
+      "reason": "two cars touching the same file never ride or fly together, even with several trains in flight (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-HUB-ARRIVES": {
+      "expect": "green",
+      "reason": "a hub car queued while a train is in flight rides alone in its own train (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-HEAD-CHANGED": {
+      "expect": "green",
+      "reason": "the author pushes after the check: the squash --match-head-commit merge fails → HOLD + requeue (never refused, never landed) (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-CONFLICT-MARKERS": {
+      "expect": "green",
+      "reason": "a head whose diff adds conflict markers never boards; marker-shaped text inside a line does not count (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-STALE-BASE": {
+      "expect": "green",
+      "reason": "stale-base-revert on a car: handed to the smart-merge hook (back to the queue) when present, refused without it; the rest land (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-MAIN-RED-BEFORE": {
+      "expect": "green",
+      "reason": "main is already red before a one-car train: one plain-main probe, the car goes back, nobody is blamed (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-FLAKY-TWICE": {
+      "expect": "green",
+      "reason": "a timeout outside the car's files twice: re-checked once, then HOLD as a flaky suspect — never a culprit (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-ALL-EJECTED": {
+      "expect": "green",
+      "reason": "every car conflicts while the train is built: an empty train checks nothing and every car goes back (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-RECEIPT-EXPIRED": {
+      "expect": "green",
+      "reason": "the batch receipt is refused (expired · main not an ancestor): the per-PR preflight runs — unmeasured = HOLD, real red = refused (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-GITHUB-DOWN": {
+      "expect": "green",
+      "reason": "GitHub down (base lookup empty · governor hold · merge API): transport, never RED — cars HOLD and requeue (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-QUEUE-LINES": {
+      "expect": "green",
+      "reason": "the lane queue has duplicate, malformed and blank lines: each PR rides once, junk is never taken (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-KILL-MID-LAND": {
+      "expect": "green",
+      "reason": "the process dies after landing half a train: everything requeued, the next run skips merged PRs — no double land (seeds 1..3)",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-REAL-GIT": {
+      "expect": "green",
+      "reason": "Real git: a conflicting car leaves the train by merge-tree exit code with no markers in the train commit; a pushed head is read fresh (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-STACK-RELEASE": {
+      "expect": "green",
+      "reason": "Stacked child: base lands → flip to main + needs-merge to repair → queued only on a GREEN receipt; open base / failed flip keep the pair; appended lines survive (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-MIRROR-LAGS": {
+      "expect": "green",
+      "reason": "A check host whose mirror lags main still gets main and the train head from the bundle (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-CONFLICT-NO-HOTLOOP": {
+      "expect": "green",
+      "reason": "A car that conflicts with main parks (built once) until a new head with a GREEN receipt; a conflict only with another car still requeues (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP": {
+      "expect": "green",
+      "reason": "A reviewer with no verdict is transport: the car parks with a backoff (one review per backoff, no requeue storm), lands when the reviewer answers; a human card only after repeated transport holds (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

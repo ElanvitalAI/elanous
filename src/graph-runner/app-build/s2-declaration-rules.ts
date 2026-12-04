@@ -133,6 +133,8 @@ export function lowerS2Declaration(value: unknown, scope: S2DeclarationScope) {
   const graph = {
     apiVersion: 'elanous.dev/graph/v2', graph: { id: scope.graphId, version: '1.0.0', layer: 'flow', purpose: 'Verified app build with bounded self-correction' },
     entry: declaration.entryNodeId,
+    // Only validated, host-owned catalog entries can grant capability namespaces.
+    allow: { capabilities: [...new Set(declaration.nodes.map(node => catalog[node.catalogId]!.requires.split('.')[0]!))].sort() },
     nodes: declaration.nodes.map(node => ({ id: node.id, type: 'capability', requires: catalog[node.catalogId]!.requires,
       with: catalog[node.catalogId]!.with, max_visits: node.maxVisits })),
     edges: declaration.edges, terminal: declaration.terminalNodeIds, observe: { categories: ['graph.run', 'graph.unit'] },

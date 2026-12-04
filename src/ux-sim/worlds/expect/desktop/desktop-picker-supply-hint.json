@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PICKER-SUPPLY-HINT": {
+      "expect": "green",
+      "reason": "The New pane chooser recommends Elanous first, marks a low subscription and the one with most left.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

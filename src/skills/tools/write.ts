@@ -1,7 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── file_write tool (explicit create / overwrite) ──
 //
-// Ports claude-code-fork's FileWriteTool. Use when the LLM wants to
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Use when the LLM wants to
 // create a new file OR fully rewrite an existing one. Until now
 // skills relied on `Bash cat <<EOF > path` for this — opaque, no
 // permission hook, no diff preview. Having a dedicated tool lets
@@ -31,6 +32,7 @@ import { resolvePathWithPolicy, type PathPolicy } from '../../agent/path-policy.
 
 import { getSessionBoundary, getSessionCwd, isWriteAllowedInBoundary } from '../../session/working-dir.js';
 import { harnessMainTreeReject } from '../../harness/harness-write-boundary.js';
+import { getHarnessSpace } from '../../harness/harness-space.js';
 
 const MAX_CONTENT_BYTES = 10 * 1024 * 1024;  // 10 MB — anything larger
                                              // is likely a mistake. Bash
@@ -93,12 +95,11 @@ export async function dispatchWrite(
   const policy = opts.pathPolicy ?? 'permissive';
   const abs = resolvePathWithPolicy(raw, getSessionCwd(), policy);
   const boundary = getSessionBoundary();
-  if (boundary !== null && !isWriteAllowedInBoundary(abs)) {
+  // HARNESS-PROTECTED-ZONES (대표 12-04 15:28) — a harness child is judged by the protected zones, not «inside the worktree».
+  const harnessReject = harnessMainTreeReject(abs, process.env, getSessionCwd(), 'skills-write');
+  if (harnessReject) throw new Error(harnessReject);
+  if (boundary !== null && getHarnessSpace() === null && !isWriteAllowedInBoundary(abs)) {
     throw new Error(`Write: isolated write boundary rejected ${abs}; boundary is ${boundary}`);
-  }
-  if (boundary === null) {
-    const harnessReject = harnessMainTreeReject(abs, process.env, getSessionCwd(), 'skills-write');
-    if (harnessReject) throw new Error(harnessReject);
   }
 
   if (content.length > MAX_CONTENT_BYTES) {

@@ -18,10 +18,15 @@
 // cell-writer lease) before its capsule spawns: a lost claim is a `refused` envelope naming the holder, never a spawn. The
 // lease is released when the capsule ends (done · failed · stopped · timeout · collect refused) — the door's stale-lease scan
 // covers a batch process that died holding it (holder gone in the census).
+// CHILD-HARNESS-TIMEOUT-SALVAGE (0.4.5 P0 · 12-04: 3 capsules past goal_timeout_min ended «timeout» and their finished work was
+// never pushed) — the timeout stop names itself (GOAL_TIMEOUT_STOP) so the capsule salvages its work to a draft PR like a budget
+// end; a timed-out capsule whose end carries that PR is a result: envelope `done` with a `CHILD_RESULT <id> pr=<n>` line (the
+// fleet conductor's harvest queues its pregate) — the summary still says it timed out.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
 import { parse as parseYaml } from 'yaml';
+import { GOAL_TIMEOUT_STOP } from './capsule-salvage-push.js';
 import { workerFleetPolicyPath, type WorkerFleet } from './fleet.js';
 import { elanWorkdirRefusalLine, validateElanWorkdirContract, type ElanWorkdirContract, type ElanWorkdirPolicy } from './workdir-contract.js';
 
@@ -129,6 +134,11 @@ export interface BatchGoal {
   /** The board cell this goal works — claimed through the assignment door before the spawn (two goals naming one cell share a
    *  serial lane). */
   readonly cellId?: string;
+  /** FLEET-GOAL-AUTO-DECOMPOSE: the parent cell of a sub-cell goal — a sub-cell is launched as is, never split again. */
+  readonly parent?: string;
+  /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the open PR this goal repairs — its capsule starts on that PR's head (not the default
+   *  branch) and its commits go back to that PR's branch (src/worker/fleet-child-harness.ts repair target). */
+  readonly pr?: number;
 }
 
 export interface BatchLane {
@@ -205,9 +215,12 @@ export interface BatchEnvelope {
   readonly workerId: string | null;
   readonly state: EnvelopeState;
   readonly summary: string;
+  /** Verified structured output PR identity; prose references are not outputs. */
+  readonly outputPr?: string;
   /** Paths the capsule's cleanup could not remove (target: none). */
   readonly left: readonly string[];
   readonly rssPeakMb?: number;
+  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
 }
 
 export interface BatchPlan {
@@ -232,7 +245,7 @@ export interface RunFleetBatchInput {
   readonly kind: string;
   readonly params?: Readonly<Record<string, unknown>>;
   readonly owner?: string;
-  readonly fleet: Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'>;
+  readonly fleet: Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy'>>;
   readonly host: BatchHost;
   readonly policy: FleetBatchPolicy;
   readonly llmSlots?: number | null;
@@ -274,12 +287,21 @@ export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' 
   };
 }
 
-export function batchSummaryLine(plan: BatchPlan, envelopes: readonly BatchEnvelope[], maxConcurrent: number, left: number): string {
+export function batchSummaryLine(plan: BatchPlan, envelopes: readonly BatchEnvelope[], maxConcurrent: number, left: number, idleRssBytes: number | null = null, costTableMeasured = false): string {
+  const started = envelopes.filter((e) => e.workerId !== null);
+  const prs = new Set(envelopes.flatMap((e) => e.state === 'done' && e.outputPr ? [e.outputPr] : []));
+  const measured = started.length > 0 && started.every((e) => {
+    const m = e.measurement;
+    return m?.rss_mb != null && Number.isFinite(m.rss_mb) && m.rss_mb >= 0 && Number.isFinite(m.minutes) && m.minutes >= 0;
+  });
+  const gbHours = measured ? started.reduce((sum, e) => sum + e.measurement!.rss_mb! / 1024 * e.measurement!.minutes / 60, 0) : null;
+  const perPr = gbHours !== null && prs.size > 0 ? (gbHours / prs.size).toFixed(4) : 'unmeasured';
+  const idle = idleRssBytes === null ? 'unmeasured' : `${(idleRssBytes / MIB).toFixed(1)} MiB`;
   const count = (s: EnvelopeState): number => envelopes.filter((e) => e.state === s).length;
   const states = (['done', 'failed', 'refused', 'stopped', 'timeout', 'placed', 'planned'] as const).filter((s) => count(s) > 0).map((s) => `${s} ${count(s)}`).join(' · ');
   const where = plan.placement.mode === 'local' ? `local ${plan.placement.host}` : plan.placement.mode === 'placed' ? `placed:${plan.placement.host}` : `refused:${plan.placement.reason}`;
   return `batch ${plan.kind} · goals ${plan.goals} · slots ${plan.slots.slots} (${plan.slots.limitedBy}) · lanes ${plan.lanes.length} (serial ${plan.lanes.filter((l) => l.serial).length})`
-    + ` · max concurrent ${maxConcurrent} · ${states || 'none'} · worktrees left ${left} · ${where}`;
+    + ` · max concurrent ${maxConcurrent} · ${states || 'none'} · GB·h/PR ${perPr} · idle RSS ${idle} · worktrees left ${left}${left > 0 ? ' · RED' : ''} · ${where}${costTableMeasured ? '' : ' · cost table unmeasured'}`;
 }
 
 /** Run N goals through the fleet: lanes in parallel up to the slot count, each lane's goals in order, every capsule collected
@@ -331,7 +353,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     let spawned;
     try {
       spawned = await input.fleet.spawn({ target: input.kind, goal: g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}) } });
+        params: { ...(input.params ?? {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}) } });
     } catch (error) {
       return { ...base(id), state: 'refused', summary: `spawn threw: ${errText(error)}` };
     }
@@ -348,13 +370,18 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
         if ('refused' in c) return { ...base(id), workerId, state: 'failed', summary: c.refused };
         if (c.final) {
           const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
+          const salvagedPr = stopReason?.state === 'timeout' ? Number(c.result?.outputPr?.split('#').at(-1) ?? 0) : 0;
+          if (salvagedPr > 0) {
+            return { ...base(id), workerId, state: 'done', left, outputPr: c.result!.outputPr!, ...(c.measurement ? { measurement: c.measurement } : {}),
+              summary: `${stopReason!.why} · salvaged after the goal timeout${c.result?.summary ? ` · ${c.result.summary}` : ''} · CHILD_RESULT ${id} pr=${salvagedPr}` };
+          }
           const state: EnvelopeState = stopReason?.state ?? (c.result?.ok ? 'done' : 'failed');
           const summary = stopReason ? `${stopReason.why}${c.result?.summary ? ` · ${c.result.summary}` : ''}` : (c.result?.summary ?? `ended ${c.state}`);
-          return { ...base(id), workerId, state, summary, left };
+          return { ...base(id), workerId, state, summary, left, ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
         if (!stopReason && (input.signal?.aborted || now() - started > timeoutMs)) {
           stopReason = input.signal?.aborted ? { state: 'stopped', why: 'batch stopped' } : { state: 'timeout', why: `over ${input.policy.goalTimeoutMin} min` };
-          const r = await input.fleet.stop(workerId, stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
+          const r = await input.fleet.stop(workerId, stopReason.state === 'timeout' ? `${GOAL_TIMEOUT_STOP}: ${stopReason.why}` : stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
           if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}` };
           continue;
         }
@@ -372,7 +399,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   await Promise.all(Array.from({ length: Math.min(plan.slots.slots, plan.lanes.length) }, runner));
   const env = ids.map((id) => envelopes.get(id)!);
   const left = env.reduce((n, e) => n + e.left.length, 0);
-  return { plan, envelopes: env, maxConcurrent, worktreesLeft: left, summary: batchSummaryLine(plan, env, maxConcurrent, left) };
+  const cost = input.fleet.policy?.drivers['child-harness']?.cost;
+  return { plan, envelopes: env, maxConcurrent, worktreesLeft: left, summary: batchSummaryLine(plan, env, maxConcurrent, left, input.fleet.kpi?.({ landings: 0 }).idleRssBytes ?? null, cost?.rssMb != null && cost.minutes != null) };
 }
 
 // ---------- live host facts ----------

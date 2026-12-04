@@ -252,3 +252,23 @@ test('tier 1 return sync carries the release board pointer, gate verdict, trust 
     expect(readFileSync(join(out, 'release', 'preauth', 'a.json'), 'utf8')).toBe('{}\n');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('handback install merges mail written on the home HQ during promotion instead of overwriting it (HQ-MAIL-FENCE)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-mail-fence-'));
+  try {
+    const ddl = 'CREATE TABLE msg_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, kind TEXT, reply_to INTEGER, created_at TEXT NOT NULL, provenance_json TEXT);';
+    const sql = (db: string, q: string) => { const r = spawnSync('sqlite3', [db, q], { encoding: 'utf8' }); expect(r.status).toBe(0); return r.stdout.trim(); };
+    const row = (n: number, who: string) => `INSERT INTO msg_messages(sender,recipient,body,created_at) VALUES('${who}','X','m${n}','2026-12-03T00:00:0${n}Z');`;
+    const stage = join(home, '.elanous-hq-return', '20261203-060000');
+    const state = join(home, '.elanous');
+    mkdirSync(join(stage, 'msg'), { recursive: true });
+    mkdirSync(join(state, 'msg'), { recursive: true });
+    sql(join(stage, 'msg', 'messages.db'), ddl + row(1, 'A') + row(2, 'B'));      // standby snapshot: m1, m2
+    sql(join(state, 'msg', 'messages.db'), ddl + row(1, 'A') + row(3, 'HAND-35') + row(4, 'HAND-35')); // home: m1 + 2 home-only
+    const r = spawnSync('bash', ['-c', returnInstallScript], { encoding: 'utf8',
+      env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: state, HQ_RETURN_TS: '20261203-060000', HQ_RETURN_SOURCE: `${stage}/` } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('mail-merged=2');
+    expect(sql(join(state, 'msg', 'messages.db'), "SELECT group_concat(body) FROM (SELECT body FROM msg_messages ORDER BY id)")).toBe('m1,m2,m3,m4');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

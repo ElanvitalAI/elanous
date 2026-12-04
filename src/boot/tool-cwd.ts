@@ -104,7 +104,13 @@ export function createToolCwdResolver(
       if (writeCwd !== undefined) return writeCwd;
 
       const repoRoot = (deps.resolveMainRepoRoot ?? resolveMainRepoRoot)(cwd);
-      if (!repoRoot) throw new Error('Tool write requires a git repository working directory.');
+      // a plain (non-git) folder is a first-class project (대표 12-04): the write happens in the folder
+      // itself — there is no branch to isolate it on, and refusing would leave a no-git user with no tools.
+      if (!repoRoot) {
+        writeCwd = cwd;
+        emitToolCwdDecision('resolved', false, 'cwd-fallback');
+        return writeCwd;
+      }
       const result = (deps.createWorktree ?? createWorktree)({
         repoRoot,
         branch: (deps.branch ?? (() => `tool-write/${randomUUID()}`))(),

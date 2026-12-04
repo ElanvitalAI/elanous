@@ -24,6 +24,9 @@ trap 'reason=interrupted; exit 2' INT TERM HUP
 if [[ $# -ne 4 || ! "$pr" =~ ^[0-9]+$ || ! "$head" =~ ^[0-9a-fA-F]{40}$ || ! "$main" =~ ^[0-9a-fA-F]{40}$ ]]; then
   reason=invalid_arguments; exit 2
 fi
+# mirror-fresh (12-04 07:5x · gcp3/gcp4 mirror had no sync job, main 2 days old): when origin is a local mirror, pull main into it
+# from the mirror's own upstream first, so the host judges on today's main (the bundle also carries main · belt and braces).
+mir=$(git -C "$repo" remote get-url origin 2>/dev/null); [ -d "$mir" ] && timeout 120 git -C "$mir" fetch -q origin "+refs/heads/main:refs/heads/main" >&2 || true
 git -C "$repo" fetch -q origin main >&2 || true
 # The bundle carries the PR head AND the land's main (a host's origin can be a lagging mirror) — import it before judging.
 if [[ -f "$bundle" ]]; then git -C "$repo" fetch -q "$bundle" "+refs/land-checks/*:refs/land-checks/*" >&2 || git -C "$repo" fetch -q "$bundle" >&2 || true; fi

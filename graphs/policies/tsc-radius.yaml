@@ -35,7 +35,7 @@ base_cache:
 slots:
   dir: ~/.cache/elanous-tsc-slots    # per host ledger.json ⊕ ledger.lock — land graph · op-direct-land · pregate · fleet all use it
   mem_reserve_gb: 16                 # OS ⊕ the host's own seats/hands — never handed to typecheck
-  lock_stale_sec: 30                 # a ledger.lock older than this (holder died between open and unlink) is broken
+  lock_stale_sec: 30                 # ledger lock acquisition deadline; stale locks require fenced operator recovery
   poll_sec: 5
   wait_sec: 600                      # over capacity → wait this long in the host queue, then «no-free-slot» (caller tries another host)
   # Peak RSS per kind (GB). Measured on aws1 12-04 (PR body table) · rounded up.
@@ -52,7 +52,7 @@ slots:
     pwa-env: 8
     affected: 5
     isolation: 3
-  lease_sec:                         # an entry older than this is dead even if its pid number was reused
+  lease_sec:                         # legacy configuration; live holder PIDs retain slots regardless of age
     gate-full: 1800
     land-full: 1800
     pwa-env: 1800
@@ -69,12 +69,17 @@ compiler:
   tsgo_package: '@typescript/native-preview'
   tsgo_version: 7.0.0-dev.20260707.2
 
-# Import-tangle ratchet (scripts/ratchets/tsc-import-tangle.test.ts · `bun scripts/land/tsc-radius.ts graph`): these may only go DOWN.
-# 12-04 aws1 main 3f411ccc5e: largest SCC 2,034 files · median forward closure 4,022 files (a 13-root affected program loaded 4,050).
-# After CHAIN-CUT-2 (#42386, src/plugins/core/types.ts out of the tangle) main eb3ff58fcb: largest SCC 1,945 · median closure 100.
-# Ceiling = measured + max(1 %, 50 files) (Claude OP 12-04 03:2x) so one ordinary feature file joining the tangle does not turn every
-# open PR red; a chain-cut PR lowers the numbers here in the same PR. The median sits on a cliff (half the modules reach the tangle,
-# half do not), so the test also prints the closure p75 and mean — informational, the real progress line.
-ratchet:
-  largest_scc_max: 1995             # measured 1945 + 50
-  closure_p50_max: 150              # measured 100 + 50
+# Import-tangle measurement (`bun scripts/land/tsc-radius.ts graph` → TSC_GRAPH largestScc · closure p50 · p75 · mean): a report, not a
+# gate — no ceiling here (대표 12-04 05:33 «단순 상한 래칫은 하지 말아 주세요»). Chain-cut PRs quote the before/after line in their body.
+# 12-04 aws1 main 3f411ccc5e: largest SCC 2,034 · median closure 4,022 → after CHAIN-CUT-2 (#42386) main eb3ff58fcb: 1,945 · 100.
+
+# .d.ts overlay (src/kit/tsc-radius/dts.ts · scripts/land/tsc-radius.ts): an affected program reads its roots as source and every other
+# module as a .d.ts emitted once per main sha with the judging compiler (aws1 12-04: kit program 4,050 → 847 files · tsgo 15 s → 0.25 s).
+# A newer main reuses an ancestor's cache when it is close enough; the land .ts files changed since become extra source roots.
+dts:
+  dir: ~/.cache/elanous-tsc-dts      # per host · <main sha>/ ⊕ <main sha>.ok (compiler label · file count)
+  lock_wait_sec: 600                 # a second caller waits for the one emit at this main
+  keep: 6                            # LRU: newest caches kept per host
+  keep_hours: 24
+  max_reuse_commits: 40              # ≈ 2 hours of landings at 20/h
+  max_reuse_changed: 300             # more changed land files than this → emit fresh (the overlay would be mostly source anyway)

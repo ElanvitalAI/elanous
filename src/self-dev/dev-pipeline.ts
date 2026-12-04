@@ -33,7 +33,8 @@ import { findGitDir } from '../git-fs/locate.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import type { GitRunResult } from '../git-fs/retry.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE, observeGitResidue, type GitResidueObservation } from '../git-fs/worktree.js';
-import type { AgentBackend, AgentMissionSpec, AgentMissionResult, EvidenceMode } from '../agent-mission/driver.js';
+import type { AgentBackend, AgentMissionSpec, AgentMissionResult, EvidenceMode } from '../agent-mission/driver-types.js';
+import { runAgentMissionSeam } from '../agent-mission/mission-seam.js';
 import type { SelfImplementOptions, SelfImplementResult, SelfImplementSeams, SelfImplementStage } from '../self-implement/orchestrator.js';
 import type { DocumentReferenceStatus } from '../self-implement/self-implement-runtime.js';
 import type { SelfDevGoal, OrchestrateSelfDevOptions, SelfDevJobResult } from './orchestrate.js';
@@ -2537,8 +2538,8 @@ async function runDevPipelineDispatch(
     return { plan, kind: 'acp', result: normalizeAcpResult(raw) };
   }
   // agent-mission-pty
-  const run = deps.runAgentMission ?? (await import('../agent-mission/driver.js')).runAgentMission;
-  const resolveBackend = deps.resolveBackend ?? (await import('../agent-mission/driver.js')).resolveBackend;
+  const run = deps.runAgentMission ?? runAgentMissionSeam();
+  const resolveBackend = deps.resolveBackend ?? (await import('../agent-mission/backends.js')).resolveBackend;
   const mission = {
     ...toAgentMissionSpec(text, plan, resolveBackend),
     ...(deps.signal ? { signal: deps.signal } : {}),

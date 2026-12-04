@@ -4,17 +4,19 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickLand } from '../land-graph/land-graph.js';
-import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandRepo, spawnLand } from './land-graph-cli.js';
+import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandPrNow, resolveLandRepo, spawnLand } from './land-graph-cli.js';
 import { invalidateOpenPrSnapshot } from '../kit/gh-governor/open-pr-snapshot.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 
 // The land-graph trigger runs `land graph tick` with cwd = the installed package dir (not a git repo);
 // a bare `gh pr list` there fails with «fatal: not a git repository». gh must never depend on the cwd.
-const saved = { cwd: process.cwd(), gh: process.env.LAND_GRAPH_GH, repo: process.env.GH_REPO };
+const saved = { cwd: process.cwd(), gh: process.env.LAND_GRAPH_GH, repo: process.env.GH_REPO, home: process.env.HOME };
 let nonRepo = '';
 beforeEach(() => { nonRepo = realpathSync(mkdtempSync(join(tmpdir(), 'lg-nonrepo-'))); });
 afterEach(() => {
   process.chdir(saved.cwd);
-  for (const [k, v] of [['LAND_GRAPH_GH', saved.gh], ['GH_REPO', saved.repo]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  resetElanousConfigDir();
+  for (const [k, v] of [['LAND_GRAPH_GH', saved.gh], ['GH_REPO', saved.repo], ['HOME', saved.home]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 });
 
 describe('land graph gh target', () => {
@@ -55,6 +57,9 @@ describe('land graph gh target', () => {
 });
 
 test('same-head label change from gh re-judges a refused PR on the next tick', async () => {
+  // Do not let the host's HQ clone override the fake GH snapshot with real PR refs.
+  process.env.HOME = nonRepo;
+  setElanousConfigDir(nonRepo);
   const json = join(nonRepo, 'pr.json');
   const fake = join(nonRepo, 'gh.sh');
   const org = join(nonRepo, 'org.yaml');
@@ -69,6 +74,8 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
   const d = defaultLandDeps({ stateRoot: nonRepo, mode: 'live', org: { path: org },
     receipt: () => ({ dir: '/receipt', head: pr.headRefOid, host: 'test', focused: ['x'], rawDir: '/raw' }),
     olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+    // Keep the pre-merge reread on the fake snapshot, not host-local refs for a real PR number.
+    prNow: async n => resolveLandPrNow(n, { repo: { root: null, slug: 'acme/widget' }, stateRoot: join(nonRepo, 'reread') }),
     judHold: () => null, staleRevert: () => { guards++; return { ok: false, why: 'test refusal' }; },
     post: () => {}, record: () => {},
   });
@@ -78,6 +85,7 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
   pr.labels = [{ name: 'reviewed' }];
   writeFileSync(json, JSON.stringify(pr));
   invalidateOpenPrSnapshot(nonRepo, { slug: 'acme/widget' }); // the shared snapshot's TTL (60 s) has passed
+  invalidateOpenPrSnapshot(join(nonRepo, 'reread'), { slug: 'acme/widget' });
   const result = await tickLand(d);
   expect(guards).toBe(2);
   expect(result.decisions[0]?.why).toContain('re-judge: context changed');

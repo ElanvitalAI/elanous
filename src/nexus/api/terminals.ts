@@ -20,7 +20,8 @@
 // snapshot · last 50 lines`).
 
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { getPty, listPty, onPtyEvent, type PtyEvent, type PtyHandle } from '../../pty-shell/registry.js';
 import { listAllPreviewTerminals } from '../../web-terminal/preview-tap-registry.js';
 import { debug } from '../../debug/log.js';

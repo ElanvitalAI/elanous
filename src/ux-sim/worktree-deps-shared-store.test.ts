@@ -373,6 +373,40 @@ test('absolute dependency symlinks back into the source tree make the copy unsha
   expect(existsSync(join(store, scope, lockHash(), 'node_modules'))).toBe(false);
 });
 
+test('a source tree missing a declared package is never sealed into the store · a stale sealed entry is dropped', () => {
+  const root = tempRoot();
+  const repo = join(root, 'repo');
+  const store = join(root, 'shared-store');
+  mkdirSync(join(repo, 'apps', 'pwa', 'node_modules', 'next'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), '{"name":"root","version":"1.0.0"}\n');
+  writeFileSync(join(repo, 'bun.lock'), 'lock-v1\n');
+  writeFileSync(join(repo, 'apps', 'pwa', 'package.json'), '{"name":"pwa","dependencies":{"next":"1.0.0","qrcode":"1.5.4"},"devDependencies":{"@types/qrcode":"1.5.5"}}\n');
+  writeFileSync(join(repo, 'apps', 'pwa', 'bun.lock'), 'lock-v1\n');
+  writeFileSync(join(repo, 'apps', 'pwa', 'node_modules', 'next', 'package.json'), '{"name":"next"}\n');
+  const scope = createHash('sha256').update(realpathSync(repo)).digest('hex').slice(0, 16);
+  const entry = join(store, scope, lockHash(), 'apps__pwa', 'node_modules');
+
+  const stale = linkWorktreeDependencies(repo, targetTree(root, 'stale-source-tree'), [], { sharedStoreRoot: store });
+
+  expect(stale.skippedUnshareableSource).toEqual(['apps/pwa/node_modules']);
+  expect(existsSync(join(root, 'stale-source-tree', 'apps', 'pwa', 'node_modules'))).toBe(false);
+  expect(existsSync(entry)).toBe(false);
+
+  for (const name of ['qrcode', '@types/qrcode']) {
+    mkdirSync(join(repo, 'apps', 'pwa', 'node_modules', name), { recursive: true });
+    writeFileSync(join(repo, 'apps', 'pwa', 'node_modules', name, 'package.json'), `{"name":"${name}"}\n`);
+  }
+  const fresh = linkWorktreeDependencies(repo, targetTree(root, 'fresh-source-tree'), [], { sharedStoreRoot: store });
+  expect(fresh.linked).toContain('apps/pwa/node_modules');
+  expect(existsSync(join(entry, 'qrcode', 'package.json'))).toBe(true);
+
+  // The manifest grows a package the sealed entry lacks: the entry is dropped, not handed out read-only.
+  writeFileSync(join(repo, 'apps', 'pwa', 'package.json'), '{"name":"pwa","dependencies":{"next":"1.0.0","qrcode":"1.5.4","jsqr":"1.4.0"}}\n');
+  const grown = linkWorktreeDependencies(repo, targetTree(root, 'grown-manifest-tree'), [], { sharedStoreRoot: store });
+  expect(grown.skippedUnshareableSource).toEqual(['apps/pwa/node_modules']);
+  expect(existsSync(entry)).toBe(false);
+});
+
 test('copy failure detaches a preexisting direct dependency link', () => {
   const root = tempRoot();
   const repo = join(root, 'repo');

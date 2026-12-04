@@ -1,0 +1,59 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRoomPush } from './room-push.js';
+import type { RoomLedger, RoomPrincipal, RoomSpace } from './room-ledger.js';
+
+const principal = (id: string, spaces: RoomSpace[]): RoomPrincipal => ({ kind: 'human', address: `human:${id}`, name: id, spaces });
+const subscription = (id: string) => ({ endpoint: `https://fcm.googleapis.com/${id}`, keys: { p256dh: 'key', auth: 'auth' } });
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+function setup() {
+  let listener: ((message: any, room: any) => void) | undefined;
+  const ledger = { onMessage: (fn: typeof listener) => { listener = fn; return { dispose() { listener = undefined; } }; } } as unknown as RoomLedger;
+  const members: Record<string, RoomPrincipal | null> = {
+    'human:alice': principal('alice', ['org:acme']),
+    'human:bob': principal('bob', ['org:acme']),
+    'human:mallory': principal('mallory', ['org:other']),
+  };
+  const deliveries: { endpoint: string; payload: unknown }[] = [];
+  const dir = mkdtempSync(join(tmpdir(), 'room-push-test-'));
+  const push = createRoomPush({ dir, ledger, principalForOwner: (id) => members[id] ?? null,
+    send: async (r, payload) => { deliveries.push({ endpoint: r.subscription.endpoint, payload }); return { ok: true, remove: false }; },
+  });
+  const emit = (from: string, dm?: string[]) => listener?.({ from, body: 'private message' }, { id: 'rm-123456789abc', space: 'org:acme', agents: new Set(), members: new Set(['human:alice', 'human:bob', 'human:mallory']), ...(dm ? { dm } : {}) });
+  return { push, members, deliveries, emit };
+}
+
+describe('room push isolation', () => {
+  test('only currently authorized recipients receive generic notifications; sender and outsiders do not', async () => {
+    const { push, deliveries, emit, members } = setup();
+    for (const name of ['alice', 'bob', 'mallory']) expect(push.subscribe(`human:${name}`, subscription(name))).toBeTruthy();
+    emit('human:alice'); await tick();
+    expect(deliveries.map((d) => d.endpoint)).toEqual(['https://fcm.googleapis.com/bob']);
+    expect(JSON.stringify(deliveries)).not.toContain('private message');
+    deliveries.length = 0;
+    members['human:bob'] = principal('bob', []); // access was revoked after subscription
+    emit('human:alice'); await tick();
+    expect(deliveries).toEqual([]);
+    members['human:bob'] = { kind: 'agent', address: 'human:bob' };
+    emit('human:alice'); await tick();
+    expect(deliveries).toEqual([]);
+    push.dispose();
+  });
+
+  test('DM membership, account isolation, ownership and endpoint uniqueness are enforced', async () => {
+    const { push, deliveries, emit, members } = setup();
+    const aliceId = push.subscribe('human:alice', subscription('alice'))!;
+    expect(push.subscribe('human:bob', subscription('alice'))).toBeNull();
+    push.subscribe('human:bob', subscription('bob'));
+    members['human:mallory'] = principal('mallory', ['org:acme']);
+    push.subscribe('human:mallory', subscription('mallory'));
+    push.unsubscribe('human:mallory', aliceId);
+    emit('human:bob', ['human:alice', 'human:bob']); await tick();
+    expect(deliveries.map((d) => d.endpoint)).toEqual(['https://fcm.googleapis.com/alice']);
+    expect(push.subscribe('human:alice', { endpoint: 'http://bad', keys: { p256dh: 'x', auth: 'x' } })).toBeNull();
+    push.dispose();
+  });
+});

@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TRAIN-BUNDLE": {
+      "expect": "green",
+      "reason": "8 non-overlapping GREEN PRs ride one train through graphs/land/train.yaml: one combined check, 8 lands in queue order.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-ISOLATE": {
+      "expect": "green",
+      "reason": "A red 8-car train ejects its riskiest car first; the other 7 re-check green and land, the bad car is the culprit.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-OVERLAP": {
+      "expect": "green",
+      "reason": "PRs that change the same file ride separate trains.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-QUEUE-30": {
+      "expect": "green",
+      "reason": "A 30-PR queue with 2 bad PRs lands 28 with fewer combined checks than one per PR.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-UNMEASURED-SOLO": {
+      "expect": "green",
+      "reason": "A solo car whose combined check is unmeasured (no tsc slot) goes back to the queue; it is never the culprit.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-MAIN-RED": {
+      "expect": "green",
+      "reason": "Main itself red: both halves fail alike, one plain-main probe confirms it, every car goes back and none is blamed.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-UNMEASURED": {
+      "expect": "green",
+      "reason": "An unmeasured combined check sends every car back (HOLD · requeue): no culprit, no land.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-MERGE-API-HOLD": {
+      "expect": "green",
+      "reason": "A merge API failure on one land holds that car for requeue; the rest of the train lands.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-OWNER-EJECT": {
+      "expect": "green",
+      "reason": "A red train whose failing output names a file ejects the car that changed it first; the rest land, that car is the culprit.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-FLAKY-RECHECK": {
+      "expect": "green",
+      "reason": "A solo red in a file the car does not change (host-load timeout) is re-checked once and lands; it is never the culprit.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-CLASSES": {
+      "expect": "green",
+      "reason": "12 scene/test-only PRs ride one train without the isolation stage; a hub PR rides alone.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

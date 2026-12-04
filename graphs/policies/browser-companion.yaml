@@ -1,0 +1,79 @@
+# ELANOUS-BROWSER-EXT-COMPANION (0.4.6 · 대표 12-04 16:11 «엘라누스 확장을 사용자의 크롬·엣지·웨일에» · 16:12 «외부 소스 이식»).
+# The Elanous companion extension (apps/browser-extension) is a thin bridge in the person's own Chrome / Edge / Whale: it
+# relays CDP for the tabs the person shared with Elanous, so the agent uses those signed-in sessions IN PLACE (no cookie copy).
+# The brain stays in Elanous: the hub (src/browser-companion/hub.ts · `elanous work browser companion serve`) turns the
+# companion_browser_* tools into CDP over one loopback WebSocket. Every number of that bridge lives here; the extension keeps
+# its own copy of the port and the deny lists in apps/browser-extension/policy.js (a test keeps the two equal).
+version: 1
+
+hub:
+  # Loopback only. The extension dials ws://127.0.0.1:<port>/ext; the tools call http://127.0.0.1:<port>/v1/companion/<action>.
+  port: 47613
+  # Discovery file under ~/.elanous/companion/ (0600): {port, token, pid} for the tools. Removed when the hub stops.
+  discovery_file: hub.json
+  # One tool call never waits longer than this for the extension.
+  request_timeout_ms: 20000
+  # click / type wait this long for the selector to appear.
+  element_wait_ms: 5000
+  # Accessibility snapshot: at most this many lines, each line at most this many characters.
+  snapshot_max_lines: 400
+  snapshot_line_chars: 160
+
+pairing:
+  # The hub prints a code of this many digits; the person types it into the extension's side panel.
+  code_digits: 6
+  # A code is good for this long, and for this many wrong tries; then a new code is printed.
+  code_ttl_ms: 300000
+  max_attempts: 3
+  # A paired extension keeps its token for this long (then it pairs again).
+  token_ttl_ms: 2592000000
+  # Only a browser extension may open the extension socket (the Origin header starts with one of these).
+  allowed_origins: [chrome-extension://]
+
+consent:
+  # Tabs the person shares go into a tab group with this title and colour; only those tabs exist for the agent.
+  group_title: Elanous
+  group_color: yellow
+  # Pages the agent never touches, even in a shared tab.
+  refused_url_prefixes: ["chrome://", "chrome-extension://", "edge://", "whale://", "about:", "devtools://", "view-source:", "https://chrome.google.com/webstore", "https://chromewebstore.google.com", "https://microsoftedge.microsoft.com/addons", "https://store.whale.naver.com"]
+
+# ELANOUS-BROWSER-EXT-ACCOUNT (0.4.6) — «sign in here» in a shared tab (companion_browser_fill_credential). The hub reads the
+# site's saved sign-in from the `eln secret` vault in its own process, asks the person in the side panel once per site, and sets
+# the values on the page's fields from an isolated JS world. The agent gets only the field names — never the values.
+credentials:
+  # Vault ids: <id_prefix><host><username_suffix> and <id_prefix><host><password_suffix>, e.g. site:github.com:password
+  # (save with `eln secret set site:github.com:password` — hidden input). Same ids as the desktop browser.
+  id_prefix: "site:"
+  username_suffix: ":username"
+  password_suffix: ":password"
+  # Plain http pages get a saved sign-in only on these hosts (local dev servers); everywhere else https only.
+  http_hosts: [localhost, 127.0.0.1]
+  # «Always allow» answers live in ~/.elanous/companion/<this> (0600). Delete a line to be asked again.
+  consent_file: site-consent.json
+  # The side-panel question closes itself (= not allowed this time) after this long — shorter than hub.request_timeout_ms.
+  consent_wait_ms: 15000
+
+# CDP the bridge never relays (ported from BrowserMCP extension-core cdp-policy.ts · Apache-2.0 · a51ddc4ee221): they reach
+# beyond the attached page — other sites' cookies and storage, requests with the person's cookies, other tabs and targets.
+cdp_denied_methods:
+  - Network.getAllCookies
+  - Network.getCookies
+  - Network.setCookie
+  - Network.setCookies
+  - Network.deleteCookies
+  - Network.clearBrowserCookies
+  - Network.clearBrowserCache
+  - Network.loadNetworkResource
+  - Target.attachToTarget
+  - Target.attachToBrowserTarget
+  - Target.activateTarget
+  - Target.closeTarget
+  - Target.createTarget
+  - Target.createBrowserContext
+  - Target.disposeBrowserContext
+  - Target.exposeDevToolsProtocol
+  - Target.getTargets
+  - Target.sendMessageToTarget
+  - Target.setDiscoverTargets
+  - Target.setRemoteLocations
+cdp_denied_domains: [Storage, IndexedDB, CacheStorage, DOMStorage]

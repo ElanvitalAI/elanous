@@ -47,6 +47,7 @@ heartbeat_every_min: 10
 voice:
   per_hour_max: 6
   role: coordinator
+  model: brain-high-voice
 escalate_after_min: 60
 policies:
   idle_hands_with_ready_cells_max: 0

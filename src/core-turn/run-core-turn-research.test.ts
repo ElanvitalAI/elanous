@@ -1580,3 +1580,36 @@ test('a non-seat forced-synthesis pass still has no tools', async () => {
   }, { runResearch: async () => ({ ok: true, output: 'partial research evidence' }) });
   expect(toolSets[1]).toEqual([]);
 });
+
+test('question plan sees actual execution surface and routes desktop action without web search', async () => {
+  const request = '데스크톱 브라우저를 열어줘';
+  const browserTool: LLMToolSpec = { name: 'aside.repl', description: 'Run the desktop browser', parameters: { type: 'object', properties: {} } };
+  const dispatches: string[] = [];
+  let promptSeen = '';
+  let ordinaryTools: string[] = [];
+  spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers, opts) => {
+    ordinaryTools = opts?.tools?.map(item => item.name) ?? [];
+    await handlers.dispatchTool('aside.repl', {});
+    return 'opened';
+  });
+  const result = await runCoreTurn({
+    sessionId: 'desktop-browser-intent', messages: [{ role: 'user', content: request }],
+    tools: [browserTool, webSearchTool, omniSearchTool], signal, userText: request,
+    dispatchTool: async name => { dispatches.push(name); return 'ok'; },
+  }, {
+    researchQuestionLadderRunner: async (text, options) => researchTurnForGrounding(await runResearchQuestionLadder(text, {
+      ...options,
+      generatePreparation: async prompt => {
+        promptSeen = prompt;
+        return JSON.stringify({ route: { localOnly: true, needsFreshFacts: false, needsCitations: false }, outputContract: {}, questions: [] });
+      },
+      invokeAxes: async () => { throw new Error('must not search'); },
+    })),
+  });
+  expect(promptSeen).toContain('aside.repl');
+  expect(promptSeen).toContain('Run the desktop browser');
+  expect(promptSeen).not.toContain('"name":"WebSearch"');
+  expect(ordinaryTools).toContain('aside.repl');
+  expect(dispatches).toEqual(['aside.repl']);
+  expect(result.finalText).toBe('opened');
+});

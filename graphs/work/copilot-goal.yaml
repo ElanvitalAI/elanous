@@ -1,0 +1,91 @@
+# COPILOT-GOAL-CONDUCTOR · COPILOT-MIXED-CLI-PARITY (0.4.5 P0 · 대표 12-04 10:17 «목표만 잘 주어지면 그 미션을 해결할 때까지 알아서
+# 결과물도 보여주고 인터랙션도 보여주고 — 코파일럿 모드에 다른 CLI 가 섞여도 상급 퀄리티»).
+# One goal in → done-when met with receipts, or ONE decision card. Every step emits the copilot event stream
+# (src/copilot/events.ts · <stateRoot>/copilot/<run>/events.jsonl) that the desktop copilot view and the Elanous TUI render.
+#
+#   intake    observe  — world receptors: the folder (git or plain) · files · small heads · body supply (eln usage windows)
+#   clarify   LLM      — goal ⊕ world → done-when checks (file · command · judge) · deliverable · constraints · questions
+#   ask-route decision — questions > 0 → ask (ONE card with every question) · else plan
+#   ask       human    — one decision card · answered → clarify again with the answers · silent → needs-you
+#   plan      LLM      — parts (kind · depends_on · the checks each part answers for)
+#   plan-check verify  — ids · kinds · every check owned once · no cycle → waves · rejected → plan again (≤ max_replans)
+#   assign    code     — body per part: mode ∩ supply over the floor ∩ not exhausted for the part · best fit (prior ⊕ measured)
+#   drive     code     — each wave in parallel: Elanous bodies natively (eln agent --json · els pane steer) · codex / claude / agy
+#                        through the mission door's structured adapters (codex exec --json · claude -p stream-json · agy ACP),
+#                        PTY only as fallback · every part → the SAME receipt built from the folder (artifacts · diff · checks)
+#   verify    verify   — every done-when check against the artifacts (judge = the brain reads the file, never the claim)
+#   failure   code     — the failed parts → one death row
+#   autopsy   subgraph — autopsy@1 (classify-failure) → recover · re-author · split · needs-human · …
+#   triage    code     — route ⊕ rounds left ⊕ bodies left for the failed parts → facts for `next`
+#   next      decision — needs a person / no round left / no body left → card · else assign (retry or reassign)
+#   card      human    — ONE card with the autopsy and every open ask · answered → assign · silent → needs-you
+# Code = src/copilot/ (goal.ts pure · graph.ts handlers · events.ts stream) · numbers = graphs/policies/copilot-goal.yaml ·
+# scenes = copilot/COPILOT-GOAL-TO-DONE · copilot/COPILOT-MIXED-PARITY · CLI = the copilot run verb (src/cli/copilot-cli.ts · next slice).
+graph_id: copilot-goal
+version: 1
+entry_node: intake
+terminal_nodes: [done, needs-you, failed]
+terminal_status: { done: done, needs-you: done, failed: failed }
+nodes:
+  - { node_id: intake, kind: observe, recipe: 'handler:copilot-intake', max_visits: 1 }
+  - { node_id: clarify, kind: prompt, recipe: 'handler:copilot-clarify', max_visits: 2 }
+  - node_id: ask-route
+    kind: decision
+    recipe: none
+    max_visits: 2
+    decision:
+      mode: rule
+      choices: [ask, plan]
+      rules:
+        - { when: 'open_questions > 0', choice: ask, rationale: 'the goal cannot be done without the person — every question on one card, once' }
+      default_choice: plan
+  - { node_id: ask, kind: hitl, recipe: 'handler:copilot-ask', max_visits: 1 }
+  - { node_id: plan, kind: prompt, recipe: 'handler:copilot-plan', max_visits: 3 }
+  - { node_id: plan-check, kind: gate, recipe: 'handler:copilot-plan-check', max_visits: 3 }
+  - { node_id: assign, kind: agent, recipe: 'handler:copilot-assign', max_visits: 6 }
+  - { node_id: drive, kind: agent, recipe: 'handler:copilot-drive', max_visits: 6 }
+  - { node_id: verify, kind: gate, recipe: 'handler:copilot-verify', max_visits: 6 }
+  - { node_id: failure, kind: agent, recipe: 'handler:copilot-failure', max_visits: 6 }
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 6
+    budget: { inner_steps: 2 }
+    input: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: triage, kind: agent, recipe: 'handler:copilot-triage', max_visits: 6 }
+  - node_id: next
+    kind: decision
+    recipe: none
+    max_visits: 6
+    decision:
+      mode: rule
+      choices: [assign, card]
+      rules:
+        - { when: 'route == needs-human', choice: card, rationale: 'the autopsy says only the person can unblock it' }
+        - { when: 'rounds_left == 0', choice: card, rationale: 'every round spent — stop and ask once, autopsy in hand' }
+        - { when: 'bodies_left == 0', choice: card, rationale: 'every allowed body already failed this part' }
+      default_choice: assign
+  - { node_id: card, kind: hitl, recipe: 'handler:copilot-card', max_visits: 2 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-you, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: intake, on: outcome, map: { ok: clarify, fail: failed } }
+  - { from: clarify, on: outcome, map: { clarified: ask-route, invalid: needs-you, fail: failed } }
+  - { from: ask-route, on: outcome, map: { ask: ask, plan: plan, failed: failed, hitl: ask } }
+  - { from: ask, on: outcome, map: { answered: clarify, silent: needs-you, fail: needs-you } }
+  - { from: plan, on: outcome, map: { planned: plan-check, fail: failed } }
+  - { from: plan-check, on: outcome, map: { ok: assign, replan: plan, exhausted: needs-you } }
+  - { from: assign, on: outcome, map: { assigned: drive, none: card, fail: failed } }
+  - { from: drive, on: outcome, map: { driven: verify, fail: failure } }
+  - { from: verify, on: outcome, map: { pass: done, red: failure, fail: failure } }
+  - { from: failure, on: outcome, map: { ok: autopsy } }
+  - from: autopsy
+    on: outcome
+    map: { recover: triage, re-author: triage, split: triage, land-repair: triage, needs-human: triage, no-action: triage }
+    fallback: [{ node: triage, requires: [] }]
+  - { from: triage, on: outcome, map: { ok: next } }
+  - { from: next, on: outcome, map: { assign: assign, card: card, failed: card, hitl: card } }
+  - { from: card, on: outcome, map: { answered: assign, silent: needs-you, fail: needs-you } }

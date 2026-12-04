@@ -15,7 +15,7 @@ tasks:
   - { when: 노트가 생기면, what: 복습 문제를 만들고 시험 날짜에 맞춰 복습 순서를 짠다 }
 tools:
   - { name: photo-intake-ocr, from: elanous-basics }
-  - { name: hwp-read, from: elanous-hwp }
+  - { name: hangul-docs, from: hangul-docs }
   - { name: omni-digest, from: elanous-basics }
 firstQuestions:
   - 무슨 과목(또는 시험)을 준비하세요?

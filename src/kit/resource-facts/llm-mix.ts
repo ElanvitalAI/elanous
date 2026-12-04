@@ -454,6 +454,18 @@ export function liveKindFactor(kind: string, nowMs = Date.now()): number {
 
 /** Pace per account id for the llm-accounts route (hot → demoted · lower pace first inside a provider). */
 export function livePaceById(nowMs = Date.now()): Record<string, { pace: number | null; state: PaceState; why: string }> {
+  const { remoteHandHqEln, hqAccountPaceSync } = require('../remote-hand/hq-ledger.js') as typeof import('../remote-hand/hq-ledger.js');
+  const hq = remoteHandHqEln();
+  if (hq) {
+    const result = hqAccountPaceSync(hq);
+    if (!isObj(result)) throw new Error('HQ account pace: invalid response');
+    const rows: Record<string, { pace: number | null; state: PaceState; why: string }> = {};
+    for (const [id, value] of Object.entries(result)) {
+      if (!isObj(value) || (value.pace !== null && num(value.pace) === null) || !PACE_STATES.includes(value.state as PaceState) || typeof value.why !== 'string') throw new Error('HQ account pace: invalid row');
+      rows[id] = { pace: value.pace as number | null, state: value.state as PaceState, why: value.why };
+    }
+    return rows;
+  }
   const lp = livePacing(nowMs);
   return Object.fromEntries((lp?.rows ?? []).map(r => [r.id, { pace: r.pace, state: r.state, why: r.why }]));
 }

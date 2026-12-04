@@ -1,14 +1,35 @@
-// TSC-RADIUS live ports — the per-host ledger file (O_EXCL lock file · stale lock broken by age or dead holder), /proc/meminfo
+// TSC-RADIUS live ports — the per-host ledger file (O_EXCL lock · fenced manual recovery), /proc/meminfo
 // (os.totalmem/freemem where it does not exist), pid liveness. The policy is graphs/policies/tsc-radius.yaml.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { freemem, homedir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { acquireSlot, parseTscRadiusPolicy, pickCompiler, releaseSlot, type Compiler, SLOT_KINDS, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
 
 export const TSC_RADIUS_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/tsc-radius.yaml');
 
-export function expandHome(path: string): string {
-  return path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+/**
+ * The account's home from the user database (getpwnam via the shell's `~user`, so NSS/OS Login and macOS Directory Services
+ * answer too), not $HOME — Bun's os.userInfo().homedir reads $HOME. The ledger and the caches are PER HOST: the remote safe-bun
+ * wrapper (A143) runs `ci-typecheck-changed.ts` under a throwaway $HOME, so a $HOME-based path gave every pregate its own empty
+ * ledger (no cross-run slot cap) and a cold .d.ts / base / scan cache (a 37–42 s .d.ts emit on every run, 12-04 aws2·gcp4 receipts).
+ */
+let accountHomeMemo: string | undefined;
+function accountHome(): string {
+  if (accountHomeMemo === undefined) {
+    const r = spawnSync('/bin/sh', ['-c', 'eval echo "~$(id -un)"'], { encoding: 'utf8' });
+    const out = r.status === 0 ? r.stdout.trim() : '';
+    accountHomeMemo = out.startsWith('/') && existsSync(out) ? out : '';
+  }
+  return accountHomeMemo;
+}
+
+export function hostHome(account: () => string = accountHome): string {
+  try { return account() || homedir(); } catch { return homedir(); }
+}
+
+export function expandHome(path: string, home: () => string = hostHome): string {
+  return path === '~' ? home() : path.startsWith('~/') ? join(home(), path.slice(2)) : path;
 }
 
 export function loadTscRadiusPolicy(path = process.env.ELANOUS_TSC_RADIUS_POLICY ?? TSC_RADIUS_POLICY_PATH): TscRadiusPolicy {
@@ -35,9 +56,20 @@ export function pidAlive(pid: number): boolean {
   catch (cause) { return (cause as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
+/** Linux boot id plus process start ticks; unavailable identity fails closed (retain slot). */
+export function pidIdentity(pid: number): string | undefined {
+  try {
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const end = stat.lastIndexOf(')');
+    const start = end < 0 ? undefined : stat.slice(end + 1).trim().split(/\s+/)[19];
+    return boot && start && /^\d+$/.test(start) ? `${boot}:${start}` : undefined;
+  } catch { return undefined; }
+}
+
 function sleepMs(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: string) => void = (line) => console.error(line)): SlotPorts {
+export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: string) => void = (line) => console.error(line), strict = false): SlotPorts {
   const dir = expandHome(policy.dir);
   mkdirSync(dir, { recursive: true });
   const ledger = join(dir, 'ledger.json');
@@ -45,28 +77,47 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
   return {
     now: () => Date.now(),
     alive: pidAlive,
+    identity: pidIdentity,
+    retainOnOwnerDeath: true,
     memory: () => hostMemory(),
     lock() {
-      try { closeSync(openSync(lockFile, 'wx')); writeFileSync(lockFile, String(process.pid)); return true; }
-      catch (cause) {
+      try {
+        const fd = openSync(lockFile, 'wx');
+        try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+        return true;
+      } catch (cause) {
         if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-        try {
-          const holder = Number(readFileSync(lockFile, 'utf8').trim());
-          const age = Date.now() - statSync(lockFile).mtimeMs;
-          if (age > policy.lockStaleSec * 1000 || (holder > 0 && !pidAlive(holder))) { unlinkSync(lockFile); log(`TSC_SLOT broke-stale-lock holder=${holder || '?'} age=${Math.round(age / 1000)}s`); }
-        } catch { /* raced with its release — retry next poll */ }
+        // A separate recovery lock does not fence normal acquisition: the lock may
+        // be replaced between inspecting its holder and unlinking it. Never break
+        // it automatically; an operator must fence admissions before recovery.
         return false;
       }
     },
-    unlock() { try { unlinkSync(lockFile); } catch { /* already broken as stale */ } },
+    unlock() {
+      try { if (readFileSync(lockFile, 'utf8').trim() === String(process.pid)) unlinkSync(lockFile); }
+      catch { /* missing lock: do not remove another owner's lock */ }
+    },
     read() {
-      if (!existsSync(ledger)) return [];
+      let text: string;
+      try { text = readFileSync(ledger, 'utf8'); }
+      catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw cause;
+      }
       try {
-        const parsed = JSON.parse(readFileSync(ledger, 'utf8')) as unknown;
-        if (!Array.isArray(parsed)) return [];
-        return parsed.filter((e): e is SlotEntry => !!e && typeof e === 'object' && typeof (e as SlotEntry).pid === 'number'
-          && SLOT_KINDS.includes((e as SlotEntry).kind) && typeof (e as SlotEntry).gb === 'number' && typeof (e as SlotEntry).startedAt === 'number');
-      } catch { log('TSC_SLOT ledger unreadable — treated as empty (MemAvailable still guards)'); return []; }
+        const parsed = JSON.parse(text) as unknown;
+        if (!Array.isArray(parsed) || !parsed.every((e): e is SlotEntry => !!e && typeof e === 'object'
+          && typeof e.id === 'string' && e.id.length > 0 && typeof e.owner === 'string'
+          && Number.isSafeInteger(e.pid) && e.pid > 0 && SLOT_KINDS.includes(e.kind)
+          && Number.isFinite(e.gb) && e.gb > 0 && Number.isFinite(e.startedAt) && e.startedAt >= 0)) {
+          throw new Error('invalid slot ledger');
+        }
+        return parsed;
+      } catch (cause) {
+        if (strict) throw cause;
+        log('TSC_SLOT ledger unreadable — treated as empty (MemAvailable still guards)');
+        return [];
+      }
     },
     write(entries) {
       const tmp = `${ledger}.${process.pid}`;
@@ -80,16 +131,24 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
 
 /**
  * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue). `ELANOUS_TSC_SLOTS=0` = no
- * ledger (unit tests of callers) · an unreadable policy = no ledger with a log line (a broken YAML must not stop every typecheck).
+ * ledger (unit tests of callers). Policy, lock and ledger errors refuse admission rather than running unaccounted.
  */
 export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc'): T | { refused: string } {
   if (process.env.ELANOUS_TSC_SLOTS === '0') return body();
   let policy: TscRadiusPolicy;
-  try { policy = loadTscRadiusPolicy(); }
-  catch (cause) { log(`TSC_SLOT policy unreadable — running without the ledger (${String(cause).slice(0, 120)})`); return body(); }
-  const ports = fileSlotPorts(policy.slots, log);
-  const gb = compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
-  const got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots);
+  let ports: SlotPorts;
+  let got: ReturnType<typeof acquireSlot>;
+  try {
+    policy = loadTscRadiusPolicy();
+    // Keep the historical diagnostic port behavior; admission must fail closed.
+    ports = fileSlotPorts(policy.slots, log, true);
+    const gb = compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
+    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots);
+  } catch (cause) {
+    const why = `ledger-error: ${String(cause).slice(0, 160)}`;
+    log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);
+    return { refused: why };
+  }
   if (!got.ok) return { refused: got.why };
   try { return body(); }
   finally { releaseSlot(got.entry, ports, policy.slots); }

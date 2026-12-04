@@ -7,6 +7,7 @@
  *   - `kit:mail-route`   (src/kit/mail-route — routeHandBlock)
  *   - `kit:trigger-lock` (src/kit/tick-lock — acquireTickLock)
  *   - `kit:secret-lease` (src/kit/credential-keeper + src/kit/guard — metadata & host-lease check, never exposes tokens)
+ *   - `kit:brain-supply` (src/kit/brain-door — the guardian's brain probes ⊕ survey · GUARDIAN-BRAIN-ROUTER)
  */
 import { join } from 'node:path';
 import type { HostProbe } from '../guardian-agent/hosts.js';
@@ -28,6 +29,7 @@ export const BUILTIN_KIT_NODE_NAMES = [
   'trigger-lock',
   'secret-lease',
   'phase-guard',
+  'brain-supply',
 ] as const;
 
 export type BuiltinKitNodeName = typeof BUILTIN_KIT_NODE_NAMES[number];
@@ -315,6 +317,12 @@ export async function executeKitNode(req: ExecuteKitNodeInput): Promise<InProces
           outcome: decision.outcome,
         },
       };
+    }
+
+    case 'brain-supply': {
+      const { liveSupplyPorts, runBrainSupplyNode } = await import('../kit/brain-door/supply-node.js');
+      const r = await runBrainSupplyNode(action, inputs, liveSupplyPorts());
+      return { ok: r.ok, outcome: r.outcome, result: r.result, ...(r.error ? { error: r.error } : {}), evidence: { executor: 'kit', kit: 'brain-supply', action } };
     }
 
     default:

@@ -1,0 +1,68 @@
+# BROWSER-WORKER-ASIDE-EGO · BROWSER-WORKER-CLOUD-ADAPTER (대표 12-03 07:5x · 12-04 15:35 «엘라누스 브라우저»).
+# Browser workers declared once. A kind=browser worker (src/nexus/worker-registry/browser-worker.ts) drives one of these
+# browsers through the one worker contract (spawn · observe · collect · stop); this file says which browsers exist, in what
+# order a 1-machine user's computer offers them, and when a task may overflow to a paid cloud browser.
+# Read by src/nexus/worker-registry/browser-providers.ts through Bun's YAML import. The code keeps only the drivers
+# (how to talk to each kind of browser); every choice and number lives here.
+version: 1
+
+# One machine (16–32GB) is the default scene: the first local browser whose probe answers takes the task.
+# desktop = the Elanous desktop app's built-in browser (agent tab) · ego-lite = agent-only browser · aside = the person's
+# signed-in browser (only with an explicitly chosen profile).
+local_order: [desktop, ego-lite, aside]
+
+providers:
+  desktop:
+    label: Elanous desktop browser
+    driver: desktop-bridge          # apps/desktop/src/browser-bridge.ts loopback door · same bridge as desktop_browser_* tools
+    runtime: local
+    session: machine                # the agent's own tab in its own cookie jar; the person's tab is never driven
+  ego-lite:
+    label: ego lite
+    driver: ego-browser
+    runtime: local
+    command: ego-browser
+    session: machine                # an agent-owned TaskSpace; tabs the person opened stay protected
+  aside:
+    label: Aside
+    driver: aside-repl
+    runtime: local
+    command: aside
+    session: human                  # the person's signed-in browser
+    # Never the browser's default profile: a run names the profile (for tests: the elanoustest profile only).
+    profile_env: ELANOUS_ASIDE_PROFILE
+    account_env: ELANOUS_ASIDE_ACCOUNT
+  cloud:
+    label: Cloud browser (overflow)
+    driver: cloud-http
+    runtime: cloud
+    session: remote
+    # The provider's adapter endpoint and token come from the environment (eln secret injection) at run time.
+    # No endpoint → the overflow slot is empty and a task that cannot run locally stops with a card.
+    endpoint_env: ELANOUS_CLOUD_BROWSER_URL
+    token_env: ELANOUS_CLOUD_BROWSER_TOKEN
+
+overflow:
+  # The cloud slot is never the default. It takes a task only for one of these reasons.
+  reasons: [local-unavailable, machine-asleep, parallel-over-local, isolate-risky-site]
+  # Browser minutes metered per UTC day across all cloud tasks; a task that would pass it stops and leaves a card.
+  daily_minutes_cap: 60
+  # Every cloud task is billed at least this many minutes (provider granularity).
+  min_billed_minutes: 1
+
+timeouts:
+  # One visit (open → read → screenshot) never waits longer than this.
+  visit_ms: 45000
+  # A visit slower than this is written to the friction ledger as «slow» (it still returns its result).
+  slow_ms: 10000
+  # cloud-http polls the provider task this often.
+  cloud_poll_ms: 1000
+
+# Page text handed back in the result envelope is cut here.
+text_max_chars: 4000
+
+ledger:
+  # Under the config dir: runs.jsonl (every run record) · friction.jsonl (failures · slowness · missing features ·
+  # overflow · cap) · cloud-minutes.json (today's metered minutes). friction.jsonl is the co-evolution feed: grouped by
+  # provider it is what goes back to Aside / ego lite / the cloud provider.
+  dir: browser-workers

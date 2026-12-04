@@ -140,7 +140,8 @@ export interface OrganTickDeps {
   work?(slot: { readonly organ: string; readonly slot: string; readonly units: readonly string[] }): Promise<import('./graph.js').OrganWorkResult>;
   /** The one assignment door (WORKER-UNIFY-ONE-DOOR): the organ asks for a body by NEED (isolation · verbs · the lease), never by
    *  body kind — the door picks subagent · child harness · Pod · hand tab · resident. Answers a body id or null (none fits). */
-  assign?(need: OrganNeed): string | null | Promise<string | null>;
+  /** A body · null (no body · the run is spent) · `{wait}` (the world host is busy now — no run spent, the units wait). */
+  assign?(need: OrganNeed): string | null | { readonly wait: string } | Promise<string | null | { readonly wait: string }>;
   /** The captain's closed choice (kit/elan-resident elanDecide in live use · scripted in sims). Absent = the rule. */
   decide?(input: ElanDecisionInput): Promise<ElanDecision>;
 }
@@ -257,7 +258,8 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   };
   for (const s of st.slots.filter(x => x.status === 'running' && x.body && facts.bodies?.[x.body] === 'down')) {
     const dead = s.body!;
-    const next = (await deps.assign?.(need(s))) ?? null;
+    const got = await deps.assign?.(need(s));
+    const next = typeof got === 'string' ? got : null; // a busy host ({wait}) is no body for a rebind
     if (next) { downNow += 1; st.stats.membersDown.push(dead); s.body = next; s.bodies = [...(s.bodies ?? []), next]; mv({ kind: 'rebind', by: who(st.captain), slot: s.id, body: next, units: s.units, why: `${dead} down → ${next} on the same lease ${s.id} (verb ${spec.verbs[s.verb]?.verb ?? 'done'} kept · no new run)` }); }
     else { s.body = null; declined.rebind = `${dead} down and the assignment door has no body for ${taskMemberFor(spec, s.role).isolation} — the Elan on ${s.id} is down`; }
   }
@@ -350,7 +352,8 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
       mv({ kind: again ? 'resplit' : 'split', by: who(st.captain), slot: slot.id, units: lane.goals,
         why: `fleet batch ${lane.serial ? `serial ${lane.lane}` : lane.lane} → ${member.template}${taskRolesOf(spec).length > 1 ? ` (${member.role})` : ''} (run ${st.runsUsed}/${spec.budget.elanRunsMax})` });
       if (deps.assign) {
-        const b = await deps.assign(need(slot));
+        const got = await deps.assign(need(slot));
+        const b = typeof got === 'string' ? got : null;
         slot.body = b; slot.bodies = b ? [b] : [];
         if (b) mv({ kind: 'bind', by: who(st.captain), slot: slot.id, body: b, why: `assignment door → ${b} for ${member.isolation}` });
         else {
@@ -359,7 +362,10 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
           // «runs» forever with nobody in it (12-04 real run: two such slots kept the organ from dissolving)
           slot.status = 'failed';
           for (const id of slot.units) st.units[id]!.slot = null;
-          declined.split = `the assignment door opened no body for ${member.role} (${member.template}) on ${slot.id}`;
+          // a busy world host (capacity) spends no task-Elan run (12-04 run5 aws2: six «no organ capacity» refusals on a busy host spent
+          // 6 of the 10 runs and the organ dissolved on budget with 4 units left) — wall and idle still bound the wait; any other refusal spends one
+          if (got && typeof got === 'object') { st.runsUsed -= 1; declined.split = `the world host is busy for ${member.role} (${member.template}) on ${slot.id}: ${got.wait} — waits · no run spent`; }
+          else declined.split = `the assignment door opened no body for ${member.role} (${member.template}) on ${slot.id}`;
         }
       }
     }

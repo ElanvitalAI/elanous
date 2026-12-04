@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { SelfDevRunParticipant, SelfDevRunState } from './self-dev/run-store.js';
 import { applyConfigDirFlagFromArgv } from './cli/config-dir-flag.js';
 import { LOGS_SINCE_OPTION, registerLogsCommands } from './cli/logs-cli.js';
+import { registerTurnDiagCommands } from './cli/turn-diag-cli.js';
 
 import { readPipedStdin } from './cli/piped-stdin.js';
 import { writeStdoutJson } from './cli/stdout-json.js';
@@ -152,6 +153,10 @@ const registerImportCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'import'
 const registerPersonaCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
   ? (() => undefined)
   : (await import('./cli/persona-cli.js')).registerPersonaCommands) as typeof import('./cli/persona-cli.js').registerPersonaCommands;
+// COPILOT-GOAL-CONDUCTOR — `eln copilot run|events` (graphs/work/copilot-goal.yaml · 내부 문서 `COPILOT-GOAL-CONDUCTOR`).
+const registerCopilotCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
+  ? (() => undefined)
+  : (require('./cli/copilot-cli.js') as typeof import('./cli/copilot-cli.js')).registerCopilotCommands) as typeof import('./cli/copilot-cli.js').registerCopilotCommands;
 const registerFleetCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'fleet'
   ? (() => undefined)
   : (require('./cli/fleet-cli.js') as typeof import('./cli/fleet-cli.js')).registerFleetCommands) as typeof import('./cli/fleet-cli.js').registerFleetCommands;
@@ -416,7 +421,7 @@ import { getLocalSkills, executeSync } from './sync.js';
 import { inspectRemote } from './inspect.js';
 import { showRecentHistory, showSessionDetail, showSkillDetail, showTargetDetail, showStatus } from './history.js';
 import { initTui, closeTui } from './tui.js';
-import { effectiveRootTuiEntry, extractRootTuiEntry } from './cli/root-tui-entry.js';
+import { extractRootTuiEntry } from './cli/root-tui-entry.js';
 import * as ui from './ui.js';
 import type { ReviewResult } from './agent-substrate/pr-reviewer.js';
 import type { ReviewVerdict } from './agent-mission/review-loop.js';
@@ -1629,6 +1634,8 @@ if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') {
   const seatControlCli = require('./cli/seat-control-cli.js') as typeof import('./cli/seat-control-cli.js');
   seatControlCli.registerSeatControlCommand(seatCmd);
   seatControlCli.registerSeatProviderCommand(seatCmd);
+  // SEAT-MODEL-DESIRED (CEO 12-04 07:01) — `eln seat model <SEAT> [id]`: a seat's brain model in the world ledger (not a slash command).
+  (require('./cli/seat-model-cli.js') as typeof import('./cli/seat-model-cli.js')).registerSeatModelCommand(seatCmd);
 }
 // SEAT-QUEUE-RESET (대표 11-30 06:0x) — `eln seat queue reset <seat>`: the outside door for a blocked seat mail queue.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') (require('./cli/seat-queue-reset-cli.js') as typeof import('./cli/seat-queue-reset-cli.js')).registerSeatQueueCommand(seatCmd);
@@ -1841,7 +1848,8 @@ marketCmd.command('publish').description('Publish a local signed marketplace ind
       if (opts.json) await writeStdoutJson(JSON.stringify(result) + '\n');
       else {
         console.log(`Published ${result.published.length} plugins (sequence ${result.sequence}); skipped ${result.skipped.length}` +
-          (opts.keepExisting ? `; kept ${result.kept.length}` : ''));
+          (opts.keepExisting ? `; kept ${result.kept.length}` : '') +
+          (result.retired.length ? `; retired ${result.retired.map((item) => `${item.name} → ${item.replacedBy}`).join(', ')}` : ''));
         for (const warning of result.warnings) console.warn(`⚠ ${warning.dir}: ${warning.graph} uses recipes it does not ship (${warning.recipes.join(', ')}) — third-party graphs should use their own recipes.yaml or custom nodes`);
       }
       for (const item of result.skipped) {
@@ -1877,177 +1885,8 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
   .action(async (mode: string | undefined, opts: { json?: boolean }) => {
     process.exitCode = await (await import('./steward/rescue.js')).runStewardModeCli(mode, opts);
   });
-const workCmd = program.command('work').description('PULL work: claim your next READY cell');
-workCmd.command('next').description('Claim the next READY cell from the federation hand pool: P0/priority cells in any space → your space board → other spaces (borrow · pool.lend) · WIP 1 counts active cells only — cells waiting on a verdict/receipt/HOLD do not block (exit 4 = continue your active cell) · exit 3 = 일감 0')
-  .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
-  .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--version <v>', 'checklist version (default: every active board — the working board first, then the scheduled boards in release order)')
-  .option('--json', 'JSON result')
-  .action(async (opts: { scope?: string; seat?: string; version?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkNextCli(opts);
-  });
-workCmd.command('claim <cell>').description('Claim ONE named cell — a request at DSP\'s assign door (the same rules as `work next`: WIP 1 first · ready · single writer · area) · never a different cell · an umbrella/decision cell is refused (not work) · exit 0 claimed · 4 continue your own cell · 3 not claimable (why) · 2/5 refused')
-  .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--version <v>', 'checklist version (default: the first walked board that carries the cell)')
-  .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
-  .option('--json', 'JSON result')
-  .action(async (cell: string, opts: { seat?: string; version?: string; scope?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/stage-ledger/work-claim-cli.js')).runWorkClaimCli(cell, opts);
-  });
-workCmd.command('hq-tool <runtime>').description('(internal) REMOTE-HAND-HQ-STATE: run one ledger tool here for a remote hand reached through its wrapper — one JSON answer line')
-  .requiredOption('--args-b64 <b64>', 'tool arguments: base64 of a JSON object')
-  .option('--surface <surface>', 'the calling surface (tui · skill · chat · dashboard · mcp)', 'tui')
-  .option('--request-id <id>', 'a write\'s request id: the same id again returns the first answer (no second write)')
-  .action(async (runtime: string, opts: { argsB64: string; surface?: string; requestId?: string }) => {
-    const { runHqToolDoor } = await import('./kit/remote-hand/hq-tool-door.js');
-    const { formatHqDoorAnswer } = await import('./kit/remote-hand/hq-ledger.js');
-    const { answer, exit } = await runHqToolDoor(runtime, { argsB64: opts.argsB64, ...(opts.surface ? { surface: opts.surface } : {}), ...(opts.requestId ? { requestId: opts.requestId } : {}) });
-    const { writeStdoutJson } = await import('./cli/stdout-json.js');
-    await writeStdoutJson(formatHqDoorAnswer(answer));
-    process.exitCode = exit;
-  });
-workCmd.command('priority [entries...]').description('Show or set federation.priorityOrder — the OP pulse ranking of pool P0 work (cell ids or id/title substrings, e.g. demo main-red land)')
-  .option('--clear', 'Back to the default (P0 by version then age)')
-  .option('--by <seat>', 'who set it (default: ELANOUS_TRACK or OP)')
-  .option('--json', 'JSON output')
-  .action(async (entries: string[], opts: { clear?: boolean; by?: string; json?: boolean }) => {
-    process.exitCode = (await import('./steward/space/work-next-cli.js')).runWorkPriorityCli(entries ?? [], opts);
-  });
-workCmd.command('roster [ids...]').description('Show or set OP\'s roster rank for a version (cell ids in rank order) — `work next` claims roster cells in this order, then by priority · reserve («[예비 …]») only when no roster cell is claimable')
-  .option('--version <v>', 'checklist version (default: current dev)')
-  .option('--by <seat>', 'who set it (default: ELANOUS_TRACK or OP)')
-  .option('--json', 'JSON output')
-  .action(async (ids: string[], opts: { version?: string; by?: string; json?: boolean }) => {
-    process.exitCode = (await import('./kit/work-pull/roster-cli.js')).runWorkRosterCli(ids ?? [], opts);
-  });
-workCmd.command('block <cell>').description('My cell waits on another seat (approval · HOLD · decision): park it on my coordinator\'s board as blocked-on:<seat> (lease released · one exception mail to that seat\'s coordinator) — then run `eln work next`. The cell comes back to me first when that seat answers.')
-  .requiredOption('--on <seat>', 'the seat the cell waits on (e.g. RES)')
-  .requiredOption('--reason <text>', 'one line: what it waits for')
-  .option('--kind <kind>', 'what it waits for: question (default) · approval · decision · receipt · hold — a return (wip-return · not-mine · assign-check) is refused: use `eln work release <cell>`')
-  .option('--about <topic>', 'what the wait is about (mail steward table): assign · receipt · writer · launch-path · runner · board · money · security · irreversible · scope · other — runner (the existing runner\'s state · coordinates · raw output · receipt) and board (which board / owner is canonical) are answered at once from the ledgers whatever the awaited seat; money/security/irreversible/scope go to the awaited seat as a decision; the rest are answered by the table when it can')
-  .option('--ref <ref>', 'what the wait is about, structured (repeatable): pr:<n> · run:<id> · cell:<id> — the runner lookup reads it', (v: string, acc: string[] = []) => [...acc, v])
-  .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--version <v>', 'checklist version (default: the first active board that carries the cell)')
-  .option('--json', 'JSON result')
-  .action(async (cell: string, opts: { on?: string; reason?: string; kind?: string; about?: string; ref?: string[]; seat?: string; version?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkBlockCli(cell, opts);
-  });
-// QA-WRITER-STATE-DOOR (BLOCK-ANSWER-RUNNER-STATUS · 11-30 qa-retro) — «who writes this cell now · HEAD · raw output · may I take over».
-workCmd.command('pregate-done').description('(called by the pregate tool when it ends) HAND-DONE-AUTO-REPORT: mail the calling hand its result in one line (wakes it) · PASS also writes the hand/done fact (DSP) and pr:<N> evidence on its cell · exit 0 (2 = missing arguments)')
-  .requiredOption('--pr <n>', 'PR number').requiredOption('--head <sha>', 'gate head SHA').requiredOption('--host <host>', 'gate host').requiredOption('--status <status>', 'gate status')
-  .option('--receipt <path>', 'kept receipt lane').option('--fail <text>', 'failed step').option('--seat <seat>', 'caller seat (default ELANOUS_TRACK · ELANOUS_ACTOR · cwd seat)').option('--json', 'JSON line')
-  .action(async (opts: { pr?: string; head?: string; host?: string; status?: string; receipt?: string; fail?: string; seat?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/work-pull/pregate-report-live.js')).runPregateDoneCli(opts);
-  });
-workCmd.command('who <cell>').description('Who runs this cell now: the writer and its lease age · open PRs · landed PRs · PREGATE-GREEN receipts (head · host · path) · runs (--ref run:<id>) → live / stale / none and the successor rule — the same lookup the run doctor answers `--about runner` blocks with')
-  .option('--version <v>', 'checklist version (default: current working board)')
-  .option('--ref <ref>', 'also read pr:<n> · run:<id> (repeatable)', (v: string, acc: string[] = []) => [...acc, v])
-  .option('--seat <seat>', 'asking seat (its own writer claim is not «another runner»)')
-  .option('--json', 'JSON output')
-  .action(async (cell: string, opts: { version?: string; ref?: string[]; seat?: string; json?: boolean }) => {
-    const { liveWorkWho } = await import('./kit/mail-route/block-answer-live.js');
-    const { liveWorkingVersion } = await import('./release-loop/working-version.js');
-    // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — no --version: the board the cell is on (working board first).
-    const version = opts.version ?? (await import('./kit/work-pull/board-walk-live.js')).liveCellBoard(cell, { working: liveWorkingVersion().version }).version;
-    const r = liveWorkWho(cell, { version, ...(opts.seat ?? process.env.ELANOUS_TRACK ? { by: opts.seat ?? process.env.ELANOUS_TRACK } : {}), ...(opts.ref?.length ? { refs: opts.ref } : {}) });
-    if (opts.json) console.log(JSON.stringify({ cell, version, state: r.state, evidence: r.ev, lines: r.lines }));
-    else for (const l of r.lines) console.log(l);
-    process.exitCode = r.state === 'unknown' ? 5 : 0;
-  });
-workCmd.command('select <cell>').description('Select TA vs Hand tab (`kind: auto`) for a cell via graphs/policies/worker-selector.yaml and optionally record the outcome + reason in cell evidence')
-  .option('--version <v>', 'checklist version (default: current working board)')
-  .option('--kind <kind>', 'requested worker kind (default: auto)', 'auto')
-  .option('--record', 'append/update the selection result and reason line in the cell evidence')
-  .option('--by <seat>', 'attribution for --record (default: ELANOUS_TRACK or work-select)')
-  .option('--json', 'JSON output')
-  .action(async (cell: string, opts: { version?: string; kind?: string; record?: boolean; by?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./worker/selector-cli.js')).runWorkSelectCli(cell, opts);
-  });
-// WORKER-UNIFY-V2 census — every worker (local/VM hand tabs · ACP brains · harness children · Elans · missions · Pod · TA) as one
-// row, one idle count, one KPI line: the same join every supervisor reads (src/worker/census.ts).
-workCmd.command('workers').description('Every worker as one row — hand tabs (local and VM, ACP brains included) ⊕ the worker registry (harness children · Elans · missions · Pod · TA): one KPI line (idle · working · stalled · unobserved · per brain) and the idle order a cell goes to')
-  .option('--json', 'JSON output')
-  .action(async (opts: { json?: boolean }) => {
-    const { liveWorkerCensus, formatKpiLine } = await import('./worker/census.js');
-    const c = await liveWorkerCensus();
-    if (opts.json) { const { panes: _panes, ...rest } = c; console.log(JSON.stringify(rest)); return; }
-    console.log(formatKpiLine(c.kpi));
-    if (c.sourceErrors.length > 0) console.log(`⚠ source read failed — counts below may be fewer facts, not the real total: ${c.sourceErrors.join(' · ')}`);
-    for (const p of c.profiles) {
-      if (p.state === 'done' || p.state === 'failed') continue;
-      // brain per worker: the model id ⊕ «(desired)» when the pane reported none and the seat-model directive named it
-      const brain = p.brain ? `${p.brain.family}/${p.brain.billing} ${p.brain.model}${p.brainFrom === 'directive' ? ' (desired)' : ''}` : '-';
-      console.log(`${p.id.padEnd(28)} ${p.body.padEnd(13)} ${p.state.padEnd(14)} ${brain.padEnd(52)} ${(p.host ?? 'local').padEnd(8)} ${p.cell ?? ''}`);
-    }
-    for (const u of c.unobserved) console.log(`${u.seat.padEnd(28)} hand          unobserved     -                          ${u.host}`);
-    if (c.assignable.length) console.log(`assign order: ${c.assignable.map((p) => p.id).join(' → ')}`);
-  });
-// WORKER-UNIFY-ONE-DOOR — «who is doing what»: the one assignment ledger (nexus cell-writer lease rows · worker ⊕ brain ⊕ host ⊕
-// door), and the door's stale-lease release (holder gone / idle past worker-fleet.yaml assign.stale_lease.holder_idle_min).
-workCmd.command('leases').description('Who is doing what — every live lease of the one assignment door (worker · brain · host · door · cell) · --release-stale closes leases whose holder is gone or idle (the same rule the door applies before it offers cells)')
-  .option('--release-stale', 'close stale leases (census-checked · never on a failed census read)')
-  .option('--json', 'JSON output')
-  .action(async (opts: { releaseStale?: boolean; json?: boolean }) => {
-    const { assignmentsNow, liveAssignParts, releaseStale, staleLeases } = await import('./worker/assign.js');
-    const parts = liveAssignParts();
-    if (!parts.policy) { console.error('eln work leases: graphs/policies/worker-fleet.yaml assign/profile block unreadable'); process.exitCode = 1; return; }
-    const now = Date.now();
-    const { liveWorkerCensus } = await import('./worker/census.js');
-    const census = await liveWorkerCensus({ now });
-    const stale = opts.releaseStale ? releaseStale(parts.store, census, now, parts.policy) : staleLeases(parts.store.read(), census, now, parts.policy);
-    const live = assignmentsNow(parts.store.read(), now, parts.silenceMin);
-    if (opts.json) { console.log(JSON.stringify({ live, stale, released: !!opts.releaseStale, sourceErrors: census.sourceErrors })); return; }
-    console.log(`leases ${live.length} · door-written ${live.filter((l) => l.assignment).length} · stale ${stale.length}${opts.releaseStale ? ' (released)' : ''}`);
-    for (const l of live) {
-      const a = l.assignment;
-      console.log(`${l.cell.padEnd(36)} ${l.version.padEnd(8)} ${(a?.worker ?? l.seat).padEnd(24)} ${(a?.brain ?? '-').padEnd(28)} ${(a?.host ?? '-').padEnd(10)} ${a?.door ?? 'pre-door'}`);
-    }
-    for (const s of stale) console.log(`stale ${s.lease.cell} (${s.lease.version}) · ${s.lease.seat} · ${s.why}`);
-  });
-// BLOCK-AUTO-ANSWER ③ — the awaited seat answers its open blocks in a batch (the mail steward's table by pattern) or one by one.
-workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · E runner status · F canonical board · the rest = real decisions) · --pattern <A–F> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
-  .option('--to-me', 'blocks waiting on my seat (the default)')
-  .option('--pattern <p>', 'A · B · C · D · E · F (the steward table pattern)')
-  .option('--all', 'with --pattern: answer every matching block')
-  .option('--text <answer>', 'with <cell…>: the answer text sent to the hand')
-  .option('--release', 'with <cell…> --text: the cell goes to the pool (default: back to the hand first)')
-  .option('--seat <seat>', 'answering seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--json', 'JSON output')
-  .action(async (cells: string[], opts: { toMe?: boolean; pattern?: string; all?: boolean; text?: string; release?: boolean; seat?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/mail-route/block-answer-cli.js')).runWorkAnswerCli(cells ?? [], opts);
-  });
-// HAND-RELEASE-SANITIZE — a shared hand returns its cell and itself to the pool (kit/hand-release · graphs/policies/hand-release.yaml).
-workCmd.command('release <cell>').description('Shared hand return ritual: claim → coordinator · unpushed work archived · worktrees removed · their processes stopped (exact PID) · cell mail forwarded · session reset requested')
-  .option('--seat <seat>', 'the hand (default: ELANOUS_TRACK or the seat folder)')
-  .option('--version <v>', 'checklist version (default: the board the cell is on — working board first, then the scheduled boards)')
-  .option('--json', 'JSON report')
-  .action(async (cell: string, opts: { seat?: string; version?: string; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/hand-release/live.js')).runWorkReleaseCli(cell, opts);
-  });
-// DEV-REVIEW-COMMON — the review units the TA journey and the hand path share (graphs/review/*.yaml · src/kit/dev-review).
-const workReviewCmd = workCmd.command('review').description('Shared dev review (graphs/review): cell-review⊕pre-impl on a cell · post-impl on a PR\'s first pregate · same judge line as the judge butler');
-workReviewCmd.command('cell <cell>').description('cell-review@1 (doneCriterion: empty → write · weak → strengthen append-only · judge split) then pre-impl@1 (edges → FU cells now) — `work next` runs this detached on every claim')
-  .option('--version <v>', 'checklist version (default: current dev)')
-  .option('--dry-run', 'judge and record only — write nothing to the board')
-  .option('--force', 'review again even when this criterion text was reviewed')
-  .option('--json', 'JSON result')
-  .action(async (cell: string, opts: { version?: string; dryRun?: boolean; force?: boolean; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/dev-review/live.js')).runCellReviewCli(cell, opts);
-  });
-workReviewCmd.command('post <pr>').description('post-impl@1 on one PR: the judge\'s sign decision on its own facts before the judge (predicted refusal → one cell line · unmet edges → FU cells)')
-  .option('--version <v>', 'checklist version (default: current dev)')
-  .option('--dry-run', 'judge and record only — write nothing to the board')
-  .option('--json', 'JSON result')
-  .action(async (pr: string, opts: { version?: string; dryRun?: boolean; json?: boolean }) => {
-    process.exitCode = (await (await import('./kit/dev-review/live.js')).runPostImplCli(Number(pr), opts)).code;
-  });
-workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/dev-review-post-impl.yaml): post-impl@1 for each PR whose first receipt landed after the watermark')
-  .option('--version <v>', 'checklist version (default: current dev)')
-  .option('--dry-run', 'judge and record only — write nothing to the board')
-  .option('--json', 'JSON result')
-  .action(async (opts: { version?: string; dryRun?: boolean; json?: boolean }) => {
-    process.exitCode = await (await import('./kit/dev-review/live.js')).runPostImplScan(opts);
-  });
+// CLI-LAZY-IMPORT — the `work` group lives on its own registrar (the light entry loads only that file for `eln work …`).
+(require('./cli/work-cli.js') as typeof import('./cli/work-cli.js')).registerWorkCommands(program);
 // OP-PULSE — `eln pulse status|verify|burst …` (structural pulse that replaces OP's pinned standing goal).
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
 // OP-PHASE-LEDGER — `eln phase set|show|capacity|explain|propose|calibrate|resource-plan|sign|cos-tick` (내부 문서 `OP-PHASE`).
@@ -2062,6 +1901,8 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
 (await import('./nexus/world/guide/cli.js')).registerSignalCommands(program);
 // RESOURCE-FACTS-FROM-LEDGER — `eln route host <purpose>` (machines routed by the registry · CEO 11-27 10:5x).
 (await import('./kit/resource-facts/cli.js')).registerRouteCommands(program);
+// GUARDIAN-BRAIN-ROUTER — `eln brain status|for|report|probe` (one door for every brain · 대표 12-04 06:48).
+(await import('./kit/brain-door/cli.js')).registerBrainCommands(program);
 // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
 (await import('./kit/gate-desk/cli.js')).registerJobCommands(program);
 // HAND-WORKSPACE (HAND-WORKROOT-ENOENT · 대표 12-02) — `eln hand workspace ensure|status|path|gc`: one hand root per host, the only folder maker.
@@ -2277,8 +2118,8 @@ program
   )
   // Documentation-only — `readDashboardNameFlag` 가 Commander «전»에 argv 에서 걷어낸다.
   .option('--name <name>', '대시보드 TUI 의 PTY 행(tui:<pid>)에 별명을 달고 뜬다 — `elanous pty list` 에 보이고 `pty snapshot <name>` 으로 부른다. 뜬 뒤 바꾸려면 `elanous pty rename <ref> <name>`.')
-  .option('--legacy', '기존 대시보드 TUI로 시작한다(--tui classic 의 짧은 표기). 기본 진입은 classic 이다.')
-  .option('--tui <mode>', '루트 TUI를 명시한다(classic|next). 로컬·원격 기본은 classic 이고 next 는 --tui next 로 연다. --legacy는 classic의 짧은 표기다.')
+  .option('--legacy', '은퇴한 classic 선택 옵션 — 안내 후 Next TUI를 연다.')
+  .option('--tui <mode>', '루트 TUI 선택(next|classic). classic은 은퇴하여 안내 후 Next TUI를 연다.')
   .option('--provider <name>', 'Next TUI 세션 한정 provider 선택(전역 config 불변)')
   .option('--model <id>', '--provider와 함께 Next TUI 세션 모델 선택')
   .option('--help-all', '시스템 명령을 제외한 모든 최상위 명령 표시');
@@ -2586,35 +2427,8 @@ program
   .description('Show current sync status and detect changes since last sync')
   .action(() => { showStatus(); });
 
-program
-  .command('git <args...>')
-  .description('Run git through the git-fs gateway and append a pipe-visible exit status')
-  .helpOption(false)
-  .allowUnknownOption(true)
-  .passThroughOptions()
-  .action(async (args: string[]) => {
-    try {
-      const { registerStandaloneLogSink } = await import('./domains/standalone-log-sink.js');
-      await registerStandaloneLogSink('git-cli');
-    } catch { /* fail-open — observation wiring must not block git */ }
-    const { runGitCli } = await import('./git-fs/git-cli.js');
-    runGitCli(args);
-  });
-
-program
-  .command('gh <args...>')
-  .description('Run gh with retry-safe reads and append a pipe-visible outcome')
-  .helpOption(false)
-  .allowUnknownOption(true)
-  .passThroughOptions()
-  .action(async (args: string[]) => {
-    try {
-      const { registerStandaloneLogSink } = await import('./domains/standalone-log-sink.js');
-      await registerStandaloneLogSink('gh-cli');
-    } catch { /* fail-open — observation wiring must not block gh */ }
-    const { runGhCli } = await import('./git-fs/gh-cli.js');
-    runGhCli(args);
-  });
+// CLI-LAZY-IMPORT — `git`·`gh` gateway commands live on their own registrar (the light entry loads only that file).
+(require('./cli/git-gh-cli.js') as typeof import('./cli/git-gh-cli.js')).registerGitGhCommands(program);
 
 // ── repro command — single-shot headless prompt evaluator ──
 //
@@ -7375,6 +7189,7 @@ async function loadJevAccessOrExit(): Promise<import('./decide/jev.js').JevAcces
 registerIntakeCommands(program);
 
 registerLogsCommands(program);
+registerTurnDiagCommands(program);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'secret') {
   const { registerSecretCommands } = require('./cli/secret-cli.js') as typeof import('./cli/secret-cli.js');
   registerSecretCommands(program);
@@ -7533,6 +7348,7 @@ program.command('ad [input...]')
 registerDocsCommands(program);
 registerPrivateLedgerCommands(program);
 registerFleetCommands(program);
+registerCopilotCommands(program);
 
 // ── ops (운영 관측 — 지금 뭐 도나·이상 없나·상태 전이) ──
 registerOpsCommands(program);
@@ -12550,10 +12366,19 @@ const nexusChannelBotCmd = nexusCmd
 
 nexusChannelBotCmd
   .command('setup <platform>')
-  .description('Store the Telegram or Discord bot token in the NEXUS secret store.')
+  .description('Connect Telegram, Discord or Slack (Slack: create the app from a manifest, paste two tokens, DM the app).')
   .action(async (platform: string) => {
+    if (platform === 'slack') {
+      // CHANNEL-SLACK — the same connectSlack core the desktop Channels screen calls.
+      const { runSlackSetup } = await import('./slack/slack-setup.js');
+      const { defaultIO } = await import('./onboarding.js');
+      const io = defaultIO();
+      const code = await runSlackSetup({ io, rawConfig: getUserConfig().raw });
+      io.close();
+      process.exit(code);
+    }
     if (platform !== 'telegram' && platform !== 'discord') {
-      console.error('elanous nexus channel-bot setup: platform must be telegram or discord.');
+      console.error('elanous nexus channel-bot setup: platform must be telegram, discord or slack.');
       process.exit(1);
     }
     const { runChannelBotSetup } = await import('./cli/channel-bot-setup.js');
@@ -13356,16 +13181,22 @@ async function main(): Promise<void> {
   rawArgs = rootProvider.args;
 
   // The root flag can follow other launch options, but never a subcommand.
-  const rootTui = extractRootTuiEntry(rawArgs);
+  let rootTui = extractRootTuiEntry(rawArgs);
+  const retiredTui = rootTui.explicit && rootTui.entry === 'classic';
+  if (rootTui.error === 'elanous: choose only one of --legacy or --tui' && retiredTui && rawArgs.includes('--legacy')) {
+    const remaining = extractRootTuiEntry(rootTui.args);
+    if (!remaining.error && remaining.explicit && remaining.entry === 'classic') rootTui = remaining;
+  }
   if (rootTui.error) {
     console.error(rootTui.error);
     process.exitCode = 1;
     return;
   }
+  if (retiredTui) console.log('classic TUI is retired — opening the Next TUI');
   rawArgs = rootTui.args;
   // A terminal `--` with no following subcommand still means the root TUI.
   // Consume it here so Commander does not turn that launch into help output.
-  if (rootTui.entry === 'next' && rawArgs.at(-1) === '--') rawArgs = rawArgs.slice(0, -1);
+  if ((rootTui.explicit || rootTui.entry === 'next') && rawArgs.at(-1) === '--') rawArgs = rawArgs.slice(0, -1);
 
   rawArgs = rewriteBareNexusToStatus({ rawArgs });
 
@@ -13439,9 +13270,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Root-level launch flags for the dashboard. Stripped before
-  // commander sees them so `elanous --debug` alone falls through to
-  // showDashboard instead of being misread as a missing subcommand.
+  // Root-level launch flags are stripped before Commander sees them, so
+  // `elanous --debug` alone is not misread as a missing subcommand.
   //   --debug       mirror ON + file ON + chat-only (tablet friendly)
   //   --chat-only   chat-only layout only (log fills the viewport)
   //   --yolo        code-edit policy = unsupervised from boot (no
@@ -13510,9 +13340,7 @@ async function main(): Promise<void> {
     const resolved = await resolveRemoteTarget({});
     if (resolved) remote = resolved;
   }
-  // Bare entry is Next. A configured remote requires explicit classic until
-  // Next supports its transport; the unsupported combination is reported below.
-  const tuiEntry = effectiveRootTuiEntry(rootTui, Boolean(remote));
+  const tuiEntry = 'next' as const;
 
   // Root dashboard resume accepts `--resume`. Only a
   // leading launch flag is owned here: a subcommand's `-r` stays
@@ -13537,7 +13365,7 @@ async function main(): Promise<void> {
   // 우선순위: `--resume <id>` > `--continue`·id 없는 `--resume`(최신) > (폐기 예정) ELANOUS_RESUME_SESSION.
   //   ⛔ 명시 인자가 있으면 환경변수가 이기지 않는다(TUI-H8 r1 must-fix).
   const { resolveLatestSessionId, resolveRootResumeSessionId } = await import('./session/session-start.js');
-  const continueLookup = tuiEntry === 'next' ? realNextTuiContinueSessionLookup : realContinueSessionLookup;
+  const continueLookup = realNextTuiContinueSessionLookup;
   const rootResume = resolveRootResumeSessionId({
     ...(resumeFromFlag !== undefined ? { flagId: resumeFromFlag } : {}),
     continueLatest,
@@ -13562,33 +13390,14 @@ async function main(): Promise<void> {
   if (rootResume.source === 'continue-none') console.log('[elanous] --continue: 이어갈 세션이 없다 — 새 세션으로 시작한다');
   const resumeSessionId = rootResume.sessionId;
 
-  // user-config can opt into benchmark mode persistently
-  // (`dashboard.benchmark: true`) so callers don't have to retype the
-  // flag every run. CLI `--benchmark` still forces it on regardless.
   const entryConfig = getUserConfig();
-  const benchmarkConfigured = entryConfig.dashboard.benchmark === true;
-  const benchmark = rawArgs.includes('--benchmark') || benchmarkConfigured;
   // The member identity is never supplied by a REPL child or a remote admin token.
-  // Both TUI entries receive the same private Nexus credential source; their hosts
-  // resolve the actual owner again at the Nexus endpoint for each scoped call.
+  // The Nexus endpoint resolves the actual owner again for each scoped call.
   const memberSessionReader = await import('./tui/member-session-contract.js');
   const { getElanousConfigDir } = await import('./elanous-config-dir.js');
   const memberSessionFile = memberSessionReader.tuiMemberSessionPath(
     getElanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE);
   const getNexusMemberSession = () => memberSessionReader.readTuiMemberSession(memberSessionFile);
-  const dashboardOpts = {
-    debug: rawArgs.includes('--debug'),
-    chatOnly:
-      rawArgs.includes('--chat-only') ||
-      rawArgs.includes('--chat') ||
-      rawArgs.includes('--debug') ||
-      benchmark,
-    yolo: rawArgs.includes('--yolo'),
-    benchmark,
-    ...(remote ? { remote } : {}),
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    getNexusMemberSession,
-  };
   // Strip root `--resume <id>` before Commander parses.
   // The dashboard-only two-token form must not become a subcommand
   // selector; subcommand-owned `-r` is preserved by filterDashboardArgs.
@@ -13597,18 +13406,18 @@ async function main(): Promise<void> {
   // (e.g. `session watch --debug`), stripping them here would silently
   // eat that subcommand's own option before commander ever sees it.
   const args = filterDashboardArgs(rawArgs, resumeFlagIdx);
-  if (rootProvider.provider && (tuiEntry !== 'next' || args.length > 0)) {
+  if (rootProvider.provider && args.length > 0) {
     console.error('elanous: --provider is for the root Next TUI session only');
     process.exitCode = 1;
     return;
   }
-  if (tuiEntry === 'next' && rootTui.explicit && args.length > 0) {
+  if (rootTui.explicit && args.length > 0) {
     console.error('elanous: --tui next is a standalone TUI entry, not a subcommand option');
     process.exitCode = 1;
     return;
   }
 
-  // Bare root (no subcommand) opens Next; classic requires --tui classic. The former
+  // Bare root (no subcommand) opens Next. The former
   // `global.entry.defaultMode` switch (which could route here to the
   // headless NEXUS daemon) was removed 2026-07-24: T3/T4 deleted the
   // NEXUS interactive TUI, so every non-dashboard route was a dead-end
@@ -13617,8 +13426,10 @@ async function main(): Promise<void> {
   // this host emit one hint so the user knows the dashboard + daemon
   // coexist. See 내부 문서 `REPORT-tui-observation-methodology-2026-07-24` §12.
   if (args.length === 0) {
-    if (remote && tuiEntry === 'next') {
-      console.log('기본 TUI는 next입니다. 원격 연결은 --tui classic으로 열어 주세요.');
+    if (remote) {
+      console.error('Remote attach moved to Elanous Side: open a remote tab with els (the classic TUI is retired).');
+      process.exitCode = 1;
+      return;
     }
     const { isNexusDaemonLive, nexusDaemonLiveHint } = await import('./cli/nexus-daemon-hint.js');
     if (isNexusDaemonLive()) console.log(nexusDaemonLiveHint());
@@ -13677,7 +13488,7 @@ async function main(): Promise<void> {
   const { decideShellFirstRunGate, resolveLaunchProvider } = await import('./onboarding/shell-first-run-gate.js');
   const launchProvider = resolveLaunchProvider(rootProvider.provider, rootProvider.model, process.env);
   const explicitSession = resumeFromFlag !== undefined || continueLatest || Boolean(resumeSessionId);
-  // Both TUIs are usable once provider setup is ready, even while optional
+  // Next is usable once provider setup is ready, even while optional
   // web onboarding remains incomplete. Keep setup for genuinely unready installs.
   const shellNeedsFirstRun = (await import('./onboarding.js')).needsFirstRun(cfg)
     && cfg.onboarding.ready !== true;
@@ -13750,14 +13561,6 @@ async function main(): Promise<void> {
     console.log((await import('./error-report/report.js')).errorReportNoticeLine(noticeConfig.errorReports));
     saveUserConfig({ ...noticeConfig, errorReports: { ...noticeConfig.errorReports, noticeShown: true } }, userConfigPath());
   }
-  if (remote) {
-    const authNote = remote.token ? 'token' : 'no-auth';
-    console.log(`[elanous] remote daemon: ${remote.url} (${authNote})`);
-    if (resumeSessionId) {
-      console.log(`[elanous] resuming daemon session: ${resumeSessionId}`);
-    }
-  }
-
   // Tier 1 Phase 3 양방향 sync — when a daemon is reachable on the
   // local host, mirror TUI session/message events to it via
   // POST /v1/sessions/external. Probes once + silently disables on
@@ -13819,47 +13622,23 @@ async function main(): Promise<void> {
     }
   }
   bootTimer.begin();
-  if (tuiEntry === 'next') {
-    if (remote) {
-      console.error('elanous: next currently reads local sessions only; use --tui classic for remote attach');
-      process.exitCode = 1;
-      return;
-    }
-    if ((process.stdout.columns || 0) < 20 || (process.stdout.rows || 0) < 6) {
-      console.error('elanous: --tui next requires at least 20 columns and 6 rows');
-      process.exitCode = 1;
-      return;
-    }
-    const { showNextTui } = await import('./tui/entry.js');
-    const tuiConfig = getUserConfig().tui;
-    const nextOpts = { resumeSessionId, sidetabMode: tuiConfig?.sidetab ?? 'collapsed', compactHeight: tuiConfig?.next?.compactHeight,
-      ...(launchProvider.provider ? { initialProvider: { provider: launchProvider.provider, model: launchProvider.model } } : {}),
-      getNexusMemberSession, memberBoardSession: getNexusMemberSession };
-    // TUI-RESTART-NESTED-CHAIN — start guard: a leaf of a nested restart chain (older restarts spawned waiting children)
-    // logs `tui.restart nested-chain {depth}` and collapses its own chain off the boot path.
-    setTimeout(() => {
-      void collapseOwnRestartChainAsync();
-    }, 5_000).unref?.();
-    await showNextTui(nextOpts);
-    bootTimer.phase('show-next');
-    bootTimer.done();
-  } else {
-    const { showDashboard } = await import('./dashboard/index.js');
-    await showDashboard({
-      ...dashboardOpts,
-      // TUI-BOOT-TIMING-HOLES — show 동기 셋업(2.3s)은 종전 첫 프레임 신호 하나에 묶여 안 보였다.
-      //   bootTimer 는 createBootTimer 시점부터 재므로, dashboard 가 잰 «진입~첫 프레임» 값을 그대로
-      //   이벤트로 남긴다(요약 phase 회계는 종전 그대로 보존).
-      onSyncSetupComplete: (ms: number) => {
-        debug.log('tui.boot', 'show-dashboard-setup', { ms: Math.round(ms) });
-      },
-      onFirstFrameRendered: () => {
-        bootTimer.phase('show-dashboard');
-        bootTimer.done();
-      },
-    });
-    closeTui();
+  if ((process.stdout.columns || 0) < 20 || (process.stdout.rows || 0) < 6) {
+    console.error('elanous: --tui next requires at least 20 columns and 6 rows');
+    process.exitCode = 1;
+    return;
   }
+  const { showNextTui } = await import('./tui/entry.js');
+  const tuiConfig = getUserConfig().tui;
+  const nextOpts = { resumeSessionId, sidetabMode: tuiConfig?.sidetab ?? 'collapsed', compactHeight: tuiConfig?.next?.compactHeight,
+    ...(launchProvider.provider ? { initialProvider: { provider: launchProvider.provider, model: launchProvider.model } } : {}),
+    getNexusMemberSession, memberBoardSession: getNexusMemberSession };
+  // Collapse an inherited restart chain off the boot path.
+  setTimeout(() => {
+    void collapseOwnRestartChainAsync();
+  }, 5_000).unref?.();
+  await showNextTui(nextOpts);
+  bootTimer.phase('show-next');
+  bootTimer.done();
   // TUI-H9-ACTIVE-SESSION-ID — 기동 뒤 설치본/체크아웃이 움직였으면 «이 TUI 가 지금 보여 주던 대화»
   // 로 스스로 다시 뜬다. 확인이 안 되면 다시 뜨지 않고 이유를 남긴다(전역 최신·기동 resume 으로 메우지 않는다).
   await exitTuiRun();

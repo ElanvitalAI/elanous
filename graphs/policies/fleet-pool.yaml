@@ -1,0 +1,94 @@
+# UNIFIED-FLEET-POOL (0.4.5 P0 · 대표 12-04 05:44 «서브에이전트의 10여 개 제약은 왜 있나요? 서브에이전트가 자식 하니스와 이종 간에 합쳐서
+# 함대를 구성해도 되잖아요» · 05:45 «워커 간에 결합에 문제가 있으면 안 될 것 같은데요» · «언제든지 서로 합칠 수 있는 구조로» ·
+# 05:46 «클라우드에서도 언제든지 종료될 수 있는 VM … 느슨한 연합이 리질리언스를 키울 수 있도록» = LOOSE-FEDERATION-PREEMPTIBLE).
+# Read by src/worker/fleet-pool.ts (the ONE scheduler for every body) and src/worker/fleet-pool-live.ts (the live world reader).
+#
+# There is NO count cap in this file. A task runs when a body has room by the constraints below — nothing else:
+#   (1) host RAM / CPU          — rss_mb · cpu of the body kind against the host's usable RAM / cores (the tsc heavy-slot model)
+#   (2) LLM account concurrency  — accounts.concurrency (what the provider itself serves at once) × the llm mix pace factor
+#   (3) the parent's context     — results reach the parent only as one aggregate ref line; the raw output goes to the store
+#   (4) the work's shape         — shapes.<shape> is the body preference order
+# The old fixed 11 (8 short + 3 long lane · #40054) is gone. One liveness rule stays: a pool with nothing running always admits
+# one task on an online in-process body, so a loaded host never deadlocks a queue (progress, not a cap).
+version: 1
+
+# Body kinds — the same envelope · lease · notification for all four. rss_mb / cpu = what ONE task of that kind holds on its host.
+bodies:
+  in-process:    { rss_mb: 160,  cpu: 0.25 }   # an Agent inside the parent eln (no new process · waits on its LLM)
+  child-harness: { rss_mb: 900,  cpu: 1 }      # a harness graph capsule in its own worktree (fleet-child-harness)
+  pod:           { rss_mb: 2048, cpu: 1 }      # a Pod from the pod pool — its slots are the pool's free count (freeSlots fact)
+  hand-tab:      { rss_mb: 350,  cpu: 0.5 }    # an els pane (eln · codex · claude · agy) — interactive work
+
+host:
+  os_reserve_mb: 4096   # OS ⊕ the parent eln — never handed to tasks (a body fact carries the host's total/free RAM)
+
+# Work shape → body preference order. The first kind with a fitting body wins; among bodies of that kind the one with the most
+# free RAM goes first (spread by RAM), name breaks ties.
+shapes:
+  light:       [in-process, child-harness, pod]
+  artifact:    [child-harness, pod, in-process]
+  heavy:       [pod, child-harness, in-process]
+  stateful:    [hand-tab, pod]          # multi-hour / persistent workspace — a seat with its own workspace, or an isolated Pod
+  interactive: [hand-tab]
+# A task without an explicit shape: interactive=true → interactive · argv or artifact=true → artifact · budget ≥ this → heavy ·
+# else light.
+heavy_budget_minutes_at_least: 30
+
+# Size → body (대표 06:06 «큼지막한 것은 손탭이나 Pod 등을 사용한다거나 다른 수를 낼 수 있을 것»). The decompose verdict is NOT measured here:
+# the caller passes FLEET-GOAL-AUTO-DECOMPOSE's sizeGoal verdict (graphs/policies/fleet-decompose.yaml size.big_at — one size
+# model). The pool decides: human in the loop → interactive · big and stateful → stateful · big otherwise → refused «decompose
+# first» (the caller decomposes, then fans the pieces out) · expected minutes ≥ stateful_minutes_at_least or a persistent
+# workspace → stateful · expected RAM ≥ heavy_ram_mb_at_least → heavy (Pod) · else the envelope's shape.
+size:
+  stateful_minutes_at_least: 120
+  heavy_ram_mb_at_least: 8192
+
+# Wall clock one attempt gets per shape before it is stopped and answered once as failed «timeout».
+timeout_min:
+  light: 30
+  artifact: 90
+  heavy: 240
+  stateful: 600
+  interactive: 240
+
+# LLM accounts — concurrency each payer serves at once (provider rate limits, not a session quota). The live pace factor of the
+# payer (graphs/policies/llm/mix.yaml adjust: at_cap 0 · hot 0.5 · warm 0.75 · even 1 · cold 1.5) multiplies it. A payer not
+# listed has no concurrency fact → only its pace factor binds (factor 0 = no new task on it; other payers continue).
+accounts:
+  concurrency:
+    openai-codex: 24
+    claude: 16
+    grok: 12
+    openrouter: 48
+    zai: 16
+    agy: 8
+
+# The parent's context — every task reaches its parent as ONE aggregate ref notification (taskId · ok · body · ranOn · ref ·
+# summary). The raw output is written to the result store first (never only body-local) and the notification carries its ref.
+parent_context:
+  budget_tokens: 24000     # per origin (one parent session) — the notifications together stay under this
+  summary_chars: 160       # the summary line cut from the output
+  chars_per_token: 4
+
+# Preemptible bodies (LOOSE-FEDERATION-PREEMPTIBLE): every attempt holds a heartbeat lease. A lease not renewed within ttl is
+# reclaimed (the attempt is stopped and re-dispatched from its last checkpoint). A body whose host has a «going away» fact
+# (graphs: GUARDIAN-SPOT-WORKERS writes <seat-state>/RES/graph-state/going-away/<host>.json) gets no new work; its running
+# attempts are asked to checkpoint and hand back within grace_s, then reclaimed.
+leases:
+  ttl_s: 90
+  tick_s: 15
+preempt:
+  grace_s: 30
+  going_away_dir: RES/graph-state/going-away   # relative to the seat-state root
+  # The guardian's preemptible bodies (GUARDIAN-SPOT-WORKERS · 대표 12-04 «spots as fleet pool workers»): each ready spot worker is one
+  # child-harness join row here (written on onboard PASS · removed on drain/retire); the pool and the subagent overflow read it every tick.
+  join_file: RES/graph-state/spot-workers/pool-bodies.yaml   # relative to the seat-state root
+# Host loss (offline · lease expired · going away · body left) re-dispatches to another body, never the host that lost it while
+# that host is still out. Past this many losses for one task it is answered once as failed.
+max_redispatch: 6
+# A task no body can serve (no body for its universe / shape, or its payer at cap) waits this long, then is answered once as failed.
+unserved_wait_min: 20
+
+# Declared joins — rows appended here (or in <instance>/fleet-pool/bodies.yaml) are bodies the live world reader adds on its
+# next tick: { id, kind, host, universe, ram_total_mb?, ram_free_mb?, cpus?, free_slots? }. Empty = only the census.
+join: []

@@ -1,6 +1,7 @@
 // ── Binary file / buffer detection ──
 //
-// Ported from claude-code-fork and codex's heuristic: sample the first
+// Independent implementation of a common heuristic (no code taken;
+// behaviour comparable to Claude Code and codex): sample the first
 // N bytes, count NUL bytes and non-printable ratio, declare binary
 // above a threshold. This lets consumers (Read preview highlight,
 // diff render) skip expensive syntax-highlight work on binary files

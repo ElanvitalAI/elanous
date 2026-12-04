@@ -41,11 +41,11 @@ async function runPublicAuthProviderCloudVmSimulationInternal() {
     const hostBToken = issueMemberToken('cloud-host-b', root);
     const pools = [
       { purpose: 'gate' as const, fanoutGroupId: 'pool-a', members: [{ host: 'cloud-host-a', count: 1, digest: `sha256:${'b'.repeat(64)}`, role: 'both' as const }],
-        fanoutGroup: { shard: { kind: 'gate', input: 'pool-a-input', result: 'pool-a-result', fingerprint: 'pool-a-fingerprint' } },
+        fanoutGroup: { shard: { kind: 'gate' as const, input: 'pool-a-input', result: 'pool-a-result', fingerprint: 'pool-a-fingerprint' } },
         fingerprint: { runtime: 'bun-test', environment: 'public-cloud-vm', skillPacks: [] },
         cleanup: { procedure: 'remove simulated pool-a host', verify: 'pool-a host absent' } },
       { purpose: 'gate' as const, fanoutGroupId: 'pool-b', members: [{ host: 'cloud-host-b', count: 1, digest: `sha256:${'c'.repeat(64)}`, role: 'both' as const }],
-        fanoutGroup: { shard: { kind: 'gate', input: 'pool-b-input', result: 'pool-b-result', fingerprint: 'pool-b-fingerprint' } },
+        fanoutGroup: { shard: { kind: 'gate' as const, input: 'pool-b-input', result: 'pool-b-result', fingerprint: 'pool-b-fingerprint' } },
         fingerprint: { runtime: 'bun-test', environment: 'public-cloud-vm', skillPacks: [] },
         cleanup: { procedure: 'remove simulated pool-b host', verify: 'pool-b host absent' } },
     ];
@@ -62,14 +62,14 @@ async function runPublicAuthProviderCloudVmSimulationInternal() {
     const opts = { state, eventBus, registry: new TabRegistry(state) };
     const nexus = { requestIP: () => ({ address: publicAddress }) };
     const devProxyRef = { get: () => undefined };
-    const vmFetch: typeof fetch = async (input, init) => {
+    const vmFetch: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const request = new Request(String(input), init);
       const response = await routeRequest(request, opts as never, nexus as never, null, devProxyRef as never);
       if (!response) throw new Error(`Nexus did not handle ${new URL(request.url).pathname}`);
       requests.push({ host: new URL(request.url).hostname, path: new URL(request.url).pathname,
         protocol: new URL(request.url).protocol, status: response.status });
       return response;
-    };
+    }, { preconnect: fetch.preconnect });
     const allowed = await fetchMachinePoolDeclarationsFromNexus(ledgerUrl, hostAToken, vmFetch);
     const statusFor = async (token: string, url = ledgerUrl) => {
       try { await fetchMachinePoolDeclarationsFromNexus(url, token, vmFetch); return 200; }
@@ -89,7 +89,7 @@ async function runPublicAuthProviderCloudVmSimulationInternal() {
     let plainHttpFetches = 0;
     const plainHttpRejectedBeforeFetch = await fetchMachinePoolDeclarationsFromNexus(
       'http://nexus.example.test/v1/resource-ledger/pools', hostAToken,
-      (async () => { plainHttpFetches += 1; return Response.json({ pools: [] }); }) as typeof fetch,
+      Object.assign(async () => { plainHttpFetches += 1; return Response.json({ pools: [] }); }, { preconnect: fetch.preconnect }),
     ).then(() => false, () => true);
     const otherHost = await fetchMachinePoolDeclarationsFromNexus(ledgerUrl, hostBToken, vmFetch);
     return {

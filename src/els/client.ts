@@ -5,7 +5,7 @@ import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import type { ElsResult } from './core.js';
-import { elsSocketPathProblem, type ElsRequest } from './server.js';
+import { elsSocketPathProblem, type ElsRequest } from './protocol.js';
 import { createLineDecoder } from './wire.js';
 
 // 출처: a request ends when the server renders a screen or spawns a PTY; both answer in well under a few seconds,

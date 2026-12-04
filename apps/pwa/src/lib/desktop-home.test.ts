@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { greeting, healthStrip, projectStatus, routeHint, subscriptionRows, summaryLine, workingNow, type HomeBody } from './desktop-home';
+import { greeting, healthStrip, projectStatus, routeHint, subscriptionRows, summaryLine, workingNow, workSession, type HomeBody } from './desktop-home';
 import { DESKTOP_MENU_TREE } from './desktop-menu-tree';
 
 // DESKTOP-HOME-FIRST-SCREEN — expected strings are written out (rule 11).
@@ -22,6 +22,13 @@ test('summary line: synthetic state (2 decisions · 3 moving) and the quiet stat
   expect(summaryLine(body(1, [work('a', '2026-12-03T13:00:00Z')]), 1)).toBe('1 thing is moving. 1 needs a decision from you. 1 thing needs a look.');
   expect(summaryLine(body(0, []), 0)).toBe('Nothing is running. Tell Elanous what to do.');
   expect(workingNow(busy).map((item) => item.id)).toEqual(['b', 'e', 'a']);
+});
+
+test('only an observed conversation can be opened', () => {
+  const item = { ...work('w', '2026-12-03T13:00:00Z'), sessionId: 'chat-1' };
+  expect(workSession(item, [{ id: 'chat-1', updatedAt: '2026-12-03T13:00:00Z' }])).toBe('chat-1');
+  expect(workSession(item, [{ id: 'other', updatedAt: '2026-12-03T13:00:00Z' }])).toBeNull();
+  expect(workSession(item, [])).toBeNull();
 });
 
 test('summary does not mistake an unavailable work source for an idle system', () => {

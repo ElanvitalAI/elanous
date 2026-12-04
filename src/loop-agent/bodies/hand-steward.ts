@@ -38,6 +38,7 @@ import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-han
 import { recoveryCovers, type RecoveryHold } from '../../kit/op-phase/index.js';
 import { isSupplyReadyCell } from '../../kit/supply-ready/index.js';
 import type { ContractKpi, ElanObservation } from '../../kit/elan-resident/index.js';
+import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
 import type { ElanDecision, ElanDecisionInput } from '../../kit/elan-resident/decide.js';
 import { LEASE_HOLDER_CHOICES, unhealthyLeases, type HolderHealth, type UnhealthyLease } from '../../kit/elan-resident/lease-health.js';
 import { pairingFacet } from '../../kit/elan-resident/pairing.js';
@@ -380,15 +381,18 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           // SEAT-AREA-GUARD — a coordinator (MK · UX) only gets cells inside its areas; a non-pool seat none.
           let area = '';
           try { const f = deps.seatFit?.(p.seat, cell); if (f && !f.ok) return { ok: false, line: `${p.cell}: ${f.reason}` }; if (f?.ok) area = ` · area match: ${f.rule}`; } catch { /* guard unavailable — the pre-policy hint */ }
-          deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
-          const model = deps.modelFor(p.seat, cell, ctx.now);
-          // This is a pull request, not an ownership claim. Give the recipient a concrete response deadline.
-          const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
-          const id = deps.post(`dsp:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
-            `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line} · ${RECIPE_DOOR_LINE}`);
-          const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
-          return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
-            ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+          const lease = await withHandActionLease(env.stateRoot, p.seat, ctx.now, async (): Promise<ActionResult> => {
+            deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
+            const model = deps.modelFor(p.seat, cell, ctx.now);
+            // This is a pull request, not an ownership claim. Give the recipient a concrete response deadline.
+            const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
+            const id = deps.post(`dsp:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
+              `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line} · ${RECIPE_DOOR_LINE}`);
+            const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
+            return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
+              ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+          });
+          return lease.acquired ? lease.value : { ok: false, line: lease.reason };
         },
       },
       'claim-for': {

@@ -11,10 +11,10 @@ import {
 
 // DESKTOP-MENU-TREE-V1 — expectations are written out here, not read back from the policy (rule 11).
 const tree = parseDesktopMenuTree(policy);
-const RAIL_ROUTES = ['/home', '/search', '/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
+const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
 
-test('a normal user sees only Home, Chats and Settings on the rail; advanced brings every other route back', () => {
-  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/home', '/chat', '/settings']);
+test('a normal user sees only Overview, Chats, Copilot, Terminal and Settings on the rail; advanced brings every other route back', () => {
+  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/chat', '/copilot', '/term', '/settings']);
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: true }))).toEqual(RAIL_ROUTES);
   expect(desktopRailShown(tree, '/chat/', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/chat?view=x', { advanced: false })).toBe(true);
@@ -22,10 +22,10 @@ test('a normal user sees only Home, Chats and Settings on the rail; advanced bri
   expect(desktopRailShown(tree, '/ops/release', { advanced: true })).toBe(false);
 });
 
-test('the desktop window opens on Home; a default route that is not a visible rail route is refused', () => {
-  expect(tree.defaultRoute).toBe('/home');
+test('the desktop window opens on Overview; a default route that is not a visible rail route is refused', () => {
+  expect(tree.defaultRoute).toBe('/overview');
   const doc = structuredClone(policy) as Record<string, any>;
-  doc.default_route = '/term';
+  doc.default_route = '/editor';
   expect(() => parseDesktopMenuTree(doc)).toThrow(/must be a visible rail route/);
 });
 
@@ -113,7 +113,7 @@ test('Rooms sits under Chats and is shown to everyone — personal users include
   expect(desktopRailShown(tree, '/rooms', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/rooms', { advanced: false, enterprise: true })).toBe(true);
   // enterprise never reveals an entry that does not list it.
-  expect(desktopRailShown(tree, '/term', { advanced: false, enterprise: true })).toBe(false);
+  expect(desktopRailShown(tree, '/editor', { advanced: false, enterprise: true })).toBe(false);
   // The reveal rule stays: a hidden entry listing enterprise comes back for an enterprise member or with advanced.
   const hidden = { id: 'x', label: 'X', visible: false, requires: ['advanced', 'enterprise'] as const };
   expect(desktopEntryShown({ ...hidden, requires: [...hidden.requires] }, { advanced: false })).toBe(false);

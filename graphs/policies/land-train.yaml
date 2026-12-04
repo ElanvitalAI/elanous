@@ -1,0 +1,70 @@
+# LAND-TRAIN-BUNDLE (0.4.5 P0 · 대표 12-04 05:57 «빠르게 묶음 착지로» · 06:00 «정규화하는 정식 루트»)
+#
+# S: since 11-27 (#40380) the land graph lands one PR per land-run job — every PR re-runs merge ⊕ ratchet preflight ⊕ tsc preflight
+#    ⊕ isolation. 12-03 night: changed-tsc alone = 68 % of pregate wall time (avg 214 s); the land-time checks repeat it per PR.
+# C: main has one writer; a train must never land onto a stale main; a red train must not throw away its green cars.
+# Q: how many GREEN PRs ride one combined check, and what happens when that check is red?
+# A: cars = non-overlapping PRs (planTrain over files ⊕ merge-tree on the train commit) whose predicted pass probabilities multiply
+#    to ≥ target_green; one combined check (ratchet ⊕ tsc ⊕ isolation) on main ⊕ all cars; green → land in queue order with one
+#    batch receipt (op-direct-land-v2 LAND_BATCH_RECEIPT); red → eject the riskiest car first (precise exception), re-check the rest,
+#    halve after max_ejects. Graph = graphs/land/train.yaml · code = src/land-graph/train/ · CLI = `eln land train run|plan`.
+schema: 1
+
+train:
+  max_cars: 8                   # normal-class train size cap (a car past this waits for the next train)
+  target_green: 0.8             # Π p(car) of a train stays ≥ this (adaptive size · low-risk PRs ride long trains)
+  receipt_max_age_min: 90       # op-direct-land-v2 honours a batch receipt this long (TRAIN-LIGHT 11-23)
+
+# p(car green) — a prior from the car's own facts. Numbers only; the land ledger's measured train green rate replaces base_green in v2.
+risk:
+  base_green: 0.98              # a same-head GREEN receipt PR with nothing below (12-04 05:59–06:13 lane: 4 of 4 trains of 3–6 cars green)
+  floor: 0.30
+  ceil: 0.99
+  per_100_changed_lines: 0.01   # minus this per 100 changed lines
+  hub_touch: 0.15               # minus when the PR changes a hub (tsc-radius full trigger · lockfile · tsconfig · .d.ts)
+  per_prior_refusal: 0.05       # minus per land refusal of this PR in the land ledger
+  per_path_refusal: 0.04        # v2 predictor: minus per autopsied refusal on the car's most-refused path (train predictor ledger)
+  hub_paths: ['package.json', 'bun.lock', 'tsconfig.json', 'bunfig.toml']
+  hub_suffixes: ['.d.ts']
+
+isolate:
+  # Red train: eject the lowest-p car (only when it is riskier than the safest car), re-check the rest; equal risk or after
+  # this many ejects without a green rest → split in halves.
+  max_ejects: 2
+
+check:
+  # Hosts for the tsc preflight of the combined commit (space list · the guardian's hosts.pregate fact when empty).
+  tsc_hosts: ''
+  timeout_sec: 1800
+  # v2 map-reduce: the combined check runs as these shards in parallel, each placed on a pool host (tsc_hosts · round robin past
+  # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
+  shards: [ratchet, tsc, isolation]
+  spot_hosts: ''                # space list of tsc_hosts that are spot (interruptible) · '' = none
+
+# Queue intake (`eln land train serve` · the lane queue file LAND_TRAIN_QUEUE under its flock): trains in flight at once with
+# disjoint file sets (12-04 lane dispatcher: one per check host · 4) · PRs read from the queue head per pick · wait when empty.
+intake:
+  workers: 6
+  window: 24
+  idle_sec: 30
+  # A HOLD (reviewer gave no verdict · flaky suspect) parks the car instead of requeueing it: tried again after this backoff or on a
+  # new head (12-04 08:5x: #42405 requeued 30× in 15 min). A transport hold is not a human reason: card only after this many in a row.
+  hold_backoff_sec: 600
+  card_after_holds: 3
+  # A needs-merge park (the car conflicts with main) goes to the smart-merge graph (graphs/land/smart-merge.yaml · verified merge ·
+  # plain push · changed-file tsc ⊕ focused on capacity-ranked remote hosts, never HQ); its new head comes back through unpark when
+  # the smart-merge receipt (verify green) follows a same-head GREEN receipt of the old head. This many smart-merge runs at once.
+  repair_workers: 2
+
+# Car classes (12-04 lane dispatch.sh: ~90 lands/h). The first car of a train sets its class and size cap.
+classes:
+  scene:
+    # every changed file is a test · scene · sim · doc → a long train; the isolation stage is skipped (nothing registers)
+    max_cars: 12
+    skip_isolation: true
+    base_green: 0.995           # p prior of a scene car (it cannot break other files) · .995^12 = .94 ≥ target_green
+    pattern: '(\.test\.ts|\.md|\.scene\.(ya?ml|json|ts))$|/scenes?/|/sims?(-[^/]*)?/|^(sim|tests?)/|^src/ux-sim/'
+  hub:
+    # a hub change rides alone (runner · LLM core · user config · the land graph itself · plus risk.hub_paths / hub_suffixes)
+    max_cars: 1
+    pattern: 'graph-runner/runner\.ts|src/llm(\.ts|/)|user-config|src/land-graph/'

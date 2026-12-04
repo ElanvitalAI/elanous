@@ -105,6 +105,8 @@ const DEFAULT_CAPABILITIES: Record<UXCapabilitySource, readonly SurfaceInteracti
   cli: ['text'],
   telegram: ['text', 'buttons', 'reactions', 'force-reply'],
   discord: ['text', 'buttons', 'reactions', 'select', 'modal'],
+  // CHANNEL-SLACK: Block Kit buttons + modal (decision note). No reaction events (no reactions:read scope) — the bot only adds one.
+  slack: ['text', 'buttons', 'modal'],
   pwa: ['text', 'buttons', 'select'],
   native: ['text', 'native-action'],
   ios: ['text', 'native-action', 'live-activity'],

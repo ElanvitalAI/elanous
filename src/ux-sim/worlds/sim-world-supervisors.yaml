@@ -4,6 +4,9 @@
 schema: 1
 world: supervisors
 scenarios:
+  - { id: SUP-WORKER-STALL-RESTART, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
+  - { id: SUP-WORKER-ORPHAN-STOP, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
+  - { id: SUP-WORKER-APPROVAL-CARD, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-RUN-SUPERVISOR, module: src/ux-sim/sim-world/supervisors/run-lifecycle.ts }
   - { id: SUP-RUN-DOCTOR, module: src/ux-sim/sim-world/supervisors/run-lifecycle.ts }
   - { id: SUP-AUTOPSY, module: src/ux-sim/sim-world/supervisors/run-lifecycle.ts }
@@ -163,6 +166,7 @@ scenarios:
   - { id: BOARD-READERS-AGREE, module: src/ux-sim/sim-world/supervisors/current-board.ts }
   - { id: BOARD-SHADOW-HAND, module: src/ux-sim/sim-world/supervisors/current-board.ts }
   - { id: BOARD-TIMELINE-1128, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: RELEASE-LINE-BUMP, module: src/ux-sim/sim-world/supervisors/release-line-bump.ts }   # RELEASE-LINE-SINGLE-SOURCE (0.4.5 P0)
   - { id: JB-UNRELATED, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
   - { id: JB-DECLARED, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
   - { id: JB-UMBRELLA, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
@@ -328,6 +332,11 @@ scenarios:
   - { id: SUP-SUPPLY-READY-ONE-DEF, module: src/ux-sim/sim-world/supervisors/supply-ready-one-def.ts }
   # BUS-EVENT-SOURCED-MEMORY (0.4.6 P0) — YAML bus->memory projection, byte-identical replay, bi-temporal valid_to, seat digest delta
   - { id: SUP-BUS-EVENT-SOURCED-MEMORY, module: src/ux-sim/sim-world/supervisors/bus-event-sourced-memory.ts }
+  # HQ-MOVE-TRIGGERS (대표 12-01 13:4x) — crontab → triggers · planned partial promote ⊕ handback · emergency, with the registry tick's hq/host share
+  - { id: HQ-MOVE-TRIGGERS-MIGRATE, module: src/ux-sim/sim-world/supervisors/hq-move-triggers.ts }
+  - { id: HQ-MOVE-TRIGGERS-PLANNED, module: src/ux-sim/sim-world/supervisors/hq-move-triggers.ts }
+  - { id: HQ-MOVE-TRIGGERS-EMERGENCY, module: src/ux-sim/sim-world/supervisors/hq-move-triggers.ts }
+  - { id: HQ-MOVE-EVENT-SELF-MOVE, module: src/ux-sim/sim-world/supervisors/hq-move-triggers.ts }
   # YAML-RELEASE-CADENCE-DEF (0.4.3 P1) — release cadence YAML SSOT (cut · rehearsal · hard rehearsal T-4h · waiver · auto-surgery)
   - { id: YAML-RELEASE-CADENCE-CLOCK, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }
   - { id: YAML-RELEASE-CADENCE-FAULTS, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }

@@ -13,6 +13,11 @@
  *      quote-key   public-export «private redaction would change code identifiers: <file>:<line> <name>» → quote that
  *                  identifier where it is a property key (object literal · interface/type member · class field · enum)
  *      merge-main  is not here: finishKindFor sends a merge-main-only RED to the SMART-MERGE refresh.
+ *      resha       LAND-AUTOFIX-RESHA-ROUTES ① rules re-review «<fragment>: <rule>» after a main merge → merge main, append one
+ *                  re-review line with the current source sha — only when the PR's own change on that source is the same
+ *                  as when it was reviewed (graphs/policies/land-autofix.yaml)
+ *      route       LAND-AUTOFIX-RESHA-ROUTES ② a PR adds a PWA page without registering it → merge main (a conflict only in
+ *                  the registration files takes main's side) → maturity tier · sidebar NON_MENU · every retainedRoutes list
  *    Anything else (another failing test · a shorthand / dotted use of the identifier · a line inside a template or JSX
  *    text · no PR-added line matches) = semantic → nothing is pushed, the author gets the pregate-red card.
  * Safety: code files must stay the same program — the comment-free print of the AST before and after must be equal
@@ -20,10 +25,12 @@
  *    quiet (head commit ≥ AUTHOR_QUIET_MS old · or written by the land graph) and the remote branch is still at the RED head
  *    (checked after fetch and right before the push). One job per PR at a time (the smart-merge PR lock).
  */
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import ts from 'typescript';
+import { parse as parseYaml } from 'yaml';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
 import { acquirePrLock, lockHolder } from '../kit/smart-merge/smart-refresh.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
@@ -34,8 +41,50 @@ export const AUTHOR_QUIET_MS = 30 * 60_000; // OPS-RULES «미커밋 WIP 인수 
 /** Commit trailer on every autofix commit (the review guard and humans read what was fixed). */
 export const AUTOFIX_TRAILER = 'Land-Autofix';
 
-export type AutofixKind = 'whitespace' | 'numguard' | 'quote-key';
-export interface AutofixItem { kind: AutofixKind; file?: string; line?: number; text?: string; name?: string; eof?: boolean }
+export type AutofixKind = 'whitespace' | 'numguard' | 'quote-key' | 'resha' | 'route';
+export interface AutofixItem { kind: AutofixKind; file?: string; line?: number; text?: string; name?: string; eof?: boolean; rule?: string }
+/** Kinds whose ratchet measures the tree merged with main — the lane merges origin/main before it edits. */
+const MERGE_FIRST: ReadonlySet<AutofixKind> = new Set(['resha', 'route']);
+
+// ── Policy (graphs/policies/land-autofix.yaml) ────────────────────────────────────────────────────────────────────
+
+export interface LandAutofixPolicy {
+  resha: { test: string; reviewDir: string; commitScan: number; decision: string };
+  route: { tests: string[]; appDir: string; tier: string; maturityFile: string; navFile: string; navCategory: string; retainedRouteFiles: string[] };
+}
+export const landAutofixPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'land-autofix.yaml');
+
+/** Parse + validate (pure). A malformed policy throws — never silently defaulted. */
+export function parseLandAutofixPolicy(text: string): LandAutofixPolicy {
+  const y = parseYaml(text) as Record<string, Record<string, unknown>> | null;
+  if (!y || typeof y !== 'object') throw new Error('land-autofix policy: empty or not a mapping');
+  const str = (o: Record<string, unknown> | undefined, k: string): string => {
+    const v = o?.[k];
+    if (typeof v !== 'string' || !v.trim()) throw new Error(`land-autofix policy: ${k} must be a non-empty string`);
+    return v.trim();
+  };
+  const list = (o: Record<string, unknown> | undefined, k: string): string[] => {
+    const v = o?.[k];
+    if (!Array.isArray(v) || !v.length || !v.every(x => typeof x === 'string' && x.trim())) throw new Error(`land-autofix policy: ${k} must be a non-empty string list`);
+    return (v as string[]).map(x => x.trim());
+  };
+  const r = y.resha; const p = y.route;
+  const scan = r?.commit_scan;
+  if (typeof scan !== 'number' || !Number.isInteger(scan) || scan < 1) throw new Error('land-autofix policy: resha.commit_scan must be an integer ≥ 1');
+  return {
+    resha: { test: str(r, 'test'), reviewDir: str(r, 'review_dir'), commitScan: scan, decision: str(r, 'decision') },
+    route: { tests: list(p, 'tests'), appDir: str(p, 'app_dir'), tier: str(p, 'tier'), maturityFile: str(p, 'maturity_file'), navFile: str(p, 'nav_file'),
+      navCategory: str(p, 'nav_category'), retainedRouteFiles: list(p, 'retained_route_files') },
+  };
+}
+let cachedPolicy: LandAutofixPolicy | null = null;
+export function loadLandAutofixPolicy(path = landAutofixPolicyPath()): LandAutofixPolicy {
+  if (cachedPolicy && path === landAutofixPolicyPath()) return cachedPolicy;
+  if (!existsSync(path)) throw new Error(`land-autofix policy missing: ${path}`);
+  const p = parseLandAutofixPolicy(readFileSync(path, 'utf8'));
+  if (path === landAutofixPolicyPath()) cachedPolicy = p;
+  return p;
+}
 export interface AutofixPlan { items: AutofixItem[]; semantic: string[] }
 export interface AppliedFix { kind: AutofixKind; file: string; line: number }
 
@@ -135,7 +184,7 @@ function redactionItems(text: string): AutofixItem[] | null {
  * The red steps' raw text → what the lane may fix. Fail closed: a red step it cannot read, a failing test it does not
  * know, or a known test with an item it does not know → `semantic` (then nothing is fixed at all).
  */
-export function planAutofix(red: ReadonlyArray<{ step: string; text: string | null }>): AutofixPlan {
+export function planAutofix(red: ReadonlyArray<{ step: string; text: string | null }>, policy: LandAutofixPolicy = loadLandAutofixPolicy()): AutofixPlan {
   const items: AutofixItem[] = [];
   const semantic: string[] = [];
   for (const { step, text } of red) {
@@ -155,14 +204,29 @@ export function planAutofix(red: ReadonlyArray<{ step: string; text: string | nu
     const fails = failBlocks(text);
     if (!fails.length && !redaction) { semantic.push(`${step}: red without a failing test or a redaction message`); continue; }
     if (redaction) items.push(...redaction);
-    for (const f of fails) {
-      if (REDACTION_MSG.test(f.body)) continue; // its items are above
-      const got = receivedItems(f.body);
-      if (/\bNUMGUARD\b/.test(f.name) && got.length && got.every(x => x.startsWith('numeric-bound: '))) {
+    // bun prints every failing test twice: once with its error block, once more in the «N tests failed:» summary
+    // (empty body). One entry per name, bodies joined — else the summary copy reads as an unknown red.
+    const byName = new Map<string, string>();
+    for (const f of fails) byName.set(f.name, `${byName.get(f.name) ?? ''}\n${f.body}`);
+    for (const [name, body] of byName) {
+      if (REDACTION_MSG.test(body)) continue; // its items are above
+      const got = [...new Set(receivedItems(body))];
+      if (/\bNUMGUARD\b/.test(name) && got.length && got.every(x => x.startsWith('numeric-bound: '))) {
         for (const x of got) items.push({ kind: 'numguard', text: x.slice('numeric-bound: '.length) });
         continue;
       }
-      semantic.push(`${step}: ${f.name.slice(0, 140)}`);
+      // ① the rules re-review names «<fragment>: <rule>» pairs (a fragment-less PR names a placeholder → semantic)
+      const pairs = got.map(x => /^(\.rules\/reviews\/[^\s:]+\.md): (\.rules\/[A-Za-z0-9._/-]+\.md)$/.exec(x));
+      if (name.includes(policy.resha.test) && got.length && pairs.every(Boolean)) {
+        for (const m of pairs) items.push({ kind: 'resha', file: m![1]!, rule: m![2]! });
+        continue;
+      }
+      // ② a page the route lists do not know — the routes come from the PR's added pages, not from the message
+      if (policy.route.tests.some(t => name.includes(t))) {
+        if (!items.some(i => i.kind === 'route')) items.push({ kind: 'route' });
+        continue;
+      }
+      semantic.push(`${step}: ${name.slice(0, 140)}`);
     }
   }
   return { items, semantic };
@@ -249,6 +313,109 @@ export function fixQuoteKey(file: string, text: string, lines: ReadonlySet<numbe
   return { text: out, fixed: [...new Set(spans.map(s => s.line))].sort((a, b) => a - b) };
 }
 
+// ── LAND-AUTOFIX-RESHA-ROUTES ① resha (pure) ─────────────────────────────────────────────────────────────────────
+
+/** `sources:` front matter paths of a .rules file (the reading test/rules-contract.test.ts parseSources does). */
+export function ruleSources(text: string): string[] {
+  const end = text.indexOf('\n---', 4);
+  if (!text.startsWith('---\n') || end === -1) return [];
+  const fm = text.slice(4, end);
+  const at = fm.indexOf('\nsources:');
+  if (at === -1) return [];
+  const out: string[] = [];
+  for (const line of fm.slice(at + 1).split('\n').slice(1)) {
+    const m = /^\s+-\s+(\S+)/.exec(line);
+    if (!m) break;
+    out.push(m[1]!.split('#')[0]!);
+  }
+  return out;
+}
+
+/** `- rule: <rule> | sources: a@sha256:…, b@… | decision: …` lines of a review fragment. */
+export function reviewRecords(text: string): Array<{ rule: string; sources: string[] }> {
+  const out: Array<{ rule: string; sources: string[] }> = [];
+  for (const line of text.split('\n')) {
+    const m = /^- rule: (\.rules\/[A-Za-z0-9._/-]+\.md) \| sources: ([^|]+) \| decision: .+$/.exec(line.trim());
+    if (m) out.push({ rule: m[1]!, sources: m[2]!.split(',').map(x => x.trim()).filter(Boolean) });
+  }
+  return out;
+}
+
+/** The added / removed lines of a unified diff, trimmed — a change without its context or its line numbers. */
+export function changedLinesOf(diff: string): string {
+  return diff.split('\n').filter(l => /^[+-]/.test(l) && !/^(?:\+\+\+|---) /.test(l)).map(l => `${l[0]}${l.slice(1).trim()}`).join('\n');
+}
+
+export const sha256Of = (text: string | Uint8Array): string => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+
+/** The fragment path rules-contract derives from a work-item (branch) name. */
+export const reviewFragmentPath = (reviewDir: string, branch: string): string => `${reviewDir}/${encodeURIComponent(branch.trim())}.md`;
+
+// ── LAND-AUTOFIX-RESHA-ROUTES ② route (pure) ─────────────────────────────────────────────────────────────────────
+
+/** Added page files under `appDir` → their App Router routes (route groups dropped). A dynamic segment → semantic. */
+export function pageRoutes(added: readonly string[], appDir: string): { routes: string[] } | { semantic: string } {
+  const routes: string[] = [];
+  const prefix = `${appDir.replace(/\/+$/, '')}/`;
+  for (const f of added) {
+    if (!f.startsWith(prefix)) continue;
+    const rest = f.slice(prefix.length).split('/');
+    if (!/^page\.(?:ts|tsx|js|jsx)$/.test(rest.at(-1) ?? '')) continue;
+    const segs = rest.slice(0, -1).filter(x => !/^\(.+\)$/.test(x));
+    if (segs.some(x => x.startsWith('[') || x.startsWith('@') || x.startsWith('_'))) return { semantic: `route: ${f} is a dynamic / parallel / private segment — a human registers it` };
+    routes.push(`/${segs.join('/')}`);
+  }
+  return { routes: [...new Set(routes)].sort() };
+}
+
+/** Insert `route` into the one-line `const retainedRoutes = [...]` list in sorted place. null = no such list. */
+export function addRetainedRoute(text: string, route: string): string | null {
+  const m = /^(const retainedRoutes = \[)([^\]\n]*)(\];)$/m.exec(text);
+  if (!m) return null;
+  const items = [...m[2]!.matchAll(/'([^']*)'/g)].map(x => x[1]!);
+  if (items.includes(route)) return text;
+  const next = [...items, route].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return text.slice(0, m.index) + m[1] + next.map(x => `'${x}'`).join(', ') + m[3] + text.slice(m.index + m[0].length);
+}
+
+/** Add `'<route>': { pwa: '<tier>' }` as the last entry of FEATURE_MATURITY.pwaRoute. null = block not found. */
+export function addMaturityRoute(text: string, route: string, tier: string, note: string): string | null {
+  if (text.includes(`'${route}': {`)) return text;
+  const ls = text.split('\n');
+  const open = ls.findIndex(l => /^\s*pwaRoute:\s*\{\s*$/.test(l));
+  if (open < 0) return null;
+  const indent = /^\s*/.exec(ls[open]!)![0];
+  const close = ls.findIndex((l, i) => i > open && l === `${indent}},`);
+  if (close < 0) return null;
+  ls.splice(close, 0, `${indent}  // ${note}`, `${indent}  '${route}': { pwa: '${tier}' },`);
+  return ls.join('\n');
+}
+
+/** Add `{ href, category, reason }` as the last NON_MENU_SIDEBAR_ROUTES entry. null = list not found. */
+export function addNavRoute(text: string, route: string, category: string, reason: string): string | null {
+  if (text.includes(`{ href: '${route}',`)) return text;
+  const ls = text.split('\n');
+  const open = ls.findIndex(l => /^export const NON_MENU_SIDEBAR_ROUTES\b.*=\s*\[\s*$/.test(l));
+  if (open < 0) return null;
+  const close = ls.findIndex((l, i) => i > open && l === '];');
+  if (close < 0) return null;
+  ls.splice(close, 0, `  { href: '${route}', category: '${category}', reason: '${reason.replace(/'/g, '’')}' },`);
+  return ls.join('\n');
+}
+
+/** What editsFor needs for the merge-first kinds (resha · route) — the lane builds it on the tree merged with main. */
+export interface AutofixCtx {
+  policy: LandAutofixPolicy;
+  branch: string;
+  /** Paths the merged tree changes vs main · paths the PR adds (status A vs main). */
+  changed: ReadonlySet<string>;
+  newFiles: readonly string[];
+  /** main's content of a path (null = absent). */
+  baseRead(file: string): string | null;
+  /** The PR's own change on `file` now equals its own change at the commit whose `file` hashed to `reviewedHash`. */
+  ownChangeSame(file: string, reviewedHash: string): boolean;
+}
+
 // ── PR-added lines ────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** `git diff -U0 base head` → file → 1-based head line numbers the PR added. */
@@ -272,7 +439,7 @@ export function addedLines(diff: string): Map<string, Set<number>> {
  * Plan → concrete edits on the head tree. `read(file)` = head content (null = missing). Returns the new contents and
  * what was fixed, or a semantic reason (nothing is written then).
  */
-export function editsFor(plan: AutofixPlan, pr: number, added: ReadonlyMap<string, ReadonlySet<number>>, read: (file: string) => string | null):
+export function editsFor(plan: AutofixPlan, pr: number, added: ReadonlyMap<string, ReadonlySet<number>>, read: (file: string) => string | null, ctx?: AutofixCtx):
   { files: Map<string, string>; applied: AppliedFix[] } | { semantic: string } {
   if (plan.semantic.length) return { semantic: plan.semantic.join(' · ') };
   if (!plan.items.length) return { semantic: 'no mechanical item in the RED' };
@@ -324,6 +491,70 @@ export function editsFor(plan: AutofixPlan, pr: number, added: ReadonlyMap<strin
     }
     files.set(file, text);
   }
+  if (plan.items.some(it => MERGE_FIRST.has(it.kind)) && !ctx) return { semantic: 'resha / route need the tree merged with main' };
+  // ① resha: one appended re-review line per (fragment, rule) — every affected source at its merged-tree sha
+  const rs = plan.items.filter(it => it.kind === 'resha');
+  if (rs.length && ctx) {
+    const want = reviewFragmentPath(ctx.policy.resha.reviewDir, ctx.branch);
+    for (const it of rs) {
+      const frag = it.file!; const rule = it.rule!;
+      if (frag !== want) return { semantic: `resha: ${frag} is not this branch's fragment (${want})` };
+      const current = cur(frag);
+      if (current === null) return { semantic: `resha: ${frag} missing` };
+      const base = ctx.baseRead(frag) ?? '';
+      if (!current.startsWith(base)) return { semantic: `resha: ${frag} is not append-only over main` };
+      const ruleText = cur(rule);
+      if (ruleText === null) return { semantic: `resha: ${rule} missing` };
+      const affected = ruleSources(ruleText).filter(x => ctx.changed.has(x));
+      if (!affected.length) return { semantic: `resha: ${rule} names no source this PR changes` };
+      const reviewed = reviewRecords(current.slice(base.length)).filter(r => r.rule === rule).flatMap(r => r.sources);
+      if (!reviewed.length) return { semantic: `resha: no earlier review of ${rule} in ${frag} — the first review is the author's` };
+      const now: string[] = [];
+      let stale = 0;
+      for (const src of affected) {
+        const text = cur(src);
+        if (text === null) return { semantic: `resha: ${src} deleted — the author re-reviews it` };
+        const hash = sha256Of(text);
+        now.push(`${src}@${hash}`);
+        if (reviewed.includes(`${src}@${hash}`)) continue;
+        const prev = [...reviewed].reverse().find(x => x.startsWith(`${src}@sha256:`));
+        if (!prev) return { semantic: `resha: ${src} was never reviewed under ${rule}` };
+        if (!ctx.ownChangeSame(src, prev.slice(src.length + 1))) return { semantic: `resha: the PR's own change on ${src} differs from the reviewed one — the author re-reviews it` };
+        stale++;
+      }
+      if (!stale) continue;
+      const line = `- rule: ${rule} | sources: ${now.join(', ')} | decision: ${ctx.policy.resha.decision}`;
+      const before = files.get(frag) ?? current;
+      files.set(frag, `${before}${before.endsWith('\n') || !before ? '' : '\n'}${line}\n`);
+      applied.push({ kind: 'resha', file: frag, line: (files.get(frag)!.split('\n').length - 1) });
+    }
+    if (!applied.some(a => a.kind === 'resha')) return { semantic: 'resha: every affected source is already reviewed at its merged sha' };
+  }
+  // ② route: register each page the PR adds that the maturity table does not know yet
+  if (plan.items.some(it => it.kind === 'route') && ctx) {
+    const rp = ctx.policy.route;
+    const pages = pageRoutes(ctx.newFiles, rp.appDir);
+    if ('semantic' in pages) return pages;
+    const maturity = cur(rp.maturityFile);
+    if (maturity === null) return { semantic: `route: ${rp.maturityFile} missing` };
+    const routes = pages.routes.filter(r => !maturity.includes(`'${r}': {`));
+    if (!routes.length) return { semantic: 'route: the PR adds no unregistered page — not this shape' };
+    const note = (r: string) => `#${pr} — ${r} 새 PWA 화면 (착지 자동 등록 · LAND-AUTOFIX-RESHA-ROUTES)`;
+    const edit = (file: string, fn: (t: string, r: string) => string | null, optional = false): { semantic: string } | null => {
+      let t = cur(file);
+      if (t === null) return optional ? null : { semantic: `route: ${file} missing` };
+      const before = t;
+      for (const r of routes) { const n = fn(t, r); if (n === null) return { semantic: `route: ${file} has no list to register ${r} in` }; t = n; }
+      if (t === before) return null;
+      if (CODE_FILE.test(file) && parse(file, t).parseDiagnostics.length > parse(file, before).parseDiagnostics.length) return { semantic: `route: registering in ${file} breaks its parse` };
+      files.set(file, t); applied.push({ kind: 'route', file, line: 0 });
+      return null;
+    };
+    const bad = edit(rp.maturityFile, (t, r) => addMaturityRoute(t, r, rp.tier, note(r)))
+      ?? edit(rp.navFile, (t, r) => addNavRoute(t, r, rp.navCategory, note(r)))
+      ?? rp.retainedRouteFiles.map(f => edit(f, addRetainedRoute, true)).find(Boolean) ?? null;
+    if (bad) return bad;
+  }
   return { files, applied };
 }
 
@@ -345,13 +576,16 @@ export interface AutofixInput {
   nowMs?: number;
   stillOpen?: () => boolean;
   gitFor?: (cwd: string) => GitRun;
+  /** graphs/policies/land-autofix.yaml (default: the repo's). */
+  policy?: LandAutofixPolicy;
 }
 
 const sha = (r: { status: number | null; stdout: string }): string | null => { const s = r.stdout.trim().toLowerCase(); return r.status === 0 && SHA40.test(s) ? s : null; };
-const kindCount = (a: readonly AppliedFix[]) => (['whitespace', 'numguard', 'quote-key'] as const).map(k => `${k} ${a.filter(x => x.kind === k).length}`).join(' · ');
+const kindCount = (a: readonly AppliedFix[]) => (['whitespace', 'numguard', 'quote-key', 'resha', 'route'] as const).filter(k => k === 'whitespace' || k === 'numguard' || k === 'quote-key' || a.some(x => x.kind === k)).map(k => `${k} ${a.filter(x => x.kind === k).length}`).join(' · ');
 
 export function autofixPr(o: AutofixInput): AutofixResult {
-  const plan = planAutofix(o.red);
+  const policy = o.policy ?? loadLandAutofixPolicy();
+  const plan = planAutofix(o.red, policy);
   if (plan.semantic.length) return { result: 'semantic', why: plan.semantic.join(' · ').slice(0, 400) };
   if (!plan.items.length) return { result: 'semantic', why: 'no mechanical item in the RED' };
   const lockDir = o.lockDir ?? join(tmpdir(), 'git-smart-locks');
@@ -381,14 +615,54 @@ export function autofixPr(o: AutofixInput): AutofixResult {
     wt = join(dir, 'wt');
     if (repo(['worktree', 'add', '-q', '--detach', wt, head]).status !== 0) return { result: 'error', why: 'worktree add failed' };
     const read = (f: string): string | null => { try { return readFileSync(join(wt, f), 'utf8'); } catch { return null; } };
-    const e = editsFor(plan, o.pr, addedLines(diff.stdout), read);
-    if ('semantic' in e) return { result: 'semantic', why: e.semantic.slice(0, 400) };
-    for (const [f, t] of e.files) writeFileSync(join(wt, f), t);
     const w = mk(wt);
+    // LAND-AUTOFIX-RESHA-ROUTES: resha / route are measured on the tree merged with main (pregate merge-main) — merge it
+    // first. A conflict only in the route registration files takes main's side (the registration is redone below);
+    // any other conflict belongs to the smart-merge refresh.
+    let ctx: AutofixCtx | undefined;
+    let prDiff = diff.stdout;
+    const merged = plan.items.some(it => MERGE_FIRST.has(it.kind)) && main !== base;
+    if (plan.items.some(it => MERGE_FIRST.has(it.kind))) {
+      if (merged) {
+        const mg = w([...SMART_MERGE_IDENTITY, 'merge', '--no-commit', '--no-ff', '-q', main!]);
+        if (mg.status !== 0) {
+          const conflicted = w(['diff', '--name-only', '--diff-filter=U']).stdout.split('\n').filter(Boolean);
+          const rp = policy.route;
+          const takeMain = new Set([rp.maturityFile, rp.navFile, ...rp.retainedRouteFiles]);
+          const ok = conflicted.length > 0 && plan.items.some(it => it.kind === 'route') && conflicted.every(f => takeMain.has(f));
+          if (!ok) { w(['merge', '--abort']); return { result: 'semantic', why: `merging main conflicts in ${conflicted.slice(0, 4).join(', ') || '?'} — the refresh lane owns it` }; }
+          if (w(['checkout', '--theirs', '--', ...conflicted]).status !== 0 || w(['add', '--', ...conflicted]).status !== 0) { w(['merge', '--abort']); return { result: 'error', why: 'taking main\'s side of the registration files failed' }; }
+        }
+      }
+      const vsMain = (args: string[]) => w(['diff', ...args, main!]).stdout;
+      prDiff = vsMain(['-U0', '--no-color', '--no-ext-diff']);
+      const ownNow = (file: string) => changedLinesOf(w(['diff', '--no-color', '--no-ext-diff', main!, '--', file]).stdout);
+      ctx = {
+        policy, branch: o.branch,
+        changed: new Set(vsMain(['--name-only']).split('\n').filter(Boolean)),
+        newFiles: vsMain(['--name-only', '--diff-filter=A']).split('\n').filter(Boolean),
+        baseRead: (f) => { const r = repo(['show', `${main}:${f}`]); return r.status === 0 ? r.stdout : null; },
+        ownChangeSame: (file, reviewedHash) => {
+          const commits = repo(['rev-list', `--max-count=${policy.resha.commitScan}`, head, `^${main}`]).stdout.split('\n').filter(Boolean);
+          for (const c of commits) {
+            const blob = repo(['show', `${c}:${file}`]);
+            if (blob.status !== 0 || sha256Of(blob.stdout) !== reviewedHash) continue;
+            const mb = sha(repo(['merge-base', c, main!]));
+            if (!mb) return false;
+            return changedLinesOf(repo(['diff', '--no-color', '--no-ext-diff', mb, c, '--', file]).stdout) === ownNow(file);
+          }
+          return false;
+        },
+      };
+    }
+    const e = editsFor(plan, o.pr, addedLines(prDiff), read, ctx);
+    if ('semantic' in e) { if (merged) w(['merge', '--abort']); return { result: 'semantic', why: e.semantic.slice(0, 400) }; }
+    for (const [f, t] of e.files) writeFileSync(join(wt, f), t);
     if (w(['add', '--', ...e.files.keys()]).status !== 0) return { result: 'error', why: 'git add failed' };
-    // own edits must not add whitespace errors either
-    if (w(['diff', '--cached', '--check']).status !== 0) return { result: 'semantic', why: 'the autofix edit itself fails diff --check' };
-    const msg = `autofix(land): mechanical pregate RED on #${o.pr} — ${kindCount(e.applied)}\n\n`
+    // own edits must not add whitespace errors either (after a merge: the edited files vs main, not main's own change)
+    const check = merged ? w(['diff', '--cached', '--check', main!, '--', ...e.files.keys()]) : w(['diff', '--cached', '--check']);
+    if (check.status !== 0) return { result: 'semantic', why: 'the autofix edit itself fails diff --check' };
+    const msg = `autofix(land): mechanical pregate RED on #${o.pr} — ${kindCount(e.applied)}${merged ? ` (merged origin/main ${main!.slice(0, 12)} first)` : ''}\n\n`
       + `The land graph's autofix lane (LAND10-AUTOFIX-LANE) fixed only the lines the ratchets named:\n`
       + e.applied.map(a => `- ${a.kind} ${a.file}:${a.line}`).slice(0, 40).join('\n') + '\n\n'
       + `${AUTOFIX_TRAILER}: ${kindCount(e.applied)}`;

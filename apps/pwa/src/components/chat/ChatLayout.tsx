@@ -15,6 +15,7 @@ import { MobileChatStatus } from './MobileChatStatus';
 import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot';
 import { ChatHistory } from './ChatHistory';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
+import { ElanStage } from './ElanStage';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectTabs } from '@/lib/project-living';
 import { ChatInput } from './ChatInput';
@@ -1355,7 +1356,11 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         </nav>}
         {livingProject && projectTab === 'Changes' && projectTabs(messages).includes('Changes') ? <div className="flex-1 overflow-y-auto p-4" aria-label="Changes">
           {messages.flatMap((message) => (message.blocks ?? []).filter((block) => block.kind === 'tool_diff').map((block) => block.kind === 'tool_diff' && <section key={block.blockId} className="mb-4"><h2 className="font-semibold">{block.filePath}</h2><pre className="overflow-x-auto text-xs">{block.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}${line.text}`)).join('\n')}</pre></section>))}
-        </div> : <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />}
+        </div> : <ElanStage project={livingProject ?? chatProjectId() ?? null}>
+          {/* DESKTOP-ELAN-STAGE — when an organ works for this project the conversation blooms into Elan tiles (it continues
+              inside the captain tile) and folds back when the organ dissolves. */}
+          <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />
+        </ElanStage>}
         <MemberProposalCard api={memberBoardApi} />
         {deployConfirm && <DeployConfirmCard question={deployConfirm.question}
           onNo={() => askQuestion.submit({ answers: { confirm: deployConfirm.no } })}

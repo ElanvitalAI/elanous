@@ -18,6 +18,10 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_takeover',
   // BROWSER-SECRET-INJECT (0.4.5)
   'desktop_browser_fill_credential',
+  // ELANOUS-BROWSER-SESSION-IMPORT (0.4.6)
+  'desktop_browser_import_session',
+  // ELANOUS-BROWSER-OTP-AUTOFILL (0.4.6)
+  'desktop_browser_fill_otp',
 ] as const;
 
 export type DesktopBrowserToolName = (typeof DESKTOP_BROWSER_TOOL_NAMES)[number];

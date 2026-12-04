@@ -26,6 +26,8 @@
 import { spawn } from 'child_process';
 import type { VerifierBuiltin, VerifierIssue, VerifierReport } from '../types.js';
 import { tscEnv } from '../../typecheck-ratchet.js';
+import { acquireSlot, releaseSlot } from '../../kit/tsc-radius/index.js';
+import { fileSlotPorts, loadTscRadiusPolicy } from '../../kit/tsc-radius/live.js';
 import { deriveTestPaths, runRelatedTests } from './test-heuristic.js';
 
 const TSC_ERROR_PATTERN = /error TS\d+:/g;
@@ -66,6 +68,8 @@ interface TscRunResult {
   timedOut: boolean;
   /** When set, spawn / process I/O failed before tsc could complete. */
   spawnError?: string;
+  /** The host ledger refused admission; no tsc was started. */
+  slotRefused?: string;
   /** Set when close was not a measurable tsc finish (signal / bad code / heap OOM). */
   unmeasured?: { exitCode: number | null; signal: NodeJS.Signals | null };
 }
@@ -202,14 +206,35 @@ async function runTsc(
   bgEnabled: boolean,
   bgMaxMs: number,
 ): Promise<TscRunResult> {
+  // This is a full-project tsc, including after the foreground timeout.
+  // Admission is nonblocking: an edit hook must not freeze the event loop for
+  // the policy's (potentially ten-minute) synchronous slot queue.
+  let release = () => {};
+  if (process.env.ELANOUS_TSC_SLOTS !== '0') {
+    try {
+      const policy = loadTscRadiusPolicy();
+      const ports = fileSlotPorts(policy.slots, undefined, true);
+      const slot = acquireSlot('land-full', { pid: process.pid, owner: 'code-feedback' }, ports, policy.slots, 0);
+      if (!slot.ok) return { errorCount: 0, sampleErrors: [], timedOut: false, slotRefused: slot.why };
+      release = () => releaseSlot(slot.entry, ports, policy.slots);
+    } catch (cause) {
+      return { errorCount: 0, sampleErrors: [], timedOut: false, slotRefused: `ledger-error: ${String(cause)}` };
+    }
+  }
+
   let resolveP!: (v: TscRunResult) => void;
   const promise = new Promise<TscRunResult>(r => { resolveP = r; });
-
-  const child = tscSpawner('bunx', ['tsc', '--noEmit'], {
-    cwd,
-    env: tscEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  let child: TscSpawnChild;
+  try {
+    child = tscSpawner('bunx', ['tsc', '--noEmit'], {
+      cwd,
+      env: tscEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (cause) {
+    release();
+    return { errorCount: 0, sampleErrors: [], timedOut: false, spawnError: String(cause) };
+  }
 
   const chunks: Buffer[] = [];
   const pushChunk = (c: Buffer | string) => {
@@ -267,6 +292,8 @@ async function runTsc(
 
   child.on('close', (code, signal) => {
     clearTimeout(timer);
+    // SIGTERM is only a request. Keep accounting until the child really closes.
+    release();
     const out = Buffer.concat(chunks).toString('utf8');
     const classified = classifyTscClose(code, signal, out);
     const matches = out.match(TSC_ERROR_PATTERN);
@@ -322,6 +349,14 @@ async function finalReport(
   bgEnabled: boolean,
   isBackgroundPickup: boolean,
 ): Promise<VerifierReport> {
+  if (run.slotRefused) {
+    return {
+      ok: false,
+      issues: [{ code: 'code-feedback.tsc-slot-refused', severity: 'info',
+        message: `tsc not run: host slot unavailable (${run.slotRefused}).`,
+        hint: 'Retry after capacity is available; this is not a clean typecheck.' }],
+    };
+  }
   if (run.spawnError) {
     return mkReport([{
       code: 'code-feedback.spawn-error',

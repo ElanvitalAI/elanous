@@ -30,7 +30,8 @@
 // when the LLM call itself threw.
 
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { getSkillIndex, type SkillIndexEntry } from '../../skills/index.js';
 import {
   routeWithFallback,

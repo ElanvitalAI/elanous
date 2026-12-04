@@ -1,4 +1,4 @@
-import type { LLMMessage, LLMOpts, LLMStreamEvent } from '../../llm.js';
+import type { LLMMessage, LLMOpts, LLMStreamEvent } from '../../llm/types.js';
 import type { LLMUsage } from '../../prompt-cache/types.js';
 import { estimateLlmCost } from '../../budget/llm-cost.js';
 import { jsonResponse } from './json-response.js';

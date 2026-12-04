@@ -1,0 +1,22 @@
+schema: 1
+world: fleet
+# GUARDIAN-SPOT-WORKERS — spot launch · onboard · preemption drain · stock/price fallback · budget · mass preemption (real graphs · fake cloud)
+scenarios:
+  - id: SPOT-LAUNCH-ONBOARD-TAKES-WORK
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-PREEMPT-DRAIN-CHECKPOINT
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-NO-STOCK-FALLBACK
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-PRICE-SPIKE-NEXT-ZONE
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-BUDGET-CAP-NO-LAUNCH
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-ON-DEMAND-POOL-FIRST
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-MASS-PREEMPTION
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-ONBOARD-FAIL-NEVER-WORKS
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-OWNERSHIP-REFUSED
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts

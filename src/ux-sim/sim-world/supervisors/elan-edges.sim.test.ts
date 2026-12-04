@@ -9,7 +9,7 @@
 //   E3  unreadable KPI source → DSP KPI null (not «0 met») · stale KPI file → unobservable(stale) · never a green
 //   E3a DSP hand pool unreadable → contract record unobservable(reason)                                   (DEFECT · test.todo)
 //   E3b guardian pulse with every sub `?` → card KPI typed unobservable, not a blind `?`
-//   E4  DSP assign ⊕ run-doctor restart-hand on the same HAND in one minute → at most one acts             (DEFECT · test.todo)
+//   E4  DSP assign ⊕ run-doctor restart-hand on the same HAND in one minute → at most one acts
 //   E5  host down mid-action (restart throws) → failed · ledger ok:false · failStreak · not counted as acted (self-check acted-0)
 //   E6  deploy not running → ONE repair card per deploy sha (a failed write = missing-organ, retried) · a new sha → a new card
 //   E7  brain budget per_hour_max reached mid-breach → rules path · «두뇌 예산 소진» recorded · next hour a turn again
@@ -127,8 +127,8 @@ function routeBrain(down: Set<string>, calls: string[], answer: string) {
 
 // ── DSP and run-doctor worlds (the real bodies ⊕ agent.yaml through supervisorTick) ─────────────────────────────────
 
-function dspHarness(hands: Hand[], cells: Cell[], opts: { readHands?: () => Hand[] | null } = {}) {
-  const root = newRoot('dsp');
+function dspHarness(hands: Hand[], cells: Cell[], opts: { readHands?: () => Hand[] | null; root?: string } = {}) {
+  const root = opts.root ?? newRoot('dsp');
   const hints: Record<string, { seat: string; until: string }> = {}; const mails: Array<{ key: string; to: string }> = [];
   const deps: DspDeps = {
     readHands: opts.readHands ?? (() => hands.map(h => ({ ...h }))),
@@ -150,7 +150,7 @@ function dspHarness(hands: Hand[], cells: Cell[], opts: { readHands?: () => Hand
   return { root, hints, mails, tick: async (m: number) => (await supervisorTick(card, body, ports, at(m))).report };
 }
 
-function rdHarness(restart: (seat: string) => Promise<{ ok: boolean; line: string }>) {
+function rdHarness(restart: (seat: string) => Promise<{ ok: boolean; line: string }>, root = newRoot('rd')) {
   const w = { views: [] as HandView[], restarts: [] as string[], ledger: [] as HandStallRow[], cards: [] as Array<{ key: string; to: string }> };
   const deps: RunDoctorDeps = {
     redGates: () => [], greens: () => new Map(), failedRuns: () => [], hosts: () => ['msb1'], inflight: () => false,
@@ -169,7 +169,6 @@ function rdHarness(restart: (seat: string) => Promise<{ ok: boolean; line: strin
       build: () => '5e1f0c2a9b7d4e6f', account: () => {},
     },
   };
-  const root = newRoot('rd');
   const card = loadCard('run-doctor');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const ports: AgentPorts = { memory, post: () => 1, beat: () => {}, speak: () => {}, llm: null,
@@ -191,7 +190,7 @@ describe('ELAN-HEALTH-SIMS — resident Elan edges', () => {
     const r = await pulse(w, 11, { facet: leaseFacet() }, d);
     expect(calls).toEqual(['openai-codex', 'claude', 'gemini', 'grok']);
     expect(r.picks).toEqual([]);                       // the rules' plan (empty for a pulse) — nothing added
-    expect(w.receipts).toEqual([]);                    // no judge receipt for a turn that never answered
+    expect(w.receipts).toEqual([{ agent: 'guardian', at: '2026-12-03T06:11:00.000Z', blocked: 'grok 503 overloaded', causes: ['acted-0: 11분 동안 행동 0 (규칙 계획 0)'], model: null, picks: [] }]); // blocked turn is recorded, not mistaken for an answer
     const inc = r.incidents.find(i => i.key.startsWith('elan-contradiction:guardian:'));
     expect(inc?.detail).toContain('두뇌 막힘(grok 503 overloaded) — 규칙 경로만');
     expect(r.facts.some(f => f.includes('엘란 자기 점검 위반') && f.includes('두뇌 막힘(grok 503 overloaded)'))).toBe(true);
@@ -268,14 +267,27 @@ describe('ELAN-HEALTH-SIMS — resident Elan edges', () => {
     expect(g?.kpi.blind).toBe(0);
   });
 
-  defect('E4', 'DSP assign ⊕ run-doctor restart-hand on the same HAND in one minute → at most one Elan acts on it', 'ELAN-HAND-CROSS-LEASE (DSP readHandHealth is not wired live · neither Elan sees the other\'s act on the hand)', async () => {
+  scene('E4', 'DSP assign and run-doctor restart cannot both act on one hand', async () => {
+    const root = newRoot('shared');
     const dsp = dspHarness([{ seat: 'HAND-24', state: 'idle', since: at(-20).getTime() }],
-      [{ id: 'DESKTOP-MY-APP-RUN', title: 'my app run', status: 'yellow', priority: 'P0', owner: 'UX', coordinatorHeld: true, paths: [] }]);
-    const rd = rdHarness(async () => ({ ok: true, line: 'migrate · seat-control migrate 수락(같은 세션)' }));
+      [{ id: 'DESKTOP-MY-APP-RUN', title: 'my app run', status: 'yellow', priority: 'P0', owner: 'UX', coordinatorHeld: true, paths: [] }], { root });
+    const rd = rdHarness(async () => ({ ok: true, line: 'migrate · seat-control migrate 수락(같은 세션)' }), root);
     rd.w.views = [{ seat: 'HAND-24', address: 'minih:w3:p1', host: 'minih', status: { state: 'IDLE', since: at(-20).getTime() }, activity: 'idle', lastOutputAtMs: at(-20).getTime(), screen: STALE_SCREEN }];
     const a = await dsp.tick(0); const b = await rd.tick(0);
     const onHand = [...a.acted, ...b.acted].filter(k => k.includes('HAND-24'));
-    expect(onHand.length).toBeLessThanOrEqual(1);
+    expect(onHand).toEqual(['assign:DESKTOP-MY-APP-RUN@HAND-24']);
+    expect(rd.w.restarts).toEqual([]);
+  });
+
+  scene('E4b', 'restart first prevents a stale DSP assignment', async () => {
+    const root = newRoot('shared-reverse');
+    const dsp = dspHarness([{ seat: 'HAND-24', state: 'idle', since: at(-20).getTime() }],
+      [{ id: 'DESKTOP-MY-APP-RUN', title: 'my app run', status: 'yellow', priority: 'P0', owner: 'UX', coordinatorHeld: true, paths: [] }], { root });
+    const rd = rdHarness(async () => ({ ok: true, line: 'restarted' }), root);
+    rd.w.views = [{ seat: 'HAND-24', address: 'minih:w3:p1', host: 'minih', status: { state: 'IDLE', since: at(-20).getTime() }, activity: 'idle', lastOutputAtMs: at(-20).getTime(), screen: STALE_SCREEN }];
+    const a = await rd.tick(0); const b = await dsp.tick(0);
+    expect([...a.acted, ...b.acted].filter(k => k.includes('HAND-24'))).toEqual(['restart-hand:stall:HAND-24']);
+    expect(dsp.hints).toEqual({});
   });
 
   scene('E5', 'host down mid-action (restart throws) → failed · ledger ok:false · failStreak · never counted as acted', async () => {

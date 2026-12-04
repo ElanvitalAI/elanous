@@ -25,7 +25,7 @@ function observeGoalAuthor(
   debug.log(category === 'goal-author' ? 'harness.author' : 'harness.author.clarify', event, data);
 }
 import { getUserConfig } from '../user-config/reader.js';
-import type { LLMMessage, LLMOpts } from '../llm.js';
+import type { LLMMessage, LLMOpts } from '../llm/types.js';
 
 export type GoalAuthorGrade = 'full' | 'lite';
 export type GoalAuthorGradeSource = 'flag' | 'env' | 'config' | 'default';

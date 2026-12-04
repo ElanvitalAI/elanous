@@ -321,20 +321,46 @@ export function writeLoopViewTab(stateRoot: string, change: { agent: string; ws?
   return next;
 }
 
+/** The `…/bin/elanous.mjs` a loop view pane runs · undefined = the command names no install (a bare `eln loop view`). */
+export function loopViewPaneBin(command: readonly string[] | undefined): string | undefined {
+  return command?.find(part => /(?:^|\/)bin\/elanous\.mjs$/u.test(part));
+}
+
 /**
- * Pure: which recorded view tabs to (re)open — a recorded agent with no live `loop view <id>` pane in its space. A pane in another
- * space is moved (close there · open here). Unknown agents (agent.yaml gone) are skipped, never opened.
+ * Pure: which recorded view tabs to (re)open and which view tabs to close — ONE live `loop view <id>` pane per agent, in its space,
+ * on the current install (LOOP-VIEW-NO-GARBAGE · 대표 12-04 09:53 «기존 가비지가 남는 것은 구조 문제»):
+ *  - a pane in another space is moved (close there · open here);
+ *  - a second pane of the same agent in its space is closed (the first one on the current install is kept);
+ *  - with `currentBin`, a pane whose command runs another install's `bin/elanous.mjs` is stale (an older rail) — closed, and a
+ *    fresh one is opened when no current pane is left. A command naming no install is never judged stale.
+ * Unknown agents (agent.yaml gone) are skipped, never opened.
  */
-export function planLoopViewTabs(decls: readonly LoopViewTabDecl[], listing: ElsListing, known: ReadonlyMap<string, string>): { open: Array<{ agent: string; ws: string; title: string }>; close: Array<{ tab: string; agent: string }> } {
+export function planLoopViewTabs(decls: readonly LoopViewTabDecl[], listing: ElsListing, known: ReadonlyMap<string, string>, opts: { readonly currentBin?: string } = {}): { open: Array<{ agent: string; ws: string; title: string }>; close: Array<{ tab: string; agent: string }> } {
   const open: Array<{ agent: string; ws: string; title: string }> = []; const close: Array<{ tab: string; agent: string }> = [];
   const wsName = (id: string | undefined): string | undefined => (listing.workspaces ?? []).find(w => w.id === id)?.name;
+  const stale = (p: ElsPaneLike): boolean => {
+    if (!opts.currentBin) return false;
+    const bin = loopViewPaneBin(p.command);
+    return bin !== undefined && bin !== opts.currentBin;
+  };
+  const closing = new Set<string>();
+  const closeTab = (p: ElsPaneLike, agent: string): void => { if (p.tab && !closing.has(p.tab)) { closing.add(p.tab); close.push({ tab: p.tab, agent }); } };
   for (const d of decls) {
     const title = known.get(d.agent);
     if (!title) continue;
     const panes = (listing.panes ?? []).filter(p => p.state !== 'exited' && loopViewPaneAgent(p.command) === d.agent);
     const here = panes.filter(p => p.workspace === d.ws || wsName(/^(?:[^:]+:)?([^/]+)\//u.exec(p.address ?? '')?.[1]) === d.ws);
-    for (const p of panes) if (!here.includes(p) && p.tab) close.push({ tab: p.tab, agent: d.agent });
-    if (!here.length) open.push({ agent: d.agent, ws: d.ws, title });
+    const keep = here.find(p => !stale(p));
+    for (const p of panes) if (p !== keep) closeTab(p, d.agent);
+    if (!keep) open.push({ agent: d.agent, ws: d.ws, title });
   }
   return { open, close };
+}
+
+/** The one live view pane `planLoopViewTabs` keeps for an agent in its space (for focus) · undefined = none. */
+export function keptLoopViewPane<P extends ElsPaneLike>(agent: string, ws: string, listing: { readonly workspaces?: ElsListing['workspaces']; readonly panes?: readonly P[] }, currentBin?: string): P | undefined {
+  const wsName = (id: string | undefined): string | undefined => (listing.workspaces ?? []).find(w => w.id === id)?.name;
+  return (listing.panes ?? []).find(p => p.state !== 'exited' && loopViewPaneAgent(p.command) === agent
+    && (p.workspace === ws || wsName(/^(?:[^:]+:)?([^/]+)\//u.exec(p.address ?? '')?.[1]) === ws)
+    && (!currentBin || (loopViewPaneBin(p.command) ?? currentBin) === currentBin));
 }

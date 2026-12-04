@@ -79,9 +79,27 @@ export function isInside(path: string, root: string): boolean {
   return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep);
 }
 
+/** HAND-RELEASE-MULTI-BOARD ① — every board a return ritual reads for the hand's OTHER WIP: the board it was called for,
+ *  the working board and every scheduled board, deduped. A cell held on a later board (a 0.4.3 fallthrough claim with the
+ *  working board at 0.4.2) still protects its trees — the release that follows a fallthrough claim no longer clears them. */
+export function releaseHeldBoards(calledFor: string, working: string, scheduled: readonly string[], isBoard: (v: string) => boolean): readonly string[] {
+  const out = [calledFor.trim(), working.trim()].filter(Boolean);
+  for (const v of scheduled) {
+    const t = v.trim();
+    if (t && isBoard(t) && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
 // ── the ritual ──────────────────────────────────────────────────────────────────────────────────────
 
 export interface HandClaim { readonly cell: string; readonly status: string; readonly owner: string | null; readonly writer: string | null }
+/** HAND-RELEASE-BLOCK-RESUME ② — the cell's open block row (steward/space/cell-block.ts CellBlockRow, trimmed): a park
+ *  (`park: true` — the hand's own wait, not the board's) is never resumed. */
+export interface HandBlockRow {
+  readonly version: string; readonly cell: string; readonly by: string; readonly on: string; readonly at: string;
+  readonly reason?: string; readonly park?: boolean; readonly cause?: string; readonly dependsOn?: string; readonly decisionOwner?: string;
+}
 /** `ignored` = the tree holds git-ignored files (`git status --porcelain --ignored` «!!») — an archive branch cannot keep them,
  *  so such a tree is never removed (Terra #40824 must-fix 1). Absent = unknown → treated as present. */
 export interface HandWorktree { readonly path: string; readonly branch: string | null; readonly head: string; readonly dirty: boolean; readonly unpushed: number; readonly ignored?: boolean }
@@ -96,7 +114,10 @@ export interface HandReleaseDeps {
   readonly clearWriter: (claim: HandClaim, actor: string) => 'swapped' | 'lost' | 'missing';
   /** ① owner → the coordinator when the hand owns the cell (compare-and-swap). */
   readonly returnOwner: (claim: HandClaim, to: string, actor: string) => 'swapped' | 'lost' | 'missing';
-  /** ② the other yellow cells the hand still holds (owner or writer) — while any is held, only this cell's trees are cleared. */
+  /** ② the other yellow cells the hand still holds (owner or writer) — while any is held, only this cell's trees are cleared.
+   *  HAND-RELEASE-MULTI-BOARD ① — the hand's WIP may sit on ANOTHER board than the one this ritual was called for (a 0.4.3
+   *  fallthrough cell with the working board at 0.4.2): the LIVE deps walk every active board ({@link releaseHeldBoards}),
+   *  so the other cell's trees are still protected. A stub deps answers for the boards it knows. */
   readonly heldCells: (seat: string, except: string) => readonly string[];
   /** ① the cell's coordinator: the board owner when it is not the hand, else the hand's ladder parent. */
   readonly coordinatorOf: (seat: string, claim: HandClaim | null) => string;
@@ -126,6 +147,12 @@ export interface HandReleaseDeps {
   readonly requestReset: (seat: string, how: string) => boolean;
   /** ⑤ file names at the top of the seat folder. */
   readonly listDir: (dir: string) => readonly string[];
+  /** HAND-RELEASE-BLOCK-RESUME ② — the open block on the released cell, any board (cell-blocks.jsonl). Absent = no block
+   *  ledger (nothing to resume); a park row is the hand's own wait and is never resumed. */
+  readonly openBlock?: (cell: string) => HandBlockRow | undefined;
+  /** HAND-RELEASE-BLOCK-RESUME ② — append one `op: 'resume'` row (closeStatus closed-unanswered — the awaited seat never
+   *  answered, the hand is gone). true = the row was taken. Fail-open like every step. */
+  readonly resumeBlock?: (block: HandBlockRow, actor: string, reason: string) => boolean;
   /** the path ledger + fact. */
   readonly record: (report: HandReleaseReport) => void;
 }
@@ -147,6 +174,8 @@ export interface HandReleaseReport {
   readonly mailForwarded?: ReadonlyArray<{ readonly id: number; readonly to: string; readonly as: number }>;
   readonly reset?: { readonly how: string; readonly requested: boolean };
   readonly secretFiles?: readonly string[];
+  /** HAND-RELEASE-BLOCK-RESUME ② — the open blocks this return closed (closed-unanswered). */
+  readonly blocksResumed?: ReadonlyArray<{ readonly cell: string; readonly version: string; readonly on: string }>;
   readonly errors: readonly string[];
 }
 
@@ -194,6 +223,20 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   }
   let tagsDropped: readonly string[] = [];
   if (deps.dropTags) { try { tagsDropped = deps.dropTags(seat); } catch (e) { errors.push(`tags: ${err(e)}`); } }
+
+  // HAND-RELEASE-BLOCK-RESUME ② — the cell's open block (not a park) closes closed-unanswered: the awaited seat may
+  // answer into a cell whose holder is already gone; one resume row says so (fail-open, named in the report).
+  let blocksResumed: ReadonlyArray<{ readonly cell: string; readonly version: string; readonly on: string }> = [];
+  if (deps.openBlock && deps.resumeBlock) {
+    try {
+      const block = deps.openBlock(cell);
+      if (block && !block.park) {
+        const reason = `hand-release: ${seat} returned ${cell} while the block stayed open`;
+        if (deps.resumeBlock(block, seat, reason)) blocksResumed = [{ cell: block.cell, version: block.version, on: block.on }];
+        else errors.push(`block resume: ${cell} on ${block.on} — the ledger did not take the row`);
+      }
+    } catch (e) { errors.push(`block resume: ${err(e)}`); }
+  }
 
   // ⑥ unread mail about the cell → the coordinator (then acked on the hand).
   const mailForwarded: Array<{ id: number; to: string; as: number }> = [];
@@ -265,7 +308,7 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   }
 
   const report: HandReleaseReport = { ...base, status: errors.length || keptIgnored.length ? 'partial' : 'done', ...(coordinator ? { coordinator } : {}), claim: { writer, owner },
-    tagsDropped, othersHeld, worktrees, stopped, stopFailed, mailForwarded, ...(reset ? { reset } : {}), secretFiles, errors };
+    tagsDropped, othersHeld, worktrees, stopped, stopFailed, mailForwarded, ...(blocksResumed.length ? { blocksResumed } : {}), ...(reset ? { reset } : {}), secretFiles, errors };
   try { deps.record(report); } catch { /* the ledger never blocks the return */ }
   return report;
 }

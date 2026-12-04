@@ -431,7 +431,7 @@ describe('createMcpProxyRuntime', () => {
   test('registerMcpClients carries a listed tool output template into the registered runtime result', async () => {
     const registered: Array<{ run: (args: Record<string, unknown>, ctx: { surface: 'mcp' }) => Promise<unknown> }> = [];
     const handle = await registerMcpClients({
-      servers: [{ id: 'remote', transport: 'stdio' as const, command: ['fake'], authorizedTools: ['templated'] }],
+      servers: [{ id: 'remote', transport: 'stdio' as const, command: [process.execPath], authorizedTools: ['templated'] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: () => {} },
       createClient: () => ({
@@ -532,7 +532,7 @@ describe('registerMcpClients authorization wiring', () => {
       dispose: async () => {},
     });
     const first = await registerMcpClients({
-      servers: [{ id: 'remote', transport: 'stdio' as const, command: ['fake'], authorizedTools: ['pay'] }],
+      servers: [{ id: 'remote', transport: 'stdio' as const, command: [process.execPath], authorizedTools: ['pay'] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: () => {} },
       createClient,
@@ -550,7 +550,7 @@ describe('registerMcpClients authorization wiring', () => {
     expect(calls).toBe(1);
 
     const second = await registerMcpClients({
-      servers: [{ id: 'remote', transport: 'stdio' as const, command: ['fake'] }],
+      servers: [{ id: 'remote', transport: 'stdio' as const, command: [process.execPath] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: () => {} },
       createClient,
@@ -578,7 +578,7 @@ describe('registerMcpClients authorization wiring', () => {
     // ⭐ 두 부팅이 «같은 serverId» 로 각각 허가를 받는다. 한쪽을 내려도 다른 쪽이 살아 있어야
     //    「원장을 부팅이 소유한다」가 참이다. ⛔ 전역 원장이면 첫 shutdown 이 둘 다 끊는다.
     const boot = () => registerMcpClients({
-      servers: [{ id: 'same-server', transport: 'stdio' as const, command: ['fake'], authorizedTools: ['pay'] }],
+      servers: [{ id: 'same-server', transport: 'stdio' as const, command: [process.execPath], authorizedTools: ['pay'] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: () => {} },
       createClient,
@@ -623,7 +623,7 @@ describe('registerMcpClients authorization wiring', () => {
     });
     let seen = 0;
     const failed = await registerMcpClients({
-      servers: [{ id: 'half-remote', transport: 'stdio' as const, command: ['fake'], authorizedTools: ['first', 'second'] }],
+      servers: [{ id: 'half-remote', transport: 'stdio' as const, command: [process.execPath], authorizedTools: ['first', 'second'] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: () => {} },
       createClient,
@@ -744,7 +744,7 @@ describe('config → registerMcpClients 왕복 — 허가가 실제로 도달한
     const cfgPath = join(root, 'config.json');
     try {
       writeFileSync(cfgPath, JSON.stringify({
-        mcp: { servers: [{ id: 'remote', transport: 'stdio', command: ['fake'], authorizedTools: ['pay'] }] },
+        mcp: { servers: [{ id: 'remote', transport: 'stdio', command: [process.execPath], authorizedTools: ['pay'] }] },
       }));
       resetUserConfig();
       const servers = buildUserConfig(cfgPath).mcp!.servers;
@@ -794,7 +794,7 @@ describe('부팅 — 허가 0 인 서버는 «이름을 대고» 무엇을 적�
     const infos: string[] = [];
     const handle = await registerMcpClients({
       servers: [{
-        id: 'xcodebuild', transport: 'stdio' as const, command: ['fake'],
+        id: 'xcodebuild', transport: 'stdio' as const, command: [process.execPath],
         ...(authorizedTools ? { authorizedTools } : {}),
       }],
       handshakeTimeoutMs: 0,
@@ -844,7 +844,7 @@ describe('부팅 — 허가 0 인 서버는 «이름을 대고» 무엇을 적�
     const warns: string[] = [];
     const handle = await registerMcpClients({
       // 따옴표·개행이 든 id — 그대로 보간하면 예시 JSON 이 깨지고 로그 줄이 위조된다.
-      servers: [{ id: 'ev"il\nINJECTED', transport: 'stdio' as const, command: ['fake'] }],
+      servers: [{ id: 'ev"il\nINJECTED', transport: 'stdio' as const, command: [process.execPath] }],
       handshakeTimeoutMs: 0,
       logger: { info: () => {}, warn: (m) => warns.push(m) },
       createClient: () => ({
@@ -869,7 +869,7 @@ describe('부팅 — 허가 0 인 서버는 «이름을 대고» 무엇을 적�
     }) as never);
     try {
       const handle = await registerMcpClients({
-        servers: [{ id: 'xcodebuild', transport: 'stdio' as const, command: ['fake'], authorizedTools: ['build'] }],
+        servers: [{ id: 'xcodebuild', transport: 'stdio' as const, command: [process.execPath], authorizedTools: ['build'] }],
         handshakeTimeoutMs: 0,
         logger: { info: () => {}, warn: () => {} },
         createClient: () => ({

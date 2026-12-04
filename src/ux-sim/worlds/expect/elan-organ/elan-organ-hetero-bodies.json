@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-HETERO-BODIES": {
+      "expect": "red",
+      "reason": "The assignment interface does not yet expose all common membranes.",
+      "redReason": "organ assignment lacks aggregate row, heartbeat and nexus signal in its shared interface"
+    }
+  }
+}

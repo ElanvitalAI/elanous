@@ -1,0 +1,18 @@
+kind: fill
+graph: workflow
+title: Fill an HWPX/HWP form
+description: Fill the labelled cells, click-here fields and {{placeholders}} of an existing form, keeping its formatting.
+inputs:
+  type: object
+  required: [form, fields, output]
+  properties:
+    form: { type: string, title: Form file (.hwpx or .hwp) }
+    fields: { type: object, title: Label → value }
+    output: { type: string, title: Output path ending in .hwpx, .hwp or .md }
+outputs:
+  type: object
+  properties:
+    output: { type: string }
+    unmatched: { type: array }
+run:
+  skill: { name: hangul-docs, prompt: "command=fill\nform={{inputs.form}}\noutput={{inputs.output}}\nfields={{inputs.fields}}" }

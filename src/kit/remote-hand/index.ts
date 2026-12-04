@@ -25,7 +25,7 @@ export type RemoteHandPlatform = 'darwin' | 'linux';
 const GATE_DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
 /** HQ-QUERY-GATE (대표 12-02 «조회 관문을 둬서 캐시가 쓰이도록 · 원격손들») — the wrapper's read path: `work next` · `msg list`
- *  go to the HQ nexus (`GET https://<hq>.<tailnet domain>:31415/hq/q` · kit/hq-query-gate) — no ssh, no new process on HQ.
+ *  ⊕ (HQ-CLI-RESIDENT) the ledger door `work hq-tool` (seat ⊕ this host = the marks the ssh line sets) go to the HQ nexus (`GET https://<hq>.<tailnet domain>:31415/hq/q` · kit/hq-query-gate) — no ssh, no new process on HQ.
  *  Only a 200 with an exit code is an answer; anything else (nexus down · 400 not a gate query · 409 a claim · 503 busy ·
  *  curl missing · ELANOUS_HQ_GATE_OFF=1) falls through to the ssh path unchanged. ELANOUS_HQ_GATE_URL overrides the base. */
 function hqGateLines(domain: string): string[] {
@@ -33,12 +33,12 @@ function hqGateLines(domain: string): string[] {
     `GATE_DOMAIN=${domain}`,
     'gate_try() {',
     '  local hq=$1; shift',
-    '  case "${1:-} ${2:-}" in "work next"|"msg list") ;; *) return 1 ;; esac',
+    '  case "${1:-} ${2:-}" in "work next"|"msg list"|"work hq-tool") ;; *) return 1 ;; esac',
     '  [ -z "${ELANOUS_HQ_GATE_OFF:-}" ] || return 1',
     '  command -v curl >/dev/null 2>&1 || return 1',
     `  local base="\${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:${DEFAULT_NEXUS_HTTP_PORT}}" d st e a`,
     '  d=$(mktemp -d 2>/dev/null) || return 1',
-    '  local args=(--data-urlencode "seat=$SEAT")',
+    '  local args=(--data-urlencode "seat=$SEAT" --data-urlencode "host=$(hostname -s 2>/dev/null || hostname)")',
     '  for a in "$@"; do args+=(--data-urlencode "a=$a"); done',
     '  st=$(curl -sS -G --connect-timeout 3 --max-time "${ELANOUS_HQ_GATE_MAX_TIME:-6}" -o "$d/b" -D "$d/h" -w \'%{http_code}\' "${args[@]}" "$base/hq/q" 2>/dev/null)',
     '  gate_rc=$(tr -d \'\\r\' < "$d/h" 2>/dev/null | grep -i \'^x-eln-exit:\' | tail -1 | sed \'s/^[^:]*: *//\')',

@@ -69,12 +69,18 @@ export function loadBrainFamilies(path = organBrainsPath()): BrainFamilies {
 }
 
 /** Pure: the brain of one task Elan. `decl` = the member's `brain:` (organ.yaml) ⊕ the template's (agent.yaml) — the first set wins. */
+/** The brain door's choice over the Elan-eligible steps (kit/brain-door · GUARDIAN-BRAIN-ROUTER): given the steps in grade order,
+ *  the route that can think on this host now (rotation · windows · sign-in · failure holds) — or a refusal with every reason. */
+export type BrainChooser = (steps: readonly string[]) => { readonly route: string; readonly why: string; readonly skipped: readonly { readonly route: string; readonly why: string }[] }
+  | { readonly refused: string; readonly skipped: readonly { readonly route: string; readonly why: string }[] };
+
 export function elanBrain(decl: { readonly member?: string | null; readonly template?: string | null; readonly agent: string },
-  policy: LoopVoicePolicy, routeOf: RouteLookup, families: BrainFamilies, blocked: ReadonlySet<string> = new Set()): ElanBrain | { readonly refused: string; readonly skipped: readonly { route: string; why: string }[] } {
+  policy: LoopVoicePolicy, routeOf: RouteLookup, families: BrainFamilies, blocked: ReadonlySet<string> = new Set(), choose?: BrainChooser): ElanBrain | { readonly refused: string; readonly skipped: readonly { route: string; why: string }[] } {
   const declared = decl.member?.trim() || decl.template?.trim() || null;
   const { grade, steps } = agentVoiceSteps(decl.agent, declared, policy);
   const skipped: { route: string; why: string }[] = [];
   const seen = new Set<string>();
+  const eligible: { id: string; family: BrainFamily; modelId: string }[] = [];
   for (const step of steps) {
     const [rawId] = step.replace(/^route:/u, '').split('@');
     const id = (rawId ?? '').trim();
@@ -85,7 +91,16 @@ export function elanBrain(decl: { readonly member?: string | null; readonly temp
     const f = families[r.provider];
     if (!f) { skipped.push({ route: id, why: `provider ${r.provider} is not an Elan body brain (brains.yaml)` }); continue; }
     if (blocked.has(f.family)) { skipped.push({ route: id, why: `family ${f.family} blocked now` }); continue; }
-    return { declared, grade, route: id, family: f.family, channel: f.channel, model: `${f.prefix}${r.modelId}`, skipped };
+    if (!choose) return { declared, grade, route: id, family: f.family, channel: f.channel, model: `${f.prefix}${r.modelId}`, skipped };
+    eligible.push({ id, family: f, modelId: r.modelId });
+  }
+  if (choose && eligible.length) {
+    const c = choose(eligible.map(e => e.id));
+    skipped.push(...c.skipped.filter(s => !s.why.startsWith('ranked after')));
+    if ('route' in c) {
+      const e = eligible.find(x => x.id === c.route)!;
+      return { declared, grade, route: e.id, family: e.family.family, channel: e.family.channel, model: `${e.family.prefix}${e.modelId}`, skipped };
+    }
   }
   return { refused: `no brain for ${decl.agent} (${declared ?? 'default steps'}): ${skipped.map(s => `${s.route} — ${s.why}`).join(' · ') || 'no steps'}`, skipped };
 }

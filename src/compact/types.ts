@@ -4,7 +4,7 @@
 // stages. The pipeline takes `LLMMessage[]` in and returns
 // `LLMMessage[]` out — never mutates the input array.
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 /** Tunables exposed to user-config + slash invocations. Defaults
  *  follow the 3-ref RESEARCH:

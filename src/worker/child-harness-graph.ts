@@ -14,7 +14,7 @@
 // 세 얼굴: 관측 = the run ledger of the child's runId (graph events · node kinds · launch door fleet-batch) ⊕ the capsule's end line
 //          `graph <stage> · run <id> · pr <url>` · 판단 근거 = the graph YAML's terminal_status ⊕ the policy's engines map ·
 //          수복과 인계 = a failed terminal is an incomplete end naming the stage and run id (run-doctor reads that run's ledger).
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
@@ -33,10 +33,24 @@ export interface ChildHarnessEngineSettings {
   /** Goal file name inside the capsule's scratch dir (the `{goal_file}` argv slot). */
   readonly goalFile: string;
   /** CHILD-HARNESS-DONE-NEEDS-ARTIFACT: what a «done» must leave behind — graph terminal → artifact · agent engine done → artifact. */
-  readonly doneArtifact: { readonly graph: Readonly<Record<string, DoneArtifact>>; readonly agent: DoneArtifact | null };
+  readonly doneArtifact: { readonly graph: Readonly<Record<string, DoneArtifact>>; readonly agent: DoneArtifact | null;
+    /** Per-runtime artifact of an agent-engine «done» (a document body = `envelope` · no PR) — wins over `agent`. */
+    readonly runtime: Readonly<Record<string, DoneArtifact>> };
+  /** ELAN-DOCUMENT-BODY: the generic body selector — the deliverable kind an Elan declares (task.organs.deliverable) → the runtime
+   *  its body runs (code → the PR pipeline · document/data/media → the document body). */
+  readonly deliverableRuntime: Readonly<Record<string, string>>;
 }
 
-export const DONE_ARTIFACTS = ['pr'] as const;
+/** ELAN-BODY-NO-GIT-WORKDIR: does a body of this deliverable kind need a git checkout? Only a body whose «done» is a PR (a code body)
+ *  works in a worktree of the repo; an envelope body (document · data · media) works in its own contract dir — a single-machine
+ *  user's plain folder is enough. The answer comes from the policy (deliverable_runtime → done_artifact), never from the kind's name. */
+export function bodyNeedsCheckout(s: ChildHarnessEngineSettings, kind: string): boolean {
+  const runtime = s.deliverableRuntime[kind];
+  if (!runtime) return true; // an undeclared kind is refused at spawn — never assumed to be a plain body
+  return (s.doneArtifact.runtime[runtime] ?? s.doneArtifact.agent) !== 'envelope';
+}
+
+export const DONE_ARTIFACTS = ['pr', 'envelope'] as const;
 export type DoneArtifact = (typeof DONE_ARTIFACTS)[number];
 
 export function parseChildHarnessEngineSettings(raw: unknown): { settings: ChildHarnessEngineSettings | null; errors: string[] } {
@@ -74,8 +88,22 @@ export function parseChildHarnessEngineSettings(raw: unknown): { settings: Child
   if (da.agent !== undefined && da.agent !== null) {
     if (isArtifact(da.agent)) agentArtifact = da.agent; else errors.push(`drivers.child-harness.done_artifact.agent: one of ${DONE_ARTIFACTS.join(' | ')} is required`);
   }
+  const runtimeArtifacts: Record<string, DoneArtifact> = {};
+  if (da.runtime !== undefined) {
+    if (!da.runtime || typeof da.runtime !== 'object' || Array.isArray(da.runtime)) errors.push('drivers.child-harness.done_artifact.runtime: a mapping runtime → artifact is required');
+    else for (const [rt, a] of Object.entries(da.runtime as Record<string, unknown>)) {
+      if (isArtifact(a)) runtimeArtifacts[rt] = a; else errors.push(`drivers.child-harness.done_artifact.runtime.${rt}: one of ${DONE_ARTIFACTS.join(' | ')} is required`);
+    }
+  }
+  const deliverableRuntime: Record<string, string> = {};
+  if (d.deliverable_runtime !== undefined) {
+    if (!d.deliverable_runtime || typeof d.deliverable_runtime !== 'object' || Array.isArray(d.deliverable_runtime)) errors.push('drivers.child-harness.deliverable_runtime: a mapping deliverable kind → runtime is required');
+    else for (const [k, v] of Object.entries(d.deliverable_runtime as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) deliverableRuntime[k] = v.trim(); else errors.push(`drivers.child-harness.deliverable_runtime.${k}: a runtime name is required`);
+    }
+  }
   return errors.length > 0 ? { settings: null, errors }
-    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact } }, errors };
+    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact, runtime: runtimeArtifacts }, deliverableRuntime }, errors };
 }
 
 export function loadChildHarnessEngineSettings(path: string): ChildHarnessEngineSettings {
@@ -211,10 +239,62 @@ export type PrExists = (ref: string) => boolean | null;
 /** Pure: a «done» end whose required artifact is missing becomes blocked (the capsule then keeps its worktree for autopsy).
  *  Not done, or no artifact required → unchanged. PR named and exists → done. PR named but cannot be checked → done, reason
  *  says unverified. PR named and absent, or no PR named → blocked «done without artifact: …». */
-export function requireDoneArtifact(end: ChildHarnessContinueResult, artifact: DoneArtifact | null, prRef: string | null, prExists: PrExists): ChildHarnessContinueResult {
+export function requireDoneArtifact(end: ChildHarnessContinueResult, artifact: DoneArtifact | null, prRef: string | null, prExists: PrExists,
+  envelopes: () => readonly string[] = () => []): ChildHarnessContinueResult {
   if (end.state !== 'done' || artifact === null) return end;
+  // a document body's «done» = at least one valid elan-artifact@1 envelope in its artifacts dir (no PR · GitHub never asked)
+  if (artifact === 'envelope') {
+    const ids = envelopes();
+    if (!ids.length) return { ...end, state: 'blocked', reason: `done without artifact: no elan-artifact@1 envelope (${end.reason})` };
+    // the checked evidence rides the result the Elan judges (its reply is prose — 12-04 KD run11 aws2: hint-free units, the bodies
+    // wrote valid envelopes but never said «elan-artifact@1» in their reply, so the pack's artifact judge failed every body)
+    const checked = `checked: elan-artifact@1 envelope(s) ${ids.join(' · ')}`;
+    return { ...end, reply: end.reply ? `${end.reply}\n${checked}` : checked, reason: `${end.reason} · ${checked}` };
+  }
   if (prRef === null) return { ...end, state: 'blocked', reason: `done without artifact: no PR named (${end.reason})` };
   const seen = prExists(prRef);
   if (seen === false) return { ...end, state: 'blocked', reason: `done without artifact: PR ${prRef} not found (${end.reason})` };
   return seen === null ? { ...end, reason: `${end.reason} · PR ${prRef} unverified` } : { ...end, reason: `${end.reason} · PR ${prRef}` };
+}
+
+// ---------- follow the capsule's latest walk (fleet 12-04 04:4x: 7/8 envelopes «timeout · graph no-terminal · run none» while
+// the supervisor's re-walk (si-run-<run>-2) had opened the PR) ----------
+
+/** The run a capsule launched, read from its run ledger (`<stateRoot>/run-ledger/run-*.jsonl` · the run-origin actor
+ *  `fleet-capsule:<id>` the driver stamps) ⊕ the last PR URL that ledger names. Files older than `sinceMs` are skipped. */
+export function findCapsuleRun(stateRoot: string, capsuleId: string, sinceMs: number): { runId: string; prUrl: string | null } | null {
+  const dir = join(stateRoot, 'run-ledger');
+  let names: string[];
+  try { names = readdirSync(dir).filter((n) => n.startsWith('run-') && n.endsWith('.jsonl')); } catch { return null; }
+  const actor = `"actor":"fleet-capsule:${capsuleId}"`;
+  for (const name of names) {
+    const file = join(dir, name);
+    try {
+      if (statSync(file).mtimeMs < sinceMs) continue;
+      const text = readFileSync(file, 'utf8');
+      if (!text.includes(actor)) continue;
+      const urls = [...text.matchAll(/https:\/\/[^"\s\\]+\/pull\/\d+/g)];
+      return { runId: name.slice(0, -'.jsonl'.length), prUrl: urls.at(-1)?.[0] ?? null };
+    } catch { /* unreadable ledger — next */ }
+  }
+  return null;
+}
+
+/** The latest walk of a run: `si-<run>`, `si-<run>-2` … — the highest one whose ledger exists (null when none). */
+export function latestGraphWalk(stateRoot: string, graphId: string, runId: string): string | null {
+  const base = `si-${runId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+  const exists = (id: string): boolean => existsSync(join(stateRoot, 'graph-runs', graphId, `${id}.json`));
+  if (!exists(base)) return null;
+  let last = base;
+  for (let n = 2; exists(`${base}-${n}`); n++) last = `${base}-${n}`;
+  return last;
+}
+
+/** Fill what the process did not print (stopped · timed out · crashed) from the ledgers: run id · latest walk · PR. */
+export function withLedgerFacts(end: GraphRunEnd, facts: { runId: string; prUrl: string | null } | null, latestWalk: string | null): GraphRunEnd {
+  if (!facts && !latestWalk) return end;
+  const prUrl = end.prUrl ?? facts?.prUrl ?? null;
+  const prNumber = end.prNumber ?? (prUrl ? Number(/\/pull\/(\d+)/.exec(prUrl)?.[1]) || null : null);
+  return { ...end, runId: end.runId ?? facts?.runId ?? null, graphRunId: latestWalk ?? end.graphRunId, prUrl, prNumber,
+    engine: end.engine ?? (latestWalk ? 'graph' : null) };
 }

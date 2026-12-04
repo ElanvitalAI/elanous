@@ -23,7 +23,7 @@ import {
 const stdioServer = (id: string, handshakeTimeoutMs?: number) => ({
   id,
   transport: 'stdio' as const,
-  command: ['fake'],
+  command: [process.execPath],
   ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
 });
 
@@ -728,7 +728,7 @@ describe('registerMcpClients lazy boot (CLASSIC-IDLE-MCP-LAZY)', () => {
     const runtimes: RegisteredRuntime[] = [];
     let started = 0;
     const handle = await registerMcpClients({
-      servers: [{ id: 'demo', transport: 'stdio', command: ['fake'], authorizedTools: ['echo'] }],
+      servers: [{ id: 'demo', transport: 'stdio', command: [process.execPath], authorizedTools: ['echo'] }],
       lazy: true,
       toolIndexStore: store,
       createClient: () => ({
@@ -763,7 +763,7 @@ describe('registerMcpClients lazy boot (CLASSIC-IDLE-MCP-LAZY)', () => {
     const unregistered: string[] = [];
     let disposed = 0;
     const handle = await registerMcpClients({
-      servers: [{ id: 'demo', transport: 'stdio', command: ['fake'], authorizedTools: ['echo'] }],
+      servers: [{ id: 'demo', transport: 'stdio', command: [process.execPath], authorizedTools: ['echo'] }],
       lazy: true,
       toolIndexStore: store,
       createClient: () => ({
@@ -790,7 +790,7 @@ describe('registerMcpClients lazy boot (CLASSIC-IDLE-MCP-LAZY)', () => {
     const { store, writes } = memoryToolIndexStore();
     let started = 0;
     const handle = await registerMcpClients({
-      servers: [{ id: 'demo', transport: 'stdio', command: ['fake'], authorizedTools: ['echo'] }],
+      servers: [{ id: 'demo', transport: 'stdio', command: [process.execPath], authorizedTools: ['echo'] }],
       lazy: true,
       toolIndexStore: store,
       createClient: () => ({
@@ -856,4 +856,29 @@ describe('registerMcpClients lazy boot (CLASSIC-IDLE-MCP-LAZY)', () => {
       else process.env.ELANOUS_STATE_DIR = previousStateDir;
     }
   }, 20000);
+});
+
+
+describe('MCP OS and executable guards', () => {
+  test('skips incompatible OS and absent executable while healthy peer registers', async () => {
+    const started: string[] = [];
+    const warnings: string[] = [];
+    const otherOs = process.platform === 'darwin' ? 'linux' : 'darwin';
+    const handle = await registerMcpClients({
+      servers: [
+        { id: 'wrong-os', transport: 'stdio', command: [process.execPath], os: [otherOs] },
+        { id: 'missing', transport: 'stdio', command: ['/no/such/mcp-guard-executable'] },
+        { id: 'good', transport: 'stdio', command: [process.execPath], os: [process.platform] },
+      ],
+      createClient: spec => { started.push(spec.id); return successfulClient(); },
+      logger: { info: () => {}, warn: msg => warnings.push(msg) },
+    });
+    expect(started).toEqual(['good']);
+    expect(handle.perServer['wrong-os']?.status).toBe('failed');
+    expect(handle.perServer.missing?.status).toBe('failed');
+    expect(handle.perServer.good?.status).toBe('ready');
+    expect(warnings.join(' ')).toContain('unsupported OS');
+    expect(warnings.join(' ')).toContain('executable not found');
+    await handle.shutdown();
+  });
 });

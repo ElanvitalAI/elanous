@@ -8,7 +8,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compareSides } from './ab.js';
+import { compareSides, sideNumbers } from './ab.js';
+import { goalInstructionHints } from '../../loop-agent/v5/elan-life.js';
 import { allocateSimIsolation, simkitHomeSlot, simkitPorts } from './isolation.js';
 import { resolveSimKitPackRef } from './pack-ref.js';
 import { loadSimKitPolicy, parseSimKitPolicy } from './policy.js';
@@ -23,6 +24,31 @@ afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, for
 
 const ISO = { portBase: 50000, portBlock: 4, portSlots: 3, probeHost: '127.0.0.1', lockDir: 'locks', staleLockMs: 1000, stateDir: 'simkit' };
 const allFree = async () => true;
+
+describe('hint-free KPI evidence', () => {
+  test('goal retry instructions retain their source; plain goals are not hints', () => {
+    expect(goalInstructionHints('Summarize the document', 'human')).toEqual([]);
+    expect(goalInstructionHints('Repair the PR; ask Claude OP to run the pregate', 'human')).toEqual([
+      { kind: 'steer', from: 'human', text: 'ask Claude OP to run the pregate' },
+    ]);
+    expect(goalInstructionHints('수정; 프리게이트는 Claude OP에게 대행 부탁', 'human')).toEqual([
+      { kind: 'steer', from: 'human', text: '프리게이트는 Claude OP에게 대행 부탁' },
+    ]);
+    expect(goalInstructionHints('Summarize; retry after 500\n다시 시도 해주세요', 'Claude OP')).toEqual([
+      { kind: 'steer', from: 'Claude OP', text: 'retry after 500' },
+      { kind: 'steer', from: 'Claude OP', text: '다시 시도 해주세요' },
+    ]);
+  });
+  test('only successful runs with explicitly measured zero hints count', () => {
+    const runs = [
+      { ok: true, metrics: { hints: 0 } }, { ok: true, metrics: { hints: 1 } },
+      { ok: false, metrics: { hints: 0 } }, { ok: true, metrics: {} },
+      { ok: true, metrics: { hints: NaN } }, { ok: true, metrics: { hints: -1 } },
+    ];
+    const receipt = { runs, totals: { runs: 6, pass: 5, failures: 1, wallMs: 0, metrics: {} } } as unknown as SimKitReceipt;
+    expect(sideNumbers(receipt).hintFreeRuns).toBe(1);
+  });
+});
 
 describe('SIMKIT-PORT-FIXTURES isolation', () => {
   test('two parallel runs get disjoint port blocks, own state and config dirs', async () => {
@@ -162,7 +188,7 @@ describe('SIMKIT-AB-COMPARE axes · decision node', () => {
     expect(await decide(side({ tasks: 1, completed: 1, costUsd: 0.01, timeMs: 1000 }), side({ tasks: 1, completed: 1, costUsd: 0.0105, timeMs: 1050 }))).toBe('tie');
   });
   test('more hints at equal completion → a-better', async () => {
-    expect(await decide(side({ tasks: 1, completed: 1 }), side({ tasks: 1, completed: 1, hints: 1 }))).toBe('a-better');
+    expect(await decide(side({ tasks: 1, completed: 1, hints: 0 }), side({ tasks: 1, completed: 1, hints: 1 }))).toBe('a-better');
   });
 });
 

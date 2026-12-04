@@ -1,0 +1,17 @@
+kind: read
+graph: workflow
+title: HWP/HWPX → Markdown
+description: Read a Korean HWP or HWPX document into Markdown, with every table as JSON cells and CSV.
+inputs:
+  type: object
+  required: [path, out_dir]
+  properties:
+    path: { type: string, title: HWP or HWPX file }
+    out_dir: { type: string, title: Folder for the .md file, table CSV/JSON files and images }
+outputs:
+  type: object
+  properties:
+    markdown: { type: string }
+    tables: { type: array }
+run:
+  skill: { name: hangul-docs, prompt: "command=read\npath={{inputs.path}}\nout_dir={{inputs.out_dir}}" }

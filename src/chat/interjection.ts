@@ -14,6 +14,7 @@
 //   돌던 작업을 통째로 버린다. 그 실패가 조용하다: 사용자는 «왜 하던 걸 안 했지» 만 본다.
 
 import { REPLACEMENT_CANDIDATE_NOTE_PREFIX } from './queue-supersede.js';
+import type { OperatorImageInterjection, PendingInterjection, SeatMailInterjection } from './interjection-types.js';
 import { seatMailTrustFor } from '../msg/seat-mail-trust.js';
 import { alreadyDigestedLine, digestLine, mailDigestBlock, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE } from '../kit/mail-route/digest.js';
 import { activeMailFold, type MailFoldLedger } from '../kit/mail-route/fold-once.js';
@@ -41,45 +42,8 @@ export const LARGE_PROMPT_THRESHOLD = 8_000;
 
 export type InterjectionKind = 'mid-turn' | 'after-interrupt';
 
-/**
- * SEAT-STEER-PREEMPT JUD security HOLD (8ae6152b): seat mail that lands during a running turn is DATA from another
- * seat, not operator input. It travels as this structured item (never a bare string) and is rendered as an explicitly
- * framed untrusted-data block — never inside `<user_query>`, never with the operator interjection note.
- */
-export interface SeatMailInterjection {
-  readonly kind: 'seat-mail';
-  readonly msgId: number;
-  readonly from: string;
-  readonly intent?: string | null;
-  /** Ledger `crown_directive` (structured) — a crown relay is a work order. */
-  readonly crownDirective?: string | null;
-  /** Ledger origin kind (structured) — a non-agent origin stays untrusted. */
-  readonly originKind?: string | null;
-  /** Stamped only by the ledger arrival path (never parsed from text) — the authenticated source. */
-  readonly viaLedger?: boolean;
-  readonly text: string;
-}
-
-/** IMAGE-IN-STEER-FU — one image that travels with a mid-turn operator line (real bytes, not a «[image N]» token). */
-export interface InterjectionImage {
-  readonly mediaType: string;
-  readonly base64: string;
-}
-
-/**
- * IMAGE-IN-STEER-FU — operator input typed during a running turn that carries image attachments. The text is operator
- * input exactly like a bare string (it sits in <user_query>); the images become real image parts of the same user
- * message, so every provider encoder (codex input_image · OpenAI-chat image_url · Anthropic image · Gemini inlineData)
- * receives the bytes.
- */
-export interface OperatorImageInterjection {
-  readonly kind: 'operator';
-  readonly text: string;
-  readonly images: readonly InterjectionImage[];
-}
-
-/** A pending interjection: a bare string is operator (human) input; a structured item carries its provenance. */
-export type PendingInterjection = string | SeatMailInterjection | OperatorImageInterjection;
+// The interjection item types live in the type-only leaf (CHAIN-CUT-3); re-exported here unchanged.
+export type { InterjectionImage, OperatorImageInterjection, PendingInterjection, SeatMailInterjection } from './interjection-types.js';
 
 /** Operator text of an item (bare string or operator-with-images); null for seat mail. */
 function operatorText(item: PendingInterjection): string | null {

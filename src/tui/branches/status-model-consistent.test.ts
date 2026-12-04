@@ -4,6 +4,23 @@ import { readNextTuiStatusModel, resolveNextTuiSelection } from '../chat/status-
 import { renderNextTuiStatus, runNextTuiStatusBranchRoute } from './status.js';
 import { clearSessionTierOverride, setSessionTierOverride } from '../../model-tier/session-override.js';
 
+test('/status follows the selected provider tier, then the selected default when cleared', async () => {
+  const sessionId = 'status-model-truth-branch';
+  const lines: string[] = [];
+  const render = async () => { lines.length = 0; await runNextTuiStatusBranchRoute('/status', { addLines: (...next: string[]) => { lines.push(...next); }, sessionId } as never); };
+  try {
+    setSessionProvider(sessionId, parseSessionProvider('openai-codex', 'gpt-6.1-terra'));
+    setSessionTierOverride(sessionId, { llm: 'best', rationale: 'test' });
+    await render();
+    expect(lines).toContain('Model: openai-codex / gpt-6.1-sol');
+    expect(readNextTuiStatusModel(sessionId)).toBe('openai-codex/gpt-6.1-sol');
+    clearSessionTierOverride(sessionId);
+    await render();
+    expect(lines).toContain('Model: openai-codex / gpt-6.1-terra');
+    expect(readNextTuiStatusModel(sessionId)).toBe('openai-codex/gpt-6.1-terra');
+  } finally { clearSessionTierOverride(sessionId); clearSessionProvider(sessionId); }
+});
+
 test('/status shows the same session provider/model as the status bar (TUI-MODEL-DISPLAY-CONSISTENT)', async () => {
   const sessionId = 'model-display-consistent-session';
   try {

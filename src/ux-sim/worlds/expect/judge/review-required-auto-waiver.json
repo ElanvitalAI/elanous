@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REQUIRED-AUTO-WAIVER": {
+      "expect": "red",
+      "reason": "A non-security review FAIL must be automatically waived and landed while a security must remains blocked.",
+      "redReason": "non-security must has no automatic waiver card and landed receipt"
+    }
+  }
+}

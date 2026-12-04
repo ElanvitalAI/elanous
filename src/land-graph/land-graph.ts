@@ -64,6 +64,7 @@ import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type Incident
 import { checkDeclaredOrder } from './declared-order.js';
 import { rehomeOne, type ReceiptRehome, type RehomeJob, type RehomeOutcome } from './receipt-rehome.js';
 import { repairCellPass, type RepairCellDeps, type RepairCellTick } from './repair-cell.js';
+import { ownOnlyRevert, ownRevertAcrossHeads } from './refusal-heal.js';
 
 export type Mode = 'shadow' | 'live';
 
@@ -218,7 +219,7 @@ export const SECURITY4 = ['secret', 'auth', 'injection', 'sandbox'];
  *  executable code only (tests · fixtures · docs never count) and the land path's authority boundary only. */
 export { SECURITY4_PATHS, security4Hits } from '../judge-butler/done-when.js';
 /** Terra review verdicts that clear a security-4 path (with no security finding). */
-const TERRA_CLEAR = ['pass', 'warn'];
+export const TERRA_CLEAR = ['pass', 'warn'];
 
 export { isDocOnly } from './receipt-rules.js'; // one definition with the judge-butler (BUTLER-SIGN-MERGED-PATCHID)
 
@@ -638,6 +639,11 @@ export interface LandDeps {
   /** SLOTS-SMART-MERGE-AWARE: after the finisher pass, the smart-merge outcome rows written since the land signal (`outcomes`) and the
    *  whole ledger (`ledger`) — the allocator's loss is what smart-merge could not merge (kit/stage-slots landSmartMergeSignalOf). */
   stageSmartMergeSignal?(res: TickResult, outcomes: readonly LedgerRow[], ledger: readonly LedgerRow[]): void;
+  /** ALLOC-SIGNAL-GAP-CARRY: while a long land tick holds the lock, emit a carried stage-signal row every `stageCarryIntervalMs`
+   *  (5 min from stage-slots.yaml signal_period_min) so signal age never crosses signal_max_age_min. */
+  stageCarrySignal?(at: Date, why: string): void;
+  /** Heartbeat interval (ms) for `stageCarrySignal` during a long tick · absent / ≤ 0 = disabled. */
+  stageCarryIntervalMs?: number;
   /** LAND-STEWARD «세 평면»: the steward is the terminal owner of land refusals — no mail to the landing owner / OP
    *  (cards cc, seat cards, stall, post-land notice) except policy exceptions (security-4). Rows still record everything. */
   terminalOwner?: string;
@@ -831,7 +837,12 @@ export function stickyRefusal(rows: readonly LedgerRow[], pr: number, head: stri
   const fixedAfter = (r: LedgerRow) => { const f = gateFixAfter(r, gateFixes); if (f) gateFix ??= f; return !!f; };
   const binds = (r: LedgerRow) => (r.ctx === undefined || r.ctx === ctx) && !holdAfter(r) && !fixedAfter(r);
   const binding = refusals.filter(binds).pop();
-  return binding ? { binding } : { ...(refusals.length ? { rejudged: refusals[refusals.length - 1] } : {}), ...(gateFix ? { gateFix } : {}) };
+  if (binding) return { binding };
+  // LAND-REFUSAL-SELF-HEAL ③: an own-diff revert refused on another head with this same context binds here too — a main
+  // merge (refresh) never changes the PR's own change, so the new head would only take the land slot to be refused again.
+  const own = ownRevertAcrossHeads(rows, pr, head, ctx);
+  if (own && !holdAfter(own)) return { binding: own };
+  return { ...(refusals.length ? { rejudged: refusals[refusals.length - 1] } : {}), ...(gateFix ? { gateFix } : {}) };
 }
 
 /** TEMP-HQ-SECURITY-ADVISORY — the post-land review plan of one tick (pure).
@@ -1048,6 +1059,23 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       ...(prevValidFiredAt ? { lastValidAt: prevValidFiredAt } : {}),
     }));
   }
+  // ALLOC-SIGNAL-GAP-CARRY: while a long land tick holds the lock (15–30+ min), emit a carried signal row every
+  // stageCarryIntervalMs (5 min from stage-slots.yaml signal_period_min) so signal age never crosses signal_max_age_min.
+  let carryStopped = false;
+  let carryTimer: ReturnType<typeof setTimeout> | null = null;
+  if (!d.dry && !d.synthetic && d.stageCarrySignal && d.stageCarryIntervalMs && d.stageCarryIntervalMs > 0) {
+    const intervalMs = d.stageCarryIntervalMs;
+    const scheduleCarry = () => {
+      if (carryStopped) return;
+      carryTimer = setTimeout(() => {
+        if (carryStopped) return;
+        try { d.stageCarrySignal!(d.now(), 'land tick in progress'); } catch { /* fail-open */ }
+        scheduleCarry();
+      }, intervalMs);
+      carryTimer.unref?.();
+    };
+    scheduleCarry();
+  }
   // LAND-TICK-PROGRESS: throttled in-flight progress stamp (fail-open — a beat that cannot write never fails the tick).
   let lastBeatMinute = at.slice(0, 16);
   const beat = () => {
@@ -1221,6 +1249,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     const reasons = new Map<number, string>();
     const cands: FinishCand[] = [];
     const redWhy = new Map<number, string>();
+    // LAND-REFUSAL-SELF-HEAL ④: PREGATE-RED receipt dir ⊕ red steps per PR (the repair cell carries the red line).
+    const redFor = new Map<number, { dir: string; steps: readonly string[] }>();
     let mergedHeadsMemo: readonly string[] | null = null;
     const parentHeads = (extra: readonly string[] = []): readonly string[] | undefined => {
       if (!d.smartMerge) return extra.length ? extra : undefined;
@@ -1597,7 +1627,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (dec.action === 'skip') continue;
       // LAND-OWNS-RECEIPT: the graph finishes mechanical last miles itself; the author card is only for what it cannot.
       const redSteps = dec.cls === 'pregate-red' && receipt?.red ? receipt.red.failed.map(s => s.name) : undefined;
-      const fk = d.finisher ? finishKindFor(dec.cls, { noBaselineInReceipt: !!receipt && !receipt.focusedBaseline, ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
+      if (redSteps && receipt) redFor.set(pr.number, { dir: receipt.dir, steps: redSteps });
+      const fk = d.finisher ? finishKindFor(dec.cls, { why: dec.why, noBaselineInReceipt: !!receipt && !receipt.focusedBaseline, ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
         ...(redSteps ? { redSteps, autofix: !!d.finisher.autofix } : {}) }) : null;
       if (fk && !cands.some(c => c.pr.number === pr.number && c.kind === 'rebuild')) { // a rebuild moves the head first
         const ph = fk === 'refresh' ? parentHeads() : undefined;
@@ -1610,7 +1641,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           try { const v = d.terra!(pr.number, pr.head)?.verdict?.toLowerCase() ?? ''; return !TERRA_CLEAR.includes(v); } catch { return false; }
         })();
         const speculativePregate = depBlocked || secReviewPending;
-        cands.push({ pr, kind: fk, need: receipt && !receipt.red ? 'baseline' : 'receipt', ...(fk === 'pregate-retry' && receipt ? { avoidHost: receipt.host } : {}), ...(ph ? { parentHeads: ph } : {}),
+        const recoveryFocused = (fk === 'pregate' || fk === 'pregate-retry') && receipt ? d.focused(receipt) : null;
+        const rawMissing = recoveryFocused === 'unreadable' || (!!recoveryFocused && typeof recoveryFocused === 'object' && 'swept' in recoveryFocused);
+        cands.push({ pr, kind: fk, need: dec.cls === 'focused-unreadable' ? 'receipt' : receipt && !receipt.red ? 'baseline' : 'receipt',
+          ...(rawMissing ? { rawMissing: true } : {}),
+          ...(fk === 'pregate-retry' && receipt ? { avoidHost: receipt.host } : {}), ...(ph ? { parentHeads: ph } : {}),
           ...(speculativePregate ? { speculative: true } : {}),
           ...(fk === 'autofix' && receipt?.red ? { red: { dir: receipt.dir, failed: receipt.red.failed } } : {}) });
         if (fk === 'autofix') redWhy.set(pr.number, dec.why);
@@ -1675,10 +1710,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         continue;
       }
       if (!sr.ok) {
-        row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'stale-base-revert', why: sr.why ?? 'stale-base revert', ctx: ctxNow, ...(d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef ? { autoMerge: true } : {}) });
+        row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'stale-base-revert', why: sr.why ?? 'stale-base revert', ctx: ctxNow, ...(d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef && !ownOnlyRevert(sr.why) ? { autoMerge: true } : {}) });
         // A candidate is informational only. Always deliver it, including when a finisher can refresh the PR.
         sendCard(pr.number, pr.head, card('stale-base-revert', pr, [sr.why, sr.detail].filter(Boolean).join('\n'), d.cardSeat, d.org), 'stale-base-revert');
-        if (d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) { const ph = parentHeads(); cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) }); }
+        // LAND-REFUSAL-SELF-HEAL ③: an own-diff revert is not stale base — a refresh only mints a new head; the repair cell takes it.
+        if (d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef && !ownOnlyRevert(sr.why)) { const ph = parentHeads(); cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) }); }
         continue;
       }
       const orderNow = await checkDeclaredOrder(fresh, n => d.prNow(n));
@@ -1862,7 +1898,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (live) writeBook(d.stateRoot, book);
     }
     // LAND-REPAIR-CELL-AUTO: refusals the finisher cannot (or could not) finish → one hand-pullable board cell per PR.
-    if (d.repairCell && !d.synthetic) out.repairCells = repairCellPass(d.repairCell, out.decisions, currentPrs, finBook ? Object.values(finBook.jobs) : [], live);
+    if (d.repairCell && !d.synthetic) out.repairCells = repairCellPass(d.repairCell, out.decisions, currentPrs, finBook ? Object.values(finBook.jobs) : [], live, redFor);
     // SLOTS-SMART-MERGE-AWARE: the land-time overlaps' smart-merge outcomes (this pass) → the allocator's loss signal.
     if (!d.dry && !d.synthetic && d.stageSmartMergeSignal) { try { d.stageSmartMergeSignal(out, rows.slice(signalCut), rows); } catch { /* fail-open: the allocator keeps its last cap */ } }
     const finishedAt = Date.now();
@@ -1972,7 +2008,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       }));
     }
     return out;
-  } finally { release(); }
+  } finally {
+    carryStopped = true;
+    if (carryTimer) clearTimeout(carryTimer);
+    release();
+  }
 }
 
 /**

@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TRAIN-V2-FLAKY-VS-REAL": {
+      "expect": "green",
+      "reason": "The brain retries a timeout red and the car lands; a type error in the car is the culprit; with no brain the v1 heuristic node decides.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-AUTOPSY-LESSON": {
+      "expect": "green",
+      "reason": "A culprit goes through autopsy@1, one lesson line is written, and a later car on the same path rides with a lower predicted pass probability.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-SECURITY-REVIEW": {
+      "expect": "green",
+      "reason": "Security review PASS boards, FAIL without a security-4 defect boards, a real security-4 defect becomes a stacked-fix HOLD.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED": {
+      "expect": "green",
+      "reason": "A security car whose review gives no verdict reaches the human node after the rest of the queue has landed.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-ARG-SHRINK": {
+      "expect": "green",
+      "reason": "Main-red in the run ledger makes the train manager halve the train size, logged with its reason.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-ARG-HOST": {
+      "expect": "green",
+      "reason": "A host failing most shards is moved out of placement; a flaky spike adds one eject before halving.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-SPECULATIVE-KEPT": {
+      "expect": "green",
+      "reason": "The next train is checked on main plus the current train and reused when main moved to exactly that tree.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-SPECULATIVE-INVALIDATED": {
+      "expect": "green",
+      "reason": "A red current train discards the speculated next train, which is rebuilt on the real main (seeds 1..3).",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-PREEMPTED-SHARD": {
+      "expect": "green",
+      "reason": "A shard preempted on a spot host is unmeasured: the cars go back and nobody is blamed.",
+      "greenSince": "2026-12-04"
+    },
+    "land/LAND-TRAIN-V2-QUEUE-VS-V1": {
+      "expect": "green",
+      "reason": "A 30-PR queue with 2 bad and 2 flaky PRs lands as many PRs in less sim time than the v1 path of the same graph.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

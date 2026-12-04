@@ -12,7 +12,9 @@ test('arguments → the side-shell request: run / read / capture / cwd; a pane a
   expect(sideShellRequest({ action: 'capture', text: '# Report', title: 'disk', attach: true, pane: 'other' })).toEqual({ op: 'side-shell', action: 'capture', text: '# Report', title: 'disk', attach: true });
   expect(sideShellRequest({ action: 'capture', what: 'selection', text: 'x' })).toEqual({ op: 'side-shell', action: 'capture', text: 'x' });
   expect(sideShellRequest({ action: 'cwd', path: '/srv/app' })).toEqual({ op: 'side-shell', action: 'cwd', path: '/srv/app' });
-  expect(sideShellRequest({ action: 'delete' })).toBe('SideShell: unknown action "delete" — actions: run · read · wait · cwd · stop · status · capture · mission · need · secret · script · record · snapshot');
+  expect(sideShellRequest({ action: 'delete' })).toBe('SideShell: unknown action "delete" — actions: run · read · wait · cwd · stop · status · capture · mission · need · secret · script · record · snapshot · diagnose');
+  // PR3 (DESKTOP-PTY-INTEL-1): diagnose reads the last failed command block → reason + ONE next command (+ evidence when attach:true).
+  expect(sideShellRequest({ action: 'diagnose', attach: true })).toEqual({ op: 'side-shell', action: 'diagnose', attach: true });
 });
 
 test('PR2 arguments → the wire: mission start/step/end · need · secret · script · record · snapshot (only each action\'s own fields)', () => {
@@ -56,7 +58,7 @@ test('the spec: name, actions and the one required argument; «붙여줘» maps 
   expect(spec.description).toContain('오른쪽 셸 · 사이드 셸 · 패널');
   expect(spec.name).toBe('SideShell');
   expect((spec.parameters as { required: string[] }).required).toEqual(['action']);
-  expect(((spec.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum)).toEqual(['run', 'read', 'wait', 'cwd', 'stop', 'status', 'capture', 'mission', 'need', 'secret', 'script', 'record', 'snapshot']);
+  expect(((spec.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum)).toEqual(['run', 'read', 'wait', 'cwd', 'stop', 'status', 'capture', 'mission', 'need', 'secret', 'script', 'record', 'snapshot', 'diagnose']);
   // PR2: the loop in one paragraph — mission → plan → need → run → script → record → end attaches.
   expect(spec.description).toContain('MISSIONS (a goal worked in this shell): mission sub:"start"');
   expect(spec.description).toContain('git clone --depth 1 into the mission folder');

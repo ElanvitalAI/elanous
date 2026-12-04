@@ -48,6 +48,9 @@ export interface AcpPoolPolicy {
   conversationsKept: number;
   /** ACP-PARITY-WARM-POOL — a stopped worker still running this long after SIGTERM gets SIGKILL (its own pid only). */
   stopGraceMs: number;
+  /** ACP-MCP-TOOL-LOSS — a backend that reads our tool list while it opens a session (`mcp.listsOnSessionOpen`) has read it
+   *  by the time the session is open; past this grace (ms) it started without our tools and the session is not used. */
+  mcpListGraceMs: number;
 }
 
 const GB = 1024 ** 3;
@@ -86,6 +89,7 @@ export function defaultPoolPolicy(totalMemBytes: number = totalmem()): AcpPoolPo
     liveSessionsPerWorker: [1, 2, 3][tier]!,
     conversationsKept: 64,
     stopGraceMs: acpPoolStopGraceMs(),
+    mcpListGraceMs: 2_000,
   };
 }
 

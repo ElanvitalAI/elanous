@@ -274,6 +274,7 @@ export function redecideSinglePr(
   const redSteps = dec.cls === 'pregate-red' && receipt?.red ? receipt.red.failed.map((s) => s.name) : undefined;
   const fk = d.finisher
     ? finishKindFor(dec.cls, {
+      why: dec.why,
       noBaselineInReceipt: !!receipt && !receipt.focusedBaseline,
       ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
       ...(redSteps ? { redSteps, autofix: !!d.finisher.autofix } : {}),

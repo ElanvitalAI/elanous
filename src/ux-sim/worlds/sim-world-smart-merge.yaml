@@ -33,6 +33,7 @@ scenarios:
   - { id: SM-GH-HEAD-MOVED-MID-REFRESH, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SEAT-BUDGET, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-BUDGET-ACTOR-ISOLATION, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-GH-REST-QUOTA-ZERO, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-MIRROR-20FETCH, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-MIRROR-STALE-FALLBACK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SHIM-COOLDOWN-VIEW, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

@@ -68,3 +68,17 @@ describe('capsule door argv — real eln commander program', () => {
     expect(dispatch(program, ['release', 'checklist', 'evidence', 'run', 'CELL-A1', '--remote', 'sim-host-a']).unknownOptions).toContain('--remote');
   });
 });
+
+describe('capsule door cwd (CAPSULE-DOOR-REPO-CWD · 12-02 19:37)', () => {
+  test('the live runner runs the door in the cwd it is given, with its env on top of the process env', async () => {
+    const { createLiveCapsuleDoorRunner } = await import('./capsule-executor.js');
+    const { mkdtempSync, realpathSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = realpathSync(mkdtempSync(`${tmpdir()}/capsule-cwd-`));
+    const runner = createLiveCapsuleDoorRunner({ cwd: dir, env: { CAPSULE_SIM_REPO: 'sim/repo' } });
+    const out = await runner.run({ lease: lease({ kind: 'generic' }), invocation: { door: 'mission-hand', host: 'sim-host-a', workKind: 'generic', command: 'sh', args: ['-c', 'pwd; echo $CAPSULE_SIM_REPO'] }, signal: new AbortController().signal });
+    expect(out.ok).toBe(true);
+    expect(out.summary).toContain(dir);
+    expect(out.summary).toContain('sim/repo');
+  });
+});

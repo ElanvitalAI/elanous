@@ -21,7 +21,7 @@
 // Related research: 내부 문서 `RESEARCH-codex-reread-pathology-2refs-2026-04-25`
 // Companion runtime guard: fix L-2 (same-args dedup at dispatchOne).
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 const CODEX_BEHAVIORAL_DISCIPLINE = `# Codex Behavioral Discipline
 

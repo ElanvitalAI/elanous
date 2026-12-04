@@ -27,7 +27,7 @@ import type { WheelRoute } from '../pty-shell/registry.js';
 import { clampCell, copyText, highlightSelection, selectionText, type PaneSelection } from './pane-selection.js';
 import { withNewDefaults } from './cli-args.js';
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 import { closeLayer, emptyStack, focusLayer, focusTop, updateLayer, visibleLayers, type OverlayLayer, type OverlayStack } from './overlay-stack.js';
 import { composeLayers, createLayerPainter, overlayMouse, type LayerRenderer } from './overlay-compose.js';
 import type { KeyAnswer, OpenAnswer } from './elements/element.js';

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-OVERVIEW-UTILITIES": {
+      "expect": "green",
+      "reason": "Overview lists the registry's Utilities after the Elans (Absorb · Notes) with each one's setup step or Ready; a picked vault turns Notes Ready; an added manifest shows with no page edit and a hidden one stays hidden; cards open the rail's page.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

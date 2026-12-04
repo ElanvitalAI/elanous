@@ -1,14 +1,16 @@
 # DESKTOP-PANELS-LAYOUT (대표 12-03 23:52 «오른쪽 공간에 브라우저 혹은 파일 탐색기 · 둘 다 뜨면 탭 · 아니면 위아래 스플릿 ·
 # 가운데는 채팅 · 스플릿해서 터미널»).
-# The desktop window, left to right: the app (chat in the center) → the right panel (Browser · Files). Every number of that
+# DESKTOP-WORK-RIGHT-TAB (대표 12-04) — Work (the Work canvas page of the daemon, #42360) is the third right-panel pane.
+# The desktop window, left to right: the app (chat in the center) → the right panel (Browser · Files · Work). Every number of that
 # layout lives here. Read by apps/desktop/src/panels-layout.ts (Electron main: the right panel) and by
 # apps/pwa/src/lib/center-terminal-split.ts (the page: chat ⊕ terminal) — the same file, so both sides agree.
 #
 # `rows` uses the same model as graphs/policies/els-layout-modes.yaml (ELS-LAYOUT-MODES #42261): a row matches when every
 # `when` key equals the state, the FIRST matching row wins, and the last row is a catch-all. A state no row matches is a pack
 # error (the panel stays closed and the log says why). `mode` = what the right panel shows:
-#   hidden = no right panel · browser / files = that one pane under the strip · tabs = one pane at a time, strip tabs switch ·
-#   split = browser on top, files below (a draggable divider between them).
+#   hidden = no right panel · browser / files / work = that one pane under the strip · tabs = one pane at a time, strip tabs
+#   switch · split = browser on top, files below (a draggable divider between them). Split is only for browser ⊕ files: with
+#   Work open beside anything, the panel is tabs.
 # `split` on = the strip's «Split» toggle works · off = greyed out with `reason` (one English line, the toggle's tooltip).
 version: 1
 right:
@@ -17,14 +19,14 @@ right:
   # The app (chat) never gets narrower than this; the right panel never narrower than min_width_px.
   min_app_width_px: 420
   min_width_px: 360
-  # The strip above the right panel: tabs (Browser · Files) · Split/Tabs toggle · close.
+  # The strip above the right panel: tabs (Browser · Files · Work) · Split/Tabs toggle · close.
   strip_height_px: 34
   # Draggable dividers (app | right panel, and browser / files in split mode): the grab zone, in px.
   divider_px: 6
   # Split mode: share of the right panel's height the browser (top) takes, and the least each half keeps.
   split_ratio: 0.5
   min_split_pane_px: 160
-  # Both panes open: tabs unless the person picked split for this project.
+  # Browser ⊕ files open: tabs unless the person picked split for this project.
   default_both: tabs
   # Below this window height a split would squeeze both halves: the panel falls back to tabs (row `short`).
   min_split_window_height_px: 520
@@ -34,20 +36,30 @@ right:
   max_projects: 200
 rows:
   - id: closed
-    when: { browser: false, files: false }
+    when: { browser: false, files: false, work: false }
     mode: hidden
     split: off
-    reason: "Open the browser (⌘⇧B) or the files (⌘⇧E) first"
+    reason: "Open the browser (⌘⇧B), the files (⌘⇧E) or Work (⌘⇧W) first"
   - id: browser-only
-    when: { browser: true, files: false }
+    when: { browser: true, files: false, work: false }
     mode: browser
     split: off
     reason: "Open the files too (⌘⇧E) to split the panel"
   - id: files-only
-    when: { browser: false, files: true }
+    when: { browser: false, files: true, work: false }
     mode: files
     split: off
     reason: "Open the browser too (⌘⇧B) to split the panel"
+  - id: work-only
+    when: { browser: false, files: false, work: true }
+    mode: work
+    split: off
+    reason: "Split is for the browser and the files"
+  - id: with-work
+    when: { work: true }
+    mode: tabs
+    split: off
+    reason: "Work shows as a tab; close Work to split the browser and the files"
   - id: short
     when: { short: true }
     mode: tabs
@@ -88,3 +100,21 @@ files:
   text_extensions: [txt, md, markdown, json, yaml, yml, toml, ts, tsx, js, jsx, mjs, cjs, py, rb, go, rs, java, kt, swift, c, h, cpp, hpp, cs, sh, zsh, bash, css, scss, html, xml, sql, csv, tsv, ini, env, log, gitignore, dockerfile, makefile, lock]
   image_extensions: [png, jpg, jpeg, gif, webp, svg, bmp, ico, avif]
   pdf_extensions: [pdf]
+  # DESKTOP-NOTE-MARKDOWN-PREVIEW (대표 12-04 17:41) — Markdown notes (Obsidian notes too) preview rendered, not as raw text:
+  # the daemon's note view (the vault renderer: headings · tables · mermaid · [[links]] · pictures) framed in the preview,
+  # with a «Raw» button for the text as written. The raw text shows until the view says it rendered; no answer within
+  # ready_timeout_ms (no daemon, a page that failed) = the raw text stays, with one line saying why.
+  markdown_extensions: [md, markdown]
+  note_view:
+    path: /app/note-view/
+    query: { embed: desktop }
+    ready_timeout_ms: 6000
+work:
+  # The Work canvas page the daemon serves (same origin as the app view), loaded in the Work pane with this query.
+  path: /app/work/
+  query: { embed: desktop }
+  # The Work page prints «elanous-work-badge <n>» on its console (the cards that need the person): the strip shows
+  # «Work · n», capped at badge_max («Work · 99+» past it). 0 = no badge.
+  badge_max: 99
+  # «Open with default app» never launches these (programs and scripts): the file is revealed in Finder / Explorer instead.
+  open_refused_extensions: [app, exe, bat, cmd, com, sh, bash, zsh, command, ps1, psm1, vbs, js, jse, wsf, msi, msp, dmg, pkg, mpkg, jar, scpt, applescript, workflow, action, run, bin, appimage, deb, rpm, lnk, reg, scr, cpl, hta]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-LEDGER-UNIFY": {
+      "expect": "red",
+      "reason": "The admin store and member ledger cannot yet share the migrated orgs table.",
+      "redReason": "admin cannot create an org after ledger migration: orgs.updated_at is missing"
+    }
+  }
+}

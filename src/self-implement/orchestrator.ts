@@ -35,6 +35,8 @@ import {
   type OpenPrStageResult,
 } from './stages/open-pr.js';
 import { runPreserveStage, type PreserveStageAsk, type PreserveStageResult } from './stages/preserve.js';
+import { runGateStage, type GateStageAsk, type GateStageResult } from './stages/gate.js';
+import { runReworkDecideStage, type ReworkDecideStageAsk, type ReworkDecideStageResult } from './stages/rework-decide.js';
 import { runReviewStage, type ReviewStageAsk, type ReviewStageResult } from './stages/review.js';
 export {
   PR_EVIDENCE_AXES,
@@ -10149,6 +10151,24 @@ export async function executeOrchestratorPreserveStage(
   prior: StagePrior = {} as StagePrior,
 ): Promise<StageOutput<PreserveStageResult>> {
   return runPreserveStage({ ask, context, prior });
+}
+
+/** W2 2a gate stage bridge (`SI-STAGE-GATE`). */
+export async function executeOrchestratorGateStage(
+  ask: GateStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<GateStageResult>> {
+  return runGateStage({ ask, context, prior });
+}
+
+/** W2 2c rework-decision stage bridge (`SI-STAGE-REWORK-DECIDE`). */
+export async function executeOrchestratorReworkDecideStage(
+  ask: ReworkDecideStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<ReworkDecideStageResult>> {
+  return runReworkDecideStage({ ask, context, prior });
 }
 
 /** W2 2b review stage bridge (`SI-STAGE-REVIEW`). */

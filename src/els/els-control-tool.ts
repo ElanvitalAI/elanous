@@ -9,7 +9,7 @@ import { requestConfirmation, type ConfirmChannel } from '../hitl/confirm.js';
 import { requestEls } from './client.js';
 import { widgetLaunch } from './widget-registry.js';
 import { audit, createControl, type ControlAction, type ControlTarget, type IdResolver, type StructPayload } from './control.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 import { CHANNEL_ACTIONS, CHANNEL_WAIT_MAX_MS, type ChannelRequest } from './channel-log.js';
 
 export const ELS_CONTROL_TOOL_NAME = 'ElsControl';

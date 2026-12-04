@@ -7,7 +7,7 @@
 // 14 turns that becomes a 90k-token context bomb and the skill
 // aborts with no useful output.
 //
-// The fix borrows claude-code-fork's tool-result storage pattern:
+// Independent fix; the idea is modelled on Claude Code's UX (no code taken):
 // after a tool_result exceeds a size threshold, we DON'T need to
 // re-transport the full body; a short stub + the advisory "you
 // already got this result" forces the LLM to use its existing

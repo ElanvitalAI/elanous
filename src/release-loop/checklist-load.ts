@@ -3,7 +3,7 @@ import { requestEls } from '../els/client.js';
 import { createFederation } from '../els/federation.js';
 import { withHerdrHost } from '../els/herdr-host.js';
 import { elsHostsPath, fetchHostJson, loadHostRegistry } from '../els/hosts.js';
-import { elsHostName, elsSocketPath } from '../els/server.js';
+import { elsHostName, elsSocketPath } from '../els/protocol.js';
 import { parsePaneSeatStatus } from '../els/seat-status.js';
 import { parseTargetPathHintLine, type Checklist, type ChecklistItem } from './checklist.js';
 

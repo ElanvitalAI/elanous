@@ -147,6 +147,32 @@ describe('resizeImage', () => {
     // An opaque-PNG→byte-cap scenario should end up as JPEG after the ladder.
     expect(res.mediaType).toBe('image/jpeg');
   });
+
+  test('tall image is clamped on height with the ratio kept', async () => {
+    const tall = await sharp({
+      create: { width: 1000, height: 4000, channels: 3, background: { r: 200, g: 200, b: 200 } },
+    }).png().toBuffer();
+    const res = await resizeImage(tall);
+    expect(res.transformed).toBe(true);
+    expect(res.height).toBe(1568);
+    expect(res.width).toBe(Math.round(1000 * 1568 / 4000));
+    const meta = await sharp(res.buf).metadata();
+    expect({ w: meta.width, h: meta.height }).toEqual({ w: res.width, h: res.height });
+  });
+
+  test('never enlarges a small image', async () => {
+    const tiny = await sharp({
+      create: { width: 100, height: 100, channels: 3, background: { r: 9, g: 9, b: 9 } },
+    }).jpeg().toBuffer();
+    const res = await resizeImage(tiny);
+    expect(res.width).toBe(100);
+    expect(res.height).toBe(100);
+    expect(res.mediaType).toBe('image/jpeg');
+  });
+
+  test('unreadable bytes throw instead of passing through', async () => {
+    await expect(resizeImage(Buffer.from('not an image at all'))).rejects.toThrow();
+  });
 });
 
 // ═══════════════════════════════════════════

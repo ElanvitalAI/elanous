@@ -158,16 +158,22 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
 // ── sustained pressure (the shared «every sample of the window over the target» fold) ─────────────────────────────────
 
 /**
- * Sustained = an anchor sample at least `windowMin` old (at most `maxGapMin` before the window start), no gap between
- * consecutive samples longer than `maxGapMin` since it (a silent signal breaks the run), and every one of those samples
- * passes `over`. The hand pool's up rule (kit/hand-pool-scale planPoolScale) and every stage cap use this one fold.
+ * Sustained = an anchor sample at least `windowMin` old (at most `maxGapMin` before the window start, or bridged across
+ * `start` by a `carried` row emitted while a long tick held the lock), no unbridged gap between consecutive samples longer
+ * than `maxGapMin` since it (a silent signal breaks the run), and every one of those samples passes `over`.
+ * The hand pool's up rule (kit/hand-pool-scale planPoolScale) and every stage cap use this one fold.
  */
-export function sustainedOver<T extends { readonly at: number }>(samples: readonly T[], now: number, windowMin: number, maxGapMin: number, over: (s: T) => boolean): boolean {
+export function sustainedOver<T extends { readonly at: number; readonly carried?: string }>(samples: readonly T[], now: number, windowMin: number, maxGapMin: number, over: (s: T) => boolean): boolean {
   const start = now - windowMin * MIN;
+  const maxGap = maxGapMin * MIN;
   let anchorIdx = -1;
   for (let i = samples.length - 1; i >= 0; i--) if (samples[i]!.at <= start) { anchorIdx = i; break; }
-  const run = anchorIdx >= 0 && start - samples[anchorIdx]!.at <= maxGapMin * MIN ? samples.slice(anchorIdx) : [];
-  return run.length > 0 && run.every((s, i) => over(s) && (i === 0 || s.at - run[i - 1]!.at <= maxGapMin * MIN));
+  if (anchorIdx < 0) return false;
+  const next = samples[anchorIdx + 1];
+  const anchorBridged = !!next?.carried && next.at >= start;
+  if (start - samples[anchorIdx]!.at > maxGap && !anchorBridged) return false;
+  const run = samples.slice(anchorIdx);
+  return run.length > 0 && run.every((s, i) => over(s) && (i === 0 || s.at - run[i - 1]!.at <= maxGap || !!s.carried));
 }
 
 // ── signals (one row per consumer tick) ──────────────────────────────────────────────────────────────────────────────
@@ -183,6 +189,23 @@ export interface StageSignal {
   readonly done: number;
   /** Refusals this tick by class (the stage's conflict_classes are the ones the down rule counts). */
   readonly refused: Readonly<Record<string, number>>;
+  /** Present when this row was carried forward while a long consumer tick held the lock (not silence). */
+  readonly carried?: string;
+}
+
+/** An in-progress consumer tick (e.g. land tick holding tick.lock): its start time lets the allocator judge signal age
+ *  from last signal + running tick without mistaking a long tick for silence or hiding a pre-tick silence gap. */
+export interface ActiveTick {
+  readonly startedAt?: number | null;
+}
+
+/** Whether a running consumer tick bridges from `last` to `now` without hiding a pre-tick silence gap (> maxGapMin). */
+export function activeTickBridges(tick: ActiveTick | null | undefined, last: { readonly at: number } | undefined, now: number, maxGapMin: number): boolean {
+  if (!tick || !last || now < last.at) return false;
+  if (typeof tick.startedAt === 'number' && Number.isFinite(tick.startedAt)) {
+    return tick.startedAt <= now && tick.startedAt - last.at <= maxGapMin * MIN;
+  }
+  return true;
 }
 
 /** The signal rows of one stage, oldest first (rows that do not parse are skipped). */
@@ -195,7 +218,8 @@ export function stageSignals(rows: readonly unknown[], stage: Stage): StageSigna
     if (o.stage !== stage || !Number.isFinite(at) || typeof o.waiting !== 'number' || typeof o.cap !== 'number') continue;
     const refused: Record<string, number> = {};
     if (o.refused && typeof o.refused === 'object') for (const [k, n] of Object.entries(o.refused as Record<string, unknown>)) if (typeof n === 'number' && n > 0) refused[k] = n;
-    out.push({ at, stage, waiting: o.waiting, cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused });
+    const carried = typeof o.carried === 'string' && o.carried.trim() ? o.carried : undefined;
+    out.push({ at, stage, waiting: o.waiting, cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -405,6 +429,9 @@ export function planStageCap(input: {
   ghShareLeft: number | null;
   /** Hourly output vs target (the «목표 수만 정하면» link) · null/absent = unmeasured. */
   throughput?: ThroughputGap | null;
+  /** ALLOC-SIGNAL-GAP-CARRY: running consumer tick (e.g. land tick holding tick.lock) — signal age & sustained gap
+   *  are judged from last signal + running tick so a long tick (> signal_max_age_min) never breaks «대기 누적». */
+  activeTick?: ActiveTick | null;
   /** THROUGHPUT-FAST-MODE: an open FAST window (kit/stage-slots/fast.ts) · null/absent = the normal rules. */
   fast?: FastWindow | null;
 }): StageCapPlan {
@@ -412,7 +439,13 @@ export function planStageCap(input: {
   const prev = input.current ?? p.start;
   const clamp = (n: number) => Math.max(p.floor, Math.min(p.ceiling, n));
   const latest = input.signals.at(-1);
-  const fresh = latest && now - latest.at <= p.signalMaxAgeMin * MIN ? latest : null;
+  const bridged = activeTickBridges(input.activeTick, latest, now, p.signalMaxAgeMin);
+  const effectiveSignals: readonly StageSignal[] =
+    bridged && latest && now > latest.at
+      ? [...input.signals, { at: now, stage: latest.stage, waiting: latest.waiting, cap: latest.cap, done: 0, refused: {}, carried: 'tick in progress' }]
+      : input.signals;
+  const effLatest = effectiveSignals.at(-1);
+  const fresh = effLatest && now - effLatest.at <= p.signalMaxAgeMin * MIN ? effLatest : null;
   const win = input.signals.filter((s) => s.at > now - p.conflictWindowMin * MIN && s.at <= now);
   const conflicts = win.reduce((n, s) => n + conflictsOf(s, p.conflictClasses), 0);
   const attempts = win.reduce((n, s) => n + s.done, 0) + conflicts;
@@ -471,7 +504,7 @@ export function planStageCap(input: {
     if (prev >= input.laneRoom) return bound(prev, `${head}${fastTxt}`, 'host-room');
     return bound(fresh.waiting, `${head}${fastTxt} → 슬롯 +${Math.min(fresh.waiting, p.ceiling, input.laneRoom) - prev} (FAST · 대기 전부)`);
   }
-  if (sustainedOver(input.signals, now, p.sustainMin, p.signalMaxAgeMin, (s) => s.waiting / Math.max(1, s.cap) > upAt)) {
+  if (sustainedOver(effectiveSignals, now, p.sustainMin, p.signalMaxAgeMin, (s) => s.waiting / Math.max(1, s.cap) > upAt)) {
     if (cooling) return bound(prev, `${head} ${p.sustainMin}분 지속 — 직전 변경 ${Math.round((now - input.lastChangeAt!) / MIN)}분 전(${p.cooldownMin}분에 한 걸음)`, 'cooldown');
     if (input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft) return bound(prev, `${head} ${p.sustainMin}분 지속 — GitHub 예산 남은 몫 ${Math.round(input.ghShareLeft * 100)}% < ${Math.round(p.ghMinShareLeft * 100)}%`, 'gh-budget');
     if (prev >= p.ceiling) return bound(prev, `${head} ${p.sustainMin}분 지속 — 상한 ${p.ceiling}`, 'ceiling');
@@ -489,8 +522,11 @@ export function planStageCap(input: {
 
 /** Signal silence of one stage: minutes since its last row · incident = at or over silence.incident_after_min. */
 export interface StageSilence { readonly min: number | null; readonly incident: boolean; readonly owner: string; readonly severity: string }
-const silenceOf = (signals: readonly StageSignal[], now: number, p: StageCapPolicy): StageSilence => {
+const silenceOf = (signals: readonly StageSignal[], now: number, p: StageCapPolicy, activeTick?: ActiveTick | null): StageSilence => {
   const last = signals.at(-1);
+  if (activeTickBridges(activeTick, last, now, p.signalMaxAgeMin)) {
+    return { min: 0, incident: false, owner: p.silence.owner, severity: p.silence.severity };
+  }
   const min = last ? Math.round((now - last.at) / MIN) : null;
   return { min, incident: min === null || min >= p.silence.incidentAfterMin, owner: p.silence.owner, severity: p.silence.severity };
 };
@@ -550,6 +586,8 @@ export function stageSlotsTick(input: {
   throughput?: Readonly<Partial<Record<'lands_per_hour' | 'greens_per_hour', ThroughputGap>>>;
   /** Review stage: the reviewer halves not blocked now (review-mix) · absent = review not measured this tick (cap holds). */
   review?: ReviewInput | null;
+  /** ALLOC-SIGNAL-GAP-CARRY: running land tick info (lock held + start time) so signal age is last signal + running tick. */
+  landActiveTick?: ActiveTick | null;
   /** Test stage (pregate) lane hosts · absent = reuses `hosts`. */
   testHosts?: readonly LaneHost[];
   /** Impl stage (hand-pool) placement hosts · absent = unbounded by host lane (ceiling applies). */
@@ -594,11 +632,11 @@ export function stageSlotsTick(input: {
     // tick of the allocator must not halve a hand-raised count before the pressure says so.
     const current = prev.cap ?? signals.at(-1)?.cap ?? null;
     plan = planStageCap({ now: input.now, stage: 'land', policy: p, signals, current, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: all.roomAll,
-      ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[p.behind.target] ?? null, fast });
+      ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[p.behind.target] ?? null, activeTick: input.landActiveTick ?? null, fast });
     lane = planRemoteLane({ hosts: input.hosts, need: plan.cap, prevOpen: prev.open, policy: p.remoteLane });
     const changedAt = plan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: plan.waitPerSlot, conflictRate: plan.conflictRate };
-    const silence = silenceOf(signals, input.now, p);
+    const silence = silenceOf(signals, input.now, p, input.landActiveTick);
     stages.land = { cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
     lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);

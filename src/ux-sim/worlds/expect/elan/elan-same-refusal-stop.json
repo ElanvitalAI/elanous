@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SAME-REFUSAL-STOP": {
+      "expect": "red",
+      "reason": "The live organ retries the same assignment-door refusal until its run budget is exhausted.",
+      "redReason": "same refusal stops after two attempts"
+    }
+  }
+}

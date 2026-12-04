@@ -14,28 +14,22 @@
 // 세 얼굴: 관측 = snapshot() (local · remote · queued · peak · outputs/hour · leases · redispatched · duplicates dropped) ·
 //          판단 근거 = the policy file ⊕ the host facts ⊕ the hosts the port offers ·
 //          수복과 인계 = re-dispatch on offline · one failure notification on crash · the local queue when no host is left.
+// UNIFIED-FLEET-POOL (대표 12-04 05:44 «서브에이전트의 10여 개 제약은 왜 있나요?»): no count binds here any more — the local ceiling is the
+// fleet pool's in-process body against this host's RAM/CPU (floor 1 for liveness, no 11, no 24) and a remote host takes children
+// while its own RAM/CPU has room (no session budget 40, no live 20, no per-host 6). Placement for every body: src/worker/fleet-pool.ts.
 import policyDoc from '../../graphs/policies/subagent-scale-out.yaml';
+import { loadFleetPoolPolicy, type FleetPoolPolicy } from './fleet-pool.js';
 
 // ---------- policy ----------
 
 export type OverflowTarget = 'child-harness' | 'pod';
 
 export interface SubagentScaleOutPolicy {
-  readonly local: {
-    readonly subagentRssMb: number;
-    readonly osReserveMb: number;
-    readonly cpuPerSubagent: number;
-    readonly minSlots: number;
-    readonly maxSlots: number;
-  };
   readonly overflow: {
     readonly targets: readonly OverflowTarget[];
     readonly heavyBudgetMinutes: number;
     readonly heavySubagentTypes: readonly string[];
     readonly maxRedispatch: number;
-    readonly maxRemotePerSession: number;
-    readonly maxRemoteLive: number;
-    readonly perHostSlots: number;
     readonly remoteTimeoutMin: number;
   };
   readonly maxDepth: number;
@@ -57,7 +51,6 @@ export function parseSubagentScaleOutPolicy(raw: unknown): SubagentScaleOutPolic
     errors.push(`${k}: a mapping is required`);
     return {};
   };
-  const local = sect('local');
   const overflow = sect('overflow');
   const nesting = sect('nesting');
   const kpi = sect('kpi');
@@ -74,21 +67,11 @@ export function parseSubagentScaleOutPolicy(raw: unknown): SubagentScaleOutPolic
   const types = heavy.subagent_types === undefined ? [] : Array.isArray(heavy.subagent_types) ? heavy.subagent_types.map(String) : null;
   if (types === null) errors.push('overflow.heavy.subagent_types: a list is required');
   const p: SubagentScaleOutPolicy = {
-    local: {
-      subagentRssMb: posInt('local.subagent_rss_mb', local.subagent_rss_mb),
-      osReserveMb: num('local.os_reserve_mb', local.os_reserve_mb, (n) => n >= 0, 'a number ≥ 0 is required'),
-      cpuPerSubagent: num('local.cpu_per_subagent', local.cpu_per_subagent, (n) => n > 0, 'a number > 0 is required'),
-      minSlots: posInt('local.min_slots', local.min_slots),
-      maxSlots: posInt('local.max_slots', local.max_slots),
-    },
     overflow: {
       targets: targets as OverflowTarget[],
       heavyBudgetMinutes: posInt('overflow.heavy.budget_minutes_at_least', heavy.budget_minutes_at_least),
       heavySubagentTypes: types ?? [],
       maxRedispatch: nonNegInt('overflow.max_redispatch', overflow.max_redispatch),
-      maxRemotePerSession: nonNegInt('overflow.max_remote_per_session', overflow.max_remote_per_session),
-      maxRemoteLive: nonNegInt('overflow.max_remote_live', overflow.max_remote_live),
-      perHostSlots: posInt('overflow.per_host_slots', overflow.per_host_slots),
       remoteTimeoutMin: posInt('overflow.remote_timeout_min', overflow.remote_timeout_min),
     },
     maxDepth: posInt('nesting.max_depth', nesting.max_depth),
@@ -96,7 +79,6 @@ export function parseSubagentScaleOutPolicy(raw: unknown): SubagentScaleOutPolic
     kpiLedgerMaxLines: posInt('kpi.ledger_max_lines', kpi.ledger_max_lines),
     kpiStaleMin: posInt('kpi.stale_min', kpi.stale_min),
   };
-  if (p.local.minSlots > p.local.maxSlots && errors.length === 0) errors.push('local.min_slots: must not exceed local.max_slots');
   if (errors.length > 0) throw new Error(`${FILE}: ${errors.join('; ')}`);
   return p;
 }
@@ -122,20 +104,19 @@ export interface LocalCeiling {
   readonly ceiling: number;
   readonly ramSlots: number;
   readonly cpuSlots: number;
-  readonly limitedBy: 'ram' | 'cpu' | 'max_slots' | 'min_slots';
+  readonly limitedBy: 'ram' | 'cpu' | 'liveness';
 }
 
-/** Pure: how many background subagents this host runs at once for one session. */
-export function localSubagentCeiling(host: ScaleOutHost, policy: SubagentScaleOutPolicy): LocalCeiling {
-  const { subagentRssMb, osReserveMb, cpuPerSubagent, minSlots, maxSlots } = policy.local;
-  const usable = Math.max(0, Math.min(host.totalRamMb - osReserveMb, host.freeRamMb));
-  const ramSlots = Math.floor(usable / subagentRssMb);
-  const cpuSlots = Math.floor(Math.max(0, host.cpus - Math.max(0, host.load1 ?? 0)) / cpuPerSubagent);
-  let limitedBy: LocalCeiling['limitedBy'] = 'max_slots';
-  let n = maxSlots;
-  if (ramSlots < n) { n = ramSlots; limitedBy = 'ram'; }
-  if (cpuSlots < n) { n = cpuSlots; limitedBy = 'cpu'; }
-  if (n < minSlots) { n = minSlots; limitedBy = 'min_slots'; }
+/** Pure: how many background subagents this host runs at once for one session — the fleet pool's in-process body against the
+ *  host's RAM and CPU (graphs/policies/fleet-pool.yaml). No count: never below 1 (liveness), no upper cap. */
+export function localSubagentCeiling(host: ScaleOutHost, pool: FleetPoolPolicy = loadFleetPoolPolicy()): LocalCeiling {
+  const body = pool.bodies['in-process'];
+  const usable = Math.max(0, Math.min(host.totalRamMb - pool.osReserveMb, host.freeRamMb));
+  const ramSlots = Math.floor(usable / body.rssMb);
+  const cpuSlots = Math.floor(Math.max(0, host.cpus - Math.max(0, host.load1 ?? 0)) / body.cpu + 1e-9);
+  let limitedBy: LocalCeiling['limitedBy'] = ramSlots <= cpuSlots ? 'ram' : 'cpu';
+  let n = Math.min(ramSlots, cpuSlots);
+  if (n < 1) { n = 1; limitedBy = 'liveness'; }
   return { ceiling: n, ramSlots, cpuSlots, limitedBy };
 }
 
@@ -149,7 +130,7 @@ export function liveScaleOutHost(): ScaleOutHost {
 let processCeiling: LocalCeiling | null = null;
 /** The ceiling of this process — sized once, at the first background launch (a session's ceiling does not move under it). */
 export function liveSubagentCeiling(): LocalCeiling {
-  processCeiling ??= localSubagentCeiling(liveScaleOutHost(), loadSubagentScaleOutPolicy());
+  processCeiling ??= localSubagentCeiling(liveScaleOutHost());
   return processCeiling;
 }
 
@@ -168,6 +149,9 @@ export interface SubagentEnvelope {
   readonly avoidHosts?: readonly string[];
   /** A command child instead of an agent child (map-reduce shards that run a program, e.g. a small tsc) — argv run as is. */
   readonly argv?: readonly string[];
+  /** The parent's universe (REMOTE-CHILD-TEST-UNIVERSE · src/worker/remote-universe.ts) — a test/sim parent's remote child runs
+   *  the parent's tree in an isolated state root on the worker · absent = the live port stamps this process's universe. */
+  readonly universe?: import('./remote-universe.js').UniverseStamp;
 }
 
 export interface OverflowHost {
@@ -207,18 +191,14 @@ export function placeSubagent(input: {
   const localFree = input.localLive < input.localCeiling;
   if (localFree && !heavy) return { kind: 'local' };
   const why = heavy ? 'heavy' as const : 'ceiling' as const;
-  let noRemote: string | null = null;
-  if (input.remoteDispatched >= policy.overflow.maxRemotePerSession) noRemote = `remote budget spent (${input.remoteDispatched}/${policy.overflow.maxRemotePerSession} this session)`;
-  else if (input.remoteLive >= policy.overflow.maxRemoteLive) noRemote = `remote live cap (${input.remoteLive}/${policy.overflow.maxRemoteLive})`;
-  if (noRemote === null) {
-    for (const target of policy.overflow.targets) {
-      const pick = input.hosts
-        .filter((h) => h.target === target && h.online && h.freeSlots > 0 && !input.tried.includes(h.name))
-        .sort((a, b) => b.freeSlots - a.freeSlots || a.name.localeCompare(b.name))[0];
-      if (pick) return { kind: 'remote', host: pick.name, target, reason: why };
-    }
-    noRemote = 'no worker host with a free slot';
+  // no session budget, no live cap: a host's free slots are its own RAM/CPU room (the census / probe port answers them)
+  for (const target of policy.overflow.targets) {
+    const pick = input.hosts
+      .filter((h) => h.target === target && h.online && h.freeSlots > 0 && !input.tried.includes(h.name))
+      .sort((a, b) => b.freeSlots - a.freeSlots || a.name.localeCompare(b.name))[0];
+    if (pick) return { kind: 'remote', host: pick.name, target, reason: why };
   }
+  const noRemote = 'no worker host with a free slot';
   if (localFree) return { kind: 'local' };
   return { kind: 'queue', reason: `local ceiling ${input.localCeiling} full · ${noRemote}` };
 }

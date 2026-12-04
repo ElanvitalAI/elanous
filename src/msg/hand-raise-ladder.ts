@@ -24,7 +24,7 @@
 //   인지 = isHandRaiseMail (refs block: ⊕ reason:) · handClosedOn (outcome / escalation / reply rows) · federation ladder
 //   수복과 인계 = auto-escalation one level per 10 min up to the CEO card · bulk same-rule item · wait preemption
 
-import { liveWipTakeoverRule } from '../seat/seat-assign-wip1.js';
+import { liveWipTakeoverRule } from '../seat/seat-assign-policy.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { canonicalMessageAddress, type Message, type MessageEnvelope, type MsgStore } from './msg-store.js';
@@ -40,8 +40,9 @@ export const HAND_BULK_MIN = 3;
 export const HAND_CEO = 'CEO';
 export const HAND_CEO_COPY_TO = 'CLAUDE-OP';
 
-export type HandAction = 'resolve' | 'reject' | 'escalate';
-export const HAND_ACTIONS: readonly HandAction[] = ['resolve', 'reject', 'escalate'];
+// HandAction lives in the leaf hand-action.ts so seat/space-lead.ts can name it without this ladder (CHAIN-CUT-HAND-RAISE-LADDER).
+export { HAND_ACTIONS, type HandAction } from './hand-action.js';
+import { HAND_ACTIONS, type HandAction } from './hand-action.js';
 
 /** A ✋ NEED HUMAN mail: NEED-HUMAN-PUSH (and every escalation) carries `block:<id>` and `reason:<code>` refs. */
 export function isHandRaiseMail(m: { readonly refs?: readonly string[] | null }): boolean {
@@ -146,9 +147,8 @@ export function spacesOfElsJournal(journal: JournalLike): { hq?: string; spaces:
 function liveDeclaredSeats(): DeclaredSeats | undefined {
   try {
     const sa = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
-    const contract = require('../kit/seat-area/contract.js') as typeof import('../kit/seat-area/contract.js');
     const roles = sa.liveSeatRoles();
-    return roles.source === 'yaml' ? contract.declaredSeatsOf(roles.policy) : undefined;
+    return roles.source === 'yaml' ? sa.declaredSeatsOf(roles.policy) : undefined;
   } catch { return undefined; }
 }
 

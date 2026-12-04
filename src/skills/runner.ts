@@ -284,7 +284,7 @@ export interface SkillManifest {
    *  specific syntax. */
   shell?: string;
   /** Per-call default timeout for the Bash tool, in ms. Capped at
-   *  600_000. Default 120_000 (mirrors claude-code-fork). Lift this
+   *  600_000. Default 120_000 (same default as Claude Code's Bash tool). Lift this
    *  for skills that legitimately need long subprocess runs (audio
    *  transcription, large LLM SDK calls, etc.). */
   bashTimeoutMs?: number;

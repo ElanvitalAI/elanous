@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: CODEX-HAND-TURN-STOP
+    module: src/ux-sim/sim-world/hands/codex-hand-turn-stop.ts

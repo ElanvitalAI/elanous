@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRST-RUN-FOLDER-SUGGEST": {
+      "expect": "red",
+      "reason": "First-run setup currently opens the app without exposing agent-history folder suggestions, Home or first tasks.",
+      "redReason": "no selectable recent-folder suggestions from agent histories"
+    }
+  }
+}

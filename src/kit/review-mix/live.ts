@@ -37,7 +37,7 @@ function writeFuel(path: string, d: Record<string, FuelSample>): void {
 export function probeClaudeFuel(account: string, home: string, isDefault: boolean, model: string, now = Date.now()): FuelSample | null {
   // A test run never spends a subscription call: no sample (the account reads as unmeasured).
   if (process.env.NODE_ENV === 'test') return null;
-  const { resolveBackendSpawn, claudeBackend } = require('../../agent-mission/driver.js') as typeof import('../../agent-mission/driver.js');
+  const { resolveBackendSpawn, claudeBackend } = require('../../agent-mission/backends.js') as typeof import('../../agent-mission/backends.js');
   const { env } = resolveBackendSpawn(claudeBackend, process.env);
   const r = spawnSync('claude', ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', 'reply with: ok'], {
     encoding: 'utf8', timeout: 90_000, env: { ...env, NODE_ENV: process.env.NODE_ENV, ...(isDefault ? {} : { CLAUDE_CONFIG_DIR: home }) },

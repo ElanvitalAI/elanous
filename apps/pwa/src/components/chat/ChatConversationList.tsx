@@ -6,11 +6,39 @@
 // DESKTOP-MENU-TREE-V1 (대표 12-03 22:31): inside the desktop window only, Chats is multi-project — grouped by project
 // (folder = project) with an Apps slot under a project that has an app, then «No project»; operational sessions (hands,
 // seats, pinned workers) are left out. The lists are graphs/policies/desktop-menu-tree.yaml. A browser tab is unchanged.
+// DESKTOP-PROJECT-CHATS (대표 12-04 08:13): the current project leads and stays open, other groups fold (remembered), a chat
+// of another project switches the page to that project, and each project row starts a New chat in it
+// (rules: lib/project-chat-list.ts).
+// DESKTOP-TERM-SPLIT · DESKTOP-SHELL-REDESIGN §3a: a project's live terminal panes are listed under it too (body badge ·
+// status dot · ended ones folded into «n ended»), and «New terminal» opens a pane on the agent picker.
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, Check, Copy, Folder, MoreHorizontal, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { AppWindow, Check, ChevronDown, ChevronRight, Copy, Folder, MoreHorizontal, Pencil, Plus, Search, SquareTerminal, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { forkSession } from '@/lib/daemon-session';
+import { forkSession, generateSessionId } from '@/lib/daemon-session';
+import {
+  chatGroupKey,
+  chatGroupOpen,
+  chatSwitchFor,
+  currentProjectFromSearch,
+  currentProjectFirst,
+  readCollapsedGroups,
+  toggleCollapsedGroup,
+  writeCollapsedGroups,
+} from '@/lib/project-chat-list';
+import {
+  loadPaneLayout,
+  paneLeaves,
+  projectTerminalRows,
+  savePaneLayout,
+  setFocus,
+  terminalLaunchers,
+  TERMINAL_PANES_CHANGED_EVENT,
+  TERMINAL_PANES_EVENT,
+  type PaneLiveness,
+} from '@/lib/terminal-pane-tree';
+import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
+import { DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
 import { useSessions } from '@/lib/use-sessions';
 import { getSessionsService, type SessionSummary } from '@/lib/sessions-service';
 import { SessionsStoreApi, type SessionStoreCard } from '@/lib/sessions-store-api';
@@ -43,6 +71,10 @@ export function conversationTime(iso: string, now = Date.now()): string {
   return new Date(time).toLocaleDateString();
 }
 
+function chatStorage(): Storage | null {
+  try { return typeof window === 'undefined' ? null : window.localStorage ?? null; } catch { return null; }
+}
+
 export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const daemon = useDaemon();
   const sessions = useSessions({ activePoll: true });
@@ -52,6 +84,9 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const [cards, setCards] = useState<Record<string, { projectId?: string; preview?: string }>>({});
   const [projects, setProjects] = useState<DesktopProjectFacts[]>([]);
   const [query, setQuery] = useState('');
+  // DESKTOP-PROJECT-CHATS — the page's project and the groups folded on this device (read after mount: static export).
+  const [currentProject, setCurrentProject] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SessionSummary | null>(null);
@@ -121,6 +156,69 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     }).catch(() => {});
     return () => { alive = false; };
   }, [daemon.client, shell.desktop]);
+  useEffect(() => {
+    if (!shell.desktop || typeof window === 'undefined') return;
+    setCurrentProject(currentProjectFromSearch(window.location?.search ?? ''));
+    setCollapsed(readCollapsedGroups(chatStorage()));
+  }, [shell.desktop]);
+  // Terminal sessions: the panes remembered per project on this device, with the daemon's liveness (re-read when the
+  // terminal area changes them, and every running window while the list is on screen).
+  const [paneTick, setPaneTick] = useState(0);
+  const [liveness, setLiveness] = useState<ReadonlyMap<string, PaneLiveness> | null>(null);
+  useEffect(() => {
+    if (!shell.desktop || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    let alive = true;
+    const refresh = () => {
+      setPaneTick((n) => n + 1);
+      void daemon.client.fetchJson<{ terminals?: PaneLiveness[] }>(DESKTOP_TERMINAL_STATUS_PATH).then((body) => {
+        if (alive && Array.isArray(body.terminals)) setLiveness(new Map(body.terminals.map((t) => [t.terminalId, t])));
+      }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener(TERMINAL_PANES_CHANGED_EVENT, refresh);
+    const timer = setInterval(() => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') refresh(); }, terminalLaunchers().panes.runningMs);
+    return () => { alive = false; clearInterval(timer); window.removeEventListener(TERMINAL_PANES_CHANGED_EVENT, refresh); };
+  }, [daemon.client, shell.desktop]);
+  const terminalRowsFor = (projectId: string | null) => {
+    void paneTick;
+    const policy = terminalLaunchers();
+    return projectTerminalRows(loadPaneLayout(chatStorage(), policy, projectId), policy.launchers, liveness, Date.now(), policy.panes.runningMs);
+  };
+  /** Show a terminal pane: in place on its project's page, else remember it as focused + the area open and load that page. */
+  const openTerminal = (projectId: string | null, paneId: string) => {
+    if (projectId === currentProject) {
+      window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'focus', paneId } }));
+      onSelect?.();
+      return;
+    }
+    const policy = terminalLaunchers();
+    const storage = chatStorage();
+    const layout = loadPaneLayout(storage, policy, projectId);
+    if (layout) savePaneLayout(storage, policy, projectId, setFocus(layout, paneId));
+    const center = centerTerminalPolicy();
+    const state = loadCenterTerminalState(storage, center, projectId);
+    const terminalId = state.terminalId ?? (layout ? paneLeaves(layout.root)[0]?.terminalId ?? null : null);
+    saveCenterTerminalState(storage, center, projectId, { ...state, open: true, terminalId });
+    onSelect?.();
+    window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
+  };
+  const newTerminal = () => {
+    window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'new' } }));
+    onSelect?.();
+  };
+  const toggleGroup = (key: string) => setCollapsed((current) => {
+    const next = toggleCollapsedGroup(current, key);
+    writeCollapsedGroups(chatStorage(), next);
+    return next;
+  });
+  /** Open `sessionId` of `projectId` (null = «No project»): the same project switches in place, another loads its page. */
+  const openIn = (projectId: string | null, sessionId: string) => {
+    const move = chatSwitchFor(currentProject, projectId, sessionId);
+    if (move.kind === 'switch') { daemon.setSessionId(move.sessionId); onSelect?.(); return; }
+    try { chatStorage()?.setItem(move.slotKey, move.sessionId); } catch { /* the target page opens its remembered chat */ }
+    onSelect?.();
+    window.location.assign(move.url);
+  };
   const showOperational = !shell.desktop || desktopEntryShown(DESKTOP_MENU_TREE.chats.operational, { advanced: shell.advanced });
 
   const personal = sessions
@@ -177,9 +275,12 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     }
   };
 
-  const renderSession = (s: SessionSummary) => (
+  const renderSession = (s: SessionSummary, groupProject?: string | null) => (
     <li key={s.id} className="relative">
-      <button type="button" aria-current={daemon.sessionId === s.id ? 'page' : undefined} onClick={() => { daemon.setSessionId(s.id); onSelect?.(); }} className={`w-full rounded-lg py-2.5 pl-3 pr-9 text-left transition-colors ${daemon.sessionId === s.id ? 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/25' : 'text-foreground hover:bg-muted'}`}>
+      <button type="button" aria-current={daemon.sessionId === s.id ? 'page' : undefined} onClick={() => {
+        if (groupProject !== undefined) { openIn(groupProject, s.id); return; }
+        daemon.setSessionId(s.id); onSelect?.();
+      }} className={`w-full rounded-lg py-2.5 pl-3 pr-9 text-left transition-colors ${daemon.sessionId === s.id ? 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/25' : 'text-foreground hover:bg-muted'}`}>
         <span className="block truncate text-sm font-medium">{conversationTitle(s, titles[s.id])}</span>
         <span className="mt-1 block truncate text-xs text-muted-foreground">{conversationTime(s.lastTurnAt)} · {s.msgCount} messages</span>
       </button>
@@ -225,13 +326,16 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   // Chats, multi-project (desktop): one group per project — its conversations, then its Apps slot when it has an app —
   // and «No project». A search keeps the groups that still have a match.
   const groups = shell.desktop
-    ? groupChatsByProject(DESKTOP_MENU_TREE, filtered.map((s) => ({ ...s, ...(cards[s.id]?.projectId ? { projectId: cards[s.id]!.projectId } : {}) })), projects, { advanced: shell.advanced })
-      .filter((group) => group.sessions.length > 0 || query.trim() === '')
+    ? currentProjectFirst(groupChatsByProject(DESKTOP_MENU_TREE, filtered.map((s) => ({ ...s, ...(cards[s.id]?.projectId ? { projectId: cards[s.id]!.projectId } : {}) })), projects, { advanced: shell.advanced })
+      .filter((group) => group.sessions.length > 0 || query.trim() === ''), currentProject)
     : null;
+  // A project row opens the project (its remembered chat); a project's «+» starts a fresh chat in it.
   const openProjectChat = (projectId: string) => {
     // A full load: the project conversation binds from the address (/chat?project=<id>), read once on arrival.
+    if (projectId === currentProject) return;
     window.location.assign(`/app/chat/?project=${encodeURIComponent(projectId)}`);
   };
+  const currentKey = chatGroupKey(currentProject);
 
   return (
     <nav aria-label="대화 목록" className="flex h-full min-h-0 flex-col bg-background">
@@ -239,6 +343,12 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
         <button type="button" onClick={start} className="flex w-full items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">
           <Plus className="h-4 w-4" aria-hidden="true" /> New chat
         </button>
+        {shell.desktop && (
+          <button type="button" onClick={newTerminal} title="New terminal (⌘T) — pick Claude Code, Codex, Antigravity, Elanous or a shell"
+            className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted">
+            <SquareTerminal className="h-4 w-4" aria-hidden="true" /> New terminal <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
+          </button>
+        )}
         <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <input aria-label="대화 검색" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
@@ -252,37 +362,82 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
           <p className="px-2 py-8 text-center text-sm text-muted-foreground">No chats yet</p>
         ) : groups && groups.length > 0 ? (
           <div className="space-y-3" data-elanous-chat-groups>
-            {groups.map((group) => (
-              <section key={group.project?.id ?? 'no-project'} aria-label={group.label} data-elanous-chat-group={group.project ? 'project' : 'no-project'}>
-                {group.project ? (
-                  <button type="button" onClick={() => openProjectChat(group.project!.id)} title={`Open a chat in ${group.label}`}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted">
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="truncate">{group.label}</span>
-                    {(() => {
-                      // DESKTOP-HOME-FIRST-SCREEN — one dot and one word per project row.
-                      const status = projectStatus(group.sessions.map((s) => ({ updatedAt: s.lastTurnAt })), Date.now(), DESKTOP_MENU_TREE.home.projectActiveMs);
-                      return <span data-elanous-project-status={status.word} className="ml-auto flex shrink-0 items-center gap-1 font-normal text-muted-foreground"><StatusDot status={status.status} />{status.word}</span>;
-                    })()}
+            {groups.map((group) => {
+              const key = chatGroupKey(group.project?.id);
+              const open = chatGroupOpen(collapsed, key, currentKey, query);
+              const isCurrent = key === currentKey && (group.project !== null || currentProject === null);
+              const Chevron = open ? ChevronDown : ChevronRight;
+              return (
+              <section key={key} aria-label={group.label} data-elanous-chat-group={group.project ? 'project' : 'no-project'}
+                data-elanous-chat-group-current={isCurrent ? 'true' : undefined} data-elanous-chat-group-open={open ? 'true' : 'false'}>
+                <div className={`group flex items-center gap-0.5 rounded-md ${isCurrent && group.project ? 'bg-muted/60' : ''}`}>
+                  <button type="button" onClick={() => toggleGroup(key)} disabled={key === currentKey}
+                    aria-expanded={open} aria-label={open ? `Collapse ${group.label}` : `Expand ${group.label}`}
+                    className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40">
+                    <Chevron className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                ) : (
-                  <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">{group.label}</div>
-                )}
-                {group.sessions.length > 0 && <ul className="mt-1 space-y-1">{group.sessions.map(renderSession)}</ul>}
-                {group.apps && (
+                  {group.project ? (
+                    <button type="button" onClick={() => openProjectChat(group.project!.id)} title={`Open ${group.label}`}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="truncate">{group.label}</span>
+                      {!open && group.sessions.length > 0 && <span className="shrink-0 font-normal text-muted-foreground">{group.sessions.length}</span>}
+                      {(() => {
+                        // DESKTOP-HOME-FIRST-SCREEN — one dot and one word per project row.
+                        const status = projectStatus(group.sessions.map((s) => ({ updatedAt: s.lastTurnAt })), Date.now(), DESKTOP_MENU_TREE.home.projectActiveMs);
+                        return <span data-elanous-project-status={status.word} className="ml-auto flex shrink-0 items-center gap-1 font-normal text-muted-foreground"><StatusDot status={status.status} />{status.word}</span>;
+                      })()}
+                    </button>
+                  ) : (
+                    <div className="flex-1 px-1 py-1.5 text-xs font-semibold text-muted-foreground">{group.label}</div>
+                  )}
+                  {group.project && (
+                    <button type="button" onClick={() => openIn(group.project!.id, generateSessionId())}
+                      aria-label={`New chat in ${group.label}`} title={`New chat in ${group.label}`}
+                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {open && group.sessions.length > 0 && <ul className="mt-1 space-y-1">{group.sessions.map((s) => renderSession(s, group.project?.id ?? null))}</ul>}
+                {open && (() => {
+                  const projectId = group.project?.id ?? null;
+                  const terminals = terminalRowsFor(projectId);
+                  if (terminals.rows.length === 0 && terminals.ended === 0) return null;
+                  return (
+                    <ul className="mt-1 space-y-0.5" data-elanous-terminal-sessions={terminals.rows.length}>
+                      {terminals.rows.map((row) => (
+                        <li key={row.paneId}>
+                          <button type="button" onClick={() => openTerminal(projectId, row.paneId)} data-elanous-terminal-session={row.launcher}
+                            title={`${row.label} · ${row.status}`}
+                            className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-2 text-left text-xs text-foreground hover:bg-muted">
+                            <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span data-elanous-body-badge={row.badge} className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
+                            <span className="truncate">{row.label}</span>
+                            <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground"><StatusDot status={row.status} label={row.status} />{row.status}</span>
+                          </button>
+                        </li>
+                      ))}
+                      {terminals.ended > 0 && <li className="pl-3 text-[11px] text-muted-foreground" data-elanous-terminal-ended={terminals.ended}>{terminals.ended} ended</li>}
+                    </ul>
+                  );
+                })()}
+                {open && group.apps && (
                   <Link href={group.apps.route as never} data-elanous-chat-apps-slot
                     className="mt-1 flex items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
                     <AppWindow className="h-3.5 w-3.5" aria-hidden="true" /> {group.apps.label}
                   </Link>
                 )}
               </section>
-            ))}
+              );
+            })}
           </div>
         ) : filtered.length === 0 ? (
           <p className="px-2 py-8 text-center text-sm text-muted-foreground">No matches</p>
         ) : (
           <ul className="space-y-1">
-            {filtered.map(renderSession)}
+            {filtered.map((s) => renderSession(s))}
           </ul>
         )}
       </div>

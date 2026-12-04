@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-VM-AUTOSCALE-ONOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GUARDIAN-VM-AUTOSCALE-ONOFF",
+      "reason": "The real autoscale graph stops an idle owned VM, resumes under queue pressure, respects stop protections and enforces the YAML budget against fake devices."
+    }
+  }
+}

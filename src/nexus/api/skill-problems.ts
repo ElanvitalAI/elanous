@@ -6,7 +6,8 @@ import { debug } from '../../debug/log.js';
 import { getSkillIndex, skillIndexProblems, type SkillIndexProblem } from '../../skills/index.js';
 import { applySkillRepair, planSkillRepair } from '../../skills/repair.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export const SKILL_PROBLEMS_PATH = '/v1/skills/problems';
 

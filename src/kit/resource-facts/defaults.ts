@@ -96,6 +96,9 @@ export const DEFAULT_RETRY_HOSTS: readonly string[] = ['msb1', 'minim5', 'mbp'];
 /** The ops seat-state folder under the home directory (moved crontab lines' `{seatState}` · `$ELANOUS_SEAT_STATE` overrides). */
 export const DEFAULT_SEAT_STATE_SEGMENTS: readonly string[] = ['elanous-hq', 'seat-state'];
 
+/** A host's HQ bare repository under its home (the `eln hq seat` layout · src/hq/seats.ts) — the fleet checkout is a worktree of it. */
+export const DEFAULT_HQ_REPO_SEGMENTS: readonly string[] = [DEFAULT_SEAT_STATE_SEGMENTS[0]!, 'repo.git'];
+
 /** Last-resort protected-host lease fallback (relocated from src/guardian/host-lease-policy.ts into resource-facts defaults). */
 export function defaultHostLeaseFallback(): {
   readonly alternatives: readonly ['mshq', 'minih', 'aws1', 'gcp2'];

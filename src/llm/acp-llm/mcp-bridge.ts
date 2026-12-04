@@ -61,11 +61,21 @@ export interface BridgeRoute {
   entry(transport: McpTransport): AcpMcpServerEntry;
   /** Answer every open call with an error and stop routing. */
   close(reason: string): void;
+  /** ACP-MCP-TOOL-LOSS — when the agent last read our tool list (`tools/list` answered), null = never. An agent
+   *  that started its session without reading it has no tools of ours (claude: «No such tool available»). */
+  readonly listedAt: number | null;
+  /** MCP methods this route received, in order (first 16) — the handshake as seen, for the loss log. */
+  readonly seen: readonly string[];
+  /** Resolves true once the agent reads the tool list, false when `ms` pass first. */
+  waitListed(ms: number): Promise<boolean>;
 }
 
 interface RouteState extends BridgeRoute {
   openCalls: Map<string, BridgeToolCall>;
   closed: boolean;
+  listedAt: number | null;
+  seen: string[];
+  listeners: Array<() => void>;
 }
 
 function toolResultBody(id: unknown, text: string, isError: boolean): unknown {
@@ -124,6 +134,18 @@ export class AcpLlmMcpBridge {
       openCalls: new Map(),
       get open() { return this.openCalls; },
       closed: false,
+      listedAt: null,
+      seen: [],
+      listeners: [],
+      waitListed(ms) {
+        if (route.listedAt !== null) return Promise.resolve(true);
+        return new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => { route.listeners = route.listeners.filter((l) => l !== done); resolve(route.listedAt !== null); }, Math.max(0, ms));
+          (timer as { unref?: () => void }).unref?.();
+          const done = (): void => { clearTimeout(timer); resolve(true); };
+          route.listeners.push(done);
+        });
+      },
       entry(transport) {
         if (transport === 'http') {
           return { type: 'http', name: ACP_LLM_MCP_SERVER_NAME, url: bridge.url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] };
@@ -155,7 +177,9 @@ export class AcpLlmMcpBridge {
     // No server-initiated stream: the agent's client then talks request/response only.
     if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
     let raw = '';
-    for await (const chunk of req) raw += String(chunk);
+    // The agent may hang up mid-body (its own timeout, process exit): that is its leaving, not our failure — and an
+    // unhandled rejection here would surface far from the cause.
+    try { for await (const chunk of req) raw += String(chunk); } catch { if (!res.writableEnded) res.destroy(); return; }
     let body: unknown;
     try { body = JSON.parse(raw); } catch { this.reply(res, rpcError(null, -32700, 'parse error')); return; }
     const batch = Array.isArray(body);
@@ -175,6 +199,7 @@ export class AcpLlmMcpBridge {
     const method = typeof m.method === 'string' ? m.method : '';
     if (id === undefined || id === null) return undefined; // notification (initialized, cancelled …)
     const params = (m.params && typeof m.params === 'object' ? m.params : {}) as Record<string, unknown>;
+    if (route.seen.length < 16) route.seen.push(method);
     switch (method) {
       case 'initialize':
         return { jsonrpc: '2.0', id, result: {
@@ -183,8 +208,13 @@ export class AcpLlmMcpBridge {
           serverInfo: { name: 'elanous-acp-llm-tools', version: '1' },
         } };
       case 'ping': return { jsonrpc: '2.0', id, result: {} };
-      case 'tools/list':
+      case 'tools/list': {
+        if (route.listedAt === null) {
+          route.listedAt = Date.now();
+          for (const l of route.listeners.splice(0)) l();
+        }
         return { jsonrpc: '2.0', id, result: { tools: route.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })) } };
+      }
       case 'tools/call': return this.toolCall(route, id, params, res);
       default: return rpcError(id, -32601, `method not found: ${method}`);
     }

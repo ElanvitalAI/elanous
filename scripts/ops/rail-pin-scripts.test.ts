@@ -197,6 +197,8 @@ await program.parseAsync(['node', 'eln', ...process.argv.slice(2)]);
       );
       const elnWrapper = join(binDir, 'eln');
       writeExe(elnWrapper, `#!/bin/zsh\nexec bun ${JSON.stringify(cliShim)} "$@"\n`);
+      const factsFake = join(binDir, 'facts-eln');
+      writeExe(factsFake, '#!/bin/sh\n[ "$4" = workers ] && printf \'%s\\n\' \'["aws2"]\' && exit 0\nexit 1\n');
 
       const sshFake = join(binDir, 'ssh');
       writeExe(
@@ -235,6 +237,7 @@ print -r -- "$RAIL_SHA" > ${JSON.stringify(remoteShaFile)}
             RAIL_PHASE_PY: join(resTools, 'phase.py'),
             RAIL_DESIRED_PY: join(resInfraTools, 'missing-rail-desired.py'),
             RAIL_CATCHUP_NO_NOTIFY: '1',
+            RAIL_FACTS_CLI: factsFake,
           },
         },
       );
@@ -246,4 +249,61 @@ print -r -- "$RAIL_SHA" > ${JSON.stringify(remoteShaFile)}
       rmSync(root, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+// GUARDIAN-SPOT-WORKERS (CEO 12-04): rail-catchup admits the world registry's worker hosts — no fixed host list.
+describe('rail-catchup host admission = world facts workers', () => {
+  function runCatchup(hostArg: string, factsScript: string): { status: number | null; stderr: string; admFile: string } {
+    const root = makeTempDir('rail-catchup-admit-');
+    const seatState = join(root, 'seat-state');
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    const facts = join(root, 'bin/facts-eln');
+    writeExe(facts, factsScript);
+    const elnFail = join(root, 'bin/eln');
+    writeExe(elnFail, '#!/bin/sh\nexit 1\n');
+    try {
+      const res = spawnSync('python3', [join(REPO, 'scripts/ops/rail-catchup.py'), '--host', hostArg, '--ssh-wait', '0'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env, HOME: join(root, 'home'), ELANOUS_SEAT_STATE: seatState, ELANOUS_BIN: elnFail, RAIL_FACTS_CLI: facts,
+          RAIL_DESIRED_PY: join(root, 'missing-rail-desired.py'), RAIL_CATCHUP_NO_NOTIFY: '1',
+        },
+      });
+      const admFile = join(seatState, 'RES-INFRA/rail-admission', `${hostArg}.json`);
+      let adm = '';
+      try { adm = readFileSync(admFile, 'utf8'); } catch { adm = ''; }
+      return { status: res.status, stderr: res.stderr, admFile: adm };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const WORKERS = '#!/bin/sh\n[ "$4" = workers ] && printf \'%s\\n\' \'["mbp","spot-aws-1","spot-gcp-2"]\' && exit 0\nexit 1\n';
+
+  test('a guardian spot host listed as a worker is admitted (catch-up proceeds to the desired-SHA step)', () => {
+    const r = runCatchup('spot-aws-1', WORKERS);
+    expect(r.status).toBe(1);
+    expect(r.stderr).not.toContain('is not a worker host');
+    expect(JSON.parse(r.admFile)).toMatchObject({ host: 'spot-aws-1', status: 'BLOCKED', reason: 'host desired unavailable' });
+  });
+
+  test('a host the registry does not list as a worker (unhealthy · HQ · unknown) is refused before any action', () => {
+    const r = runCatchup('gcp1', WORKERS);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--host 'gcp1' is not a worker host in the world registry (known: mbp spot-aws-1 spot-gcp-2)");
+    expect(r.admFile).toBe('');
+  });
+
+  test('an installed eln without the workers key answers through the routing keys', () => {
+    const OLD = '#!/bin/sh\n[ "$4" = hosts.pregate ] && printf \'%s\\n\' \'["mbp"]\' && exit 0\n[ "$4" = hosts.test-run ] && printf \'%s\\n\' \'["spot-gcp-2"]\' && exit 0\nexit 1\n';
+    expect(runCatchup('spot-gcp-2', OLD).status).toBe(1);
+    const refused = runCatchup('spot-aws-1', OLD);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('(known: mbp spot-gcp-2)');
+  });
+
+  test('an unreadable registry refuses every host', () => {
+    const r = runCatchup('mbp', '#!/bin/sh\nexit 1\n');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('none — registry unreadable');
+  });
 });

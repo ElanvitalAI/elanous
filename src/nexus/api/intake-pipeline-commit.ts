@@ -43,7 +43,8 @@ import {
 } from '../../intake-plane/pipeline-metrics.js';
 import { saveWorkflow as saveWorkflowToDisk } from '../../workflow-runtime/storage.js';
 
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 import { resolveRealIntakeCallables } from './intake-pipeline-preview.js';
 

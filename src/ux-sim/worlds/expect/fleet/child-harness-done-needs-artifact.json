@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-DONE-NEEDS-ARTIFACT": {
+      "expect": "red",
+      "reason": "The child driver blocks an artifact-free done instead of continuing the same session; it also accepts a PR without verifying the pushed SHA and receipt.",
+      "redReason": "missing artifacts are blocked instead of continued in the same session"
+    }
+  }
+}

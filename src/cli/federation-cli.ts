@@ -61,7 +61,7 @@ async function observeLive(config: WorkspaceConfig, stateRoot: string): Promise<
   const tickDriver = (cron.stdout ?? '').split('\n').some(l => !l.trim().startsWith('#') && l.includes(TRIGGER_TICK_MARKER));
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
   const agents = readAgents(REPO);
-  const { loopRowsForListing } = await import('./els-cli.js');
+  const { loopRowsForListing } = await import('../els/federation-client.js');
   const rows = await loopRowsForListing(listing as { panes?: unknown[]; workspaces?: unknown[] });
   const byAgent = new Map(('loops' in rows ? rows.loops as { agent: string; state: string; lastTickAgeMin: number | null }[] : []).map(r => [r.agent, r]));
   const reg = await import('../loops/trigger-registry.js');
@@ -97,7 +97,7 @@ export function registerFederationCommands(program: Command): void {
         const decl = readDeclaration(opts.file);
         if (opts.out && decl.path && resolve(opts.out) === resolve(decl.path)) throw new Error('--out is the live declaration — write a draft elsewhere and review it');
         const listing = await liveListing();
-        const { loopRowsForListing } = await import('./els-cli.js');
+        const { loopRowsForListing } = await import('../els/federation-client.js');
         const rows = await loopRowsForListing(listing as { panes?: unknown[]; workspaces?: unknown[] });
         const { liveSeatRoles } = await import('../kit/seat-area/index.js');
         const roles = liveSeatRoles().policy;

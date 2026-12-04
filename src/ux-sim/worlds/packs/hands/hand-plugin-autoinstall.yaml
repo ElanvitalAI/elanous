@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: HAND-PLUGIN-AUTOINSTALL
+    module: src/ux-sim/sim-world/hands/hand-plugin-autoinstall.ts

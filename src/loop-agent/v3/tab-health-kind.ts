@@ -513,7 +513,7 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
         }
         // exited pane or migrate fallback: reopen the same session (or fresh + HANDOFF when no session id) in the same workspace and folder
         const { requestEls } = await import('../../els/client.js');
-        const { elsSocketPath } = await import('../../els/server.js');
+        const { elsSocketPath } = await import('../../els/protocol.js');
         const listed = await requestEls(elsSocketPath(), { op: 'ls' });
         if (listed.exitCode !== 0) return { ok: false, line: 'els ls 실패 — 탭을 다시 볼 수 없다' };
         const panes = (JSON.parse(listed.message) as { panes?: Array<Record<string, unknown>> }).panes ?? [];

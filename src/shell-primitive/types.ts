@@ -29,8 +29,8 @@ export interface ShellRequest {
   /** Env vars MERGED into process.env for the child (child copies the
    *  parent env; keys here override). */
   env?: Record<string, string>;
-  /** Use the SHELL-ISOLATION-TRIAGE child allowlist instead of inheriting the parent environment. */
-  envPolicy?: 'allowlist';
+  /** Use the SHELL-ISOLATION-TRIAGE child allowlist (`allowlist`) or an exact pre-triaged child env (`exact`, inline-isolated leased env only). */
+  envPolicy?: 'allowlist' | 'exact';
   /** Approval policy.
    *   'none'         — run unconditionally (skill author trusted).
    *   'first-time'   — prompt on first instance of this commandKey,

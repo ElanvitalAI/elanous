@@ -43,6 +43,10 @@ env:
     - CLAUDE_CONFIG_DIR
     - ELANOUS_HOME
     - ELANOUS_NEST_DEPTH
+    # SPOT-IMPLEMENT-ROLE: the brain a fleet placement chose for this host (fleet-conductor placement.account.preemptible) — a provider
+    # name and a model id, never a credential (the key is an `eln secret lease`). An organ's own brain still overwrites the model.
+    - ELANOUS_LLM_PROVIDER
+    - ELANOUS_LLM_MODEL
   # Names the contract itself writes (the validator allows these on top of `keep`). PATH is rebuilt (shim dir first).
   contract_vars:
     - PATH

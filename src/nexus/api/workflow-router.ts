@@ -31,7 +31,8 @@
 // hide it in production UIs).
 
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { discoverWorkflows } from '../../workflow-runtime/discovery.js';
 import {
   routeWithFallback,

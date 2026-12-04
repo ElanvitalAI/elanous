@@ -40,6 +40,8 @@ interface ChildScript {
   readonly throwOnStart?: boolean;
   /** agent engine: the `eln agent --json` reply this child prints */
   readonly agentReply?: string;
+  /** the run this child writes to its ledgers WITHOUT printing an end (a supervisor re-walk · then the process dies) */
+  readonly rewalk?: { readonly runId: string; readonly walks: readonly (readonly string[])[]; readonly prUrl: string };
 }
 
 function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) => boolean | null) {
@@ -66,6 +68,20 @@ function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) 
       child.kill = () => { setTimeout(() => close(null), 1); return true; };
       if (s.hold) { held.push(child); return child as unknown as ChildProcess; }
       setTimeout(() => {
+        if (s.rewalk) {
+          const runs = join(env.ELANOUS_STATE_DIR!, 'run-ledger');
+          mkdirSync(runs, { recursive: true });
+          writeFileSync(join(runs, `${s.rewalk.runId}.jsonl`), [
+            JSON.stringify({ runId: s.rewalk.runId, event: 'run-origin', data: { launch: { entrance: 'self-implement', actor: env.ELANOUS_LOOP_NAME, viaQueue: false } } }),
+            JSON.stringify({ runId: s.rewalk.runId, event: 'pr', data: { prUrl: s.rewalk.prUrl } }),
+          ].join('\n') + '\n');
+          const dir = join(env.ELANOUS_STATE_DIR!, 'graph-runs', 'si-pipeline');
+          mkdirSync(dir, { recursive: true });
+          s.rewalk.walks.forEach((path, i) => {
+            const walk = `si-${s.rewalk!.runId}${i === 0 ? '' : `-${i + 1}`}`;
+            writeFileSync(join(dir, `${walk}.json`), JSON.stringify({ graphId: 'si-pipeline', runId: walk, status: 'done', path, nodes: [] }));
+          });
+        }
         if (s.path && s.end && typeof s.end.graphRunId === 'string') {
           const dir = join(env.ELANOUS_STATE_DIR!, 'graph-runs', 'si-pipeline');
           mkdirSync(dir, { recursive: true });
@@ -169,8 +185,10 @@ test('G4 repo policy: graph is the default runtime · eln / eln-model stay on th
   expect(p.defaultRuntime).toBe('graph');
   expect(p.runtimes.graph).toEqual(['eln', 'self', 'implement', '--open-pr', '--json', '--base', 'elanous:default-branch', '--feature-file', '{goal_file}']);
   const e = loadChildHarnessEngineSettings(join(TREE, 'graphs', 'policies', 'worker-fleet.yaml'));
-  expect(e).toEqual({ engines: { graph: 'graph', eln: 'agent', 'eln-model': 'agent' }, graph: 'graphs/units/si-pipeline/si-pipeline.yaml', entrance: 'fleet-child-harness', goalFile: 'goal.md',
-    doneArtifact: { graph: { 'pr-opened': 'pr', 'merge-ready': 'pr', merged: 'pr' }, agent: 'pr' } });
+  expect(e).toEqual({ engines: { graph: 'graph', eln: 'agent', 'eln-model': 'agent', document: 'agent' }, graph: 'graphs/units/si-pipeline/si-pipeline.yaml', entrance: 'fleet-child-harness', goalFile: 'goal.md',
+    doneArtifact: { graph: { 'pr-opened': 'pr', 'merge-ready': 'pr', merged: 'pr' }, agent: 'pr', runtime: { document: 'envelope' } }, deliverableRuntime: { code: 'graph', document: 'document', data: 'document', media: 'document' } });
+  // ELAN-DOCUMENT-BODY: a document body is the brain as an agent — never `self implement --open-pr`
+  expect(p.runtimes.document).toEqual(['eln', 'agent', '--json', '{goal}']);
   const t = graphTerminalStatus('graphs/units/si-pipeline/si-pipeline.yaml', TREE);
   expect(Object.entries(t).filter(([, v]) => v === 'done').map(([k]) => k)).toEqual(['merged', 'merge-ready', 'pr-opened', 'worktree-completed', 'no-changes']);
   expect(t['gate-failed']).toBe('failed');
@@ -200,4 +218,19 @@ test('G5 done needs its artifact: no PR / PR not found → blocked + worktree ke
   expect([a2.end?.state, a2.end?.reason]).toEqual(['blocked', 'done without artifact: PR 41999 not found (opened #41999)']);
   const a3 = await run('agent names a pr that exists', 'eln');
   expect([a3.end?.state, a3.end?.reason, a3.removed, a3.kept]).toEqual(['done', 'https://github.com/o/r/pull/42100 · PR 42100', 1, 0]);
+});
+
+test('G7 the capsule follows its run\'s LATEST walk: no printed end, a supervisor re-walk opened the PR → envelope names run · walk -2 · PR · done', async () => {
+  const repo = tmp('chg-repo-');
+  const fake = fakeHost({
+    'rewalked goal': { end: null, exitCode: 1, rewalk: { runId: 'run-r7', prUrl: 'https://github.com/o/r/pull/42432',
+      walks: [['implement', 'aborted'], ['implement', 'gate', 'review', 'main-sync', 'open-pr', 'pr-opened']] } },
+  }, (ref) => ref === '42432');
+  const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T04:40:00.000Z'));
+  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const r = await runFleetBatch({ goals: [{ goal: 'rewalked goal' }], kind: 'child-harness', params: { repo }, owner: 'sim', fleet,
+    host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick });
+  store.close();
+  expect(r.envelopes[0]!.state).toBe('done');
+  expect(r.envelopes[0]!.summary).toBe('graph pr-opened · engine graph · run run-r7 · graph-run si-run-r7-2 · kinds agent 1 · gate 2 · git 2 · judge 1 · pr https://github.com/o/r/pull/42432');
 });

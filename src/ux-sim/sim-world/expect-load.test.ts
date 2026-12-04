@@ -1,7 +1,7 @@
 // #126458 P0 SIM-WORLD-REGISTRY-NO-SHARED-EDIT — 발견식 조각 로더 시험.
 // 실패 먼저: 로더가 없는 pre-fix 트리에서는 이 파일의 import 자체가 죽는다(RED).
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSimWorldExpectTable } from './expect-load.js';
@@ -22,6 +22,30 @@ test('#126458 실제 worlds 조각 발견 · 전 접두사 커버(행 수 고정
   for (const prefix of ['alloc-budget', 'capsule-events', 'els', 'els-remote', 'fed-org', 'graph', 'guardian', 'judging', 'llm-route', 'machine-infra', 'member-journey', 'memory', 'op-channel', 'router-cost', 'seat-mail-roundtrip', 'smart-merge', 'supervisors', 'toolbatch', 'worker']) {
     expect(Object.keys(table.entries).some((key) => key.startsWith(`${prefix}/`))).toBe(true);
   }
+});
+
+
+test('#126458 로더 표 == 실제 worlds/expect 조각의 합집합(구조 비교 — 하드코딩 카운트는 main 이동마다 만료되어 폐기 · OP #136102 NUMGUARD: 출처=디스크 조각, 불변식=파일명 접두사·무중복)', () => {
+  const table = readSimWorldExpectTable(join(realWorlds, 'sim-world-expect.json'));
+  const loaded = Object.keys(table.entries).sort();
+  expect(loaded.length).toBeGreaterThan(0); // 출처: #126458 스코프-0 방지 — 로드 표가 비면 아래 toEqual 이 빈==빈으로 공허하게 통과한다
+  const fragmentDir = join(realWorlds, 'expect');
+  const fragments = readdirSync(fragmentDir).filter((name) => name.endsWith('.json')).sort();
+  expect(fragments.length).toBeGreaterThan(0); // 출처: #126458 스코프-0 방지 — 조각 디렉터리가 비면 owner 합집합도 비어 비교가 공허해진다
+  const owner = new Map<string, string>();
+  for (const name of fragments) {
+    const world = name.replace(/\.json$/u, '');
+    const fragment = JSON.parse(readFileSync(join(fragmentDir, name), 'utf8')) as { entries?: Record<string, unknown> };
+    const keys = Object.keys(fragment.entries ?? {});
+    if (keys.length === 0) throw new Error(`sim-world expect fragment is empty: ${name}`);
+    for (const key of keys) {
+      if (!key.startsWith(`${world}/`)) throw new Error(`sim-world expect fragment ${name} holds a foreign key: ${key}`);
+      const prior = owner.get(key);
+      if (prior) throw new Error(`sim-world expect key duplicated across fragments: ${key} (${prior} vs ${name})`);
+      owner.set(key, name);
+    }
+  }
+  expect(loaded.filter((key) => owner.has(key))).toEqual([...owner.keys()].sort()); // 로더 출력 == 조각 합집합(생성 목록 비교)
 });
 
 test('#126458 두 조각이 같은 키를 주장 → 로드 실패(공용 키 중복이 러드로 잡힌다)', () => {

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "copilot/COPILOT-GOAL-TO-DONE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "One goal in a plain folder walks the copilot-goal graph to done: artifacts shown with previews, every brief/handoff/tool/reply logged in one stream, verify reads the files (a claimed-done flawed try is red → autopsy → steer retry), questions asked once on one card."
+    },
+    "copilot/COPILOT-MIXED-PARITY": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "The same three goals reach done-when all-Elanous and mixed codex/claude/agy with one receipt shape; mixed and external-only (default mode, panes codex·claude·agy, no Elanous) are not worse on pass rate, turns or person asks; retry→reassign, supply floor and PTY fallback are visible."
+    }
+  }
+}

@@ -8,11 +8,11 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hostOwnerMirrorExists, shouldPreferHostCodexMirror } from './codex-owner-mirror.js';
+import { codexOwnerMirrorAuthPath, hostOwnerMirrorExists, shouldPreferHostCodexMirror } from './codex-owner-mirror.js';
 import { setUserConfigOverlay } from '../user-config/reader.js';
 
 const KEYS = ['ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_REMOTE_CODEX_ACCESS_ONLY', 'ELANOUS_TEST_HOME', 'NODE_ENV',
-  'ELANOUS_LLM_MODE', 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID'] as const;
+  'ELANOUS_LLM_MODE', 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 const roots: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'codex-derived-')); roots.push(d); return d; };
@@ -57,4 +57,32 @@ test('a sim universe never prefers the host mirror, derived or not', () => {
   childUniverse('derived');
   process.env.ELANOUS_SIM_UNIVERSE = '1';
   expect(shouldPreferHostCodexMirror()).toBe(false);
+});
+
+// FLEET-CHILD-ACCESS-ONLY-MIRROR (12-04 minih · fleet capsules: «Codex owner access mirror rejected (reason=missing-file)»,
+// 0 tool calls): the host's shell profile exports ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 and the capsule child gets no explicit
+// mirror path — it must read the host mirror, not one inside its isolated universe. An explicit path still wins.
+test('an access-only DERIVED child with no explicit path reads the host mirror · an explicit mirror path still wins', () => {
+  const universe = childUniverse('derived');
+  delete process.env.CODEX_HOME;
+  delete process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH;
+  process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+  expect(shouldPreferHostCodexMirror()).toBe(false);
+  // the host root = the (test-pinned) user home's .elanous — never the child's own universe
+  const resolved = codexOwnerMirrorAuthPath();
+  expect(resolved.endsWith('/.elanous/remote-parent-credentials/cli-mirror/auth.json')).toBe(true);
+  expect(resolved.startsWith(universe)).toBe(false);
+  const explicit = join(tmp(), 'pod-mirror', 'auth.json');
+  process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = explicit;
+  expect(codexOwnerMirrorAuthPath()).toBe(explicit);
+});
+
+test('an access-only process that is not a test child keeps its own root', () => {
+  const root = join(tmp(), 'state');
+  mkdirSync(root, { recursive: true });
+  process.env.ELANOUS_STATE_DIR = root;
+  for (const k of ['ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_TEST_HOME', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH']) delete process.env[k];
+  process.env.NODE_ENV = 'production';
+  process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+  expect(codexOwnerMirrorAuthPath()).toBe(join(root, 'remote-parent-credentials', 'cli-mirror', 'auth.json'));
 });

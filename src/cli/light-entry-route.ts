@@ -1,6 +1,6 @@
 import { decisionListSince } from './decision-list-since.js';
 
-export type LightCliRoute = 'msg' | 'decisions' | 'release' | 'release-set' | 'release-landed' | 'tasks' | 'tasks-read' | 'tasks-advance' | 'pr-land' | 'pty' | 'logs' | 'config' | 'q' | 'side';
+export type LightCliRoute = 'msg' | 'decisions' | 'release' | 'release-set' | 'release-landed' | 'tasks' | 'tasks-read' | 'tasks-advance' | 'pr-land' | 'pty' | 'logs' | 'config' | 'q' | 'side' | 'work' | 'gateway';
 
 const VALUE_FLAGS = new Set(['--config-dir', '--test-state-dir']);
 const HOT_ROOTS = new Set(['msg', 'decisions', 'pty', 'logs', 'tasks']);
@@ -100,5 +100,11 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
   if (command[0] === 'pty' && ['list', 'snapshot', 'text', 'state'].includes(command[1] ?? '')) return 'pty';
   if (command[0] === 'side' && ['serve', 'ls', 'new', 'read', 'send'].includes(command[1] ?? '')) return 'side';
   if (command[0] === 'logs' && isSupportedLogsShape(args)) return 'logs';
+  // CLI-LAZY-IMPORT — every `work …` subcommand is a dynamic-import action on its own registrar (src/cli/work-cli.ts).
+  // Bare `work` / `work --help` too: its help lists only the work group. Positional options: a flag after `work`
+  // (`--version <v>` · `--json`) belongs to the work subcommand, so only the argv[0] form routes here.
+  if (command[0] === 'work' && args[0] === 'work' && !args.some(arg => arg === '--help-all')) return 'work';
+  // `git …` / `gh …` gateway: passthrough args (leading options belong to git/gh, not to the root) — only argv[0] form.
+  if ((command[0] === 'git' || command[0] === 'gh') && args[0] === command[0]) return 'gateway';
   return undefined;
 }

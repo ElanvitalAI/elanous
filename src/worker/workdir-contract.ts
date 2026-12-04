@@ -254,8 +254,9 @@ export interface ElanWorkdirRefusal { readonly code: ElanWorkdirRefusalCode; rea
 export type ElanWorkdirVerdict = { readonly ok: true } | { readonly ok: false; readonly reasons: readonly ElanWorkdirRefusal[] };
 
 export interface ElanWorkdirValidateOptions {
-  /** run = the parent's run-level contract · body = one body about to spawn · mission = a body without a worktree. */
-  readonly scope: 'run' | 'body' | 'mission';
+  /** run = the parent's run-level contract · body = one body about to spawn · mission = a body without a worktree ·
+   *  plain = an Elan body that works in its own contract dir (an envelope body: no repo, no worktree — ELAN-BODY-NO-GIT-WORKDIR). */
+  readonly scope: 'run' | 'body' | 'mission' | 'plain';
   readonly policy: ElanWorkdirPolicy;
   /** Worktrees of OTHER live bodies (this driver's and any the caller knows). */
   readonly liveWorktrees?: readonly string[];
@@ -288,13 +289,14 @@ export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOp
     ...(c.body ? [['scratch dir', c.body.scratchDir], ['artifacts dir', c.body.artifactsDir]] : [])] as const) {
     if (!inside(p, c.stateRoot)) no('dir-outside-universe', `${what} ${p} is outside the universe's state root ${c.stateRoot}`);
   }
-  if (o.scope !== 'mission') {
+  if (o.scope !== 'mission' && o.scope !== 'plain') {
     if (!c.repo || !isAbsolute(c.repo)) no('missing-repo', 'a body with a worktree needs the absolute source repo (world location `repo` / params.repo)');
   }
-  if (o.scope === 'body' || o.scope === 'mission') {
+  if (o.scope === 'body' || o.scope === 'mission' || o.scope === 'plain') {
     if (!c.body) no('no-body', 'a spawn needs a body contract (elanWorkdirBody) — got the run-level one');
     else if (c.env.TMPDIR !== c.body.scratchDir) no('dir-outside-universe', `TMPDIR ${c.env.TMPDIR ?? '(unset)'} is not the body's scratch dir ${c.body.scratchDir}`);
   }
+  if (o.scope === 'plain' && c.body?.worktree) no('worktree-outside-root', `a plain body works in its own dir — it names a worktree ${c.body.worktree}`);
   if (o.scope === 'body' && c.body && c.repo) {
     const wt = c.body.worktree;
     if (!wt || !c.worktreeRoot) no('worktree-outside-root', 'the body has no worktree under a declared worktree root');

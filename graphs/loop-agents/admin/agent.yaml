@@ -18,7 +18,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [obligation-ledger.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    node_kinds: [worker-watch.observe, obligation-ledger.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
     facts: []
   provides:
     agent: admin
@@ -37,6 +37,7 @@ supervisor:
   duty: escalation-parent
 # LOOP-AGENT-SPACE: a member of the OP space (the ADMIN tab sat there) · L0 = OP by duty
 space: SUP
+workers: { kind: [pane-agent, cli, shell, inline-agent], state: [needs-approval], door: card, act: overdue-card, after_min: 5760 }
 obligations:
   pack: admin-obligations   # graphs/policies/admin-obligations.yaml — card kind · status words · the instance setting key of the ledger
 # v2 card fields that live only here — graphs/loop-agents/admin/goal.yaml is GENERATED from this file

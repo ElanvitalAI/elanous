@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-ORG-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-03 ENT-ORG-LEDGER",
+      "reason": "Four enterprise ledger tables migrate, org signup codes validate, and event and referral codes retain their expected behavior."
+    }
+  }
+}

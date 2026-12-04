@@ -1,0 +1,62 @@
+# FLEET-GOAL-AUTO-DECOMPOSE (0.4.5 P0 · 대표 12-04 05:29 «큰 기능 칸은 시작하기 전 알아서 쪼개는 게 좋지 않나요?»).
+# Every goal `eln fleet batch` (and the assignment door) launches walks this graph first. Numbers = graphs/policies/fleet-decompose.yaml.
+#
+#   size        code     — touched-file radius (tsc-radius import graph) · cell done-when clauses · open questions · past failures
+#   route       decision — rule: sub-cell → launch · open questions → design · big → decompose · else launch
+#   scout       code     — repo files whose path shares words with the cell (the brain's file menu · grounding)
+#   decompose   LLM      — Elanous brain layer (role-llm · llm_role) → sub-cells «1–2 files · one done-when · depends_on · sim line»
+#   verify-plan check    — cycles · too-fine splits · shared files without an order → replan (≤ max_replans) · then indivisible
+#   register    code     — each sub-cell on the board under the parent (`release checklist add` · predecessor = depends_on) ·
+#                          any failed write (HQ relay included) → unregistered → needs-human: an unregistered sub-cell never launches
+#   fan-out     flow     — map-reduce@1 core (src/worker/map-reduce.ts): one shard per lane (overlapping radius / depends_on →
+#                          one serial lane in dependency order) · reduce = aggregate@1 checks (all-parts-done · units-covered)
+#   final-verify check   — the parent done-when / sim scene green (unverified = draft sub-cell PRs not on main yet → decomposed, judged after landing)
+#   design-card human    — a 대표 decision card (no launch)
+#   block       code     — a sub-cell failed subcell_attempts times → parent blocked with the autopsy
+# Terminals: launch (the caller launches the goal as is) · decomposed · needs-design · indivisible (big but no valid split after
+# max_replans → the caller hands it to a tab/Pod, never a capsule — one size model with the unified pool) · blocked · needs-human.
+graph_id: goal-decompose
+version: 1
+entry_node: size
+terminal_nodes: [launch, decomposed, needs-design, indivisible, blocked, needs-human]
+# run status: a walk that routed (launch · split · card · blocked with its autopsy) is done; needs-human = failed
+terminal_status: { launch: done, decomposed: done, needs-design: done, indivisible: done, blocked: done, needs-human: failed }
+nodes:
+  - { node_id: size, kind: agent, recipe: 'handler:fleet-decompose-size', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [launch, decompose, design]
+      rules:
+        - { when: 'kind == subcell', choice: launch, rationale: 'a sub-cell is never split again' }
+        - { when: 'open_questions > 0', choice: design, rationale: 'open questions need a decision before any child starts' }
+        - { when: 'size_class == big', choice: decompose, rationale: 'a big cell is split before launch' }
+      default_choice: launch
+  - { node_id: scout, kind: agent, recipe: 'handler:fleet-decompose-scout', max_visits: 1 }
+  - { node_id: decompose, kind: agent, recipe: 'handler:fleet-decompose-plan', max_visits: 3 }
+  - { node_id: verify-plan, kind: gate, recipe: 'handler:fleet-decompose-verify', max_visits: 3 }
+  - { node_id: register, kind: agent, recipe: 'handler:fleet-decompose-register', max_visits: 1 }
+  - { node_id: fan-out, kind: agent, recipe: 'handler:fleet-decompose-fanout', max_visits: 1 }
+  - { node_id: final-verify, kind: gate, recipe: 'handler:fleet-decompose-final-verify', max_visits: 1 }
+  - { node_id: design-card, kind: agent, recipe: 'handler:fleet-decompose-design-card', max_visits: 1 }
+  - { node_id: block, kind: agent, recipe: 'handler:fleet-decompose-block', max_visits: 1 }
+  - { node_id: launch, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: decomposed, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-design, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: indivisible, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: blocked, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: size, on: outcome, map: { sized: route, fail: needs-human } }
+  - { from: route, on: outcome, map: { launch: launch, decompose: scout, design: design-card, failed: needs-human, hitl: design-card } }
+  - { from: scout, on: outcome, map: { scouted: decompose, fail: needs-human } }
+  - { from: decompose, on: outcome, map: { planned: verify-plan, fail: needs-human } }
+  - { from: verify-plan, on: outcome, map: { ok: register, replan: decompose, exhausted: indivisible, fail: needs-human } }
+  - { from: register, on: outcome, map: { registered: fan-out, unregistered: needs-human, fail: needs-human } }
+  - { from: fan-out, on: outcome, map: { pass: final-verify, blocked: block, cancelled: needs-human, fail: needs-human } }
+  - { from: final-verify, on: outcome, map: { pass: decomposed, unverified: decomposed, fail: block } }
+  - { from: design-card, on: outcome, map: { raised: needs-design, fail: needs-human } }
+  - { from: block, on: outcome, map: { blocked: blocked, fail: needs-human } }

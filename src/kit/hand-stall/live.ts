@@ -102,10 +102,10 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
   const now = input.now ?? Date.now();
   const approvals = await pendingApprovals(now, input.lookbackMin);
   let picked: ReturnType<typeof handStallCandidates> = { candidates: null, unobserved: null };
-  let cli: typeof import('../../cli/els-cli.js') | null = null;
+  let cli: typeof import('../../els/federation-client.js') | null = null;
   try {
     const { liveWorkerCensus } = await import('../../worker/census.js');
-    cli = await import('../../cli/els-cli.js');
+    cli = await import('../../els/federation-client.js');
     const census = await liveWorkerCensus({ now });
     picked = handStallCandidates(census, census.panes ?? null);   // the census' own listing — one read per tick
   } catch { picked = { candidates: null, unobserved: null }; }
@@ -256,7 +256,7 @@ export async function recheckApproval(req: ApprovalRequest, lookbackMin: number)
   if (!cur) return { ok: false, why: '이미 결정됐거나 창 시간 밖' };
   if (cur.mailId !== req.mailId) return { ok: false, why: `더 새 승인 요청 #${cur.mailId} 가 있다 — 이 창은 닫혔다` };
   try {
-    const cli = await import('../../cli/els-cli.js');
+    const cli = await import('../../els/federation-client.js');
     const { paneSeatOf } = await import('../../seat/hand-pool-live.js');
     const rows = (await cli.federationPaneRows()) ?? [];
     const row = rows.find(r => up(paneSeatOf(r as { seat?: unknown; cwd?: unknown })) === req.seat);

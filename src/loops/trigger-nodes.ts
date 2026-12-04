@@ -32,6 +32,10 @@ import { defaultMsgStorePath } from '../msg/msg-store.js';
  *   pulse-measure — OP-PULSE measure step (no LLM): phase → rhythm → measure → gaps → forecast → burst entry; writes
  *                 the pulse table/state/ledger and routes `turn` (OP must act) or `green` (heartbeat line only, no turn).
  *   decision-bus-sync — DECISION-TO-BUS-AUTO (src/kit/decision-bus): ledger ⊕ docs change-log rows → HQ bus pointers ⊕ unread card.
+ *   hq-standby-ready — HQ-STANDBY-READINESS-GRAPH (src/hq/standby-readiness): the six-part «대기 본부» readiness line → ready.json
+ *                 (situation hq_standby row) ⊕ the 30-minute lag alert (one per 60 min · one recovery line) ⊕ incident
+ *                 hq-standby-not-ready raised on any red part · resolved when all green. Stage `shadow` judges only.
+ *   hq-standby-drill — the weekly planned switch drill (Sun 05:30 cron) → DRILL.tsv row. Stage `shadow` does not run it.
  *   pulse-turn  — deliver the pulse brief as ONE origin-`pulse` internal OP turn via the pulse inbox (live) or a shadow
  *                 receipt (shadow). Not a mail and not a wake — the wake cap never coalesces it.
  *
@@ -42,12 +46,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFil
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
-import { appendDiverted, type DivertedEntry } from '../msg/diverted-mail.js';
+import { appendDiverted, divertedSince, type DivertedEntry } from '../msg/diverted-mail.js';
+import { acquireLockSync } from '../storage/file-lock.js';
 import { expandTemplate, type TriggerRunInput } from './trigger-registry.js';
 import { currentAddressOf, withOldAddresses } from '../kit/mail-door/addresses.js';
 import { fedStatePath, readFacts } from '../fed-state/ledger.js';
 import { classifyTurns, turnOutcomeLines } from './op-turn-outcome.js';
 import { enforcePaths, enforceRetroLines } from './op-turn-enforce.js';
+import { readPulseState } from './op-pulse.js';
+import { retroHourStamp, shouldWriteHourlyRetro } from './op-rhythm-one-pulse.js';
 
 interface NodeContext { graphId?: string; runId?: string; input?: Partial<TriggerRunInput>; nodeInput?: Record<string, unknown> }
 
@@ -336,24 +343,62 @@ export function retroHourKey(now: Date, timeZone?: string): string {
 export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () => Date; proxyReport?: (now: Date) => string[]; enqueueTurn?: (entry: DivertedEntry) => void } = {}): Record<string, unknown> {
   const input = ctx.input ?? {};
   const node = ctx.nodeInput ?? {};
+  const now = (deps.now ?? (() => new Date()))();
+  const window = input.window ?? now.toISOString();
+  const stamp = retroHourStamp(now);
+  const file = expandTemplate(str(node.file, 'file').replaceAll('{yyyymmdd}', stamp.yyyymmdd).replaceAll('{hh}', stamp.hh), vars(input), window);
+  mkdirSync(dirname(file), { recursive: true });
+  const release = acquireLockSync(`${file}.lock`, { staleMs: 600_000, breakDeadHolder: true, maxTries: 2400 });
+  try {
+    const result = retroDraftLocked(ctx, { ...deps, now: () => now });
+    if (result.outcome === 'ok' && typeof node.receipt === 'string') {
+      const receipt = expandTemplate(node.receipt, vars(input), window);
+      mkdirSync(dirname(receipt), { recursive: true });
+      appendFileSync(receipt, `${JSON.stringify({ window, outcome: 'ok' })}\n`);
+    }
+    return result;
+  } finally { release(); }
+}
+
+function retroDraftLocked(ctx: NodeContext, deps: { run?: RunMeasure; now?: () => Date; proxyReport?: (now: Date) => string[]; enqueueTurn?: (entry: DivertedEntry) => void } = {}): Record<string, unknown> {
+  const input = ctx.input ?? {};
+  const node = ctx.nodeInput ?? {};
   const seat = str(node.seat, 'seat');
   const v = vars(input);
   const now = (deps.now ?? (() => new Date()))();
   const window = input.window ?? now.toISOString();
-  const file = expandTemplate(str(node.file, 'file'), v, window);
+  const stamp = retroHourStamp(now);
+  const rawFile = str(node.file, 'file')
+    .replaceAll('{yyyymmdd}', stamp.yyyymmdd)
+    .replaceAll('{hh}', stamp.hh);
+  const file = expandTemplate(rawFile, v, window);
+  if (node.skip_night === true) {
+    const phase = typeof node.phase === 'string'
+      ? node.phase
+      : readPulseState(join(v.stateRoot, 'loops', 'op-pulse-state.json')).lastPhase;
+    if (phase && !shouldWriteHourlyRetro(phase as import('./op-pulse.js').PulsePhase)) {
+      return { outcome: 'ok', drafted: false, file, why: `skipped during ${phase} phase (OP-RHYTHM-ONE-PULSE)` };
+    }
+  }
   const run = deps.run ?? defaultRun;
   // `every: hour` (op-pulse absorbed op-retro · LOOP-AUDIT-APPLY 11-26): the pulse fires every 15–90 min, the retro stays
   // once per clock hour — the first pulse of the hour drafts it, later ones in that hour skip.
   const hourly = node.every === 'hour';
   const marker = hourly ? `op-retro hour=${retroHourKey(now)}` : `op-retro window=${window}`;
   const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const enqueue = (entry: DivertedEntry) => {
+    if (deps.enqueueTurn) return deps.enqueueTurn(entry);
+    // The append may have succeeded before a crash prevented the file receipt. Search consumed entries too.
+    if (!divertedSince('retro-turn', seat, 0).entries.some(e => e.refs?.includes(marker) || e.body.includes(marker)))
+      appendDiverted('retro-turn', { ...entry, refs: [...(entry.refs ?? []), marker] });
+  };
   const queuedMarker = `<!-- retro-turn queued ${encodeURIComponent(marker)} -->`;
   const pendingMarker = `<!-- retro-turn pending ${encodeURIComponent(marker)} -->`;
   if (before.includes(`<!-- ${marker} -->`)) {
     if (input.stage === 'live' && before.includes(pendingMarker) && !before.includes(queuedMarker)) {
       const entry: DivertedEntry = { seat, from: `graph:${ctx.graphId ?? 'retro'}`, kind: 'retro', body: retroTurnPrompt(file, marker, unfilledRetroSections(before)), at: now.toISOString(), refs: [window] };
       try {
-        (deps.enqueueTurn ?? ((e) => appendDiverted('retro-turn', e)))(entry);
+        enqueue(entry);
         appendFileSync(file, `\n${queuedMarker}\n`);
       } catch (error) { return { outcome: 'fail', drafted: false, file, error: `retro-turn enqueue failed: ${error instanceof Error ? error.message : String(error)}` }; }
       return { outcome: 'ok', drafted: false, file, turn: 'retro-turn requeued' };
@@ -382,8 +427,12 @@ export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () 
   if (node.turn_outcome === true) lines.push(...retroTurnOutcome(seat, v.stateRoot, now));
   if (unfilled.length) lines.push(`- 지난 판단 빈칸: ${unfilled.length} (${unfilled.join(' · ')}) — 이번 회고 턴이 같이 채운다`);
   const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
+  const signalHeader = node.retro_signal_brief === true
+    ? ['### 0. 연방 로그·시그널 분석 (박동 본문 흡수)', '- warn/error 상위 5 · 새 꼴/×2 증가/조용한 실패 · fed 이상 · 버스 기한 초과 · 감사 위반 2h+']
+    : [];
   const section = [
     '', `## ${clock} 매시 회고 초안 (graph ${ctx.graphId ?? '?'} · ${input.stage ?? 'manual'})`, `<!-- ${marker} -->`,
+    ...signalHeader,
     '### 실측 (그래프가 잰 것)', ...(lines.length ? lines : ['- (측정 명령이 선언되지 않음)']),
     '### OP 판단 (OP 가 한 줄씩)', `${RETRO_HYPOTHESIS} `, `${RETRO_KNOB} `, ...RETRO_REQUIRED.map(label => `${label} `), '',
   ].join('\n');
@@ -398,7 +447,7 @@ export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () 
     return { outcome: 'ok', drafted: true, file, shadow: true, receipt, unfilled };
   }
   try {
-    (deps.enqueueTurn ?? ((e) => appendDiverted('retro-turn', e)))(entry);
+    enqueue(entry);
     appendFileSync(file, `\n${queuedMarker}\n`);
   } catch (error) { return { outcome: 'fail', drafted: true, file, error: `retro-turn enqueue failed: ${error instanceof Error ? error.message : String(error)}` }; }
   return { outcome: 'ok', drafted: true, file, shadow: false, turn: 'retro-turn queued', unfilled };
@@ -433,15 +482,20 @@ function rhythmPathOf(node: Record<string, unknown>): string {
 export async function pulseMeasure(ctx: NodeContext, probes?: import('./op-pulse-run.js').PulseProbes): Promise<Record<string, unknown>> {
   const input = ctx.input ?? {}; const v = vars(input);
   const { runPulse } = await import('./op-pulse-run.js');
-  const p = probes ?? (await import('./op-pulse-live.js')).livePulseProbesWithPlanner({ stateRoot: v.stateRoot, seatState: v.seatState });
-  const result = await runPulse(p, { rhythmPath: rhythmPathOf(ctx.nodeInput ?? {}), seatState: v.seatState, stateRoot: v.stateRoot, window: input.window ?? 'manual', stage: input.stage ?? 'manual' });
+  // OP-PULSE-MEASURE-WRITER — the step's soft deadline and the verdict row's share come from the graph YAML (node input
+  // `budget`); the recipe timeout stays the hard kill above them. Absent = unbounded.
+  const { budgetMsOf, stepBudget } = await import('./step-budget.js');
+  const budget = stepBudget(budgetMsOf(ctx.nodeInput, 'total_ms'));
+  const throughputBudget = budget.slice(budgetMsOf(ctx.nodeInput, 'throughput_ms'));
+  const p = probes ?? (await import('./op-pulse-live.js')).livePulseProbesWithPlanner({ stateRoot: v.stateRoot, seatState: v.seatState }, { budget, throughputBudget });
+  const result = await runPulse(p, { rhythmPath: rhythmPathOf(ctx.nodeInput ?? {}), seatState: v.seatState, stateRoot: v.stateRoot, window: input.window ?? 'manual', stage: input.stage ?? 'manual', budget });
   if (result.brief) {
     const dir = join(v.stateRoot, 'loops', 'op-pulse-briefs'); mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${(input.window ?? 'manual').replace(/[^\w.-]/g, '_')}.md`), result.brief);
   }
   // COACH-CONTEXT-AUTO-INJECT — a live pulse regenerates WORLD-NOW.md from facts (fail-open · the coach cursor is not moved).
   let world: string | null = null;
-  if ((input.stage ?? 'manual') === 'live') {
+  if ((input.stage ?? 'manual') === 'live' && budget.left() > 0) {
     try {
       const w = await import('../op-world/op-world.js');
       const now = new Date(); const path = w.worldNowPath(v.seatState, 'OP');
@@ -497,6 +551,39 @@ export async function decisionBusSync(ctx: NodeContext, deps: { now?: Date; git?
   return { outcome: 'ok', ...report };
 }
 
+/** HQ-STANDBY-READINESS-GRAPH — node input `ledger_dir` (the hq-backup evidence folder · template) → the live paths. */
+function hqPaths(ctx: NodeContext): { stateRoot: string; ledgerDir: string; window: string } {
+  const input = ctx.input ?? {};
+  const v = vars(input);
+  const window = input.window ?? 'manual';
+  return { stateRoot: v.stateRoot, ledgerDir: expandTemplate(str(ctx.nodeInput?.ledger_dir, 'ledger_dir'), v, window), window };
+}
+
+export async function hqStandbyReady(ctx: NodeContext, deps: { now?: Date; io?: import('../hq/standby-readiness.js').HqReadinessIo } = {}): Promise<Record<string, unknown>> {
+  const { loadHqReadinessPolicy } = await import('../hq/standby-policy.js');
+  const { runReadinessTick } = await import('../hq/standby-readiness.js');
+  const policy = loadHqReadinessPolicy();
+  const now = deps.now ?? new Date();
+  const p = hqPaths(ctx);
+  const io = deps.io ?? (await import('../hq/standby-readiness-live.js')).liveReadinessIo(p, policy, now, { dryRun: ctx.input?.stage === 'shadow' });
+  const r = runReadinessTick(io, policy, now);
+  return { outcome: 'ok', verdict: r.readiness.verdict, red: r.readiness.red, lag: r.lag, incident: r.incident, line: r.readiness.line };
+}
+
+export async function hqStandbyDrill(ctx: NodeContext, deps: { now?: Date; io?: import('../hq/standby-readiness.js').HqDrillIo } = {}): Promise<Record<string, unknown>> {
+  const now = deps.now ?? new Date();
+  const p = hqPaths(ctx);
+  if (ctx.input?.stage === 'shadow' && !deps.io) return { outcome: 'ok', shadow: true };
+  const { loadHqReadinessPolicy } = await import('../hq/standby-policy.js');
+  const { runDrill } = await import('../hq/standby-readiness.js');
+  const io = deps.io ?? (await import('../hq/standby-readiness-live.js')).liveDrillIo({ ...p, simScript: expandTemplate(str(ctx.nodeInput?.sim_script, 'sim_script'), vars(ctx.input ?? {}), p.window) }, loadHqReadinessPolicy());
+  const r = runDrill(io, now);
+  const { hqStandbyHome } = await import('../hq/standby-readiness-live.js');
+  try { mkdirSync(hqStandbyHome(p.stateRoot), { recursive: true }); writeFileSync(join(hqStandbyHome(p.stateRoot), 'drill.json'), JSON.stringify({ at: now.toISOString(), result: r.result, row: r.row })); } catch { /* the DRILL.tsv row is the fact */ }
+  // outcome ok on a FAIL drill too: the DRILL.tsv row ⊕ the owner mail are the record, and a retry would rerun a 1-minute switch.
+  return { outcome: 'ok', result: r.result, promote_s: r.promoteS, return_s: r.returnS };
+}
+
 if (import.meta.main) {
   const command = process.argv[2];
   try {
@@ -511,6 +598,8 @@ if (import.meta.main) {
     else if (command === 'watch-sweep') emit(await watchSweep(ctx));
     else if (command === 'decision-bus-sync') emit(await decisionBusSync(ctx));
     else if (command === 'outcome-incident') emit(outcomeIncident(ctx));
+    else if (command === 'hq-standby-ready') emit(await hqStandbyReady(ctx));
+    else if (command === 'hq-standby-drill') emit(await hqStandbyDrill(ctx));
     else { emit({ outcome: 'error', error: `unknown trigger node: ${command}` }); process.exitCode = 2; }
   } catch (error) {
     emit({ outcome: 'error', error: error instanceof Error ? error.message : String(error) });

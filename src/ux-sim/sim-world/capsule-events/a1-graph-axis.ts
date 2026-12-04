@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { debug } from '../../../debug/log.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
 import { runGraph } from '../../../graph-runner/runner.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 import type { LLMToolSpec } from '../../../llm/tool-spec.js';
 import type { A1PolicyRow } from './a1-sample.js';
 

@@ -22,7 +22,7 @@ import { debug } from '../../debug/log.js';
 import type { HandPermissionDecision, HandPermissionRequest } from '../../acp/acp-hand-event-adapter.js';
 import type { AcpHandTurnOpts, AcpHandTurnResult } from '../../acp/acp-hand-runner.js';
 import type { AcpBackendSpec } from '../../acp/backend-registry.js';
-import type { LLMMessage } from '../../llm.js';
+import type { LLMMessage } from '../../llm/types.js';
 import type { ModelRole } from '../../user-config/types.js';
 import type { RoleStreamOptions } from '../../llm/role-stream.js';
 import { withCodexAccountOverride } from '../../oauth/codex-account-override.js';

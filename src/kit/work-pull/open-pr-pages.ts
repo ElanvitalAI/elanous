@@ -1,7 +1,10 @@
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { readRemoteUrl } from '../../git-fs/origin-url.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy } from '../gh-governor/index.js';
+import { currentRateWindow, liveRateLimitFetch } from '../gh-governor/rate-window.js';
 import { readOpenPrSnapshot, sleepSync, type SnapshotTarget } from '../gh-governor/open-pr-snapshot.js';
+import type { SharedOpenPr } from '../../pr-tool/census.js';
 
 /**
  * Every open PR (all pages: creation order is not update order, so a fixed limit misses recently updated old PRs) —
@@ -14,6 +17,9 @@ export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: r
   const policy = liveGhGovernorPolicy();
   if (!policy) throw new Error('gh-governor policy unreadable (graphs/policies/gh-governor.yaml) — open PR snapshot unavailable');
   const t: SnapshotTarget = { slug: repo ?? null, ...(target.cwd ? { cwd: target.cwd } : {}) };
+  // GH-QUOTA-BURN-1204: this reader is the counter's refresher — GitHub's rate_limit (free) at most once per refresh_sec per host,
+  // so the doors' HOLD / pacing gates read a current window without an extra call per gh call.
+  if (policy.rateWindow) { try { currentRateWindow(effectiveInstanceRoot(), Date.now(), policy.rateWindow, liveRateLimitFetch); } catch { /* advice only */ } }
   try {
     return readOpenPrSnapshot(t, {
       stateRoot: effectiveInstanceRoot(), now: Date.now, policy, sleep: sleepSync,
@@ -26,6 +32,16 @@ export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: r
     throw new Error(`gh open PRs: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
+
+/** GH-QUOTA-BURN-1204: the PR census's open set (pr-tool/census.ts readOpenPrs `sharedOpenPrs`) = this shared snapshot —
+ *  the repo of `cwd`, one GraphQL refresher per host, files cached per head — instead of REST list ⊕ per-PR REST file pages. */
+export const snapshotOpenPrSource = (cwd?: string): readonly SharedOpenPr[] => {
+  // The slug keys the snapshot file (open-prs-<owner>_<repo>.json — the one the land graph and `eln work next` share); a cwd
+  // whose origin is not a GitHub URL keeps gh's own repo resolution (key «cwd»).
+  const url = cwd ? readRemoteUrl(cwd) : null;
+  const slug = url ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1] ?? null : null;
+  return readAllOpenPrs({ ...(cwd ? { cwd } : {}), args: slug ? ['--repo', slug] : [] }) as SharedOpenPr[];
+};
 
 /** Pages of the old paged GraphQL answer (pullRequests.nodes) → rows (files = nodes). Kept for recorded pages / tests. */
 export function flattenOpenPrPages(pages: unknown): unknown[] {

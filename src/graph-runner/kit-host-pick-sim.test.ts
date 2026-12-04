@@ -17,7 +17,8 @@ test('host-pick runs without shell and refuses paid or malformed probes', async 
       { host: 'minim5', reachable: true, load1: 2, ncpu: 16 },
     ]);
     expect(run.path).toEqual(['pick', 'done']);
-    expect(JSON.parse(String(run.nodes[0]?.output)).result.host).toBe('minim5');
+    // Office hosts are capacity candidates; the lowest load per CPU wins.
+    expect(JSON.parse(String(run.nodes[0]?.output)).result.host).toBe('mshq');
     const paid = await execute([{ host: 'gcp1', reachable: true, load1: 0, ncpu: 32, paid: false }]);
     expect(paid.path).toEqual(['pick', 'failed']);
     const invalid = await execute([{ host: 'minim5', reachable: true, load1: -1, ncpu: 16 }]);

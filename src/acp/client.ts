@@ -22,7 +22,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { getSessionCwd } from '../session/working-dir.js';
 import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
-import { agyBackend, claudeBackend, grokBackend } from '../agent-mission/driver.js';
+import { agyBackend, claudeBackend, grokBackend } from '../agent-mission/backends.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import {
   ndJsonStream,

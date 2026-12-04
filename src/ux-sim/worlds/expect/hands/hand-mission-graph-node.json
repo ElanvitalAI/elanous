@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-MISSION-GRAPH-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-03 HAND-MISSION-GRAPH-NODE",
+      "reason": "Synthetic event triggers a hand mission, failed receipts are judged, one retry runs, and an evidenced human handoff receipt is persisted."
+    }
+  }
+}

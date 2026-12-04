@@ -32,7 +32,7 @@ export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor
 /** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
 export const INSTALLED_KITS: readonly string[] = [
   'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
-  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply',
 ];
 
 export type NodeKindStatus = 'ready' | 'hook';
@@ -71,6 +71,8 @@ export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_
 
 export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   gate: { kind: 'gate', status: 'ready', describe: 'graph-runner v2 terminal / join node (no work)' },
+  'worker-watch.observe': { kind: 'worker-watch.observe', status: 'ready', describe: 'shared workers target census observer and rights-gated contract doors' },
+  'loop-scale-out.ready': { kind: 'loop-scale-out.ready', status: 'ready', describe: 'Route aged queue work to scale-out or wait; retain recovery of outstanding leases' },
   // ── sub kinds (CODE-BODY-TO-KIND) — run inside the body node that spawns the sub (the guardian pulse) ──
   'kpi-rollup': { kind: 'kpi-rollup', status: 'ready', describe: 'sub kind — a read of other agents\' own KPI ticks ⊕ case ledgers → one KPI line naming who owns each breach (src/kit/kpi/rollup.ts · params kpi_rollup:)' },
   'state-converge': { kind: 'state-converge', status: 'ready', describe: 'sub kind — desired state ⊕ deny-list rights profile from the plugin YAML: sense → expect → fix (backup · ledger · re-sense) on self and federation hosts (src/loop-agent/v3/state-converge.ts · params state_converge:)' },

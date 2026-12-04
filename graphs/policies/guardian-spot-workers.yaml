@@ -1,0 +1,250 @@
+# GUARDIAN-SPOT-WORKERS (0.4.5 P0 · 대표 12-04 05:46 «클라우드에서도 언제든지 종료될 수 있는 VM 싸게 파는 것처럼 느슨한 연합이 리질리언스를
+# 키울 수 있도록 구조되게 해 주세요»)
+#
+# S: the guardian could start and stop the named VMs of the host table (guardian-vm-autoscale · #42352) but extra capacity was always
+#    on-demand: a backlog beyond aws2 had nowhere cheap to go, and a machine that vanished mid-task had no «going away» signal.
+# C: GCP Spot / AWS Spot sell the same machines at ~30–60 % of the on-demand price with one catch — the cloud may take them back with
+#    30 s (GCP) / 2 min (AWS) notice. That is only safe when the federation is loose: work drains, checkpoints and moves on its own.
+# Q: how does the guardian add cheap, disposable workers — and lose them — without a person and without losing work?
+# A: two graphs over this one policy (src/res-graphs/spot-workers.ts · scripts/res/spot-actuator.sh):
+#    guardian-spot-workers (10 min): facts → guard → decide (Jev launch|retire|keep) → launch (offers in order · price/stock aware ·
+#      on-demand fallback within budget) → join (tailnet ⊕ mesh keys ⊕ notice watcher) → onboard (sanitize ⊕ one real task PASS —
+#      resource-onboard-verify-first) → report. Retire = an idle / drained / failed spot worker is terminated (owner mark only).
+#    guardian-spot-watch (1 min): every spot worker's notice (watcher file · cloud API) → the «going away» world fact
+#      {seatState}/RES/graph-state/going-away/<host>.json → the unified fleet pool drains it (LOOSE-FEDERATION-PREEMPTIBLE).
+#    Permanent roles (HQ · landing tsc hosts · the host table of cloud-vm.sh) are never spot and never touched here.
+#    Live by default (대표 12-04 01:30 «그림자 모드 만들지 말라») — safety = guards ⊕ budget ⊕ owner mark ⊕ a one-line revert PR.
+schema: 1
+
+# STANDING DUTY (대표 12-04 06:39 «수호자와 OP 가 이 맥락을 알고 스팟 VM 을 적극 활용·자동화» · 06:41 «비용 절약 + 아웃풋 더»):
+# interruptible work (pregate · train checks · focused tests · sims · fleet children) runs on spot by default; spot is the first
+# answer to «work waits for host room», before starting an on-demand VM. Never on spot: the landing writer, HQ, resident loops,
+# rails, anything holding long state. How many: want = max(floor, demand, autoscale pressure) ≤ max_workers, within budget pace.
+
+# Autoscale pressure (guardian-vm-autoscale) still counts as one more worker; spot no longer waits for the on-demand pool.
+launch_when:
+  autoscale_dir: vm-autoscale        # {RES graph-state}/vm-autoscale/candidates.json (pressure.sustained · allowed starts)
+  require_on_demand_pool_exhausted: false
+  max_fact_age_min: 25
+
+# Demand (the guardian's stage-slots · {stateRoot}/loop-agents/guardian/stage-slots.json): each stage that is ON, blocked by host
+# room, with wait/slot above the target adds ⌈(wait/slot − target) × cap ÷ slots_per_worker⌉ workers. Priority = list order
+# (대표 06:41): pregate/train checks first (landing throughput), then fleet children (impl · on after the host lists read world facts),
+# then the rest. A stage that is OFF is reported (why) but adds nothing.
+# Coupled to gate time (대표 07:02 «타입 검사 게이팅이 줄어들면 더 줄여주세요»): workers = ⌈queued-beyond-target × gate_min ÷
+# (slots_per_worker × drain_target_min)⌉ — gate_min = mean minutes of the light pregates that went green in the last window_h
+# (RES evidence PREGATE-GREEN/*/SUMMARY.json). When changed-tsc drops to 25–40 s (#42586) the same queue wants fewer workers.
+demand:
+  wait_per_slot_target: 2
+  slots_per_worker: 3                # a spot worker (r8g.2xlarge · 8 vCPU) takes ~3 pregate/test slots
+  drain_target_min: 30               # the queue beyond target should clear within this
+  gate_time:
+    window_h: 2
+    fallback_min: 3                  # no green receipt in the window → this (12-04 06:5x receipts ≈ 1.7–3.1 min)
+  stages:
+    - { stage: test, on: true }
+    - { stage: land, on: true }
+    # SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도 써주세요»): fleet supply was capped by the three permanent ta-launch
+    # hosts (all holding batches · one stuck ~4 h) and the conductor's capacity ask (#42763 · kpi-capacity/spot-ask.json) added no
+    # implement host. impl is ON: a spot worker takes fleet capsules once its image passed one real capsule (onboard.hand below) —
+    # its brain is OpenRouter via an `eln secret lease` (fleet-conductor placement.account.preemptible), never a copied codex login.
+    - { stage: impl, on: true }
+    - { stage: review, on: false }   # review needs LLM leases on the host — same gate as impl
+
+# The 30-min status (대표 06:41 «30분마다 보고»): spot count · spot $/h vs on-demand $/h · month pace vs budget · landed/h now vs the
+# baseline before. From the guardian to the coordinator (mail · info).
+report:
+  from: GUARDIAN
+  to: OP
+  every_min: 30
+  landed_baseline_h: 24
+
+# Phases (대표 12-04 07:11 «정상화 = 토 12-06 23:00 KST · msb1·mshq 복귀»). Which phase = the world registry's HQ host (hq: true):
+#   hq_on_cloud — the HQ-move special case: HQ runs on a paid cloud VM, local hosts are away → spot first, floor 2 (the approved pilot).
+#     Approved optimum (대표 07:0x): gcp3 · gcp4 · aws2 · aws1 → same-shape/half-shape spot, the cloud HQ stays ≈ $4.36/h vs $8.12/h.
+#   hq_local — the HQ is back on a local machine: local hosts first, spot only on overflow (stage blocked by host room), floor 0.
+# Entering hq_local raises each card below ONCE to 대표 (a decision, never an action): stopping the cloud HQ after the handback is
+# verified, and deleting the stopped on-demand disks kept for rollback (they must not outlive the need — deleted only by 대표).
+phases:
+  hq_on_cloud: { min_workers: 2, spot_first: true }
+  hq_local: { min_workers: 0, spot_first: false }
+  on_hq_local_cards:
+    - key: stop-cloud-hq
+      title: "본부 복귀 확인 뒤 클라우드 임시 본부 VM 정지"
+      category: money
+      s: "본부가 로컬 머신으로 돌아와 세계 원장의 HQ 행이 로컬이다. 임시 본부 VM(n2-standard-32 · $2.00/h)은 아직 켜져 있다."
+      c: "이사 특수 상황이 끝났는데 임시 본부가 켜져 있으면 한 달 약 $1,460 이 나간다."
+      pending_question: "근거: 세계 원장 HQ 행 = 로컬 · 수호자 30분 보고의 온디맨드 $/h\n무엇이 바뀌나: 임시 본부 VM 정지(디스크 유지) — 되살림은 시작 한 번\n기본값 시 결과: 결정 전까지 켜 둔다(돈이 나간다)"
+      options: ["stop=정지:핸드백 검증 뒤 정지 · 디스크 유지", "keep=유지:예비 본부로 둔다 · 시간당 $2.00"]
+      recommend: stop
+      why: "핸드백 검증이 끝났고 웜 스탠바이는 로컬 머신이다"
+    - key: delete-replaced-disks
+      title: "스팟으로 바꾼 온디맨드 VM 의 보관 디스크 삭제"
+      category: irreversible
+      s: "스팟으로 바꾼 온디맨드 워커 VM 들(세계 원장 · cloud-meter 의 stop 행)은 되돌리기용으로 정지·디스크 보관 중이다."
+      c: "보관 디스크는 쓰지 않으면 매달 돈이 나가고, 삭제는 되돌릴 수 없다."
+      pending_question: "근거: 스팟 교체 뒤 48시간 이상 문제 없음(수호자 30분 보고)\n무엇이 바뀌나: 정지된 VM 과 디스크 삭제 — 되돌릴 수 없음\n기본값 시 결과: 결정 전까지 디스크 보관(돈이 나간다)"
+      options: ["delete=삭제:보관 디스크 삭제", "keep=보관:한 주 더 보관"]
+      recommend: delete
+      why: "본부 복귀 뒤엔 로컬이 먼저이고 스팟이 넘침을 받는다 — 옛 온디맨드로 돌아갈 일이 없다"
+
+# Step-down (대표 12-04 07:15 approved · 07:17 «시계만으로는 한 단계도 안 간다 · 단계 0 = aws1 만»): on-demand workers leave one KPI
+# gate at a time; each stop of the plan is pre-approved (stop, never delete · disks kept until 대표 decides after the HQ return).
+# Advance to the next step only when the current step held ≥ flat_h AND landings/h ≥ landed_ratio_min × the step-start baseline AND
+# the gate wait p50 (stages) ≤ wait_rise_max × baseline AND the local hosts still have room (mean load/cpu ≤ local_load_per_cpu_max).
+# Otherwise hold and say why in the :13/:43 line; spot re-grows by demand whenever landings drop. Which VMs: the running on-demand
+# workers of the host table (not HQ · not PROTECT · not azure), most expensive first — none named here.
+stepdown:
+  approved_by: "CEO 12-04 07:15/07:17"
+  steps:
+    - { step: 0, on_demand_workers_max: 3, spot_floor: 2, spot_max: 4 }   # now: the first on-demand worker out (대표 07:17 named it)
+    - { step: 1, on_demand_workers_max: 2, spot_floor: 2, spot_max: 4 }   # the next one, only through the KPI gate
+    - { step: 2, on_demand_workers_max: 0, spot_floor: 2, spot_max: 4 }   # the spot pool takes over (demand-driven)
+    - { step: 3, on_demand_workers_max: 0, spot_floor: 2, spot_max: 2 }   # spot −2 as gate minutes drop
+    - { step: 4, on_demand_workers_max: 0, spot_floor: 1, spot_max: 2 }   # spot → 1 · local hosts carry the rest · demand regrows it
+  kpi:
+    flat_h: 1
+    landed_ratio_min: 0.9
+    wait_rise_max: 1.25
+    stages: [test, land]
+    local_load_per_cpu_max: 1.0
+  drain:
+    quiet_checks: 2                  # two quiet work signals in a row (15 min apart) → stop
+    max_wait_min: 150                # a host still busy after this is stopped anyway (its work requeues)
+
+fleet:
+  min_workers: 2                     # the floor when no phase is known — the phase (above) sets it: hq_on_cloud 2 · hq_local 0
+  floor_daily_cap_usd: 12            # 대표 06:38 «≤ $12/day» — the floor launches only offers keeping (live spot ⊕ it) × 24 h under this
+  max_workers: 6                     # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
+  launch_cooldown_min: 20            # one launch per window and none within this after the last one
+  idle:
+    load_per_cpu_max: 0.10
+    idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired
+  max_life_h: 12                     # retired at the first idle window after this, busy or not never mid-lease
+  join_timeout_min: 30               # launching/joining/onboarding longer than this → retire (failed)
+
+# Mass preemption: notices from this many DIFFERENT pools (type @ zone) within window_min → the cloud is taking spot back region-wide.
+# Spot launches stop for hold_min; the on-demand fallback (below) still adds capacity within budget. One pool reclaimed at once is
+# handled by the launch ranking instead (placement score · zone_cooloff_h) — 08:03 live: both 2c r8g pilots went together.
+mass_preemption:
+  count: 2
+  window_min: 30
+  hold_min: 60
+
+# Price / stock: offers are tried in order. A spot offer whose live price (aws spot price history) is above max_hourly_usd, or above
+# spike_ratio × the on-demand rate of the same type (OP/cloud-rates.tsv), is skipped as a spike. A cloud answer of «no capacity /
+# stockout / quota» (spot-actuator exit 4) moves to the next offer in the same run. All spot offers out → on-demand offers (budget).
+price:
+  spike_ratio: 0.8
+  # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
+  # the zone holding fewer live workers goes first (12-04 08:0x live: both pilots in 2c were reclaimed together ~12 min in).
+  zone_cooloff_h: 6
+  on_demand_fallback: true
+
+# Budget (대표 12-01 «VM 예산 한 달 300만 원 안» — the same month as guardian-vm-autoscale): month-to-date VM spend (vm-roster samples)
+# ⊕ every live spot worker's $/h × horizon ⊕ the candidate's $/h × horizon ≤ monthly_krw / krw_per_usd. No price → no launch.
+budget:
+  monthly_krw: 3000000
+  krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
+  horizon_h: 4
+
+# Offers, in preference order. Machine classes close to the permanent workers (gcp4 c2d-standard-32 · aws2 r7i.4xlarge / the earlier
+# r8g.4xlarge) scaled to a half-size worker; images = the worker golden images with eln installed (aws golden-aws-* · RES golden-daily;
+# gcp elanous-hq-golden family · cloud-golden-image.sh, credentials sanitized). max_hourly_usd = the cap for that one offer.
+# r8g only: the worker golden images are arm64 (golden-aws-*) — an x86 shape (r7i · m7i · c7i) needs an x86 golden image first.
+# r8g.2xlarge is not sold in ap-northeast-2d (no spot price history 12-04). Live prices 12-04 06:4x: 2c $0.213 · 2b $0.259 · 2a $0.260.
+# Capacity diversification (08:03 live: both r8g.2xlarge pilots in 2c were reclaimed 14 min in — AWS placement score for r8g.2xlarge
+# was 1/10 in every zone). Five Graviton shapes × four zones (arm64 golden-aws image fits all), each 8 vCPU; c8g = 16 GB (tests, not
+# full tsc), m* = 32 GB, r* = 64 GB. The launch ranks spot offers by the cloud's own spot placement score (capacity-optimized ·
+# spot-actuator.sh `score`), then away from a lately reclaimed zone, then the emptier zone, then price.
+offers:
+  - { id: aws-spot-m7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m7g.2xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m7g.2xlarge, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m7g.2xlarge, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
+  - { id: aws-spot-r7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r7g.2xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r7g.2xlarge, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: r7g.2xlarge, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.35 }
+  - { id: aws-spot-m8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m8g.2xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m8g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m8g.2xlarge, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m8g.2xlarge, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
+  - { id: aws-spot-c8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: c8g.2xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c8g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: c8g.2xlarge, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: c8g.2xlarge, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.25 }
+  - { id: aws-spot-r8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r8g.2xlarge, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.2xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
+# The small offer of the live drill (one worker · 3 small fleet goals · simulated notice · stop).
+drill_offer: { id: aws-spot-r8g-xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.xlarge, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.15 }
+
+# Same-shape spot for an on-demand host being replaced (대표 12-04 07:02 «gcp3·gcp4 → 같은 형상 스팟 · aws2 는 r8g 시범 뒤 · 그다음 aws1»).
+# The host it replaces = the running on-demand VM of the same machine type (vm-roster) — no host name here.
+# Order per host: launch this offer → onboard (sanitize ⊕ one real task PASS) → the on-demand host takes no new work and finishes what
+# it runs → stop (not delete · disk kept 48 h for rollback). Launched by id (spot-workers.ts drill-launch <id>), never by demand.
+# Catalog spot list prices 12-04 (cloud-rates.tsv vm-spot): n2-highmem-16 $0.349 · c2d-standard-32 $0.725 (on-demand $1.346 · $1.866).
+replace_offers:
+  - { id: gcp-spot-n2hm-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-highmem-16, image_family: elanous-hq-golden, max_hourly_usd: 0.45 }
+  - { id: gcp-spot-c2d-32-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: c2d-standard-32, image_family: elanous-hq-golden, max_hourly_usd: 0.90 }
+
+# Provider plumbing shared by every offer of a provider (no per-host literal in code). ssh_key = the HQ key the workers already
+# trust (HQ ~/.ssh/config Host aws2 · gcp4 IdentityFile) — a spot worker gets its public half at join.
+providers:
+  ssh_key: ~/.ssh/res-gcp-transfer-1112
+  repo_subdir: repo.git        # the worker checkout under the HQ root segment (golden image) — auth · smoke · tasks run there
+  # the tailnet join key's one-time drop (Terra #42562 must-fix 1): a private bucket (public access blocked · SSE) — the key object lives
+  # from launch to join (deleted then, on a failed launch and at terminate); the instance gets only a 15-min presigned URL
+  join_bucket: elanvital-elanous-ops
+  join_region: ap-northeast-2
+  aws: { key_name: elanous-burst, security_group: sg-031e78375e5bd2898, user: ubuntu }
+  gcp: { project: pearlplaygroud, impersonate: elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com, user: user, disk_gb: 500 }
+
+# Worker mesh (WORKER-HOST-SSH-MESH-20261204): the public keys of the world registry's healthy, non-HQ hosts with these roles are
+# added to every spot worker at launch, so worker → spot ssh works. No host is named here — the guardian's registry is the truth.
+mesh_peers:
+  world_roles: [gate, test]
+
+# Onboarding (resource-onboard-verify-first): the existing door (src/res-graphs/onboard-door.ts) runs detect → sanitize → catch-up →
+# auth → smoke before a spot worker is registered anywhere. For a spot worker: catch-up = the installed eln of the daily golden image
+# runs (rail-catchup.py admits a fixed host list) · auth = the repo remote answers · smoke = ONE real task on the worker (origin/main
+# worktree ⊕ bun install ⊕ these focused tests). PASS → ready pool ⊕ pregate pool ⊕ a world-registry row (resource-facts policy.json
+# hosts.<host> · roles below · note «guardian-spot …» = the guardian's own row, removed on going-away/retire).
+# SPOT-IMPLEMENT-ROLE: `hand` (route purpose ta-launch) is written only when (1) a real fleet capsule PASSed end to end (done ⊕ its
+# PR) on a spot worker of the same image family — `spot-workers.ts hand-proof <host> <batch>` writes
+# spot-workers/<proof_dir>/<image_family>.json — and (2) the brain keys below were leased to this host. Otherwise gate ⊕ test only
+# (event «handHeld» says why). The row also carries `preemptible: true` — the resource fact the fleet conductor's brain pin reads.
+onboard:
+  smoke_tests: [src/res-graphs/vm-autoscale.test.ts]
+  register_roles: [gate, test, hand]
+  hand:
+    role: hand
+    proof_dir: hand-proof
+    secret_leases: [openrouter]
+
+# The live drill's three small tasks (one focused test list each) — run on the drill worker after onboarding.
+drill_tasks:
+  - [src/res-graphs/vm-autoscale.test.ts]
+  - [src/res-graphs/cloud-vm-image.test.ts]
+  - [src/res-graphs/onboard-door.test.ts]
+
+# The «going away» world fact — shape agreed with UNIFIED-FLEET-POOL (src/worker/fleet-pool-live.ts readGoingAwayFacts ·
+# graphs/policies/fleet-pool.yaml preempt.going_away_dir): present ⊕ goneBy > now → the pool drains every body on that host.
+going_away:
+  dir: going-away                    # {RES graph-state}/going-away/<host>.json
+  keep_after_gone_min: 60            # the file of a gone host is removed this long after goneBy
+  gone_grace_s: 120                  # a host the cloud says is gone/terminating without a notice → goneBy = now + this
+
+# The decision node (kit/jev-decide site guardian.spot-workers · graphs/policies/jev-sites.yaml) — Jev away → the rule proposal.
+decide:
+  jev_site: guardian.spot-workers
+  rule_fallback: true
+
+incident:
+  owner: GUARDIAN
+  coordinator: OP
+  severity: P2

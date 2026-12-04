@@ -19,7 +19,7 @@ import type { LoopVoicePolicy } from '../../loop-agent/role-llm.js';
 import { elanBrain, loadBrainFamilies, parseBrainFamilies, type BrainFamilies, type ElanBrain, type RouteLookup } from './brain.js';
 import { runAggregate } from './aggregate-package.js';
 import type { ArtifactEnvelope } from './artifact.js';
-import { driveLiveOrgan, type LiveElanEnd, type LiveElanHandle, type LiveElanRequest, type LiveOrganDeps } from './live.js';
+import { driveLiveOrgan, partContract, type OrganHumanAsk, type LiveElanEnd, type LiveElanHandle, type LiveElanRequest, type LiveOrganDeps } from './live.js';
 import { loadOrgans, parseOrganSpec, withVerbCalls, type OrganSpec } from './spec.js';
 import { emptyBoard, organTick, type OrganNeed, type OrganState } from './tick.js';
 
@@ -128,6 +128,13 @@ const env = (id: string, facts: Record<string, number | string | boolean> = {}):
 // 출처: 내부 문서 `ELAN-ORGANS` §17 — the sim driver loop bound (scripted Elans end within 5 ms)
 const DRIVE = { maxTicks: 30, tickEveryMs: 20 };
 const ok = (role: string, facts: Record<string, number | string | boolean> = {}): LiveElanEnd => ({ verdict: 'done', reason: 'done-when passed', artifacts: [env(`${role}.out`, facts)] });
+
+test('PART-LANE: a member with an isolated body (worktree) starts each part in its own lane (the lease) · isolation none = whole area', async () => {
+  const iso = ORGAN.replace('template: booth-designer, isolation: none', 'template: booth-designer, isolation: worktree');
+  const w = world(spec(iso), (role) => ok(role));
+  await driveLiveOrgan({ spec: spec(iso), units: UNITS, ...DRIVE }, w.deps);
+  expect(w.starts.map(s => `${s.role}:${s.lane}`)).toEqual(['mice:null', 'design:slot-2', 'admin:null', 'promo:null']);
+});
 
 test('LIVE-FOUR: four department Elans start in parallel through the door, each on its own lease · all done → dissolved', async () => {
   const w = world(spec(), (role) => ok(role));
@@ -255,7 +262,7 @@ test('LIVE-AGGREGATE: the captain merges · a conflict is decided (reassign admi
     expect(r.aggregates[1]!.path).toEqual(['aggregate', 'check-booth-area', 'package-ok']);
     expect(r.aggregates[1]!.checks).toEqual([{ id: 'booth-area', label: 'Booth area', ok: true, detail: 'mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 36' }]);
     expect(r.elans.filter(e => e.role === 'admin').map(e => `${e.lease}:${e.elan}:${e.end}`)).toEqual(['slot-3:elan-admin-sheet-1:done', 'slot-5:elan-admin-sheet-2:done']);
-    expect(w.starts.find(s => s.lease === 'slot-5')?.goal).toBe('budget sheet — rework: Please fix Booth area: mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 54');
+    expect(w.starts.find(s => s.lease === 'slot-5')?.goal.split('\n')[0]).toBe('budget sheet — rework: Please fix Booth area: mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 54');
     expect(r.dissolved).toBe(true);
     expect(r.note?.unitsDone).toEqual(['requirements', 'booth-image', 'budget', 'teaser', 'admin-fix-1']);
     const types = r.events.map(e => e.type);
@@ -264,4 +271,110 @@ test('LIVE-AGGREGATE: the captain merges · a conflict is decided (reassign admi
     const g1 = r.events.filter(e => e.gen === 1).map(e => e.seq);
     expect(g1).toEqual(Array.from({ length: g1.length }, (_, i) => i + 1));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// ELAN-ORGAN-HUMAN-DECISION — the owner's node is a real card: asked once per round, the organ waits for the recorded answer
+const SIGN = AGG.replace('policies: { priority: 3,', 'sign_off: { wait_min: $policies.wait }\npolicies: { wait: 5, priority: 3,');
+
+test('HUMAN-SIGNOFF: the checked package goes to the owner · rework-design sends design back · the 2nd card is approved · dissolved', async () => {
+  const sp = spec(SIGN);
+  expect(sp.signOff).toEqual({ waitMin: 5 });
+  const root = mkdtempSync(join(tmpdir(), 'organ-live-sign-'));
+  try {
+    const w = world(sp, (role) => (role === 'mice' || role === 'admin' ? ok(role, { booth_area_m2: 36 }) : ok(role)));
+    const asked: { id: string; node: string; round: number; keys: string[] }[] = [];
+    const answers: Record<string, string> = { 'D-1': 'rework-design', 'D-2': 'approve' };
+    let polls = 0;
+    const deps: LiveOrganDeps = { ...w.deps,
+      aggregate: (i) => runAggregate({ ...i, root }),
+      human: {
+        ask(q) { const id = `D-${asked.length + 1}`; asked.push({ id, node: q.node, round: q.round, keys: q.choices.map(c => c.key) }); return { id }; },
+        // the owner answers on the second look (the organ waits for it, it does not take a missing answer as yes)
+        answer(id) { polls += 1; return polls % 2 === 0 ? { choice: answers[id]!, by: 'auto:claude-op (delegated by the owner)' } : null; },
+      } };
+    const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
+    expect(asked).toEqual([
+      { id: 'D-1', node: 'sign-off', round: 1, keys: ['approve', 'rework-mice', 'rework-design', 'rework-admin', 'rework-promo', 'stop'] },
+      { id: 'D-2', node: 'sign-off', round: 2, keys: ['approve', 'stop'] },
+    ]);
+    expect(r.human).toEqual([
+      { node: 'sign-off', decision: 'D-1', choice: 'rework-design', by: 'auto:claude-op (delegated by the owner)' },
+      { node: 'sign-off', decision: 'D-2', choice: 'approve', by: 'auto:claude-op (delegated by the owner)' },
+    ]);
+    expect(w.starts.filter(s => s.role === 'design').map(s => s.goal.split('\n')[0])).toEqual(['booth image', 'booth image — rework: the owner sent this part back at sign-off (D-1)']);
+    // the organ's own part contract rides with the work (from package.parts ⊕ the checks' facts — never from the units)
+    expect(w.starts.find(s => s.role === 'design')!.goal.split('\n')[1]).toEqual(partContract(sp, 'design') ?? 'no contract');
+    expect(r.aggregates.map(a => a.outcome)).toEqual(['package-ok', 'package-ok']);
+    expect(r.events.filter(e => e.type.startsWith('human.')).map(e => `${e.type}:${e.decision}`)).toEqual(['human.needed:D-1', 'human.answered:D-1', 'human.needed:D-2', 'human.answered:D-2']);
+    expect(r.events.filter(e => e.type === 'signal.sent' && e.kind === 'send-back').map(e => e.role)).toEqual(['design']);
+    expect([r.dissolved, r.delivered]).toEqual([true, true]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('HUMAN-TIMEOUT: no answer within wait_min → human.timeout · nothing is taken as approval', async () => {
+  const sp = spec(SIGN);
+  const root = mkdtempSync(join(tmpdir(), 'organ-live-sign-'));
+  try {
+    const w = world(sp, (role) => (role === 'mice' || role === 'admin' ? ok(role, { booth_area_m2: 36 }) : ok(role)));
+    let clock = T0;
+    const deps: LiveOrganDeps = { ...w.deps, now: () => new Date(clock), sleep: async (ms) => { clock += 60_000; await new Promise(res => setTimeout(res, Math.min(ms, 1))); },
+      aggregate: (i) => runAggregate({ ...i, root }),
+      human: { ask: () => ({ id: 'D-9' }), answer: () => null } };
+    const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
+    expect(r.human).toEqual([{ node: 'sign-off', decision: 'D-9', choice: null, by: null }]);
+    expect(r.events.filter(e => e.type.startsWith('human.')).map(e => e.type)).toEqual(['human.needed', 'human.timeout']);
+    expect(r.delivered).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// 12-04 run9 aws2: real part titles + facts overflowed the card's SCQA (≤ 2 sentences · ≤ 240 chars) → the card was refused and
+// the organ dissolved «goal met» with the package unsigned. The situation fits the card; the parts ride the refs; a refused card
+// is never a delivery.
+test('PART-CONTRACT: each role learns what it owes from the organ YAML — artifact ids and the facts the checks read', () => {
+  const sp = spec(SIGN);
+  expect(partContract(sp, 'admin')).toContain('admin.out (facts: booth_area_m2)');
+  expect(partContract(sp, 'promo')).toContain('promo.out — optional');
+  expect(partContract(sp, 'convener')).toBeNull();
+});
+
+test('HUMAN-REFUSED: a card the ledger refuses → human.refused · the package is not delivered', async () => {
+  const sp = spec(SIGN);
+  const root = mkdtempSync(join(tmpdir(), 'organ-live-sign-'));
+  try {
+    const w = world(sp, (role) => ok(role, { booth_area_m2: 54 }));
+    const deps: LiveOrganDeps = { ...w.deps, aggregate: (i) => runAggregate({ ...i, root }),
+      human: { ask: () => ({ refused: 'SCQA s exceeds 2 sentences or 240 characters' }), answer: () => null } };
+    const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
+    expect(r.events.filter(e => e.type.startsWith('human.')).map(e => e.type)).toEqual(['human.refused']);
+    expect([r.dissolved, r.delivered]).toEqual([true, false]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('HUMAN-CARD-FITS: long part titles and many facts still give a 1-sentence situation ≤ 240 chars · each part is a ref', async () => {
+  const sp = spec(SIGN);
+  const root = mkdtempSync(join(tmpdir(), 'organ-live-sign-'));
+  try {
+    const long = { booth_area_m2: 54, weeks: 10, budget_cap_krw: 120_000_000, total_krw: 107_331_700, seconds: 15, title_note: 'x'.repeat(120) };
+    const w = world(sp, (role) => ok(role, long));
+    const seen: OrganHumanAsk[] = [];
+    const deps: LiveOrganDeps = { ...w.deps, aggregate: (i) => runAggregate({ ...i, root }),
+      human: { ask: (q) => { seen.push(q); return { id: 'D-1' }; }, answer: () => ({ choice: 'approve', by: 'auto:claude-op (delegated by the owner)' }) } };
+    const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
+    const q = seen[0]!;
+    expect(Array.from(q.situation).length <= 240).toBe(true);
+    expect(q.situation.split(/[.!?。！？]+(?:\s+|$)/).filter(x => x.trim()).length <= 2).toBe(true);
+    expect(q.parts?.length).toBe(4);
+    expect(q.parts?.every(p => p.startsWith('elan-artifact:'))).toBe(true);
+    expect([r.dissolved, r.delivered]).toEqual([true, true]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+// a busy world host (no organ capacity now) spends no task-Elan run — the units wait until the host has room (12-04 run5 aws2)
+test('LIVE-BUSY-WAIT: a design Elan the busy host refuses twice waits — it starts later and the organ finishes within budget', async () => {
+  const w = world(spec(), (role) => ok(role));
+  const start = w.deps.start; let busy = 2;
+  const deps: LiveOrganDeps = { ...w.deps, start: async (req) => (req.role === 'design' && busy-- > 0 ? { refused: 'no organ capacity on world host (cpu: 0 slots)', busy: true } : start(req)) };
+  const r = await driveLiveOrgan({ spec: spec(), units: UNITS, ...DRIVE }, deps);
+  expect(r.note?.unitsLeft ?? []).toEqual([]);
+  expect(r.elans.filter(e => e.role === 'design').map(e => e.end)).toEqual(['done']);
+  expect(r.events.filter(e => e.type === 'signal.sent' && e.kind === 'door-refused').length).toBe(2);
 });

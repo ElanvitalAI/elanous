@@ -152,4 +152,54 @@ describe('HQ-STANDBY-ALWAYS-READY', () => {
     // Direct pure check: 24bit COLORTERM is also accepted.
     expect(evaluateStandbyBaseline({ ...liveState, colorterm: '24bit' }).ready).toBe(true);
   });
+
+  test('HQ-STANDBY-ALWAYS-READY: probe returning null keeps the board row non-green (fail-visible)', () => {
+    const posts: Array<{ key: string; to: string; body: string }> = [];
+    const report = runResidentPulse(makePulseDeps(mkdtempSync(join(tmpdir(), 'guardian-standby-null-')), () => null, posts));
+    expect(report.standbyBaseline).toBeDefined();
+    expect(report.standbyBaseline!.ready).toBe(false);
+    expect(report.standbyBaseline!.status).toBe('red');
+    expect(report.standbyBaseline!.redItems.length).toBe(7);
+    expect(report.standbyBaseline!.situationLine).toContain('probe returned null');
+  });
+
+  test('HQ-STANDBY-ALWAYS-READY: probe throwing keeps the board row non-green (fail-visible)', () => {
+    const posts: Array<{ key: string; to: string; body: string }> = [];
+    const report = runResidentPulse(makePulseDeps(mkdtempSync(join(tmpdir(), 'guardian-standby-throw-')), () => { throw new Error('probe boom'); }, posts));
+    expect(report.standbyBaseline).toBeDefined();
+    expect(report.standbyBaseline!.ready).toBe(false);
+    expect(report.standbyBaseline!.status).toBe('red');
+    expect(report.standbyBaseline!.situationLine).toContain('probe boom');
+  });
+});
+
+describe('standby evidence fails closed', () => {
+  const good: StandbyBaselineProbe = { host: 'standby', agyLogin: true, claudeLogin: true, elsRegistered: true,
+    mirrorAccountCount: 3, expectedMirrorAccountCount: 3, colorterm: 'truecolor', fenceBinary: true,
+    triggerDefsSynced: true, ceoManualSteps: [] };
+  test('empty, malformed and truthy non-boolean inputs are not green', () => {
+    expect(evaluateStandbyBaseline({} as StandbyBaselineProbe).ready).toBe(false);
+    for (const key of ['agyLogin', 'claudeLogin', 'elsRegistered', 'fenceBinary', 'triggerDefsSynced']) {
+      expect(evaluateStandbyBaseline({ ...good, [key]: 'true' } as unknown as StandbyBaselineProbe).ready).toBe(false);
+    }
+    expect(evaluateStandbyBaseline({ ...good, mirrorAccountCount: Infinity }).ready).toBe(false);
+    expect(evaluateStandbyBaseline({ ...good, host: ' ' }).ready).toBe(false);
+    expect(evaluateStandbyBaseline({ ...good, ceoManualSteps: undefined }).ceoManualStepsRemaining).toBeNull();
+    expect(evaluateStandbyBaseline({ ...good, ceoManualSteps: [''] }).ready).toBe(false);
+  });
+  test('failed observation after a remediation is unknown, not the stale verdict', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'guardian-standby-reprobe-')); temps.push(dir);
+    let reads = 0;
+    const report = runResidentPulse(makePulseDeps(dir, () => ++reads === 1 ? { ...good, fenceBinary: false } : null, [], () => ({ok: true, detail: 'attempted'})));
+    expect(report.standbyBaseline?.status).toBe('red');
+    expect(report.standbyBaseline?.ceoManualStepsRemaining).toBeNull();
+    expect(report.standbyBaseline?.situationLine).toContain('re-probe returned null');
+  });
+  test('missing probe remains visible and unknown', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'guardian-standby-no-port-')); temps.push(dir);
+    const deps = makePulseDeps(dir, () => good, []);
+    const report = runResidentPulse({ ...deps, standbyBaseline: undefined });
+    expect(report.standbyBaseline?.status).toBe('red');
+    expect(report.standbyBaseline?.ceoManualStepsRemaining).toBeNull();
+  });
 });

@@ -55,3 +55,16 @@ lanes:
   op-land-chain:                   # Claude OP land · direct-land · pregate subagents (launched with ELANOUS_ACTOR=op-land-chain → actor:op-land-chain)
     actors: [actor:op-land-chain, graph:direct-land, actor:direct-land, actor:op-direct-land]
     graphql_per_hour: 800
+
+# GH-QUOTA-BURN-1204 (0.4.5 P0 · 대표 12-04 06:13·06:25 KST): GitHub's own counter (src/kit/gh-governor/rate-window.ts).
+# 06:10 KST REST core 0/5000 while this ledger showed ~35 REST rows/h: the burner (PR census · 400 REST per child PR) ran outside
+# any counter of ours. The door now reads `gh api rate_limit` (free) at most every refresh_sec into gh-governor/rate-window.json:
+# a kind at 0 → every call of that kind HOLDS (exit 75) until GitHub's reset · at or under the read floor → reads hold, writes
+# (ready · create · merge · comment · label) keep the floor. A primary limit hit holds its own kind (not the global cooldown).
+rate_window:
+  refresh_sec: 30
+  rest_read_floor: 300
+  graphql_read_floor: 300
+  # Fleet pacing (GitHub's counter = the world fact every host shares): REST reads hold while spent > 5000 × elapsed-share-of-hour
+  # + this burst — the 12-04 burn spent 5000 in 18 min from one host.
+  rest_pace_burst: 1000

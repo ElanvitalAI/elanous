@@ -9,8 +9,8 @@
 // 차용 ref:
 //   - hermes `tools/transcription_tools.py` — OpenAI provider 부분의 dispatch.
 //   - OpenAI API docs (https://platform.openai.com/docs/api-reference/audio/createTranscription).
-//   - claude-code-fork uses Anthropic's proprietary voice_stream WebSocket
-//     (not portable) — elanous takes the public REST path instead.
+//   - Claude Code's voice mode relies on a proprietary Anthropic
+//     endpoint (not usable here) — elanous takes the public REST path.
 
 import { debug } from '../../debug/log.js';
 import { llmNetworkFetch } from '../../session-runtime/llm-call-gateway.js';

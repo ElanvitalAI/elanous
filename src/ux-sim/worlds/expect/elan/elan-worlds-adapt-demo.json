@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-WORLDS-ADAPT-DEMO": {
+      "expect": "red",
+      "reason": "The catalog runs the same goal without hints, but the first world's trace has no adaptation after its signal.",
+      "redReason": "W-fed: no adaptation after sense and signal or ask"
+    }
+  }
+}

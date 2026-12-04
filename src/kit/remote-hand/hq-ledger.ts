@@ -23,6 +23,16 @@ export const HQ_TOOL_DOOR: readonly string[] = ['work', 'hq-tool'];
 /** Pseudo runtime the door also answers: the HQ working board's cells (tui/seat-work-pull checklistCells on HQ). */
 export const HQ_WORK_CELLS = 'work-cells';
 
+/** Read-only, computed account pacing from the HQ usage ledger. */
+export const HQ_ACCOUNT_PACE = 'account-pace';
+
+export function hqAccountPaceSync(hqEln: string, run: (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string } = liveSyncRun): unknown {
+  const r = run(hqToolArgv(hqEln, HQ_ACCOUNT_PACE, {}), 20_000);
+  const answer = r.status === 0 ? parseHqDoorAnswer(r.stdout) : null;
+  if (!answer || !answer.ok) throw new Error('HQ account pace unavailable');
+  return answer.result;
+}
+
 /** REMOTE-SEAT-MAIL-HQ — pseudo runtimes for a remote seat TUI's mail: its inbox read (the local TUI's own read, on HQ) and
  *  one batch of receipt/ack writes. The door fixes the recipient to the wrapper's seat. */
 export const HQ_SEAT_MAIL_READ = 'seat-mail-read';
@@ -80,7 +90,7 @@ export function formatHqDoorAnswer(answer: HqDoorAnswer): string {
 }
 
 /** Ledger reads — every other ledger runtime writes (a lost answer is «indeterminate», and it carries a request id). */
-const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS, HQ_SEAT_MAIL_READ]);
+const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS, HQ_SEAT_MAIL_READ, HQ_ACCOUNT_PACE]);
 export const isHqWrite = (runtimeId: string): boolean => !HQ_READ_RUNTIMES.has(runtimeId);
 
 /** The argv one forwarded call runs (pure). Args travel base64 so no shell layer (local · ssh · HQ login shell) re-reads them. */

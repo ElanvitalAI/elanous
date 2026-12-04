@@ -6,7 +6,7 @@ import { parseKnowhowItems } from '../seat-loop/seat-knowhow.js';
 import { butlerKnowhow } from '../judge-butler/agent.js';
 import { applyPolicyChange, effectiveCard, emptyPolicy, parseCard } from './card.js';
 import { LESSON_CAP, PROMOTE_AFTER_H, addCandidate, addLesson, fileAgentMemory, grepMemory, maintainLessons, recall } from './memory.js';
-import { tickAgent, voiceAgent, type AgentBody, type AgentPorts, type VoiceLlm, type VoiceMessage } from './runtime.js';
+import { tickAgent, voiceAgent, type AgentBody, type AgentPorts, type TickGraph, type VoiceLlm, type VoiceMessage } from './runtime.js';
 import { parseLoopVoiceInput, toLoopVoiceReply, toVoiceMessage } from './channel.js';
 import { outboxSpeaker } from './speak.js';
 
@@ -84,6 +84,38 @@ describe('card', () => {
 });
 
 describe('sim: subject event → wake → action → KPI (seeds)', () => {
+  test('repeated act nodes share the tick action budget', async () => {
+    const h = harness(42);
+    let plans = 0;
+    const ran: string[] = [];
+    const body: AgentBody = { ...h.body,
+      plan: () => [{ action: 'reap', target: `target-${++plans}`, why: 'test' }],
+      actions: { reap: { describe: 'test', run: target => { ran.push(target); return { ok: true, line: target, undo: 'restore' }; } } },
+    };
+    const graph: TickGraph = {
+      entry: 'observe', terminal: ['done'],
+      nodes: [{ node_id: 'observe', step: 'observe' }, ...['a', 'b', 'c'].map(node_id => ({ node_id, step: 'act' as const })), { node_id: 'done', step: 'gate' }],
+      edges: [{ from: 'observe', map: { ok: 'a', breach: 'a', unknown: 'a' } }, { from: 'a', map: { ok: 'b' } }, { from: 'b', map: { ok: 'c' } }, { from: 'c', map: { ok: 'done' } }],
+    };
+    await tickAgent(h.card, body, h.ports, new Date('2026-11-27T10:00:00Z'), { graph });
+    expect(ran).toEqual(['target-1', 'target-2']);
+  });
+  test('failed actions also consume the shared tick budget', async () => {
+    const h = harness(43);
+    let plans = 0;
+    const attempted: string[] = [];
+    const body: AgentBody = { ...h.body,
+      plan: () => [{ action: 'reap', target: `target-${++plans}`, why: 'test' }],
+      actions: { reap: { describe: 'test', run: target => { attempted.push(target); return { ok: false, line: 'failed' }; } } },
+    };
+    const graph: TickGraph = {
+      entry: 'observe', terminal: ['done'],
+      nodes: [{ node_id: 'observe', step: 'observe' }, ...['a', 'b', 'c'].map(node_id => ({ node_id, step: 'act' as const })), { node_id: 'done', step: 'gate' }],
+      edges: [{ from: 'observe', map: { ok: 'a', breach: 'a', unknown: 'a' } }, { from: 'a', map: { ok: 'b' } }, { from: 'b', map: { ok: 'c' } }, { from: 'c', map: { ok: 'done' } }],
+    };
+    await tickAgent(h.card, body, h.ports, new Date('2026-11-27T10:00:00Z'), { graph });
+    expect(attempted).toEqual(['target-1', 'target-2']);
+  });
   for (const seed of [1, 7, 42]) {
     test(`seed ${seed}`, async () => {
       const h = harness(seed);

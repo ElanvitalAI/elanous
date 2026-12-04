@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NEEDS-YOU-STRIP": {
+      "expect": "green",
+      "reason": "The strip reads Elanous panes from their own events and other CLIs from their screens, and answers from the strip.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

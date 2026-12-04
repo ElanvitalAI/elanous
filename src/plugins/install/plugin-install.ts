@@ -14,6 +14,7 @@ import { verifyIndex, type MarketplaceIndex, type VerifyIndexResult } from '../.
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { ensureInternalMarketIndex, ensureMarketIndex, MarketFetchError, type MarketFetchOptions } from './market-fetch.js';
 import { bundleLoopAgents, manifestLoopAgents, registerPluginLoopAgents, retirePluginLoopAgents } from './loop-agents.js';
+import { manifestOrgans } from '../../kit/elan-organ/organ-packs.js';
 import { enforcePluginLoopAgentAdmission, type AdmissionIndexUnit } from './loop-agent-admission.js';
 import { findForbiddenOrderCapabilities } from '../../domains/market-playbook-pack.js';
 import { debug } from '../../debug/log.js';
@@ -682,6 +683,15 @@ function inspectPluginNodes(packageRoot: string, manifest: PluginManifest): { no
   return { nodes, nodeErrors };
 }
 
+/** A retired pack's plugin.json names its successor in `extensions["ai.elanous"].retired.replacedBy` (tombstone, nothing to install). */
+function retiredReplacement(packageRoot: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(packageRoot, 'plugin.json'), 'utf8')) as { extensions?: Record<string, { retired?: { replacedBy?: unknown } }> };
+    const replacedBy = raw.extensions?.['ai.elanous']?.retired?.replacedBy;
+    return typeof replacedBy === 'string' && replacedBy ? replacedBy : undefined;
+  } catch { return undefined; }
+}
+
 function declaresMain(packageRoot: string): boolean {
   for (const file of ['plugin.json', join('.codex-plugin', 'plugin.json')]) {
     const path = join(packageRoot, file);
@@ -1004,6 +1014,8 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     const manifest: PluginManifest = loadPluginManifestFromDir(join(stage, 'package'), { id: source.expectedName ?? basename(spec) }).manifest;
     if (!NAME.test(manifest.id) || !VERSION.test(manifest.version)) fail('io', 'invalid plugin name or version');
     if (source.expectedName && (manifest.id !== source.expectedName || manifest.version !== source.expectedVersion)) fail('conflict', 'market name or version differs from manifest');
+    const replacedBy = retiredReplacement(join(stage, 'package'));
+    if (replacedBy) fail('conflict', `${manifest.id} is retired — install ${replacedBy} instead`);
     if (rootMarketName) context.selected.set(manifest.id, { version: manifest.version, market: source.market });
     // [wiring] installPlugin is the caller: the PluginManifest normalized above by
     // loadPluginManifestFromDir (present manifest or the loader's manifest-absent
@@ -1013,7 +1025,8 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     const mainPath = inside(packageRoot, manifest.main);
     // A skills/graphs-only pack (official `elanous-basics`) declares no `main` — the default `./plugin.ts` is not a promise.
     // …but only a pack that ships something to install (skills or graphs) may omit it.
-    const shipsAssets = hasSkill(join(packageRoot, 'skills')) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0;
+    const shipsAssets = hasSkill(join(packageRoot, 'skills')) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
+      || manifestOrgans(packageRoot).length > 0; // an organ pack ships its organ and templates (ELAN-ORGAN-PLUGIN-PACK)
     if (existsSync(mainPath) || declaresMain(packageRoot) || !shipsAssets) {
       if (!existsSync(mainPath) || !realpathSync(mainPath).startsWith(`${realpathSync(packageRoot)}${sep}`)) fail('io', `plugin main not found or unsafe: ${manifest.main}`);
     }

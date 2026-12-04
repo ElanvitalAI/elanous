@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-DECL-ONE-SOURCE
+    module: src/ux-sim/sim-world/ops/hq-decl-one-source.ts

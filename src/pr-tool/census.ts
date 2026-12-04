@@ -1,11 +1,14 @@
 /** Shared PR inventory and creation guard for the CLI and harness. All incomplete reads stay unknown. */
 import { debug } from '../debug/log.js';
+import { readDefinitionYaml } from '../definitions/yaml.js';
+import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { resolveHostId } from '../platform/host-id.js';
 import { spawnSync } from 'node:child_process';
+import { defaultLocalGit } from '../kit/gh-proxy/local-answer.js';
 
 export interface PrToolCommandResult { ok: boolean; out: string; err?: string }
 export type PrToolCommand = (command: string, args: readonly string[], opts?: { cwd?: string }) => PrToolCommandResult;
@@ -16,6 +19,8 @@ export type Seat = 'OP' | 'TC' | 'MK' | 'UX';
 export interface OpenPr {
   number: number;
   headRefName?: string;
+  /** GH-QUOTA-BURN-1204: the base branch (shared source only) — the local patch diffs against origin/<base>. */
+  baseRefName?: string;
   title: string;
   draft: boolean;
   updatedAt: string;
@@ -79,6 +84,16 @@ const UNMEASURED_WINDOW_MS = 60 * 60 * 1000;
 const UNMEASURED_ALLOW_COUNT = 3;
 
 export const DEFAULT_DIFF_CONCURRENCY = 6;
+/** Bound uncached remote patch requests per census; incomplete inventories remain unknown. */
+export function maxDiffFallbacks(path = fileURLToPath(new URL('../../policies/pr-census.yaml', import.meta.url))): number {
+  const { doc } = readDefinitionYaml(path);
+  if (doc.errors.length) throw new Error('PR census policy YAML invalid');
+  const policy = doc.toJS();
+  const limit = policy?.maxDiffFallbacks;
+  if (policy?.apiVersion !== 'elanous.ai/pr-census-policy-v1' || !Number.isSafeInteger(limit) || limit < 0)
+    throw new Error('PR census policy limit invalid');
+  return limit;
+}
 /** REST file-list fallback calls are small; keep their pool separately bounded from patch fetches. */
 export const DEFAULT_FILE_CENSUS_CONCURRENCY = 16;
 const DIFF_CACHE_MAX = 2000;
@@ -123,6 +138,35 @@ export class CensusDiffCache {
   get bytes(): number { return this.totalBytes; }
   clear(): void { this.entries.clear(); this.totalBytes = 0; }
 }
+/** GH-QUOTA-BURN-1204 (0.4.5 P0 · 12-04 06:10 KST REST core 0/5000): one open PR row of a shared source — the gh-governor
+ *  open-PR snapshot (kit/gh-governor/open-pr-snapshot.ts: one GraphQL refresher per host, files cached per head). Measured
+ *  before: every `self implement --open-pr` ran this census twice — 3 REST list pages ⊕ REST `pulls/N/files` for every PR past the
+ *  100-row GraphQL projection (281 open → 181) ⊕ REST `pr diff --patch` per overlapping PR ≈ 400 REST per child PR; a fleet
+ *  of children spent ≈ 600 REST/min. With a shared source + local git patches the census costs 0 REST. */
+export interface SharedOpenPr {
+  readonly number: number; readonly headRefOid: string; readonly headRefName?: string; readonly baseRefName?: string;
+  readonly title?: string; readonly body?: string; readonly isDraft?: boolean; readonly state?: string; readonly updatedAt?: string;
+  readonly labels?: ReadonlyArray<{ readonly name: string }>; readonly files: ReadonlyArray<{ readonly path: string }>;
+}
+export type SharedOpenPrSource = (cwd?: string) => readonly SharedOpenPr[];
+/** A PR's patch from local git (no GitHub API) · null = not answerable here (the caller then asks GitHub). */
+export type LocalPatchReader = (pr: { readonly number: number; readonly headSha: string; readonly baseRefName?: string }, cwd?: string) => string | null;
+
+/** Production {@link LocalPatchReader}: fetch the head object over the git protocol when absent (API 0), then
+ *  `git diff <merge-base(origin/<base>, head)> <head>` — the same file hunks as GitHub's PR diff. */
+export const gitLocalPatch: LocalPatchReader = (pr, cwd) => {
+  if (!cwd || !/^[0-9a-f]{40}$/i.test(pr.headSha)) return null;
+  const git = (args: string[], timeout = 60_000) => defaultLocalGit(cwd, args, timeout);
+  if (git(['cat-file', '-e', `${pr.headSha}^{commit}`]).status !== 0
+    && git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', 'origin', pr.headSha], 120_000).status !== 0) return null;
+  const baseRef = `origin/${pr.baseRefName || 'main'}`;
+  const mb = git(['merge-base', baseRef, pr.headSha]);
+  const base = mb.status === 0 ? mb.stdout.trim() : '';
+  if (!/^[0-9a-f]{40}$/i.test(base)) return null;
+  const d = git(['diff', base, pr.headSha]);
+  return d.status === 0 ? d.stdout : null;
+};
+
 /** Process-lifetime cache for production callers (PR creation guard · `pr open-guard`). Tests pass their own. */
 export const sharedCensusDiffCache = new CensusDiffCache();
 export function resetCensusDiffCache(): void { sharedCensusDiffCache.clear(); }
@@ -418,6 +462,11 @@ export function readOpenPrs(run: PrToolCommand, options: {
   fileConcurrency?: number;
   /** Absent ⇒ no cache. Production callers pass {@link sharedCensusDiffCache}. */
   diffCache?: CensusDiffCache;
+  /** GH-QUOTA-BURN-1204: the open set ⊕ files from a shared source (production: the gh-governor snapshot) — no REST list,
+   *  no REST file pages. Absent ⇒ the REST census below (injected runners · tests). */
+  sharedOpenPrs?: SharedOpenPrSource;
+  /** GH-QUOTA-BURN-1204: overlapping PRs' patches from local git first; null ⇒ `gh pr diff` as before. */
+  localPatch?: LocalPatchReader;
 } = {}): Inventory {
   const started = Date.now();
   const callOpts = options.cwd ? { opts: { cwd: options.cwd } } : {};
@@ -425,21 +474,46 @@ export function readOpenPrs(run: PrToolCommand, options: {
   const fileConcurrency = options.runParallel ? Math.max(1, Math.floor(options.fileConcurrency ?? DEFAULT_FILE_CENSUS_CONCURRENCY)) : 1;
   const scan = { openPrs: 0, projected: 0, restFallback: 0, projectionFailed: false, projectionReason: undefined as string | undefined,
     projectionLimit: 0, projectionRows: 0, projectionElapsedMs: 0, fileFallbackElapsedMs: 0,
-    projectionSkipped: 0, fileOverlap: 0, patchFetched: 0, cacheHits: 0 };
+    projectionSkipped: 0, fileOverlap: 0, patchFetched: 0, cacheHits: 0, source: options.sharedOpenPrs ? 'shared' : 'rest', localPatches: 0 };
   let status: 'checked' | 'inventory-unknown' | 'files-failed' | 'diff-failed' | 'commit-date-failed' = 'inventory-unknown';
   const logDiffScan = () => {
     debug.log('pr-tool.census', 'diff-scan', { ...scan, concurrency, fileConcurrency, elapsedMs: Date.now() - started, status });
   };
   try {
-    const rows = pages(run, 'repos/{owner}/{repo}/pulls?state=open&per_page=100', options.cwd);
-    const projection = projectedFiles(run, rows.length, options.cwd);
+    const shared = options.sharedOpenPrs?.(options.cwd);
+    const sharedPrs: OpenPr[] = [];
+    if (shared) {
+      const seenShared = new Set<number>();
+      for (const row of shared) {
+        const number = row.number;
+        if (!Number.isSafeInteger(number) || number <= 0 || seenShared.has(number)) throw new Error('PR 번호 누락·중복');
+        seenShared.add(number);
+        if (String(row.state ?? 'OPEN').toUpperCase() !== 'OPEN' || typeof row.isDraft !== 'boolean') throw new Error(`PR #${number}: OPEN 상태·draft 판정 불가`);
+        if (!Array.isArray(row.labels) || !Array.isArray(row.files)) throw new Error(`PR #${number}: 라벨·파일 판정 불가`);
+        const labelNames = row.labels.map(label => text(object(label).name, `PR #${number} 라벨`));
+        const headRefName = text(row.headRefName, `PR #${number} head ref`);
+        const body = typeof row.body === 'string' ? row.body : '';
+        const seat = seatValue(options.seatOfPr?.({ number, headRefName, body, labels: labelNames })) ?? seatFromLabels(labelNames);
+        sharedPrs.push({
+          number, headRefName, title: text(row.title, `PR #${number} title`), draft: row.isDraft,
+          updatedAt: date(row.updatedAt, `PR #${number} updated_at`), headSha: text(row.headRefOid, `PR #${number} head sha`), labels: labelNames,
+          files: row.files.map(file => text(object(file).path, `PR #${number} 파일명`)), seat,
+          cellId: cellIdFromBody(body), cardId: cardIdFromBody(body), cardMarkerPresent: hasCardMarker(body),
+          slice: sliceMarkerFromBody(body), ...(row.baseRefName ? { baseRefName: row.baseRefName } : {}),
+        });
+      }
+    }
+    const rows = shared ? [] : pages(run, 'repos/{owner}/{repo}/pulls?state=open&per_page=100', options.cwd);
+    const projection: FileProjection = shared
+      ? { files: new Map(sharedPrs.map((pr): [number, string[]] => [pr.number, [...pr.files]])), skipped: 0, elapsedMs: 0, limit: 0, rows: sharedPrs.length }
+      : projectedFiles(run, rows.length, options.cwd);
     scan.projectionLimit = projection.limit;
     scan.projectionRows = projection.rows;
     scan.projectionElapsedMs = projection.elapsedMs;
     scan.projectionFailed = projection.failure !== undefined;
     scan.projectionReason = projection.failure;
     scan.projectionSkipped = projection.skipped;
-    const prs: OpenPr[] = [];
+    const prs: OpenPr[] = [...sharedPrs];
     const seen = new Set<number>();
     for (const value of rows) {
       const row = object(value);
@@ -488,11 +562,17 @@ export function readOpenPrs(run: PrToolCommand, options: {
       if (!options.candidateFiles?.some(file => pr.files.includes(file))) continue;
       scan.fileOverlap += 1;
       const cached = options.diffCache?.get(pr.number, pr.headSha);
-      if (cached !== undefined) { pr.hunks = parseDiffHunks(cached); scan.cacheHits += 1; }
-      else pendingDiffs.push(pr);
+      if (cached !== undefined) { pr.hunks = parseDiffHunks(cached); scan.cacheHits += 1; continue; }
+      const local = options.localPatch?.({ number: pr.number, headSha: pr.headSha, ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}) }, options.cwd);
+      if (typeof local === 'string') {
+        pr.hunks = parseDiffHunks(local); scan.localPatches += 1;
+        options.diffCache?.set(pr.number, pr.headSha, local);
+      } else pendingDiffs.push(pr);
     }
     if (pendingDiffs.length) {
       status = 'diff-failed';
+      const limit = maxDiffFallbacks();
+      if (pendingDiffs.length > limit) throw new Error(`수정 줄 REST fallback ${pendingDiffs.length}건이 한도 ${limit}건을 초과 · 판정 불가`);
       const results = runCalls(run, pendingDiffs.map(pr => ({ command: 'gh', args: ['pr', 'diff', String(pr.number), '--patch'], ...callOpts })), options.runParallel, concurrency, '수정 줄 조회');
       scan.patchFetched = results.length;
       pendingDiffs.forEach((pr, index) => {

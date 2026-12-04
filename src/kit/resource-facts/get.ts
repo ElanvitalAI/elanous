@@ -2,13 +2,14 @@
 //   hosts                       every host fact (json)
 //   hosts.<purpose>             routable hosts for a purpose (space-separated · --json array)
 //   host.<name>                 one host fact (json)
+//   workers                     every worker host (gate/test/hand/review · healthy · never HQ) — lease/rail/gate targets
 //   review | review.<field>     review routing policy
 //   caps | caps.<name>          usage caps / thresholds
 //   expiry.<name>               ISO expiry · expiry.<name>.epoch = seconds
 //   accounts.<provider>         account names · llm-accounts = fuel rows
 //   retryHosts                  tsc-timeout re-run order
 //   creditAccounts[.<provider>] accounts allowed to spend paid credits (absent provider = unrestricted)
-import { hostsFor, isRoutePurpose, ROUTE_PURPOSES } from './route.js';
+import { hostsFor, isRoutePurpose, ROUTE_PURPOSES, workerHosts } from './route.js';
 import type { ResourceFacts } from './types.js';
 
 export type FactValue = string | number | boolean | null | readonly unknown[] | Record<string, unknown>;
@@ -21,6 +22,7 @@ export function factGet(facts: ResourceFacts, key: string): FactValue | undefine
     case 'hosts':
       if (!tail) return facts.hosts as unknown as readonly unknown[];
       return isRoutePurpose(tail) ? hostsFor(tail, { facts }) : undefined;
+    case 'workers': return workerHosts({ facts });
     case 'host': return (facts.hosts.find(h => h.host === tail) as unknown as Record<string, unknown>) ?? undefined;
     case 'review':
       if (!tail) return facts.review as unknown as Record<string, unknown>;
@@ -41,7 +43,7 @@ export function factGet(facts: ResourceFacts, key: string): FactValue | undefine
   }
 }
 
-export const FACT_KEYS_HELP = `hosts · hosts.<${ROUTE_PURPOSES.join('|')}> · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
+export const FACT_KEYS_HELP = `hosts · hosts.<${ROUTE_PURPOSES.join('|')}> · workers · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
 
 /** Shell form: arrays space-separated, scalars as-is, objects as JSON. */
 export function formatFact(v: FactValue): string {

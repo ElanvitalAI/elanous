@@ -19,6 +19,7 @@ import { capture } from '../capture/engine.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import type { ElsResult } from './core.js';
 import { paneStatus } from './pane-status.js';
+import { classifyPaneStall, type PaneActivityRow } from './pane-stall.js';
 
 export interface DumpPolicy { readonly staleMin: number; readonly paneTimeoutMs: number; readonly hostBudgetMs: number; readonly readsPerHost: number }
 
@@ -51,6 +52,8 @@ export interface DumpDeps {
   mkdir(path: string): void;
   write(path: string, content: string): void;
   log?(event: string, data: Record<string, unknown>): void;
+  /** Read-only host maintenance fence shared with the federation status board. */
+  maintenanceHosts?: ReadonlySet<string>;
 }
 
 export interface DumpOptions {
@@ -253,7 +256,7 @@ const agoMin = (now: number, at: number | undefined): number | null =>
   typeof at === 'number' && at > 0 ? Math.max(0, Math.floor((now - at) / 60_000)) : null;
 
 /** The activity of one pane from the server's row ⊕ its screen (pure). */
-export function judgePane(row: LsRow, screen: string | undefined, now: number, staleMin: number): Pick<DumpPaneRow, 'state' | 'bucket' | 'lastOutputAgoMin' | 'lastInputAgoMin' | 'doing' | 'owns' | 'warn'> {
+export function judgePane(row: LsRow, screen: string | undefined, now: number, staleMin: number, maintenanceHosts: ReadonlySet<string> = new Set()): Pick<DumpPaneRow, 'state' | 'bucket' | 'lastOutputAgoMin' | 'lastInputAgoMin' | 'doing' | 'owns' | 'warn'> {
   const lastOutputAgoMin = agoMin(now, row.lastEventAtMs);
   const lastInputAgoMin = agoMin(now, row.lastInputAtMs);
   const exited = row.state === 'exited' || row.activityState === 'exited';
@@ -269,10 +272,12 @@ export function judgePane(row: LsRow, screen: string | undefined, now: number, s
     : (state === 'working' || state === 'blocked') && judged?.reason.startsWith('screen: ') ? judged.reason.slice('screen: '.length)
     : lastMeaningfulLine(screen);
   const silent = state === 'working' && lastOutputAgoMin !== null && lastOutputAgoMin >= staleMin;
+  const stall = screen === undefined ? null : classifyPaneStall(row as PaneActivityRow, screen, { now, staleMin, maintenanceHosts });
   const warn = state === 'blocked' ? `✋ ${judged?.waitsFor ?? 'hand'}`
+    : stall && (stall.kind === 'decision' || stall.kind === 'maintenance') ? stall.boardLine
     : silent ? `⚠ ${lastOutputAgoMin}분 출력 없음`
     : row.stalled === true && state === 'working' ? '⚠ stalled' : '';
-  const bucket: DumpBucket = screen === undefined ? 'unread' : state === 'exited' ? 'exited' : warn ? 'stuck' : state === 'working' ? 'active' : 'waiting';
+  const bucket: DumpBucket = screen === undefined ? 'unread' : state === 'exited' ? 'exited' : stall || warn ? 'stuck' : state === 'working' ? 'active' : 'waiting';
   return { state, bucket, lastOutputAgoMin, lastInputAgoMin, doing: clip(redactSecretText(doing), 100), owns: screen === undefined ? '' : ownsOf(screen, row.git?.branch), warn };
 }
 
@@ -388,7 +393,7 @@ export async function runDump(deps: DumpDeps, options: DumpOptions): Promise<Dum
     catch (error) { svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="20"><text x="2" y="14">${html(error instanceof Error ? error.message : String(error))}</text></svg>`; }
     deps.write(join(dir, files.svg), svg);
     svgs.set(row.address!, svg);
-    return { ...base, ...judgePane(row, stripAnsi(frame.plain), now, staleMin), coloured: frame.coloured, files };
+    return { ...base, ...judgePane(row, stripAnsi(frame.plain), now, staleMin, deps.maintenanceHosts), coloured: frame.coloured, files };
   };
 
   const perHost = await Promise.all([...byHost.values()].map((rows) => readHost(rows)));

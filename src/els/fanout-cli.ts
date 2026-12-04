@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import type { Command } from 'commander';
 import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
-import { elsSocketPath } from './server.js';
+import { elsSocketPath } from './protocol.js';
 import { subscribeEls } from './subscribe-client.js';
 import { stripScreenHeader, driveQueue, fillSlots, FANOUT_DEFAULT_PREFIX, gatherRows, isTerminal, launchItem, loadRecord, newRunId, observe, parseDuration, parseOver, planFanout, saveRecord, waitAll, type FanoutRecord, type LaunchFn, type ListedPane } from './fanout.js';
 

@@ -8,7 +8,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // Keep this file provider-agnostic: it depends on src/llm.ts for the
 // ContentBlock / LLMMessage shape, nothing else.
 
-import type { LLMMessage, LLMProvider } from '../llm.js';
+import type { LLMMessage, LLMProvider } from '../llm/types.js';
 import type { AgentUri } from '../mss/uri/brand.js';
 
 /** Declarative description of an agent — what model to run, what

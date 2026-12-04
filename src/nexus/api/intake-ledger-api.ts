@@ -52,3 +52,19 @@ export function handleIntakeLedgerGet(id: string, deps: IntakeLedgerDeps = {}): 
     observedAt: item.observedAt, lastSeenAt: item.lastSeenAt, outputs: item.outputs,
   });
 }
+
+/** GET /v1/intake-ledger/items — the Absorb utility's list (DESKTOP-UTILITIES-MENU): what this person dropped in from the
+ *  app (`pwa` source), newest first, with status and outputs. Same ledger `eln intake items` reads. ⛔ No `text`. */
+export function handleIntakeLedgerList(url: URL, deps: IntakeLedgerDeps = {}): Response {
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 200);
+  const items = [...loadIntakeLedger((deps.root ?? effectiveInstanceRoot)()).items.values()]
+    .filter((item) => item.sources.includes('pwa'))
+    .sort((a, b) => (b.lastSeenAt > a.lastSeenAt ? 1 : b.lastSeenAt < a.lastSeenAt ? -1 : 0))
+    .slice(0, limit)
+    .map((item) => ({
+      id: item.id, status: item.status, kind: item.kind,
+      ...(item.url ? { url: item.url } : {}), ...(item.title ? { title: item.title } : {}),
+      observedAt: item.observedAt, lastSeenAt: item.lastSeenAt, outputs: item.outputs,
+    }));
+  return json({ items });
+}

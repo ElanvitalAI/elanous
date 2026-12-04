@@ -1,0 +1,42 @@
+graph_id: guardian-spot-watch
+version: 1
+# GUARDIAN-SPOT-WORKERS — the «going away» half (1 min). A spot worker's watcher (scripts/res/spot-notice-watch.sh · GCP metadata
+# preempted/maintenance-event · AWS spot instance-action) or the cloud API says the machine is being taken back → the world fact
+# {seatState}/RES/graph-state/going-away/<host>.json (shape agreed with UNIFIED-FLEET-POOL readGoingAwayFacts) → the pool drains it.
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = watch · judge = verify (every draining worker's fact is on disk).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian spot watch — preemption notice → going-away world fact → drain
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every minute, for each live spot worker of the guardian ledger: read the notice its watcher wrote (ssh) and, when there is none,
+    the cloud state; a notice or a vanishing machine becomes the going-away world fact (atomic file per host), the worker leaves the
+    ready pool and the pregate pool at once, and a machine the cloud already removed is closed on the meter. Facts past goneBy are
+    pruned after keep_after_gone_min. Every number lives in graphs/policies/guardian-spot-workers.yaml.
+  owner: GUARDIAN
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/watch-last.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-watch'
+  cutover_after: 0
+entry_node: watch
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: watch, kind: agent, recipe: 'cmd:res-spot-watch', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:res-spot-watch-verify', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: watch, on: outcome, map: { notice: verify, quiet: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: done, error: failed } }

@@ -3,7 +3,8 @@ import { debug } from '../../debug/log.js';
 import { listNodeKinds, type GraphKind } from '../../graph-kinds/registry.js';
 import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import { parseWorkflowYaml } from '../../workflow-runtime/parser.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 
 function isGraph(value: unknown): value is GraphKind {

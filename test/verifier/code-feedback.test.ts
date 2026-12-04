@@ -26,6 +26,7 @@ import type { VerifierContext } from '../../src/verifier/types.js';
 const ctx: VerifierContext = { toolId: 'edit', surface: 'skill' };
 
 const ENV_KEYS = [
+  'ELANOUS_TSC_SLOTS',
   'HARNESS_CODE_FEEDBACK_ENABLED',
   'HARNESS_TSC_BASELINE',
   'HARNESS_CODE_FEEDBACK_TSC_TIMEOUT_MS',
@@ -43,6 +44,7 @@ beforeEach(() => {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
+  process.env.ELANOUS_TSC_SLOTS = '0'; // These tests fake the child; slot integration is tested separately.
   __resetVerifierTrackerForTests();
   __resetCodeFeedbackStateForTests();
 });

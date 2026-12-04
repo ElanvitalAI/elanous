@@ -31,7 +31,7 @@ export type AuditEvent =
       ts: string;               // ISO-8601 UTC
       approvalKey: string;
       decision: string;         // ApprovalDecision union — stringified for NDJSON stability
-      source: 'cache' | 'approver' | 'fail-closed' | 'no-approver-non-destructive' | 'relaxed-non-destructive' | 'cross-seat-read';
+      source: 'cache' | 'approver' | 'fail-closed' | 'no-approver-non-destructive' | 'relaxed-non-destructive' | 'cross-seat-read' | 'harness-zones-clear';
       command: string[];
       cwd: string;
       callerSeat?: string;

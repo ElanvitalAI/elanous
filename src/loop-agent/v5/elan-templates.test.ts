@@ -2,7 +2,7 @@
 // dry-run plan has its literal shape, and the HQ mover's step-by-step approval cards run on the real Elan life with fake organs.
 // Expectations are literals (never read back from the templates).
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSqliteGraphMemoryPort } from '../../graph-runner/memory-scopes.js';
@@ -12,6 +12,7 @@ import { lintAgentDir } from '../v3/agent-yaml.js';
 import { elanDryRun } from './elan-cli.js';
 import { resetElanWorldCache, startElan, type ElanDeps } from './elan-life.js';
 import { minimalWorld } from './world.js';
+import { aggregateMissingOrgans, readMissingOrgans } from '../../kit/elan-resident/contract.js';
 
 const REPO = resolve(import.meta.dir, '..', '..', '..');
 const tpl = (name: string) => lintAgentDir(join(REPO, 'graphs', 'loop-agents', '_templates', name), { triggersDir: join(REPO, 'graphs', 'triggers') });
@@ -60,18 +61,21 @@ test('mission dry-run: a short goal is a feather · a shell recipe is normal on 
   expect(none.ok).toBe(false);
 });
 
-function rig(answer: (node: string) => 'approved' | 'rejected' | null) {
+function rig(answer: (node: string) => 'approved' | 'rejected' | null, organFails = false, firstOrganMin = 0) {
   resetElanWorldCache();
   const dir = mkdtempSync(join(tmpdir(), 'elan-hq-mover-'));
   let clock = Date.parse('2026-12-03T05:00:00.000Z');
   const now = () => new Date(clock);
   const store = new WorkerRegistryStore(join(dir, 'worker-registry.sqlite'), now);
   const spawned: string[] = [];
+  const pending: { at: number; fire: () => void }[] = [];
   const make = (id: string): FleetDriver => ({
     id,
     async spawn(input, _p, emit) {
       const n = spawned.push(`${id}:${(input.goal ?? '').split('\n')[0]}`);
-      setTimeout(() => emit({ kind: 'result', ok: true, summary: `receipt: step ok · undo: step undo` }), 0);
+      const fire = () => emit({ kind: 'result', ok: !organFails, summary: organFails ? 'organ failed' : 'receipt: step ok · undo: step undo' });
+      if (n === 1 && firstOrganMin > 0) pending.push({ at: clock + firstOrganMin * 60_000, fire }); // a slow organ: still working until then
+      else setTimeout(fire, 0);
       return { ref: `${id}-${n}`, registryId: `organ:${id}-${n}`, adopt: false };
     },
     async collect() { return {}; },
@@ -82,13 +86,19 @@ function rig(answer: (node: string) => 'approved' | 'rejected' | null) {
   const asked: string[] = [];
   const deps: ElanDeps = {
     template: t, fleet, worldGuide: null,
-    minimalWorld: () => minimalWorld({ stateRoot: join(dir, 'pc'), localOrgan: 'hand', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] }),
+    // the host is a world boundary: a synthetic idle host, never this machine's load (loaded test hosts refused every organ: «cpu: 0 slots»)
+    minimalWorld: () => {
+      const w = minimalWorld({ stateRoot: join(dir, 'pc'), localOrgan: 'hand', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] });
+      // the places the mover's pack needs are world answers too (a minimal world names none → «unobservable: world locations»)
+      return { ...w, host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 },
+        locations: { ...w.locations, from: 'sim-hq-a', to: 'sim-hq-b', guardian: 'sim-guardian' } };
+    },
     memoryPort: (w) => createSqliteGraphMemoryPort({ root: w.memory.root, identity: { memberId: w.memory.tenant, universe: 'sim', provenance: 'sim' }, now }),
     secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now,
-    sleep: async (ms) => { clock += ms; await new Promise(r => setTimeout(r, 1)); }, log: () => undefined, holder: 'test',
+    sleep: async (ms) => { clock += ms; for (const p of pending.splice(0)) (clock >= p.at ? p.fire() : pending.push(p)); await new Promise(r => setTimeout(r, 1)); }, log: () => undefined, holder: 'test',
     approval: { ask: async (c) => { asked.push(c.node); return answer(c.node); } },
   };
-  return { deps, spawned, asked, close: () => { store.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { deps, spawned, asked, stateRoot: join(dir, 'pc'), close: () => { store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 test('hq-mover life: every card approved → 10 steps in order, one organ each, done', async () => {
@@ -104,6 +114,33 @@ test('hq-mover life: every card approved → 10 steps in order, one organ each, 
     expect(R.spawned.map(s => s.split(' — ')[1])).toEqual(HQ_STEPS);
     expect(R.spawned.every(s => s.startsWith('hand:'))).toBe(true);
     expect(r.needsApproval).toEqual([]);
+    expect(readMissingOrgans(R.stateRoot)).toEqual([]);
+  } finally { R.close(); }
+});
+
+test('failed task organ appears in the shared missing-organ list', async () => {
+  const R = rig(() => 'approved', true);
+  try {
+    const h = await startElan({ goal: 'handback: cloud HQ → office HQ', owner: 'OP' }, R.deps);
+    if ('refused' in h) throw new Error(h.refused);
+    const result = await h.done;
+    expect(result.verdict).toBe('failed');
+    expect(aggregateMissingOrgans(readMissingOrgans(R.stateRoot)).map(({ agent, organ, kpis, count, sources }) => ({ agent, organ, kpis, count, sources }))).toEqual([
+      { agent: 'task:hq-mover', organ: 'task-run', kpis: ['task_failure'], count: 1, sources: ['task'] },
+    ]);
+  } finally { R.close(); }
+});
+
+test('a missing-organ write failure is logged without masking the failed task result', async () => {
+  const R = rig(() => 'rejected');
+  const events: string[] = [];
+  mkdirSync(R.stateRoot, { recursive: true });
+  writeFileSync(join(R.stateRoot, 'elan'), 'not a directory');
+  try {
+    const h = await startElan({ goal: 'handback: cloud HQ → office HQ', owner: 'OP' }, { ...R.deps, log: (event) => { events.push(event); } });
+    if ('refused' in h) throw new Error(h.refused);
+    expect((await h.done).verdict).toBe('failed');
+    expect(events.includes('elan.missing-organ.write-failed')).toBe(true);
   } finally { R.close(); }
 });
 
@@ -126,6 +163,10 @@ test('hq-mover life: no answer on the 2nd card → stops there with that card ·
     expect(r.verdict).toBe('failed');
     expect(r.reason).toBe('rejected: R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE');
     expect(B.spawned.length).toBe(0);
+    expect(aggregateMissingOrgans(readMissingOrgans(B.stateRoot)).map(({ agent, organ, kpis, count, why, sources }) => ({ agent, organ, kpis, count, why, sources }))).toEqual([
+      { agent: 'task:hq-mover', organ: 'task-run', kpis: ['task_failure'], count: 1,
+        why: 'rejected: R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE', sources: ['task'] },
+    ]);
   } finally { B.close(); }
 });
 
@@ -134,4 +175,34 @@ test('dev-mission dry-run: the body is the harness graph (ta-journey · run-doct
   expect(r.ok).toBe(true);
   expect(r.lines[4]).toBe('recipes small-fix · needs repo,gate,train · judges mission-done,pr-ready');
   expect(r.lines.slice(5)).toEqual(['   1. body — body graph graphs/journey/ta-journey.yaml — 17 nodes · supervisor loop:run-doctor@1', '   2. judge — done-when judge']);
+});
+
+// a tick that only watches a live organ keep working is a wait — it spends no tick budget; the wall budget bounds the wait
+// (12-04 KD run5: child harnesses still working when 40 wait ticks × 20 s ran out → «budget: ticks 40 ≥ 40» with 77 wall minutes left)
+test('ELAN-WAIT-TICKS: a first organ that works 60 min (180 wait ticks > ticks_max 120) still ends done inside wall_min 240', async () => {
+  const R = rig(() => 'approved', false, 60);
+  try {
+    const h = await startElan({ goal: 'handback: cloud HQ → office HQ', owner: 'OP' }, R.deps);
+    if ('refused' in h) throw new Error(h.refused);
+    const r = await h.done;
+    expect(r.verdict).toBe('done');
+    expect(r.ticks).toBeLessThan(120);
+  } finally { R.close(); }
+});
+
+test('approval port decisions are envelope hints, unresolved cards are not', async () => {
+  for (const answer of ['approved', 'rejected', null] as const) {
+    const R = rig(() => answer);
+    try {
+      const h = await startElan({ goal: 'handback: cloud HQ → office HQ', owner: 'OP' }, R.deps);
+      if ('refused' in h) throw new Error(h.refused);
+      const result = await h.done;
+      const decisions = (result.hints ?? []).filter(hint => hint.from === 'approval-port');
+      if (answer === null) expect(decisions).toEqual([]);
+      else {
+        expect(decisions.length).toBeGreaterThan(0);
+        expect(decisions.every(hint => hint.kind === 'approval' && hint.text.endsWith(`: ${answer}`))).toBe(true);
+      }
+    } finally { R.close(); }
+  }
 });

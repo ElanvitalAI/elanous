@@ -24,7 +24,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 
 import { readElanousDaemonRuntime } from '../elanous-daemon.js';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 export interface DaemonHistoryReadResult {
   /** Messages in chronological order. Empty for an unknown / empty

@@ -1,9 +1,11 @@
 // LOOP-AGENT-V3-YAML — agent.yaml lint: the repo's land body card (train-manager/land-graph · absorbed land-steward) passes · each refusal names its cause (literals).
 import { expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { supervisorTick } from './supervisor.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { lintAgentDir, lintAgentYaml, refusalReport, supervisorSeat } from './agent-yaml.js';
+import { graphOf } from './supervisor.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const PKG = join(REPO, 'graphs', 'loop-agents', 'train-manager', 'land-graph'); // TRAIN-MANAGER-ABSORBS-LAND-STEWARD
@@ -76,6 +78,37 @@ test('GUARDIAN-KPI-FROM: from as { file · path · where } compiles · a path st
   expect(k('{ file: last-pulse.json, path: kpi, where: { ok: [1] } }').errors[0]).toEqual('kpis[0].from.where must map field names to scalars (e.g. { ok: false })');
   expect(k('{ file: last-pulse.json }').errors[0]).toEqual('kpis[0].from must be a dotted field path into the tick file (e.g. kpi.landsLastHour)');
   expect(k('{ path: kpi, pick: max }').errors[0]).toEqual('kpis[0].from takes only file · path · where');
+});
+
+test('supervisor refuses subgraph calls even when an injected kind checker accepts them', () => {
+  const yaml = minimal().replace('{ node_id: s, kind: gate }', '{ node_id: s, kind: subgraph, call: example@1.0.0 }');
+  const result = lintAgentYaml(yaml, soulDir(), { nodeKindOk: () => true });
+  expect(result.ok).toBe(false);
+  expect(result.errors.join(' | ')).toContain('subgraph calls are not supported by the supervisor tick executor');
+  expect(result.compiled).toBeNull();
+});
+
+test('unsupported supervisor subgraph cannot execute the v2 fallback', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisor-refusal-'));
+  const dir = join(root, 'a1');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'soul.md'), '# a1 soul\n');
+  writeFileSync(join(dir, 'agent.yaml'), minimal().replace('{ node_id: s, kind: gate }', '{ node_id: s, kind: subgraph, call: example@1.0.0 }'));
+  let posts = 0;
+  let observed = 0;
+  const card = { id: 'a1', supervisor: 'TC' } as Parameters<typeof supervisorTick>[0];
+  const body = { observe: () => { observed++; return []; } } as unknown as Parameters<typeof supervisorTick>[1];
+  const ports = { post: () => { posts++; } } as unknown as Parameters<typeof supervisorTick>[2];
+  await expect(supervisorTick(card, body, ports, new Date(), root)).rejects.toThrow('subgraph execution is not supported');
+  expect(posts).toBe(1);
+  expect(observed).toBe(0);
+});
+
+test('supervisor graph conversion cannot silently turn a bypassed subgraph into a gate', () => {
+  const compiled = lintAgentYaml(minimal(), soulDir()).compiled!;
+  const bypassed = { ...compiled, body: { ...compiled.body, nodes: compiled.body.nodes.map(n =>
+    n.node_id === 's' ? { ...n, kind: 'subgraph' } : n) } };
+  expect(() => graphOf(bypassed)).toThrow('subgraph calls are not supported by the supervisor tick executor');
 });
 
 test('refusal report: L0 by duty through the org map · key stable per error set', () => {

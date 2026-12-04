@@ -97,6 +97,11 @@ events:
     domain: ~
     owner: OP
     subscribers: [GUARDIAN]
+  voice-refused:        # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0) — a loop voice refused its own role on every model asked (reply withheld)
+    match: '^voice-refused:'
+    domain: ~
+    owner: TC                   # the prompt / the model chain is a tech fault
+    subscribers: [OP, GUARDIAN] # GUARDIAN = the LLM supply (the route order)
   land-refusal:
     match: '^(land-refusal:|pr-[1-9][0-9]*-)'   # RISK-PHASE-KEY 12-03: the real key = src/land-graph/refusal-incident.ts caseId `pr-<n>-<cls>` (domain land-refusal) — the bare prefix never matched
     domain: 착지
@@ -306,7 +311,7 @@ rnr:
       kind: stage
       A: GUARDIAN
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
-      kpis: [unnormalized_cases]
+      kpis: [unnormalized_cases, lands_per_hour_deficit, elan_contract_defects]
       action_rights:
         commands: [eln world facts, eln seat contract, eln msg post]
         ledgers: [resource-facts, seat-registry]
@@ -493,7 +498,7 @@ rnr:
       C: [BRD, GUARDIAN]
       I: [HANDS, OP]
       space: dispatch
-      kpis: [blocked_hands]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정)
+      kpis: [blocked_hands, elan_contract_defects]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정)
       note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) · RNR-REFRESH-1203 노는 손 A — 로컬 탭·원격 VM 손·ACP 구독 손(agy·claude) 전부를 센다(원천 = 수호자 hand-pool 하나 · 12-03 DSP 0 vs fed kpi 3 측정 틈 = FU)
       action_rights:
         commands: [eln work next, eln seat assign, eln msg post]
@@ -547,7 +552,7 @@ rnr:
       D: { 손 교체·회수: DSP }
       C: [TC, DSP, GUARDIAN]
       I: [OP]
-      kpis: [hand_stall_p50_min, stalled_hands_over_10m]
+      kpis: [hand_stall_p50_min, stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work]
       note: A = 일하다 멈춘 손 확인·해소(정지 원인 진단 · 안전 승인 · 대상 바꾸기 · 결정 주인 기한 카드) · 노는 손(일 없이 쉼) = DSP 배정 · 손 수·배치 = GUARDIAN 손 풀(RNR-REFRESH-1203)
       action_rights:
         commands: [eln work who, eln msg post, eln msg hand list]

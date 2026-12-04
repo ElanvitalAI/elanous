@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-LLM-SUPPLY
+    module: src/ux-sim/sim-world/guardian/guardian-llm-supply.ts

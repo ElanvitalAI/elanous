@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ORGAN-REPO-PARAM": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Elan passes the world repository to each organ, including child-harness."
+    }
+  }
+}

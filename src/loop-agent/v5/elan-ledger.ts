@@ -1,9 +1,17 @@
 // Elan ledger — the instance rows of every Elan template (state · lock · warm pool). One JSON file per template under the world's
 // ledger root, every change under one O_EXCL file lock (src/kit/tick-lock). The lock rule (RFC §10 «동시성»): one ACTIVE instance
 // per template ∧ area; the pool rule: at most `max_active` active per template · at most `max_warm` dormant-warm per template.
+// Lanes (ELAN-ORGAN-PART-AREA · 12-04): an organ part whose member declares an isolation (worktree · pod) claims with a `lane` (its
+// organ lease) — rows on the same area with DIFFERENT lanes run together (each has its own isolated body); a row without a lane still
+// holds the whole area, and a lane-less claim is still locked by any active row there.
 // States: active → done | failed (the work verdict) → dormant (warm · process 0 · its id, memory and area kept) | retired.
-// An active row whose last tick is older than the template's wall budget is an orphan (its holder died) — the next claim retires it.
+// An active row is an orphan (its holder died) — the next claim retires it — when ANY of (ELAN-LEDGER-STALE-CLAIM · 12-04 run4):
+//   · its holder process is gone: same host as this ledger reader ∧ `holderPid` not alive (kill -0) — a SIGKILL/OOM leaves no end()
+//   · its lease lapsed (holder on ANOTHER host): `heartbeatAt` older than the row's `leaseMs` (the holder heartbeats every leaseMs/3)
+//   · its last tick is older than the template's wall budget (the old rule · rows written before heartbeats existed)
+// Before this, only the wall rule existed — a dead process's claim held «one active per area» for wall_min (run4: promo refused).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { acquireTickLock } from '../../kit/tick-lock/index.js';
 
@@ -19,6 +27,14 @@ export interface ElanRow {
   owner: string;
   parent: string | null;
   holder: string | null;
+  /** The isolated lane inside the area (an organ part's lease) — null = the whole area. */
+  lane?: string | null;
+  /** The holder's process (pid on `holderHost`) — a reader on the same host retires the row when the pid is gone. */
+  holderPid?: number | null;
+  holderHost?: string | null;
+  /** The holder's liveness lease: renewed by heartbeat(); a row whose heartbeat is older than leaseMs is an orphan on any host. */
+  heartbeatAt?: string | null;
+  leaseMs?: number | null;
   claimedAt: string;
   lastTickAt: string;
   endedAt: string | null;
@@ -27,6 +43,8 @@ export interface ElanRow {
   /** Notes for the Elan from any surface (els tab · telegram · desktop · CLI · a supervisor) — drained by its next tick (ELAN-V5 S12.c). */
   inbox?: { at: string; from: string; text: string }[];
   reason: string | null;
+  /** A blocked execution retains the binary failed verdict for existing consumers. */
+  outcome?: 'blocked' | null;
   weight: string | null;
   steps: number;
 }
@@ -36,8 +54,14 @@ export type ElanClaim =
   | { readonly ok: false; readonly refused: 'locked' | 'pool-full' | 'busy'; readonly detail: string };
 
 export interface ElanLedger {
-  claim(input: { template: string; area: string; goal: string; owner: string; parent: string | null; holder: string; maxActive: number; staleMs: number; reuse: string | null }): ElanClaim;
-  update(id: string, holder: string, patch: Partial<Pick<ElanRow, 'lastTickAt' | 'steps' | 'weight' | 'reason'>>): ElanRow | null;
+  claim(input: { template: string; area: string; goal: string; owner: string; parent: string | null; holder: string; maxActive: number; staleMs: number; reuse: string | null;
+    /** An isolated lane inside the area (null/absent = the whole area). */
+    lane?: string | null;
+    /** The claiming process (default: the pid the holder token names) and its liveness lease (null = no lease · the wall rule only). */
+    holderPid?: number; leaseMs?: number | null }): ElanClaim;
+  /** The holder renews its liveness lease (null = the row is no longer this holder's active row — stop heartbeating). */
+  heartbeat(id: string, holder: string): ElanRow | null;
+  update(id: string, holder: string, patch: Partial<Pick<ElanRow, 'lastTickAt' | 'steps' | 'weight' | 'reason' | 'outcome'>>): ElanRow | null;
   /** The work verdict (done | failed), then dormant (warm) or retired. */
   end(id: string, holder: string, verdict: 'done' | 'failed', reason: string | null, warmMin: number | null, maxWarm: number): ElanRow | null;
   requestStop(id: string, reason: string): ElanRow | null;
@@ -52,8 +76,30 @@ export interface ElanLedger {
 const LOCK_TRIES = 200; // not-policy: spin bound of a millisecond-scale critical section
 const LOCK_WAIT_MS = 5; // not-policy: spin step
 
-export function createElanLedger(root: string, now: () => Date): ElanLedger {
+/** kill -0: ESRCH = gone · EPERM = alive (another user's process) · anything else = assume alive (never retire on doubt). */
+export function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+/** The pid a holder token names (`cli-<pid>-<nonce>` · elan-cli) — null when the token does not carry one (then the pid rule is off). */
+export function holderPidOf(holder: string): number | null {
+  const m = /^cli-(\d+)-/u.exec(holder);
+  return m ? Number(m[1]) : null;
+}
+
+/** Why an active row is an orphan now (null = its holder is alive as far as this reader can observe). */
+export function orphanWhy(row: ElanRow, t: number, staleMs: number, here: { host: string; alive: (pid: number) => boolean }): string | null {
+  if (row.state !== 'active') return null;
+  if (row.holderPid && row.holderHost === here.host && !here.alive(row.holderPid)) return `orphan: holder pid ${row.holderPid} on ${row.holderHost} is gone`;
+  // the lease is the cross-host rule: on the holder's own host the pid answer is exact (and a sim's fake clock never retires a live row)
+  if (row.holderHost !== here.host && row.leaseMs && row.heartbeatAt && t - Date.parse(row.heartbeatAt) > row.leaseMs) return `orphan: lease lapsed (no heartbeat since ${row.heartbeatAt} · lease ${Math.round(row.leaseMs / 1000)}s)`;
+  if (t - Date.parse(row.lastTickAt) > staleMs) return `orphan: no tick since ${row.lastTickAt}`;
+  return null;
+}
+
+export function createElanLedger(root: string, now: () => Date, opts: { readonly host?: string; readonly alive?: (pid: number) => boolean } = {}): ElanLedger {
   mkdirSync(root, { recursive: true });
+  const here = { host: opts.host ?? hostname(), alive: opts.alive ?? pidAlive };
   const fileOf = (template: string) => join(root, `${template}.json`);
   const read = (template: string): ElanRow[] => {
     const f = fileOf(template);
@@ -87,19 +133,22 @@ export function createElanLedger(root: string, now: () => Date): ElanLedger {
       const r = locked(input.template, (rows): { rows: ElanRow[] | null; out: ElanClaim } => {
         const t = now(); const nowIso = t.toISOString();
         const orphans: string[] = [];
-        for (const row of rows) if (row.state === 'active' && t.getTime() - Date.parse(row.lastTickAt) > input.staleMs) {
-          row.state = 'retired'; row.reason = `orphan: no tick since ${row.lastTickAt}`; row.endedAt = nowIso; row.holder = null; orphans.push(row.id);
+        for (const row of rows) {
+          const why = orphanWhy(row, t.getTime(), input.staleMs, here);
+          if (why) { row.state = 'retired'; row.reason = why; row.endedAt = nowIso; row.holder = null; orphans.push(row.id); }
         }
         for (const row of rows) if (row.state === 'dormant' && row.warmUntil && Date.parse(row.warmUntil) <= t.getTime()) { row.state = 'retired'; row.reason = 'warm ttl'; }
-        const holder = rows.find(x => x.state === 'active' && x.area === input.area);
-        if (holder) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${holder.id} is active on this area (one active per area)` } };
+        const lane = input.lane ?? null;
+        const holder = rows.find(x => x.state === 'active' && x.area === input.area && (lane === null || (x.lane ?? null) === null || x.lane === lane));
+        if (holder) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${holder.id} is active on this area${holder.lane ? ` (lane ${holder.lane})` : ''} (one active per area${lane ? ' lane' : ''})` } };
         const active = rows.filter(x => x.state === 'active').length;
         if (active >= input.maxActive) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'pool-full', detail: `${active} active ≥ max_active ${input.maxActive}` } };
         const warm = rows.filter(x => x.state === 'dormant' && x.area === input.area && (input.reuse === null || x.id === input.reuse))
           .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))[0];
         if (input.reuse !== null && !warm) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${input.reuse} is not dormant on this area` } };
-        const base = { state: 'active' as const, goal: input.goal, owner: input.owner, parent: input.parent, holder: input.holder, claimedAt: nowIso, lastTickAt: nowIso,
-          endedAt: null, warmUntil: null, stopRequested: null, reason: null, weight: null, steps: 0 };
+        const base = { state: 'active' as const, goal: input.goal, owner: input.owner, parent: input.parent, holder: input.holder, lane: input.lane ?? null,
+          holderPid: input.holderPid ?? holderPidOf(input.holder), holderHost: here.host, heartbeatAt: nowIso, leaseMs: input.leaseMs ?? null, claimedAt: nowIso, lastTickAt: nowIso,
+          endedAt: null, warmUntil: null, stopRequested: null, reason: null, outcome: null, weight: null, steps: 0 };
         if (warm) {
           Object.assign(warm, base, { generation: warm.generation + 1 });
           return { rows, out: { ok: true, row: { ...warm }, warm: true, orphansRetired: orphans } };
@@ -111,11 +160,20 @@ export function createElanLedger(root: string, now: () => Date): ElanLedger {
       });
       return busy(r) ? { ok: false, refused: 'busy', detail: 'ledger lock not taken' } : r;
     },
+    heartbeat(id, holder) {
+      const r = locked(templateOf(id), (rows) => {
+        const row = rows.find(x => x.id === id && x.holder === holder && x.state === 'active');
+        if (!row) return { rows: null, out: null };
+        row.heartbeatAt = now().toISOString();
+        return { rows, out: { ...row } };
+      });
+      return busy(r) ? null : r;
+    },
     update(id, holder, patch) {
       const r = locked(templateOf(id), (rows) => {
         const row = rows.find(x => x.id === id && x.holder === holder && x.state === 'active');
         if (!row) return { rows: null, out: null };
-        Object.assign(row, patch);
+        Object.assign(row, patch, { heartbeatAt: now().toISOString() });
         return { rows, out: { ...row } };
       });
       return busy(r) ? null : r;

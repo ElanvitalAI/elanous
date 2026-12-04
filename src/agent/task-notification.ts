@@ -11,8 +11,8 @@
 //  • Tool-loop parents would need to remember to poll; the reliability
 //    of that is low. XML as a system-reminder-style user message means
 //    the notification is in the LLM's context whether it asked or not.
-//  • Same pattern as task-notification in claude-code fork (AgentTool
-//    final message injection).
+//  • Independent implementation; behaviour modelled on Claude Code's
+//    task-notification UX (no code taken).
 //
 // Scope of this file ──
 //  • Queue + XML renderer + singleton.
@@ -447,7 +447,7 @@ export function rewireGlobalTaskNotifications(): void {
 // ── XML rendering ─────────────────────────────────────────────────────
 //
 // Format chosen to match the existing <system-reminder> / <task-notification>
-// conventions in the Claude-Code fork. The output is intentionally terse
+// conventions seen in Claude Code's UX. The output is intentionally terse
 // — the parent LLM just needs state + output; full context lives in the
 // registry for follow-up `AgentList` / future `AgentInspect` queries.
 

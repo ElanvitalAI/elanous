@@ -193,15 +193,22 @@ describe('plugin installation', () => {
     }
   });
 
-  test('elanous-hwp pack reports its to-md and from-md nodes at install', async () => {
+  test('hangul-docs pack reports its four nodes at install', async () => {
     const root = fixture();
-    const pkg = join(import.meta.dir, '..', '..', '..', 'packs', 'elanous-hwp');
+    const pkg = join(import.meta.dir, '..', '..', '..', 'packs', 'hangul-docs');
     const nodes: string[][] = [];
     await installPlugin(pkg, { root, yes: true, onEvent: event => {
       if (event.event === 'registered') nodes.push(event.nodes);
     } });
-    expect(nodes).toEqual([['elanous-hwp:to-md', 'elanous-hwp:from-md']]);
+    expect(nodes).toEqual([['hangul-docs:read', 'hangul-docs:create', 'hangul-docs:fill', 'hangul-docs:convert']]);
     expect(listInstalledPlugins(root)[0]?.installedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+
+  test('a retired pack (elanous-hwp tombstone) is refused with its successor named, nothing installed', async () => {
+    const root = fixture();
+    const pkg = join(import.meta.dir, '..', '..', '..', 'packs', 'elanous-hwp');
+    await expect(installPlugin(pkg, { root, yes: true })).rejects.toThrow('elanous-hwp is retired — install hangul-docs instead');
+    expect(listInstalledPlugins(root)).toEqual([]);
   });
 
   test('job-coach-style manifest without a skills list registers three discovered skills', async () => {

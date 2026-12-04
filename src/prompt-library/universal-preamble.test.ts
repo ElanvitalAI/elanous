@@ -20,7 +20,7 @@ describe('repository file counts in the universal preamble', () => {
   it('prepends tracked-file counting guidance to the existing tool-mode guidance', () => {
     for (const tool of ['Bash']) {
       const contents = systemContents([tool]);
-      expect(contents.at(-1)?.startsWith(`${trackedFilesGuidance}\n\n# Session-specific guidance`)).toBe(true);
+      expect(contents.at(-1)?.startsWith(`${trackedFilesGuidance}\n\n# Notes on the tools in this session`)).toBe(true);
       expect(contents.at(-1)).toBe(String(buildSessionGuidanceAddendum([tool])[0]?.content));
       expect(contents.at(-1)).not.toContain('무시 파일·node_modules·빌드 산출 제외');
       expect(contents).not.toContain(noToolsGuidance);
@@ -42,7 +42,7 @@ describe('repository file counts in the universal preamble', () => {
     const contents = buildUniversalPreamble({ cwd: subdir, enabledTools: ['Bash'] })
       .filter(message => message.role === 'system')
       .map(message => String(message.content));
-    expect(contents.at(-1)?.startsWith(`${trackedFilesGuidance}\n\n# Session-specific guidance`)).toBe(true);
+    expect(contents.at(-1)?.startsWith(`${trackedFilesGuidance}\n\n# Notes on the tools in this session`)).toBe(true);
     expect(contents.at(-1)).toContain('저장소 루트에서 `git ls-files <경로>`로 추적 파일 기준으로 센다');
     expect(contents.at(-1)).toContain('하위 디렉터리에서 실행 중이면 저장소 루트로 이동해서 세고');
   });

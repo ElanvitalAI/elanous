@@ -1,6 +1,3 @@
-import { readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import type { LogRecord } from '../../mss/logging/record.js';
 import { codeRevision } from '../../version/code-revision.js';
@@ -50,17 +47,8 @@ function shortSha(value: string | null | undefined): string | null {
   return value && /^[0-9a-f]{7,40}$/i.test(value) ? value.slice(0, 7) : null;
 }
 
-/** Installed commit + install time (install.json mtime fallback) of the current install; undefined fields when unreadable. */
-export function currentInstallInfo(): { commit?: string; installedAt?: string } {
-  const path = join(homedir(), '.local', 'share', 'elanous', 'current', 'install.json');
-  const out: { commit?: string; installedAt?: string } = {};
-  try {
-    const parsed = object(JSON.parse(readFileSync(path, 'utf8')));
-    if (typeof parsed.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(parsed.commit)) out.commit = parsed.commit;
-    out.installedAt = typeof parsed.installedAt === 'string' ? parsed.installedAt : statSync(path).mtime.toISOString();
-  } catch { /* unknown */ }
-  return out;
-}
+import { currentInstallInfo } from '../../version/install-info.js';
+export { currentInstallInfo };
 
 function currentInstalledRevision(): string | undefined {
   return currentInstallInfo().commit;

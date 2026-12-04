@@ -11,8 +11,8 @@
 //    SolveMission·run_tests·GitCommit·MergePullRequest)을 프롬프트에 싣는다.
 //    ⇒ 코드 *명사*가 아니라 실행 *동사*를 요구한다.
 //
-// ⭐ 설계 근거(레퍼런스 실측 · ~/source/ref):
-//    claude-code-fork 의 ToolSearch 도 `\bterm\b` **키워드 매칭**이다(임베딩·분류기 없음).
+// ⭐ 설계 근거:
+//    Claude Code 의 ToolSearch 동작도 키워드 매칭으로 보인다(임베딩·분류기 없음 · 공개 동작 관찰).
 //    다만 **검색어를 LLM 이 만든다** — regex 는 *조회* 슬롯에 있다. 반면 이 웜-preload 는
 //    사용자 원문을 regex 가 직접 읽어 *의도*를 판정하므로 태생적으로 빗나갈 수 있다.
 //    그래서 이건 **최적화(왕복 0)** 로만 취급하고, 빗나감은 정상 — 소환 경로가 폴백이다.

@@ -13,7 +13,7 @@
 // a thin wrapper) and src/discord/boot-catchup.ts (PR c, this PR).
 
 import { readDaemonSessionHistory } from '../telegram/daemon-history-reader.js';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 /** Per-channel binding view that boot catch-up needs. Shape is
  *  intentionally generic: chatKey is whatever the channel uses to

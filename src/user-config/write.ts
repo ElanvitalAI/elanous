@@ -381,24 +381,9 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
         ? { timeoutMs: cfg.acp.toolApproval.timeoutMs } : undefined,
     }),
     lsp: stripUndef({
-      enabled: cfg.lsp.enabled,
-      typescript: cfg.lsp.typescript === false ? false : stripUndef({
-        command: cfg.lsp.typescript.command,
-        args: cfg.lsp.typescript.args ? [...cfg.lsp.typescript.args] : undefined,
-        extensions: [...cfg.lsp.typescript.extensions],
-      }),
-      python: cfg.lsp.python === false ? false : stripUndef({
-        command: cfg.lsp.python.command,
-        args: cfg.lsp.python.args ? [...cfg.lsp.python.args] : undefined,
-        extensions: [...cfg.lsp.python.extensions],
-      }),
-      rust: cfg.lsp.rust === false ? false : stripUndef({
-        command: cfg.lsp.rust.command,
-        args: cfg.lsp.rust.args ? [...cfg.lsp.rust.args] : undefined,
-        extensions: [...cfg.lsp.rust.extensions],
-      }),
-      idleTimeoutMs: cfg.lsp.idleTimeoutMs,
-      workspaceSymbolLanguage: cfg.lsp.workspaceSymbolLanguage,
+      typescript: cfg.lsp.typescript,
+      python: cfg.lsp.python,
+      rust: cfg.lsp.rust,
     }),
     // VW config now prefers named entries (`iul`, `acp`, `sim`) so
     // registration order in JSON is itself the canonical order.

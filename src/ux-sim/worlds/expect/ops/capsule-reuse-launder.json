@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-REUSE-LAUNDER": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "Worker launder contract and independent universe-root probes cover three warm jobs, salvage and receipts, dormancy, failed scans and the 16GB profile."
+    }
+  }
+}

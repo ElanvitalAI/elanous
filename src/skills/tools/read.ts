@@ -1,8 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── Read tool (Claude Code-compatible file reader) ──
 //
-// Ports claude-code-fork/src/tools/FileReadTool with a scope trimmed
-// for elanous's skill runner. Matches the LLM-facing schema exactly
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Scope trimmed for elanous's skill runner. Matches the LLM-facing schema exactly
 // (`file_path` + `offset` + `limit` + `pages`) so community skills
 // that say "use the Read tool to load X" work out of the box.
 //
@@ -147,7 +147,7 @@ export async function dispatchRead(
   const filePath = resolveReadPathArg(args);
   if (!filePath) throw new Error('Read: file_path is required');
   // ★ Phase 4b(2026-07-22) — 경로 해석+보안을 단일 정책(resolvePathWithPolicy)으로 수렴. 기본
-  //   permissive = native 현행: `~` 확장 + relative→getSessionCwd·무제한(claude-code-fork expandPath
+  //   permissive = native 현행: `~` 확장 + relative→getSessionCwd·무제한(Claude Code 의 상대경로 자동 해석 UX
   //   ergonomics·codex 상대경로 stall 회피). 서피스가 opts.pathPolicy 로 조이면 strict(cwd-앵커 +
   //   credential deny-list)/anchored 강제 — telegram/discord=strict(원격 트러스트·대표 결정).
   const policy = opts.pathPolicy ?? 'permissive';

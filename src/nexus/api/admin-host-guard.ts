@@ -11,7 +11,8 @@
  */
 
 import { jsonResponse } from './json-response.js';
-import { bearerCredential, type MetaApiOpts } from './meta-api.js';
+import { bearerCredential } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export const ADMIN_NEXUS_HOST = 'admin.elanous.ai';
 export const ADMIN_NEXUS_APP_ENTRY = '/app';

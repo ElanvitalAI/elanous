@@ -3,10 +3,11 @@
 // 11-30 0.3.40 exit 128). Fake commands (rc files) · literal expectations (rule 11) · no network · no real git.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
-import { createRun, defaultHandCut, loadRun, readLedger, tickRelease, type ExecDeps } from './release-graph-exec.js';
+import { createRun, defaultHandCut, loadRun, readLedger, releaseCutVersionBumpCommand, tickRelease, type ExecDeps } from './release-graph-exec.js';
 import { knobLedgerPath, readGraphKnob, setGraphVersion, startCutRun } from './release-graph-knob.js';
 import { nextScheduledVersion } from './working-version.js';
 
@@ -101,6 +102,26 @@ test('worktree HEAD ≠ cut.sha → busy (no adopt, no cut) · nothing in place 
   rmSync(wt, { recursive: true }); rmSync(join(home, 'cut.sha'));
   await tickRelease(V, deps(SHA));
   expect(started.filter(s => s === 'cut')).toEqual(['cut']);
+});
+
+test('cut bumps stale main dev versions to the target and commits; zero matches reports a named reason', () => {
+  const repo = join(root, 'stale-main'); mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['init', '-q', repo]);
+  execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.invalid']);
+  execFileSync('git', ['-C', repo, 'config', 'user.name', 'Release test']);
+  const manifests = ['package.json', 'server.json', 'agent.json'].map(name => join(repo, name));
+  writeFileSync(manifests[0]!, '{"version":"0.3.17-dev.8"}\n');
+  writeFileSync(manifests[1]!, '{"version":"0.4.1-dev.2"}\n');
+  writeFileSync(manifests[2]!, '{"version":"0.4.4-dev.9"}\n');
+  execFileSync('git', ['-C', repo, 'add', '.']); execFileSync('git', ['-C', repo, 'commit', '-qm', 'main']);
+  const command = releaseCutVersionBumpCommand('0.4.5', manifests);
+  execFileSync('sh', ['-c', `${command} && git -C ${repo} add . && git -C ${repo} commit -qm 'release: 0.4.5'`]);
+  expect(manifests.map(file => JSON.parse(readFileSync(file, 'utf8')).version)).toEqual(['0.4.5', '0.4.5', '0.4.5']);
+  expect(execFileSync('git', ['-C', repo, 'log', '-1', '--pretty=%s'], { encoding: 'utf8' }).trim()).toBe('release: 0.4.5');
+
+  writeFileSync(manifests[0]!, '{"version":"0.4.5"}\n');
+  const failure = execFileSync('sh', ['-c', `${releaseCutVersionBumpCommand('0.4.5', [manifests[0]!])} 2>&1 || true`], { encoding: 'utf8' });
+  expect(failure).toContain('RELEASE_CUT_ZERO_MATCH: no X.Y.Z-dev.N version found in cut manifests');
 });
 
 test('next board = the next scheduled version (0.3.40 → 0.4.1 · 0.4.9 → 0.4.10), never +1 when a later row exists · none → null', () => {

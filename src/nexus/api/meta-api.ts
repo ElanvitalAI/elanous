@@ -16,13 +16,31 @@ import { reportPdfSurface } from './report-pdf.js';
 // without touching http-server.ts again.
 
 import { randomUUID } from 'node:crypto';
-import { matchTempToken } from '../../auth/temp-tokens.js';
-import { matchSetupBearer } from '../../auth/setup-link-tokens.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 
-import { isSameOriginRequest, isTrustedSameOriginPeer } from '../../boot/check-same-origin.js';
-import { record as recordAuthTrace, snapshot as authTraceSnapshot } from './auth-trace.js';
+import { snapshot as authTraceSnapshot } from './auth-trace.js';
+// CHAIN-CUT-META-API — auth gate · option type · tool-result projection live in leaves so the ~36 sibling
+// handlers and acp/server.ts stop importing this router (and its fanOut into the tangle).
+import type { MetaApiOpts } from './meta-api-opts.js';
+import { authFailureResponse, checkAuth, promptVerifiedOwner, relayHostChannelRequest, relayHostWebChatMember } from './meta-auth.js';
+import { projectDashboardToolResult, projectPwaToolResult, type ToolResultMeta } from './tool-result-projection.js';
+export type { MetaApiOpts } from './meta-api-opts.js';
+export {
+  bearerCredential,
+  checkAuth,
+  getAuthPeerAddress,
+  ownerCredentialAuth,
+  promptVerifiedOwner,
+  registerAuthPeerAddress,
+  registerRelayHostChannelRequest,
+  relayHostChatRouteAllowed,
+  relayHostSessionReadRouteAllowed,
+  relayHostSessionWriteRouteAllowed,
+  relayHostWebChatMember,
+  setupBearerScopeDenied,
+} from './meta-auth.js';
+export { PWA_TOOL_RESULT_MAX_BYTES, projectDashboardToolResult, projectPwaToolResult, type ToolResultMeta } from './tool-result-projection.js';
 import {
   getActiveAcpBroadcaster,
   getActiveAcpFeedbackBroadcaster,
@@ -36,18 +54,12 @@ import { createPerfTicker, type PerfTicker } from '../../feedback/perf-ticker.js
 import type { FeedbackEnvelope, HudSegmentPayload } from '../../feedback/envelope.js';
 import { pushTokenGaugeFromTurn } from './daemon-hud-writer.js';
 import { inspectActiveProvider } from '../../provider-summary.js';
-import type { AgentStatusStore } from '../../agent-status/store.js';
 import type { SessionStatus } from '../../session/card.js';
-import type { HudStore } from '../state/hud-store.js';
-import type { VoiceRestHandler } from '../../voice/voice-rest-handler.js';
-import type { PwaTtsBridge } from '../../voice/voice-pwa-tts-bridge.js';
-import type { DaemonSessionHistory } from '../../boot/daemon-runtime.js';
 import { isDaemonSessionOrigin } from '../../boot/daemon-runtime.js';
 import { deriveOriginFromInputSourceKind } from '../../boot/daemon-session-origin-derive.js';
 import type { DaemonToolSurface } from '../../boot/daemon-tools/types.js';
 import { toolSurface as buildDaemonToolSurface } from '../../boot/daemon-tools/index.js';
-import type { IntakeStore } from '../../intake-plane/store.js';
-import type { LLMMessage } from '../../llm.js';
+import type { LLMMessage } from '../../llm/types.js';
 import { createApiIntakeRecord } from '../../intake-plane/adapters/api.js';
 import {
   answerIntakeQuestion,
@@ -79,9 +91,8 @@ import {
   createDaemonPromptTurnSubmit,
   runDaemonPromptSubmit,
 } from '../../boot/daemon-prompt-submit-runtime.js';
-import { coerceHitlCallbackAnswer, type HitlPendingCallbacks } from './hitl-runtime.js';
+import { coerceHitlCallbackAnswer } from './hitl-runtime.js';
 import { createPwaConfirmChannel, createPwaQuestionChannel } from './hitl-pwa-channel.js';
-import type { NexusEventBus } from './event-bus.js';
 import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
@@ -99,385 +110,6 @@ const MIME_BY_EXT: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-export const PWA_TOOL_RESULT_MAX_BYTES = 64 * 1024;
-
-export type ToolResultMeta = {
-  id: string;
-  name: string;
-  ok: boolean;
-  summary?: string;
-  result?: unknown;
-};
-
-type PwaToolResultMeta = Omit<ToolResultMeta, 'result'> & {
-  result?: unknown;
-  resultOmittedReason?: 'too_large' | 'unserializable';
-};
-
-/** Preserve raw tool results for the PWA only when their JSON wire value is safe. */
-export function projectPwaToolResult(info: ToolResultMeta): PwaToolResultMeta {
-  const { result, ...meta } = info;
-  if (result === undefined) return meta;
-  try {
-    const serialized = JSON.stringify(result);
-    if (serialized === undefined) return { ...meta, resultOmittedReason: 'unserializable' };
-    if (Buffer.byteLength(serialized, 'utf8') > PWA_TOOL_RESULT_MAX_BYTES) {
-      return { ...meta, resultOmittedReason: 'too_large' };
-    }
-    return { ...meta, result: JSON.parse(serialized) };
-  } catch {
-    return { ...meta, resultOmittedReason: 'unserializable' };
-  }
-}
-
-export function projectDashboardToolResult(info: ToolResultMeta): {
-  sessionUpdate: 'tool_call_update';
-  toolCallId: string;
-  status: 'completed' | 'failed';
-  title?: string;
-} {
-  return {
-    sessionUpdate: 'tool_call_update',
-    toolCallId: info.id,
-    status: info.ok ? 'completed' : 'failed',
-    ...(info.summary ? { title: info.summary } : {}),
-  };
-}
-
-export interface MetaApiOpts {
-  /** When supplied, voice transcribe/cost routes dispatch to it.
-   *  Built via `createVoiceRestHandler({ getSttProvider })` — the
-   *  same handler shape daemon-public-server uses. */
-  voiceRest?: VoiceRestHandler;
-  /** When `false`, all routes are open. Otherwise the bearer token is
-   *  compared constant-time against the `Authorization: Bearer …`
-   *  header. */
-  bearerToken?: string;
-  /** Server-side human identity verification, independent of the shared bearer credential.
-   *  Never derive this result from request body, claimed source, or bearer possession alone.
-   *  Without a verifier, prompt tool mutations remain unavailable. */
-  resolveVerifiedOwner?: (req: Request, appSlug?: string) => ({ id: string } & Partial<VerifiedAppOwner> & { appSlug?: string }) | undefined;
-  /** WEBCHAT-OWNER-APPSLUG-WIRING: the verified member's own app slot, read from the server member store by the member
-   *  id a verifier already produced — never from the request, a cookie string or a model argument. */
-  memberAppSlot?: (memberId: string) => string | undefined;
-  /** Bound Nexus publisher; only dispatched after resolveVerifiedOwner succeeds. */
-  appDeployPublishHook?: import('../../agent/app-deploy-plugin.js').AppDeployPublishHook;
-  /** Request-bound generated app publisher; absent outside the approved test universe. */
-  dynamicAppDeployHook?: (req: Request) => import('../../agent/app-deploy-plugin.js').DynamicAppDeployHook;
-  resolveDynamicAppOwner?: (req: Request) => Promise<{ memberId: string; userSlug: string } | null>;
-  /** Convenience for Tailscale-only / dogfood-loopback mode. */
-  noAuth?: boolean;
-  // ── PR k · runtime DI for the lifted endpoints ─────────────────
-  // When the matching field is undefined the route returns 503
-  // `meta-api-runtime-not-wired` (preserving the PR e/f/h stub
-  // contract). When wired, the handler dispatches into the runtime.
-  /** Daemon session history — backs `/v1/sessions[/...]` and the
-   *  `/v1/prompt` turn pipeline. */
-  history?: DaemonSessionHistory;
-  /** Intake plane store — backs `/v1/intake[/...]`. */
-  intakeStore?: IntakeStore;
-  /** Active LLM tool surface — used by `/v1/prompt` to dispatch tools
-   *  + by `/v1/tools` to enumerate the active spec list. */
-  toolSurface?: DaemonToolSurface;
-  /** Tool dispatch cwd (Read · Grep). Defaults to process.cwd() inside
-   *  the prompt runtime when omitted. */
-  toolCwd?: string;
-  /** System preamble injected at the head of every `/v1/prompt` turn. */
-  systemPrompt?: string;
-  /** HITL Pushcut callback resolver — backs
-   *  `POST /v1/hitl/callback/:requestId`. */
-  hitlPending?: HitlPendingCallbacks;
-  /** NEXUS event bus for PWA HITL channels on prompt turns. */
-  eventBus?: NexusEventBus;
-  /** Phase 5b (PWA voice 일원화 server-side TTS · 2026-05-07) — when
-   *  the same sessionId has an active voice WS attached (via
-   *  pwaAdapter.onSessionOpen), `handlePromptStreamPost` pushes each
-   *  text-delta into the bridge. The bridge's sentence-boundary
-   *  emitter then flows TTS PCM back through the WS downstream chan
-   *  to the browser's voice-playback. Optional — when undefined the
-   *  chat REST handler runs unchanged (Phase 5 Web Speech API client
-   *  fallback stays the only audio path). */
-  pwaTtsBridge?: PwaTtsBridge;
-  /** IPC followup (2026-05-13) — `POST /v1/agent-status` sink. The
-   *  daemon's canonical AgentStatusStore (created in runNexus, exposed
-   *  via RunNexusHandle.agentStatusStore). Wired by the boot
-   *  orchestrator so any external process (dashboard PTY parsers,
-   *  future MCP server inbound, sidecar tools) can push transitions
-   *  with a single HTTP POST. The handler dedupes via the store's
-   *  own state check and fans out through the existing
-   *  `wireAgentStatusEvents` bridge — no new transport required. */
-  agentStatusStore?: AgentStatusStore;
-  /** PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M2 — `POST
-   *  /v1/hud-segment` sink. The daemon-native HudStore (created in
-   *  runNexus, attached via NexusState.hudStore). Wired by the boot
-   *  orchestrator so the dashboard mirror (M3) + future writers
-   *  (sidecar tools · MCP rate gauge · K8s pod monitor) push segment
-   *  set/clear with a single HTTP POST. Dedupe via the store's own
-   *  payload-equality check; SSE fanout via `wireHudSegmentEvents`. */
-  hudStore?: HudStore;
-  /** iOS session-list track (2026-05-14) — when supplied, `DELETE
-   *  /v1/sessions/:id` fires the ACP per-session `aborted` flag
-   *  before deleting the history record. Returns `true` if the ACP
-   *  server recognised the sessionId (and flagged it for cancel on
-   *  its next checkpoint), `false` otherwise. Wired in NEXUS boot
-   *  via the ACP server's `onAbortHandle` callback so meta-api
-   *  doesn't need a direct reference to the ACP sessions Map.
-   *  Without this wire the DELETE still removes history but any
-   *  in-flight LLM/tool turn keeps running until natural end_turn
-   *  (zombie LM Studio queue · HANDOFF §2.4 격차). */
-  abortSession?: (sessionId: string) => boolean;
-  /** HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — bare 오리진 회원 채팅
-   *  갈래의 emt_ 검증기. 릴레이 신뢰채널로 표시된 채팅 쌍 요청에서 살아있는
-   *  회원 접근 토큰을 대조해 그 memberId 를 돌려준다(없거나 무효면 null).
-   *  NEXUS HTTP 서버가 membersApi memberForScope(relay.connect) 솔기로 주입하며,
-   *  주입되지 않으면 갈래는 폐쇄된다(실패는 기존 401 갈래로 흘러간다). */
-  relayHostChannelMember?: (req: Request) => { memberId: string } | null;
-}
-
-type AuthReason =
-  | 'noauth'
-  | 'same-origin'
-  | 'untrusted-same-origin-peer'
-  | 'bearer-match'
-  | 'temp-token'
-  | 'relay-host-member'
-  | 'relay-host-webchat-session'
-  | 'setup-bearer'
-  | 'setup-scope-denied'
-  | 'no-bearer-configured'
-  | 'missing-auth-header'
-  | 'bearer-length-mismatch'
-  | 'bearer-mismatch';
-
-type PublicAuthFailureReason =
-  | 'no-bearer-configured'
-  | 'missing-auth-header'
-  | 'invalid-bearer';
-
-function publicAuthFailureReason(reason: AuthReason): PublicAuthFailureReason {
-  switch (reason) {
-    case 'no-bearer-configured':
-    case 'missing-auth-header':
-      return reason;
-    case 'untrusted-same-origin-peer':
-    case 'bearer-length-mismatch':
-    case 'bearer-mismatch':
-      return 'invalid-bearer';
-    default:
-      throw new Error(`Cannot create an auth failure response for ${reason}`);
-  }
-}
-
-const authPeerAddresses = new WeakMap<Request, string | undefined>();
-
-/** Register the transport peer before routing so existing checkAuth callers
- * retain their signature. Undefined is intentionally recorded as unknown and
- * therefore cannot unlock the same-origin bypass. */
-export function registerAuthPeerAddress(req: Request, peerAddress: string | undefined): void {
-  authPeerAddresses.set(req, peerAddress);
-}
-
-/** Transport-only address captured by server.requestIP; never trust Host/forwarded headers. */
-export function getAuthPeerAddress(req: Request): string | undefined {
-  return authPeerAddresses.get(req);
-}
-
-/**
- * HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — bare `<handle>.elanous.app`
- * 회원 채팅 쌍이 릴레이 호스트 신뢰채널로 들어왔음을 새기는 표시. 값은 그 핸들의
- * 핀 소유자 memberId 다. 표시는 오직 릴레이 배선(NEXUS HTTP 서버 안의
- * forwardApi)만 남기므로 공개 인터넷 요청은 결코 표시될 수 없고, 미표시 요청은
- * «신뢰채널 아님»으로 읽힌다 — registerAuthPeerAddress 의 «undefined 도 의도적
- * 기록» 패턴과 같은 폐쇄 원칙이다.
- */
-const relayHostChannelRequests = new WeakMap<Request, { memberId: string; webChatMemberId?: string }>();
-
-/** Mark a request as relay-host-channel chat-pair traffic for `pinOwnerMemberId`.
- * `webChatMemberId` (WEBCHAT-SESSION-HANDOFF JUD must ⓑ) is the member a live derived
- * `wcs_` web-chat session cookie on that request resolved to — handle, expiry and revocation
- * already checked by the handoff ledger. Call sites live inside the NEXUS HTTP server's relay
- * wiring only. */
-export function registerRelayHostChannelRequest(req: Request, pinOwnerMemberId: string, webChatMemberId?: string): void {
-  relayHostChannelRequests.set(req, { memberId: pinOwnerMemberId, ...(webChatMemberId ? { webChatMemberId } : {}) });
-}
-
-function setupRouteAllowed(req: Request): boolean {
-  const path = new URL(req.url).pathname;
-  if (path.startsWith('/v1/setup/')) return true;
-  return (req.method === 'POST' && path === '/v1/prompt/stream')
-    || (req.method === 'GET' && (
-      /^\/v1\/sessions\/store\/[^/]+$/.test(path)
-      || path === '/v1/chat/events'
-      || path === '/v1/harness/runs'
-    ));
-}
-
-/**
- * HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 릴레이 신뢰채널 emt_ 갈래가
- * 승인하는 경로는 회원 웹채팅 채팅 쌍뿐이다(setupRouteAllowed 의 채팅 팔과 같은
- * 두 경로). 다른 경로는 표시가 있어도 아래 기존 갈래로 흘러 401 이 된다.
- */
-export function relayHostChatRouteAllowed(req: Request): boolean {
-  const path = new URL(req.url).pathname;
-  return (req.method === 'POST' && path === '/v1/prompt/stream')
-    || (req.method === 'GET' && path === '/v1/chat/events');
-}
-
-/**
- * WEBCHAT-SESSION-HISTORY-PERSIST — 회원 웹채팅이 자기 대화 목록·내용을 읽는 두 경로
- * (GET /v1/sessions/store · GET /v1/sessions/store/:id). checkAuth 를 넓히지 않는다 —
- * 이 경로의 회원 갈래는 sessions-store 가 회원 스코프(자기 소유 세션만)로 따로 연다.
- */
-export function relayHostSessionReadRouteAllowed(req: Request): boolean {
-  if (req.method !== 'GET') return false;
-  const path = new URL(req.url).pathname;
-  return path === '/v1/sessions/store' || /^\/v1\/sessions\/store\/[^/]+$/.test(path);
-}
-
-/** Member-scoped management is confined to one stored conversation. */
-export function relayHostSessionWriteRouteAllowed(req: Request): boolean {
-  if (req.method !== 'PATCH' && req.method !== 'DELETE') return false;
-  return /^\/v1\/sessions\/store\/[^/]+$/.test(new URL(req.url).pathname);
-}
-
-/**
- * WEBCHAT-SESSION-HISTORY-PERSIST — 릴레이 신뢰채널로 들어온 회원 웹채팅 요청의 memberId.
- * decideAuth 의 두 회원 갈래와 같은 증명만 받는다: 릴레이 배선이 새긴 표시 ⊕
- * (살아 있는 emt_ 회원 토큰 · 또는 wcs_ 파생 세션) ⊕ 핀 소유자 일치. 그 밖은 undefined.
- */
-export function relayHostWebChatMember(req: Request, opts: MetaApiOpts): string | undefined {
-  const channel = relayHostChannelRequests.get(req);
-  if (!channel) return undefined;
-  const offered = req.headers.get('authorization');
-  if (offered?.startsWith('Bearer emt_')) {
-    const member = opts.relayHostChannelMember?.(req);
-    if (member && member.memberId === channel.memberId) return member.memberId;
-  }
-  if (channel.webChatMemberId && channel.webChatMemberId === channel.memberId) return channel.webChatMemberId;
-  return undefined;
-}
-
-function decideAuth(req: Request, opts: MetaApiOpts): { ok: boolean; reason: AuthReason } {
-  if (opts.noAuth) return { ok: true, reason: 'noauth' };
-  const offered = req.headers.get('authorization');
-  if (offered?.startsWith('Bearer elsb_')) {
-    const owner = decideBearer(req, opts);
-    if (owner.ok) return owner;
-    const bearer = offered.slice('Bearer '.length).trim();
-    if (!matchSetupBearer(bearer)) return { ok: false, reason: 'bearer-mismatch' };
-    return setupRouteAllowed(req)
-      ? { ok: true, reason: 'setup-bearer' }
-      : { ok: false, reason: 'setup-scope-denied' };
-  }
-  // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — bare 오리진 회원 PWA 가
-  // 채팅 쌍에 실어온 emt_ 회원 토큰 갈래. 릴레이 신뢰채널 표시(릴레이 배선만
-  // 새김) + 채팅 2경로 + 살아있는 회원 토큰(주입된 검증기) + 핀 소유자 일치가
-  // 모두 참일 때만 회원 신원으로 승인한다. 하나라도 어긩나면 아래 기존 갈래로
-  // 흘러 401 로 폐쇄된다(공개 인터넷 요청은 표시 자체가 불가능하다).
-  if (offered?.startsWith('Bearer emt_')) {
-    const channel = relayHostChannelRequests.get(req);
-    const verifier = opts.relayHostChannelMember;
-    const member = channel && relayHostChatRouteAllowed(req) && verifier
-      ? verifier(req)
-      : null;
-    if (channel && member && member.memberId === channel.memberId) {
-      return { ok: true, reason: 'relay-host-member' };
-    }
-  }
-  // WEBCHAT-SESSION-HANDOFF (JUD must ⓑ) — the bare-origin PWA after a handoff carries no emt_,
-  // only the derived wcs_ session cookie the exchange set. The relay wiring resolved it against
-  // the handoff ledger (same handle · not expired · not revoked); it opens the same two chat
-  // routes only, and only for the pin owner. Anything else falls through to the 401 below.
-  const webChat = relayHostChannelRequests.get(req);
-  if (webChat?.webChatMemberId && relayHostChatRouteAllowed(req) && webChat.webChatMemberId === webChat.memberId) {
-    return { ok: true, reason: 'relay-host-webchat-session' };
-  }
-  const peerAddress = authPeerAddresses.get(req);
-  if (isSameOriginRequest(req, peerAddress)) return { ok: true, reason: 'same-origin' };
-  const peerRejected = req.headers.get('sec-fetch-site') === 'same-origin'
-    && !isTrustedSameOriginPeer(peerAddress);
-  return decideBearer(req, opts, peerRejected);
-}
-
-function decideBearer(req: Request, opts: MetaApiOpts, peerRejected = false): { ok: boolean; reason: AuthReason } {
-  const token = opts.bearerToken;
-  if (!token) return { ok: false, reason: peerRejected ? 'untrusted-same-origin-peer' : 'no-bearer-configured' };
-  const auth = req.headers.get('authorization') ?? '';
-  if (!auth.startsWith('Bearer ')) {
-    return { ok: false, reason: peerRejected ? 'untrusted-same-origin-peer' : 'missing-auth-header' };
-  }
-  const offered = auth.slice('Bearer '.length).trim();
-  // 단기 소유자 토큰(`elanous token issue` · 해시·만료 대조) — 소유자 토큰과 같은 권한 · 수명만 짧다.
-  if (offered.startsWith('elt_') && matchTempToken(offered)) return { ok: true, reason: 'temp-token' };
-  if (offered.length !== token.length) return { ok: false, reason: 'bearer-length-mismatch' };
-  let diff = 0;
-  for (let i = 0; i < offered.length; i += 1) {
-    diff |= offered.charCodeAt(i) ^ token.charCodeAt(i);
-  }
-  return diff === 0
-    ? { ok: true, reason: 'bearer-match' }
-    : { ok: false, reason: 'bearer-mismatch' };
-}
-
-/** Bearer-only credential check that ignores the same-origin shortcut. `checkAuth` returns
- * `same-origin` before it ever looks at the Authorization header, so a paired PWA that sends its
- * token is still reported as same-origin — write paths that must not trust same-origin alone
- * (graph approvals) ask this instead. Returns the credential kind, or undefined if none matched. */
-export function bearerCredential(req: Request, opts: MetaApiOpts): 'noauth' | 'bearer-match' | 'temp-token' | undefined {
-  if (opts.noAuth) return 'noauth';
-  const decision = decideBearer(req, opts);
-  return decision.ok && (decision.reason === 'bearer-match' || decision.reason === 'temp-token') ? decision.reason : undefined;
-}
-
-// Exported so sibling NEXUS API modules (e.g. T5.G `tasks-scheduler.ts`)
-// can reuse the exact same gate — same-origin + constant-time bearer
-// check — without duplicating security-sensitive code.
-const authDecisions = new WeakMap<Request, { ok: boolean; reason: AuthReason }>();
-
-export function setupBearerScopeDenied(req: Request, opts: MetaApiOpts): boolean {
-  return decideAuth(req, opts).reason === 'setup-scope-denied';
-}
-
-export function checkAuth(req: Request, opts: MetaApiOpts): boolean {
-  const decision = decideAuth(req, opts);
-  authDecisions.set(req, decision);
-  // In-memory ring buffer trace — see `auth-trace.ts`. Sync, no IO.
-  // Captures EVERY decision (ok + fail) so the user can see "PWA
-  // settings hit /v1/tools and we returned X because Y" without
-  // tailing daemon logs. Surfaced via GET /v1/diag/auth-trace.
-  let pathname = req.url;
-  try { pathname = new URL(req.url).pathname; } catch { /* keep raw */ }
-  recordAuthTrace({
-    ts: Date.now(),
-    method: req.method,
-    path: pathname,
-    ok: decision.ok,
-    reason: decision.reason,
-    sfs: req.headers.get('sec-fetch-site'),
-    origin: req.headers.get('origin'),
-    host: req.headers.get('host'),
-    referer: req.headers.get('referer'),
-    hasBearer: Boolean(opts.bearerToken),
-    peerAddress: authPeerAddresses.get(req),
-  });
-  return decision.ok;
-}
-
-/** RELEASE-HUMAN-PROOF-TRUST-ROOT — did the preceding `checkAuth` pass on the OWNER credential (bearer · short owner token ·
- * same-origin PWA)? Member/setup/noauth passes are not the owner and never get a release approval proof. */
-export function ownerCredentialAuth(req: Request): boolean {
-  const reason = authDecisions.get(req)?.reason;
-  return reason === 'bearer-match' || reason === 'temp-token' || reason === 'same-origin';
-}
-
-/** Return the safe public reason for a preceding failed `checkAuth` call.
- * Internal auth diagnostics stay in the trace; bearer mismatch variants
- * intentionally collapse here to avoid exposing token-length information. */
-function authFailureResponse(req: Request, opts: MetaApiOpts): Response {
-  const decision = authDecisions.get(req) ?? decideAuth(req, opts);
-  if (decision.reason === 'setup-scope-denied') return jsonResponse({ error: 'forbidden' }, 403);
-  return jsonResponse({ error: 'unauthorized', reason: publicAuthFailureReason(decision.reason) }, 401);
-}
 
 /** GET /v1/diag/auth-trace — return the in-memory ring buffer. Same
  *  auth gate as the rest of /v1/* (same-origin or bearer). */
@@ -932,10 +564,6 @@ function notFound(payload: Record<string, unknown> = {}): Response {
 
 // ── /v1/prompt ────────────────────────────────────────────────────
 
-export function promptVerifiedOwner(req: Request, opts: MetaApiOpts): { id: string } | undefined {
-  const owner = opts.resolveVerifiedOwner?.(req);
-  return typeof owner?.id === 'string' && owner.id.trim() ? { id: owner.id.trim() } : undefined;
-}
 
 /**
  * The owner a prompt turn hands its tools: the verified id, plus that member's app slot when the server member store
@@ -1407,7 +1035,7 @@ export async function handlePromptStreamPost(
                 parsed.value.tools,
                 opts.toolSurface,
               );
-              const relay = relayHostChannelRequests.get(req);
+              const relay = relayHostChannelRequest(req);
               const pdfSurface = relay?.webChatMemberId === relay?.memberId && relay?.webChatMemberId
                 ? reportPdfSurface(
                   baseSurface,
@@ -2337,7 +1965,7 @@ export async function handleRuntimeToolCall(
   if (typeof args !== 'object' || args === null || Array.isArray(args)) {
     return badRequest('args must be an object');
   }
-  const { emitProxyCallIntent } = await import('../../mcp/server.js');
+  const { emitProxyCallIntent } = await import('../../mcp/proxy-call-intent.js');
   const rt = getRuntimeRegistry(toolId);
   if (!rt) {
     emitProxyCallIntent(toolId, 'rest', false, 'unknown_tool');

@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { ghGovernorDevice, ghGovernorScenarios, type GhGovDevice } from './gh-governor-scenes.js';
+import { ghQuotaScenarios } from './gh-quota-scenes.js';
 import { ghProxyDevice, ghProxyScenarios, type GhProxyDevice } from './gh-proxy-scenes.js';
 import { localGitLatestScenarios } from './local-git-latest-scenes.js';
 import { landBatchTrainScenarios } from './land-batch-train-scenes.js';
@@ -700,6 +701,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   // GH-BUDGET-GOVERNOR (0.3.39 P0): the one gh door — shared open-PR snapshot · global cooldown · per-seat budget.
   ...ghGovernorScenarios,
+  // GH-QUOTA-BURN-1204 (0.4.5 P0): REST quota 0 → git / snapshot reads · HOLD writes until GitHub's reset · never red.
+  ...ghQuotaScenarios,
   ...ghProxyScenarios,
   // LATEST-LOCAL-GIT-SOURCE (0.4.2 P0): local git refs + shared open-PR snapshot (0 gh pr view) · global GraphQL sum cap.
   ...localGitLatestScenarios,

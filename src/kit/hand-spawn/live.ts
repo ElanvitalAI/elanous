@@ -498,14 +498,14 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
       lint: async () => (await import('../../cli/federation-cli.js')).federationLintLive(),
     },
     panes: async () => {
-      const rows = await (await import('../../cli/els-cli.js')).federationPaneRows();
+      const rows = await (await import('../../els/federation-client.js')).federationPaneRows();
       if (!rows) return null;
       return rows.filter((p) => typeof p.seat === 'string' && typeof p.address === 'string' && p.state !== 'exited').map((p) => {
         const st = (p.status as { state?: unknown } | undefined)?.state;
         return { address: String(p.address), host: String(p.host ?? ''), seat: String(p.seat).toUpperCase(), kind: String(p.kind ?? ''), working: st === 'WORKING' };
       });
     },
-    readScreen: async (address) => (await import('../../cli/els-cli.js')).federationReadScreen(address),
+    readScreen: async (address) => (await import('../../els/federation-client.js')).federationReadScreen(address),
     screenClass: (screen) => {
       try { const t = require('../tab-health/index.js') as typeof import('../tab-health/index.js'); return t.screenClass(screen, t.readScreenSignatures()); } catch { return null; }
     },

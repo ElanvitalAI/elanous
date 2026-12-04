@@ -38,12 +38,17 @@ export function setDesktopBrowserDeps(next: Partial<DesktopBrowserDeps> | null):
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
 }
 
-function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number } {
-  const agent = (policyPack as { agent?: { bridge_file?: unknown; request_timeout_ms?: unknown } }).agent;
+function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number; importTimeoutMs: number; otpTimeoutMs: number } {
+  const pack = policyPack as { agent?: { bridge_file?: unknown; request_timeout_ms?: unknown }; session_import?: { request_timeout_ms?: unknown }; otp_autofill?: { request_timeout_ms?: unknown } };
+  const agent = pack.agent;
   if (typeof agent?.bridge_file !== 'string' || typeof agent.request_timeout_ms !== 'number') {
     throw new Error('desktop-browser policy: agent.bridge_file / agent.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
   }
-  return { bridgeFile: agent.bridge_file, requestTimeoutMs: agent.request_timeout_ms };
+  const importTimeoutMs = pack.session_import?.request_timeout_ms;
+  if (typeof importTimeoutMs !== 'number') throw new Error('desktop-browser policy: session_import.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
+  const otpTimeoutMs = pack.otp_autofill?.request_timeout_ms;
+  if (typeof otpTimeoutMs !== 'number') throw new Error('desktop-browser policy: otp_autofill.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
+  return { bridgeFile: agent.bridge_file, requestTimeoutMs: agent.request_timeout_ms, importTimeoutMs, otpTimeoutMs };
 }
 
 const NOT_RUNNING = 'The Elanous desktop app is not running (or its browser bridge is not up). Ask the person to open the Elanous desktop app, then retry.';
@@ -86,6 +91,8 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_handoff: 'handoff',
   desktop_browser_takeover: 'takeover',
   desktop_browser_fill_credential: 'fill',
+  desktop_browser_import_session: 'import',
+  desktop_browser_fill_otp: 'otp',
 };
 
 /** One bridge round trip. Never throws: failures come back as {ok:false, code, error, output}. */
@@ -101,7 +108,12 @@ export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Rec
   }
   const bridge = selected.bridge;
   const { instance: _instance, ...actionArgs } = args;
-  const { requestTimeoutMs } = agentPolicy();
+  // An import waits for the person (consent + the macOS keychain question): its own, longer wait.
+  const policy = agentPolicy();
+  // So does a verification code (the consent question + waiting for the text to arrive).
+  const requestTimeoutMs = name === 'desktop_browser_import_session' ? policy.importTimeoutMs
+    : name === 'desktop_browser_fill_otp' ? policy.otpTimeoutMs
+    : policy.requestTimeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
   try {
@@ -144,6 +156,13 @@ export function signInSentence(signIn: unknown): string {
   return `\nSign-in form: a saved sign-in exists for ${String(s.host)} — call desktop_browser_fill_credential (submit: true). The app fills it; you never see the values. Do not type credentials yourself.`;
 }
 
+/** ELANOUS-BROWSER-OTP-AUTOFILL — a verification-code page the app can fill from Messages. */
+export function otpSentence(otpCode: unknown): string {
+  const o = otpCode as { fromMessages?: unknown; host?: unknown } | null | undefined;
+  if (!o || o.fromMessages !== true) return '';
+  return `\nVerification code page (${String(o.host)}): call desktop_browser_fill_otp (submit: true). The app fills the code texted to the person from Messages; you never see it. Do not ask for the code in chat.`;
+}
+
 function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>): string {
   const where = typeof body.url === 'string' ? ` · ${body.url}${body.title ? ` «${String(body.title)}»` : ''}` : '';
   switch (name) {
@@ -165,6 +184,18 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
       const fields = Array.isArray(body.fields) ? body.fields.join(' and ') : 'fields';
       return `filled the saved ${fields} for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
     }
+    case 'desktop_browser_import_session': {
+      if (Array.isArray(body.profiles)) {
+        const list = (body.profiles as Array<{ label?: unknown; profile?: unknown; name?: unknown; source?: unknown }>).map((p) => `${String(p.source)} · ${String(p.profile)} («${String(p.name)}»)`);
+        return list.length ? `everyday-browser profiles: ${list.join(' | ')}` : 'no supported everyday browser (Chrome, Brave, Edge, Arc) on this computer';
+      }
+      const domains = Array.isArray(body.domains) && body.domains.length ? ` (${body.domains.join(', ')})` : '';
+      return Number(body.imported) > 0
+        ? `brought the ${String(body.host)} sign-in over from ${String(body.label)} «${String(body.profile)}»: ${String(body.imported)} cookies${domains}${where} — take a new snapshot`
+        : `${String(body.label)} «${String(body.profile)}» has no sign-in for ${String(body.host)} — hand the tab to the person (desktop_browser_handoff) to sign in`;
+    }
+    case 'desktop_browser_fill_otp':
+      return `filled the verification code (${String(body.digits)} digits · from ${String(body.source ?? 'Messages')}) for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
     case 'desktop_browser_state': {
       const h = body.handoff as { mode?: unknown } | undefined;
       return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${body.agentTab === false ? ' · no agent tab yet' : where}${h?.mode ? ` · agent tab: ${String(h.mode)}` : ''}`;
@@ -184,7 +215,7 @@ async function run(name: DesktopBrowserToolName, args: Record<string, unknown>):
     writeFileSync(path, Buffer.from(body.dataB64, 'base64'));
     return { ...body, path, output: `screenshot saved to ${path}${typeof body.url === 'string' ? ` · ${body.url}` : ''}` };
   }
-  return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) };
+  return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) + otpSentence(body.otpCode) };
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties, instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
@@ -247,6 +278,23 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
       submit: { type: 'boolean', description: 'Submit the sign-in form after filling (default false)' },
       usernameSelector: { type: 'string', description: 'CSS selector of the username field when it is not the field before the password' },
       passwordSelector: { type: 'string', description: 'CSS selector of the password field when there are several' },
+    }),
+  },
+  desktop_browser_import_session: {
+    name: 'desktop_browser_import_session',
+    description: "Sign the agent's browser tab in to a site with the person's existing sign-in from their everyday browser (Chrome, Brave, Edge or Arc). The desktop app asks the person first, then copies only that site's cookies into the Elanous browser — you never see them — and reloads the tab when it shows that site. Use it before desktop_browser_handoff when a site asks to sign in. list: true = which browsers/profiles exist (no cookies read).",
+    parameters: obj({
+      site: { type: 'string', description: "Site to bring over, e.g. github.com (default: the agent tab's current site)" },
+      source: { type: 'string', description: 'chrome · brave · edge · arc · chromium (default: the first installed)' },
+      profile: { type: 'string', description: 'Profile folder or name, e.g. "Default" or "Work" (default: the first profile)' },
+      list: { type: 'boolean', description: 'Only list the available browsers and profiles' },
+    }),
+  },
+  desktop_browser_fill_otp: {
+    name: 'desktop_browser_fill_otp',
+    description: "Fill the verification code (2FA / SMS code) field on the agent's tab with the code texted to the person — the desktop app reads it from Messages on this Mac (texts from the last few minutes; it waits up to a minute for one to arrive) and fills it itself. You never see the code: the result says only how many digits were filled. Codes bound to another site («@other.com #123456») are never used. If no code arrives, or the person has not allowed it, the tab is handed to the person. Never ask for the code in chat.",
+    parameters: obj({
+      submit: { type: 'boolean', description: "Submit the code field's form after filling (default false)" },
     }),
   },
   desktop_browser_pick: {

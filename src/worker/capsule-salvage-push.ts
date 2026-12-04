@@ -1,0 +1,131 @@
+// CHILD-HARNESS-SALVAGE-PUSH (0.4.5 P0 · fleet 12-04: #40781 three times «197/0 · staged, not pushed», #42432, #42166, #42108 —
+// verified changes vanished with the capsule; the salvage kept only an uncommitted.diff nobody applied).
+//
+// S: a capsule ends (done · blocked · budget) and its cleanup saves patches, then removes the worktree.
+// C: a child that tested its change but never committed / pushed / opened the PR left the work in a patch file — no PR, no
+//    landing train, nobody continues it.
+// Q: at the capsule's end, how does unpushed work become something the landing train and the next worker can pick up?
+// A: BEFORE cleanup, the parent commits what is left, pushes it to `capsule/<id>` and opens a DRAFT PR (the train still needs
+//    its pregate · draft = never «ready» by this path). One path with DONE-NEEDS-ARTIFACT: a done without its PR becomes done
+//    WITH the salvaged PR · a blocked/budget end keeps its state and names the PR to continue on. A supervisor's stop is not
+//    pushed. Numbers / names: graphs/policies/worker-fleet.yaml drivers.child-harness.salvage_push.
+// 세 얼굴: 관측 = the end reason «salvaged to PR N» ⊕ the PR itself · 판단 근거 = commits after the base ⊕ `git status` ⊕ the end
+//          state · 수복과 인계 = a push/PR failure is named in the reason and the worktree stays for autopsy (nothing removed unsalvaged).
+import { existsSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import type { ChildHarnessContinueResult } from './child-harness-continue.js';
+
+export interface SalvagePushPolicy {
+  readonly remote: string;
+  readonly branchPrefix: string;
+  readonly titlePrefix: string;
+}
+
+export function parseSalvagePushPolicy(raw: unknown): { policy: SalvagePushPolicy | null; errors: string[] } {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  const str = (k: string): string => {
+    const v = b[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    errors.push(`drivers.child-harness.salvage_push.${k}: a non-empty string is required`);
+    return '';
+  };
+  const policy = { remote: str('remote'), branchPrefix: str('branch_prefix'), titlePrefix: str('title_prefix') };
+  if (policy.branchPrefix && !/^[A-Za-z0-9._/-]+$/.test(policy.branchPrefix)) errors.push('drivers.child-harness.salvage_push.branch_prefix: letters · digits · . _ / - only');
+  return errors.length > 0 ? { policy: null, errors } : { policy, errors };
+}
+
+export function loadSalvagePushPolicy(path: string): SalvagePushPolicy {
+  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
+  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { salvage_push?: unknown } | undefined> } | null;
+  const parsed = parseSalvagePushPolicy(doc?.drivers?.['child-harness']?.salvage_push);
+  if (!parsed.policy) throw new Error(parsed.errors.join('; '));
+  return parsed.policy;
+}
+
+/** CHILD-HARNESS-TIMEOUT-SALVAGE (0.4.5 P0 · fleet 12-04: 3 capsules past goal_timeout_min were stopped and their finished work
+ *  was never pushed): the stop reason the fleet batch gives a capsule past its goal timeout. A timeout is the clock, not a
+ *  supervisor's judgement of the work — its leftover work is salvaged like a budget end (the caller passes stopped = false). */
+export const GOAL_TIMEOUT_STOP = 'goal timeout';
+export const isGoalTimeoutStop = (reason: string | null): boolean => reason !== null && reason.startsWith(GOAL_TIMEOUT_STOP);
+
+/** Where the leftover work lives: the first of the capsule's own self-implement checkouts (`<worktree>.worktrees/*` — the graph
+ *  engine commits there, not in the capsule worktree) with uncommitted changes or commits on neither the base nor the remote ·
+ *  else the capsule worktree. */
+export function salvageCheckout(worktree: string, checkouts: readonly string[], baseSha: string, remote: string,
+  git: (cwd: string, args: readonly string[]) => string): string {
+  for (const c of checkouts) {
+    if (c === worktree) continue;
+    try {
+      if (git(c, ['status', '--porcelain']).trim()) return c;
+      if (Number(git(c, ['rev-list', '--count', 'HEAD', '--not', baseSha, `${remote}/HEAD`]).trim()) > 0) return c;
+    } catch { /* not a checkout any more — the next one */ }
+  }
+  return worktree;
+}
+
+/** Pure: does this end get its leftover work pushed? Not when a supervisor stopped it · not when it is done with its PR. */
+export function needsSalvagePush(end: ChildHarnessContinueResult, stopped: boolean): boolean {
+  if (stopped) return false;
+  if (end.state === 'done' && !end.reason.startsWith('done without artifact')) return false;
+  return true;
+}
+
+/** The git / PR operations — production: the capsule host's git ⊕ the gh door; a sim fakes them. */
+export interface SalvagePushOps {
+  git(args: readonly string[]): string;
+  /** Open a DRAFT PR from `head` into `base` — the PR URL, or throws. */
+  openDraftPr(input: { readonly head: string; readonly base: string; readonly title: string; readonly body: string }): string;
+}
+
+export interface SalvagePushResult {
+  readonly pushed: boolean;
+  readonly branch: string | null;
+  readonly prUrl: string | null;
+  /** One line for the end reason. */
+  readonly line: string;
+}
+
+/** Commit what is left, push it to `<prefix><id>`, open a draft PR. No change after the base → nothing pushed. */
+export function salvagePush(input: {
+  readonly id: string;
+  readonly goal: string;
+  readonly baseSha: string;
+  readonly end: ChildHarnessContinueResult;
+  readonly policy: SalvagePushPolicy;
+  readonly ops: SalvagePushOps;
+}): SalvagePushResult {
+  const { ops, policy } = input;
+  const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
+  try {
+    if (ops.git(['status', '--porcelain']).trim()) {
+      ops.git(['add', '-A']);
+      ops.git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
+        '-m', `capsule ${input.id}: salvage of «${firstLine}»`, '-m', `The capsule ended ${input.end.state} (${input.end.reason.slice(0, 200)}) with this work uncommitted; the parent committed it (CHILD-HARNESS-SALVAGE-PUSH).`]);
+    }
+    const ahead = ops.git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim();
+    if (!ahead || ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage' };
+    const branch = `${policy.branchPrefix}${input.id}`;
+    ops.git(['push', '-q', policy.remote, `HEAD:refs/heads/${branch}`]);
+    const head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim();
+    const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
+    const prUrl = ops.openDraftPr({
+      head: branch, base, title: `${policy.titlePrefix} ${firstLine}`,
+      body: [`Salvaged by the capsule parent (CHILD-HARNESS-SALVAGE-PUSH): capsule \`${input.id}\` ended **${input.end.state}** — ${input.end.reason.slice(0, 300)}.`,
+        '', `Goal: ${firstLine}`, '', 'DRAFT — the landing train still needs its pregate. Continue the work on this branch.'].join('\n'),
+    });
+    return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (draft · ${branch})` };
+  } catch (error) {
+    return { pushed: false, branch: null, prUrl: null, line: `salvage push failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
+  }
+}
+
+/** One path with DONE-NEEDS-ARTIFACT: a done-without-artifact that was salvaged becomes done with that PR · any other end keeps
+ *  its state and names the PR to continue on · a failed / empty salvage only adds its line. */
+export function endAfterSalvage(end: ChildHarnessContinueResult, s: SalvagePushResult): ChildHarnessContinueResult {
+  if (!s.pushed) return s.line === 'nothing to salvage' ? end : { ...end, reason: `${end.reason} · ${s.line}` };
+  if (end.reason.startsWith('done without artifact')) {
+    return { ...end, state: 'done', reason: `${s.line} (was: ${end.reason})`, reply: `${end.reply}\n${s.prUrl}` };
+  }
+  return { ...end, reason: `${end.reason} · ${s.line} — continue there`, reply: `${end.reply}\n${s.prUrl}` };
+}

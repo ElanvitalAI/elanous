@@ -57,7 +57,7 @@ test('configured remote cannot silently select classic', () => {
   expect(effectiveRootTuiEntry(extractRootTuiEntry(['--legacy']), true)).toBe('classic');
 });
 
-test('isolated remote root explains explicit classic before a non-TTY launch', async () => {
+test('isolated remote root explains the unavailable TUI and alternatives before a non-TTY launch', async () => {
   const root = mkdtempSync(resolve(tmpdir(), 'elanous-remote-classic-notice-'));
   try {
     const result = await simCli([], {
@@ -68,9 +68,10 @@ test('isolated remote root explains explicit classic before a non-TTY launch', a
         ELANOUS_SKIP_LOGIN_ENV: '1',
       },
     });
-    const notice = '기본 TUI는 next입니다. 원격 연결은 --tui classic으로 열어 주세요.';
-    expect(result.stdout).toContain(notice);
-    expect(result.stdout.split(notice)).toHaveLength(2);
+    const notice = 'Remote attach moved to Elanous Side: open a remote tab with els (the classic TUI is retired).';
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(notice);
+    expect(result.stderr.split(notice)).toHaveLength(2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -102,6 +102,9 @@ export interface PrFacts {
   readonly diffReadFailed?: boolean;
   /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files (sim_evidence.sim_tests) its same-head receipt's focused stage ran and passed. */
   readonly simTests?: readonly string[];
+  /** QA-UP-JUDGE-SIGN-REFUSED-B5545E: PR body & head branch for writer resolution (avoids coordinator-bypassing OP fallback). */
+  readonly body?: string | null;
+  readonly headRef?: string | null;
 }
 
 /** The receipt as judged (from the land graph's Receipt · src/cli/land-graph-cli.ts defaultLandDeps().receipt). */

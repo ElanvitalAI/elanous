@@ -15,8 +15,8 @@
 // 세 얼굴: 관측 = needhuman.human-lead-card / .human-lead-applied / .human-lead-failed · `eln seat lead` · 판단 근거 = the card's
 // SCQA (who is blocked, on what) · 수복과 인계 = no tap in 60 min → the ordinary ladder climbs (HQ → CEO card).
 
-import type { DecisionOption, RaiseInput } from '../decisions/decision-ledger.js';
-import type { HandAction } from '../msg/hand-raise-ladder.js';
+import type { DecisionOption, RaiseInput } from '../decisions/decision-types.js';
+import type { HandAction } from '../msg/hand-action.js';
 
 export const HUMAN_LEAD_ESCALATE_AFTER_MIN = 60;
 export const HUMAN_LEAD_REF_PREFIX = 'hand-lead:';

@@ -24,8 +24,10 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PROXY_PRINCIPAL } from './proxy-principal.js';
 
-export const PROXY_PRINCIPAL = 'CLAUDE-OP';
+// PROXY_PRINCIPAL lives in the leaf proxy-principal.ts so msg/op-proxy-lesson.ts can name it without loading this module (CHAIN-CUT-7).
+export { PROXY_PRINCIPAL } from './proxy-principal.js';
 export const PROXY_ROLE = 'proxy';
 /** A grant lives at most this long (a Claude Code restart ends it earlier: the process is gone). */
 export const PROXY_GRANT_TTL_MS = 7 * 24 * 60 * 60_000;

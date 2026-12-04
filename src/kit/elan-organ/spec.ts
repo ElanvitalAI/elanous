@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resolveVerb, shippedVerbCatalog, type VerbCatalog } from '../../graph-runner/verb-catalog.js';
 import { parseAggregateSpec, type AggregateSpec } from './aggregate-package.js';
+import { installedOrganPacks, packOrgansDir, packTemplatesDir, type InstalledOrganPack } from './organ-packs.js';
 
 export const ORGAN_API = 'elanous/elan-organ@1';
 export type OrganLevel = 'shadow' | 'live' | 'off';
@@ -75,6 +76,9 @@ export interface OrganSpec {
   /** aggregate@1 over artifact envelopes (ELAN-ORGAN-AGGREGATE-CHECK · organ.yaml `package:`): the captain's package schema ⊕
    *  declared consistency checks ⊕ the conflict decision — absent = none. */
   readonly package?: AggregateSpec | null;
+  /** The owner's sign-off node (ELAN-ORGAN-HUMAN-DECISION · organ.yaml `sign_off:`): the checked package goes to the owner as one
+   *  real decision card before delivery — approve · rework-<role> · stop. `wait_min` bounds the wait (also the ask-owner wait). */
+  readonly signOff?: { readonly waitMin: number } | null;
   readonly supervisor: { readonly ref: string; readonly arg: { readonly maxEdits: number; readonly allowedKinds: readonly string[]; readonly authority: readonly string[] } };
   /** The captain's aggregation step (대표 12-03 23:41 «독립 부분마다 엘란 하나 + 지휘·취합하는 캡틴 — 산출 병합 · 일관성 교차 확인 ·
    *  충돌 해소»): the captain graph calls `call` (aggregate@1) over every part's output — `merge` = the fields united, `checks` =
@@ -231,6 +235,11 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     for (const p of a.spec?.package.parts ?? []) if (!members.some(m => m.kind === 'task' && m.role === p.role)) errors.push(`package.package.parts: ${p.role} is not a task member role`);
     (spec as { package: AggregateSpec | null }).package = a.spec;
   }
+  if (doc.sign_off !== undefined) {
+    const so = obj(doc.sign_off, 'sign_off');
+    if (doc.package === undefined) errors.push('sign_off: needs package: (the owner signs off the checked package)');
+    (spec as { signOff: { waitMin: number } | null }).signOff = { waitMin: num(so.wait_min, 'sign_off.wait_min') };
+  }
   return errors.length ? { spec: null, errors } : { spec, errors };
 }
 
@@ -264,6 +273,10 @@ export interface LoadedOrgan {
   readonly errors: readonly string[];
   readonly members: readonly MemberResolution[];
   readonly verbs: readonly VerbResolution[];
+  /** Where it came from: `repo` (graphs/loop-agents/_organs) or `plugin:<id>` (an installed organ pack · ELAN-ORGAN-PLUGIN-PACK). */
+  readonly source: string;
+  /** The template roots its task members resolve against (the repo's _templates · then the pack's own). */
+  readonly templateRoots: readonly string[];
 }
 
 /** A verb resolves when the verb catalog names it (and the variant, when one is asked). */
@@ -271,24 +284,39 @@ export const resolveVerbs = (spec: OrganSpec): VerbResolution[] => spec.verbs.ma
 
 /** Every member points at something that exists in this checkout: a resident agent.yaml · a task template agent.yaml. Hands are
  *  borrowed from the worker census at run time (resolved = true · where = census). */
-export function resolveMembers(spec: OrganSpec, repo = REPO): MemberResolution[] {
+export function resolveMembers(spec: OrganSpec, repo = REPO, packTemplates: readonly string[] = []): MemberResolution[] {
   return spec.members.map(m => {
     const where = m.kind === 'resident' ? join('graphs', 'loop-agents', m.agent!, 'agent.yaml')
       : m.kind === 'task' ? join('graphs', 'loop-agents', '_templates', m.template!, 'agent.yaml') : 'worker census (eln work workers)';
-    return { ref: memberRef(m), role: m.role, resolved: m.kind === 'hand' || existsSync(join(repo, where)), where };
+    // a task template may ship in the organ's own pack (ELAN-ORGAN-PLUGIN-PACK) — the repo's copy first
+    const inPack = m.kind === 'task' ? packTemplates.map(r => join(r, m.template!, 'agent.yaml')).find(f => existsSync(f)) ?? null : null;
+    return { ref: memberRef(m), role: m.role, resolved: m.kind === 'hand' || existsSync(join(repo, where)) || !!inPack, where: inPack && !existsSync(join(repo, where)) ? inPack : where };
   });
 }
 
 /** All declared organs (one dir per organ · organ.yaml). A refused file is returned with its errors, never dropped. */
-export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVerbCatalog().catalog): LoadedOrgan[] {
-  const root = organsDir(repo);
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort().flatMap(name => {
+export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVerbCatalog().catalog,
+  packs: readonly InstalledOrganPack[] = installedOrganPacks()): LoadedOrgan[] {
+  const repoTemplates = join(repo, 'graphs', 'loop-agents', '_templates');
+  const one = (root: string, name: string, source: string, packTemplates: readonly string[]): LoadedOrgan[] => {
     const file = join(root, name, 'organ.yaml');
     if (!existsSync(file)) return [];
     const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'));
     const errs = spec && spec.id !== name ? [`id ${spec.id} ≠ directory ${name}`] : errors;
     const ok = spec && !errs.length ? withVerbCalls(spec, catalog) : null;
-    return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, repo) : [], verbs: ok ? resolveVerbs(ok) : [] }];
-  });
+    return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, repo, packTemplates) : [], verbs: ok ? resolveVerbs(ok) : [],
+      source, templateRoots: [repoTemplates, ...packTemplates] }];
+  };
+  const root = organsDir(repo);
+  const shipped = existsSync(root)
+    ? readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort().flatMap(name => one(root, name, 'repo', []))
+    : [];
+  // ELAN-ORGAN-PLUGIN-PACK: then every installed organ pack — the repo wins an id clash (the pack copy is reported, never merged)
+  const seen = new Set(shipped.map(o => o.name));
+  const fromPacks = packs.flatMap(p => p.organs.flatMap(o => {
+    if (seen.has(o.id)) return [{ dir: join(packOrgansDir(p.pkg), o.id), name: o.id, spec: null, errors: [`shadowed: the repo ships organ ${o.id} — plugin:${p.plugin} is not loaded`], members: [], verbs: [], source: `plugin:${p.plugin}`, templateRoots: [] }];
+    seen.add(o.id);
+    return one(packOrgansDir(p.pkg), o.id, `plugin:${p.plugin}`, [packTemplatesDir(p.pkg)]);
+  }));
+  return [...shipped, ...fromPacks];
 }

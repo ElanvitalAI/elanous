@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-DECL-ONE-SOURCE": {
+      "expect": "red",
+      "reason": "The HQ declaration has not replaced independent service and path inventories.",
+      "redReason": "HQ service and path consumers still contain independent inventories"
+    }
+  }
+}

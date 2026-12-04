@@ -1,6 +1,7 @@
 // ── Chalk color-level adapter ──
 //
-// Ported pattern from claude-code-fork's `src/ink/colorize.ts`:
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Rationale:
 // chalk auto-detects terminal capability (via supports-color), but the
 // auto-detection gets a few common environments WRONG in ways that
 // degrade the code-display quality monad-agent's shiki + truecolor

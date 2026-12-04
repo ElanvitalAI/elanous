@@ -6,7 +6,8 @@ import { dirname, resolve } from 'node:path';
 
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { debug } from '../debug/log.js';
-import { canonicalizeForBoundary, isWithinBoundary, resolveHarnessBoundary } from '../harness/harness-write-boundary.js';
+import { canonicalizeForBoundary, resolveHarnessBoundary } from '../harness/harness-write-boundary.js';
+import { protectedZoneFor } from '../harness/protected-zones.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import {
@@ -111,9 +112,11 @@ export async function dispatchElanousHold(raw: Args): Promise<ElanousHoldResult>
   const worktree = raw.worktree === undefined ? true : boolean(raw.worktree, 'worktree');
   const timeoutMs = raw.timeoutMs === undefined ? DEFAULT_HOLD_TIMEOUT_MS : positiveInteger(raw.timeoutMs, 'timeoutMs');
   const boundary = getHarnessSpace() ? resolveHarnessBoundary(process.env, cwd) : null;
-  if (boundary && !isWithinBoundary(canonicalizeForBoundary(cwd), boundary)) {
-    const output = `ElanousHold refused: cwd ${cwd} is outside the harness boundary ${boundary}`;
-    debug.log('tool-runtime.elanous-control', 'hold', { outcome: 'refused-boundary', cwd, boundary });
+  // HARNESS-PROTECTED-ZONES (대표 12-04 15:28 «cwd 도 바뀐다»): a held elanous may start in any folder but a protected zone.
+  const zone = boundary ? protectedZoneFor(canonicalizeForBoundary(cwd), boundary) : null;
+  if (boundary && zone) {
+    const output = `ElanousHold refused: cwd ${cwd} is inside protected zone ${zone.id} — ${zone.hint}`;
+    debug.log('tool-runtime.elanous-control', 'hold', { outcome: 'refused-zone', cwd, boundary, zone: zone.id });
     return { output, ptyId: null, pid: null, cwd };
   }
   const instanceRoot = effectiveInstanceRoot();

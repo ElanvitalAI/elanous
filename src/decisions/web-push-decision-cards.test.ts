@@ -45,6 +45,9 @@ describe('AN1a web push decision cards', () => {
     expect(webPushUrgency({ ...entry, dueAt: new Date(start.getTime() + 3600_000).toISOString() }, start)).toBe('due-soon');
     expect(webPushUrgency({ ...entry, category: 'secret' }, start)).toBe('irreversible');
     expect(webPushUrgency({ ...entry, dueAt: start.toISOString() }, start)).toBe('due-soon');
+    // DESKTOP-HITL-CARD: a delegated Elan ask earns the badge, not the phone; a first-class one rings as before.
+    expect(webPushUrgency({ ...entry, dueAt: start.toISOString(), refs: ['tier:delegated'] }, start)).toBe('tier-quiet');
+    expect(webPushUrgency({ ...entry, dueAt: start.toISOString(), refs: ['tier:first_class'] }, start)).toBe('due-soon');
     expect(WEB_PUSH_URGENT_WINDOW_MS).toBe(24 * 3600_000);
     expect(webPushUrgency({ ...entry, dueAt: new Date(start.getTime() + WEB_PUSH_URGENT_WINDOW_MS).toISOString() }, start)).toBe('due-soon');
     expect(webPushUrgency({ ...entry, dueAt: new Date(start.getTime() + WEB_PUSH_URGENT_WINDOW_MS + 1).toISOString() }, start)).toBe('not-urgent');

@@ -60,6 +60,7 @@ test.each([true, false])('lowers the registered catalog with verified PDF=%s and
   const checked = lowerS2Declaration(proposal(s), s);
   expect(checked.ok).toBe(true);
   if (!checked.ok) throw new Error(checked.code);
+  expect(checked.graph.allow.capabilities).toEqual(['app-build', 'source-build', 'source-planning']);
   expect(checked.graph.nodes.some(node => node.id === 'document-parse')).toBe(hasVerifiedPdf);
   expect(checked.graph.edges.find(edge => edge.from === 'materialize')?.map.done).toBe('publish-approval');
   expect(checked.graph.edges.find(edge => edge.from === 'publish-approval')?.map.done).toBe('publish');

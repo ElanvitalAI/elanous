@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TSC-HOST-SLOT-CAP": {
+      "expect": "green",
+      "reason": "Mixed workload RAM admission, shared ledger overflow and remote routing are exercised against fake hosts.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

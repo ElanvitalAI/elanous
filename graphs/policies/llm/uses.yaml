@@ -156,8 +156,15 @@ uses:
       # 대표 12-03 13:2x confirmed the brain-tier table incl. Gemini (agy hydrogen): apex sol → terra → claude-acp → agy-acp → grok ·
       # terra grade terra → claude-acp → agy-acp → grok · luna grade luna → luna-openrouter (gemini-acp = the agy hydrogen route).
       apex:       [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
+      apex-judge: [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:claude-acp, route:grok]
       brain-high: [{ route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
       brain-base: [{ route: luna-default, pay: subscription_only }, route:luna-openrouter]   # FU: Claude haiku · zai glm-flash have no LLM route id yet (roles.yaml alias glm-flash = hands only)
+      # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0 · 대표 12-03 «핵심 3 = apex · 나머지 terra»): brain-high without grok — the DSP voice on grade super
+      # (grok first) refused its own system prompt as «injection» on every turn 12-03 18:47 → 12-04 05:4x KST (361 refusals mailed · voice
+      # dead 9 h). The three codex accounts on their subscription first (one codex account spread · 대표), then Claude ACP · Gemini ACP.
+      brain-high-voice: [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:claude-acp, route:gemini-acp]
+    # Brain use is separate from the voice overlay and keeps ordinary apex voice unchanged.
+    brain_grade_overrides: { apex: apex-judge }
     subscription_full_at: L3        # guardian level at/above which a codex window counts as full (the review blocked.terra level)
     # ELAN-BRAIN-ROUTE-COOLDOWN (대표 12-03): 30 = the guardian's own rewrite period (fuel-phase STATE_REFRESH_MS) — with steady L0
     # levels the state is only rewritten at ≥30 min on the next pulse, so a 30-min limit skipped sol/terra about a third of

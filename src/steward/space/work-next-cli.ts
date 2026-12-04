@@ -367,7 +367,10 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   if (result.code !== 0) recordFact({ type: 'work', seat, state: result.code === 3 ? 'empty' : 'continue', ...('cell' in result ? { cell: result.cell.id } : {}), source: 'work-next' });
   // DEV-REVIEW-COMMON: a claim starts cell-review@1 ⊕ pre-impl@1 on the claimed cell — detached, the hand never waits for it
   // (graphs/policies/dev-review.yaml cell_review.max_block_ms · once per criterion text · results on the board ⊕ dev-review ledger).
-  try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, result.version); } catch { /* review never blocks a claim */ }
+  // CLI-LAZY-IMPORT — the review web (LLM judge · ~1,900 modules) loads only on a real claim; «일감 0» / continue never pays for it.
+  if (result.code === 0 && 'cell' in result && result.cell) {
+    try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, result.version); } catch { /* review never blocks a claim */ }
+  }
   // PREDICTIVE-PREFETCH (0.4.7): consume/discard any prefetched bundle for the chosen cell and pre-bundle next candidate context.
   let prefetchHitLine: string | null = null;
   let prefetchedRecallLine: string | null = null;

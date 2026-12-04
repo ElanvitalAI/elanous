@@ -9,7 +9,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { currentInstallInfo } from '../tui/chat/self-health-status.js';
+import { currentInstallInfo } from '../version/install-info.js';
 import { dirname, join } from 'node:path';
 
 export type Facts = Record<string, string | number | boolean | null | undefined>;

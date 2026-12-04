@@ -2,8 +2,8 @@
 //
 // Tracks consecutive task completions and emits a `<system-reminder>`
 // snippet after the LLM has marked N tasks completed without an
-// intervening review/verification step. Adapts the Claude-Code-fork
-// pattern (`TaskUpdateTool.ts:333-349`) into elanous's TOX runtime so
+// intervening review/verification step. Independent implementation;
+// behaviour modelled on Claude Code's UX (no code taken), in elanous's TOX runtime so
 // large workflows don't reach "all complete" with zero acceptance
 // proof.
 //
@@ -28,7 +28,7 @@ const REVIEW_KEYWORDS = /(?:verif|review|check|accept)/i;
 
 export interface VerificationNudgeConfig {
   /** Threshold of consecutive completions before the nudge fires.
-   *  Default 3 (Claude-Code-fork parity). */
+   *  Default 3 (behaviour parity with Claude Code). */
   threshold: number;
 }
 

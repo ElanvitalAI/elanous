@@ -1,0 +1,40 @@
+# LAND-AUTOFIX-RESHA-ROUTES (0.4.5 P0 · 대표 12-04 «착지 20/h · 초록 10/h») — the two recurring rules-and-ratchets REDs the
+# land graph's autofix lane (src/land-graph/autofix.ts) now fixes itself instead of waiting for the author.
+#
+# S: 12-04 21:00 KST — 3 landed in the hour, ready 0, gate-refused 13. Hand-fixing 8 refused PRs showed two shapes again
+#    and again: (1) the rules re-review fragment names a source sha that a main merge changed (#41102 · #41027) and
+#    (2) a PR adds a PWA page but does not register its route in the maturity tier, the sidebar NON_MENU list and the
+#    retainedRoutes lists (#41554 · #41556 · #41558 · #41616). Both are a deterministic edit; neither needs judgement.
+# A: shape resha — merge main, then append one re-review line with the current sha, only when the PR's own change on
+#    that source is the same as when it was reviewed (added/removed lines compared; anything else → the author's card).
+#    shape route — merge main (a conflict only in the registration files takes main's side), then register every page
+#    the PR adds under app_dir in each list below.
+# Read by name; change a value here, not in TS.
+version: 1
+
+resha:
+  # bun test name (substring) of the rules-contract check that names «<fragment>: <rule>» pairs
+  test: 바뀐 canonical 은 work-item 조각에서 재검토
+  # the rule's `sources:` front matter lists what it covers; fragments live here, one per work item (branch)
+  review_dir: .rules/reviews
+  # PR-only commits searched for the reviewed sha (newest first)
+  commit_scan: 200
+  decision: re-review after merging origin/main — the PR's own change on these sources is unchanged since the reviewed sha (land autofix · LAND-AUTOFIX-RESHA-ROUTES)
+
+route:
+  # bun test names (substring) that fail when a page is not registered; any other failing test = not this shape
+  tests:
+    - each existing PWA page has exactly one PWA grade
+    - retained pages are fully accounted for by menu and foundations
+    - retained pages, the operator-only release page, and generated 404 are the complete classified route set
+  app_dir: apps/pwa/src/app
+  # the new route's maturity tier (FEATURE_MATURITY.pwaRoute) — a new page starts in beta
+  tier: beta
+  maturity_file: src/maturity/feature-maturity.ts
+  nav_file: apps/pwa/src/components/shell/sidebar-nav-items.ts
+  nav_category: beta-direct-link
+  # files holding a one-line `const retainedRoutes = [...]` list
+  retained_route_files:
+    - src/maturity/feature-maturity.test.ts
+    - apps/pwa/src/components/shell/sidebar-nav-items.test.ts
+    - apps/pwa/src/lib/route-maturity.test.ts

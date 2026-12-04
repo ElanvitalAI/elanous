@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm.js';
+import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm/types.js';
 import {
   computeLlmCassetteContentId,
   computeLlmRecordingKey,

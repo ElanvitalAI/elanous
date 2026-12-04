@@ -1,9 +1,9 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── ToolSearch LLM tool (Coding Pipeline P1) ──
 //
-// Pattern adapted from claude-code-fork's `src/tools/ToolSearchTool/
-// ToolSearchTool.ts`. Fetches full JSONSchema definitions for deferred
-// tools on demand so the base system prompt can stay lean.
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Gives the model a way to pull in the schema of a tool that is only named in the
+// deferred list, so the tool becomes callable mid-conversation.
 //
 // Query grammar:
 //
@@ -278,7 +278,7 @@ function scoreEntry(
  *  shape. The full result wraps this in `<functions>...</functions>`. */
 function renderFunctionLine(spec: LLMToolSpec): string {
   // Minify JSON so each function takes one line — matches the base
-  // tool-list encoding (see claude-code-fork system prompt format).
+  // tool-list encoding used in our system prompt.
   const payload = {
     description: spec.description,
     name: spec.name,

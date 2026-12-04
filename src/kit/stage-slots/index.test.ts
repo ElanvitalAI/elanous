@@ -1,9 +1,11 @@
 // STAGE-SLOTS-BY-PRESSURE — the policy reader, the shared sustained fold, the lane and the cap plan (literal expectations).
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { CONFLICT_SIGNAL_CLASSES, LAND_LOSS_CLASS, carriedSignalOf, hostRoom, implSignalOf, implSlotsFrom, isBehind, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, stageWaitP50Map, sustainedOver, testSignalOf, testSlotsFrom, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from './index.js';
+import { CONFLICT_SIGNAL_CLASSES, LAND_LOSS_CLASS, activeTickBridges, carriedSignalOf, hostRoom, implSignalOf, implSlotsFrom, isBehind, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, stageWaitP50Map, sustainedOver, testSignalOf, testSlotsFrom, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from './index.js';
+import { landCarryIntervalMs, landTickInfo, recordLandCarriedSignal, recordStageSignal, stageSignalsPath } from './live.js';
 
 const root = join(import.meta.dir, '../../..');
 const doc = () => parse(readFileSync(join(root, 'graphs/policies/stage-slots.yaml'), 'utf8')) as Record<string, Record<string, Record<string, unknown>>>;
@@ -312,5 +314,102 @@ describe('SLOTS-SMART-MERGE-AWARE (12-01 16:3x «스마트 머지 정책이 있�
     const sig = stageSignals([{ at, stage: 'land', waiting: 5, cap: 12, done: 3, refused: { 'merge-conflict': 3 } }], 'land'); // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
     const r = planStageCap({ now: T + 5 * M, stage: 'land', policy: p, signals: sig, current: 12, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 13, target: 20 } });
     expect([r.cap, r.conflictRate]).toEqual([12, 0]);
+  });
+});
+
+describe('ALLOC-SIGNAL-GAP-CARRY · >12m gap carry & 30-min long land tick sustained judgment', () => {
+  const basePolicy = parseStageSlotsPolicy(doc());
+  const p = { ...basePolicy.stages.land!, remoteLane: { ...basePolicy.stages.land!.remoteLane!, headroom: 0.8 } };
+  const policy = { ...basePolicy, stages: { ...basePolicy.stages, land: p } };
+  const landRow = (min: number, waiting: number, cap: number, carried?: string) => ({
+    at: new Date(T + min * M).toISOString(), stage: 'land', waiting, cap, done: carried ? 0 : 1, refused: {},
+    ...(carried ? { carried } : {}),
+  });
+  // 출처: R-TST36 장면 리터럴(독립 · 16슬롯 여유 호스트 fixture — ⌊20 × 0.8 − 0⌋ = 16)
+  const gateHost: LaneHost = { host: 'gate-a', ok: true, why: 'ok', capacity: 16, active: 0, ncpu: 20, load1: 0 };
+
+  test('07:23→07:38 (15-min gap > 12m) bridged by carried row keeps «대기 누적» instead of «그대로»', () => {
+    const sig = stageSignals([landRow(0, 131, 4), landRow(15, 131, 4, 'land tick holds the lock')], 'land');
+    const r = planStageCap({ now: T + 15 * M, stage: 'land', policy: p, signals: sig, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null });
+    expect([r.cap, r.blocked]).toEqual([16, 'host-room']);
+    expect(r.why).not.toContain('그대로');
+    // Also holds when the real tick row lands 2 min later (anchor at 0 is bridged across start=12 by the carried row at 15).
+    const after = stageSignals([landRow(0, 131, 4), landRow(15, 131, 4, 'land tick holds the lock'), landRow(17, 131, 4)], 'land');
+    const rAfter = planStageCap({ now: T + 17 * M, stage: 'land', policy: p, signals: after, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null });
+    expect([rAfter.cap, rAfter.blocked]).toEqual([16, 'host-room']);
+  });
+
+  test('30-min long land tick: 5-min carried rows keep sustained backlog judgment at every step (5..30 min)', () => {
+    const rows: Record<string, unknown>[] = [landRow(0, 30, 4)];
+    for (let m = 5; m <= 30; m += 5) {
+      const c = carriedSignalOf(rows, 'land', new Date(T + m * M), 'land tick in progress');
+      expect(c).not.toBeNull();
+      rows.push(c!);
+      const t = stageSlotsTick({
+        now: T + m * M, policy, signalRows: rows, prev: null,
+        hosts: [gateHost],
+        ghShareLeft: null,
+      });
+      const land = t.snapshot.stages.land as StageSlotsSnapshotLand;
+      expect(land.cap).toBe(15);
+      expect(land.blocked).not.toBe('no-signal');
+      expect(land.silence.incident).toBe(false);
+    }
+  });
+
+  test('30-min long land tick: last signal + running activeTick preserves fresh & sustained backlog even without intermediate rows', () => {
+    const sig = stageSignals([landRow(0, 30, 4)], 'land');
+    const activeTick = { startedAt: T + 3 * M };
+    for (const m of [5, 15, 25, 30]) {
+      const t = stageSlotsTick({
+        now: T + m * M, policy, signalRows: [landRow(0, 30, 4)], prev: null,
+        hosts: [gateHost],
+        ghShareLeft: null, landActiveTick: activeTick,
+      });
+      const land = t.snapshot.stages.land as StageSlotsSnapshotLand;
+      expect([land.cap, land.silence.incident]).toEqual([15, false]);
+      expect(land.blocked).not.toBe('no-signal');
+      expect(planStageCap({ now: T + m * M, stage: 'land', policy: p, signals: sig, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, activeTick }).cap).toBe(15);
+    }
+  });
+
+  test('negative controls: real >12m silence without carried/activeTick still breaks sustained, and pre-tick silence (>12m before tick start) is never masked', () => {
+    // Unbridged 15-min gap (no carried flag) still breaks sustainedOver → «그대로».
+    const unbridged = stageSignals([landRow(0, 131, 4), landRow(15, 131, 4)], 'land');
+    const hold = planStageCap({ now: T + 15 * M, stage: 'land', policy: p, signals: unbridged, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null });
+    expect([hold.cap, hold.why.endsWith('— 그대로')]).toEqual([4, true]);
+    // Tick started 15 min AFTER the last signal (> 12m signalMaxAgeMin): pre-tick silence is real → no-signal + silence incident.
+    const preSilentTick = { startedAt: T + 15 * M };
+    expect(activeTickBridges(preSilentTick, { at: T }, T + 20 * M, 12)).toBe(false);
+    const t = stageSlotsTick({
+      now: T + 20 * M, policy, signalRows: [landRow(0, 30, 4)], prev: null,
+      hosts: [gateHost],
+      ghShareLeft: null, landActiveTick: preSilentTick,
+    });
+    const land = t.snapshot.stages.land as StageSlotsSnapshotLand;
+    expect([land.blocked, land.silence.incident]).toEqual(['no-signal', true]);
+  });
+
+  test('live helpers: landCarryIntervalMs reads YAML 5 min · recordLandCarriedSignal appends carried rows · landTickInfo reads live lock mtime', () => {
+    expect(landCarryIntervalMs()).toBe(5 * M);
+    const rootDir = mkdtempSync(join(tmpdir(), 'stage-slots-carry-'));
+    const sigPath = stageSignalsPath(rootDir);
+    expect(recordStageSignal(landRow(0, 24, 4), { path: sigPath })).toBe(true);
+    // Within minGapMs (30s) → skipped; at +5m → appended with carried tag.
+    expect(recordLandCarriedSignal(new Date(T + 30_000), 'land tick in progress', { stateRoot: rootDir })).toBe(false);
+    expect(recordLandCarriedSignal(new Date(T + 5 * M), 'land tick in progress', { stateRoot: rootDir })).toBe(true);
+    const parsed = readFileSync(sigPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(parsed.length).toBe(2);
+    expect([parsed[1]!.waiting, parsed[1]!.cap, parsed[1]!.done, parsed[1]!.carried]).toEqual([24, 4, 0, 'land tick in progress']);
+    // Live tick.lock with current pid returns startedAt matching lock file mtime.
+    const lockDir = join(rootDir, 'land-graph');
+    mkdirSync(lockDir, { recursive: true });
+    const lockPath = join(lockDir, 'tick.lock');
+    writeFileSync(lockPath, String(process.pid));
+    const lockAt = new Date(T + 2 * M);
+    utimesSync(lockPath, lockAt, lockAt);
+    const info = landTickInfo(rootDir);
+    expect(info).not.toBeNull();
+    expect(Math.trunc((info!.startedAt ?? 0) / 1000)).toBe(Math.trunc(lockAt.getTime() / 1000));
   });
 });

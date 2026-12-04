@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-BATCH-REGISTRY-SQLITE-BUSY
+    module: src/ux-sim/sim-world/fleet/fleet-batch-registry-sqlite-busy.ts

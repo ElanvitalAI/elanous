@@ -97,20 +97,18 @@ describe('the audit verdict on the real declarations', () => {
     const stages = Object.fromEntries(listTriggers(db).map(r => [r.graphId, r.stage]));
     expect(['op-retro', 'op-idle-triage', 'res-reservation', 'res-ready-pool'].map(id => stages[id])).toEqual(['retired', 'retired', 'retired', 'retired']);
     const after = loopsBySeat(agents(), DEFAULT_ORG.duties);
-    // SUPERVISOR-REVIVE-1127: the v2 supervisors' triggers (<id>-agent) sit with their owners (process L0 RES → OP owner);
-    // world-sweep (WORLD-REGISTRY · the guardian's ledger sweep · failure cards → OP) sits with OP too · so do cond-watch-sweep ·
-    // fed-analyst-agent · steward-mail (landed after this expectation was written — main was red here before JUDGE-BUTLER-V3-LISTED) · and supervisor-auditor-agent (SUPERVISOR-AUDITOR-LOOP · L0 escalation-parent → OP) · and dev-review-post-impl (DEV-REVIEW-COMMON · first-pregate post-impl review) · and decision-bus (DECISION-TO-BUS-AUTO · CEO decisions → HQ bus pointers) · and gh-mirror (GH-PROXY-LAYER #40729 · landed without this list — main was red here) · and rail-canary-agent (RAIL-CANARY-AUTO-ROLLBACK · L0 escalation-parent → OP) · and op-silence-absent · mirror-fresh-mismatch (TRIGGER-PRED-ABSENCE-MISMATCH · owner OP) · and idle-with-work-wake (IDLE-WITH-WORK-WAKE-ELS · owner OP) · and hand-pool (HAND-POOL-LEDGER-SCALE · owner OP · supervisor guardian) · and stage-slots (STAGE-SLOTS-BY-PRESSURE · owner OP · supervisor guardian) · and outcome-cut-run-absent · outcome-kpi-breach-unacted · outcome-mail-unseen-absent · outcome-wake-unconfirmed (OUTCOME-CHECK-ONE · owner OP) · and admin-agent (ADMIN-STEWARD-LOOP · L0 escalation-parent → OP) · and qa-retro (QA-LEDGER-3H-RETRO · owner OP) · and hand-tab-health (HAND-TAB-NORMALIZE #40910 · landed without this list — main was red here).
-    expect((after.get('OP') ?? []).map(a => a.id).sort()).toEqual(['admin-agent', 'autopsy-agent', 'board-steward', 'brd-agent', 'cond-watch-sweep', 'decision-bus', 'dev-review-post-impl', 'dsp-agent', 'fed-analyst-agent', 'gh-budget-forecast', 'gh-mirror', 'guardian', 'hand-pool', 'hand-tab-health', 'idle-with-work-wake', 'macrophage-agent', 'memory-steward-agent', 'mirror-fresh-mismatch', 'op-bulletin', 'op-pulse', 'op-silence-absent', 'org-change-notify', 'outcome-cut-run-absent', 'outcome-kpi-breach-unacted', 'outcome-mail-unseen-absent', 'outcome-wake-unconfirmed', 'qa-retro', 'rail-canary-agent', 'release-rocket', 'release-rocket-agent', 'release-traffic', 'res-burst-lease', 'silence-watch-agent', 'stage-slots', 'steward-mail', 'supervisor-auditor-agent', 'vm-roster', 'watchers-check-agent', 'world-sweep']); // ⊕ brd-agent (BRD-LOOP-AGENT · L0 escalation-parent → OP) ⊕ vm-roster (landed without this list — main was red here) ⊕ gh-budget-forecast (TRIGGER-PREDICATES-V2)
-    // JUDGE-BUTLER-V3-LISTED: the butler's trigger owner is its L0 (agent.yaml wake.owner JUD) → its row sits in JUD's space
-    expect((after.get('JUD') ?? []).map(a => a.id).sort()).toEqual(['judge-butler', 'review-loop-agent']); // ⊕ review-loop-agent (JUD-LOOP-REVIEW · wake.owner JUD)
-    expect((after.get('TC') ?? []).map(a => a.id).sort()).toEqual(['land-graph', 'pr-triage', 'rail-watch', 'run-doctor-agent', 'run-supervisor-agent', 'space-advisor-tc', 'ta-land-rate', 'train-manager-agent']); // ⊕ pr-triage · ta-land-rate (#40910 · landed without this list — main was red here)
+    // Scope this historic audit to its 11-26 rows: unrelated declarations are added and retired over time.
+    const historic = new Set(LIVE_1126.map(([id]) => id));
+    const historicAt = (owner: string) => (after.get(owner) ?? []).map(a => a.id).filter(id => historic.has(id)).sort();
+    expect(historicAt('OP')).toEqual(['board-steward', 'op-bulletin', 'op-pulse', 'release-rocket', 'release-traffic']);
+    expect(historicAt('TC')).toEqual(['land-graph', 'space-advisor-tc']);
     expect(after.has('RES')).toBe(false);
     expect(after.has('REL')).toBe(false);
     // LOOP-TABS-IN-SUP — the per-owner tabs close; the declared space gets the loop-agent tab and ONE trigger tab listing every live
-    // trigger (CEO 12-01 «트리거와 루프는 구분» · 39 OP + 2 JUD + 8 TC = 49 with gh-budget-forecast).
-    const plan = planLoopTabs({ loops: 3, triggers: [...after.values()].flat().length }, [{ tab: 't1', title: '↻ loops (6)', workspace: 'OP' }, { tab: 't2', title: '↻ loops (2)', workspace: 'TC' }, { tab: 't3', title: '↻ loops (3)', workspace: 'RES' }],
+    // trigger (CEO 12-01 «트리거와 루프는 구분»). A fixed count isolates tab planning from current registry size.
+    const plan = planLoopTabs({ loops: 3, triggers: 51 }, [{ tab: 't1', title: '↻ loops (6)', workspace: 'OP' }, { tab: 't2', title: '↻ loops (2)', workspace: 'TC' }, { tab: 't3', title: '↻ loops (3)', workspace: 'RES' }],
       { id: 'wsup1', name: 'SUP', declared: 'SUP' });
-    expect(plan).toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 3, space: 'SUP' }, { ws: 'wsup1', kind: 'triggers', count: 49, space: 'SUP' }], close: [{ tab: 't1', id: 'loops' }, { tab: 't2', id: 'loops' }, { tab: 't3', id: 'loops' }] });
+    expect(plan).toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 3, space: 'SUP' }, { ws: 'wsup1', kind: 'triggers', count: 51, space: 'SUP' }], close: [{ tab: 't1', id: 'loops' }, { tab: 't2', id: 'loops' }, { tab: 't3', id: 'loops' }] });
   });
 });
 

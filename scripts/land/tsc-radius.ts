@@ -12,15 +12,16 @@
 // rc 0 passed · 1 failed · 2 unmeasured (no-free-slot → the runner tries the next host).
 // slot: rc of the command · 75 when no slot freed up within wait_sec (`TSC_SLOT refused … reason=no-free-slot`).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
+import { buildOverlay, compilerLabel, ensureDts, git, withFileLock, type Judge } from './tsc-dts-overlay.js';
 import { buildGraph, closureBits, naiveShards, planShards, rankChainCuts, reverseLayers, type ImportGraph } from '../../src/kit/tsc-radius/graph.js';
 import {
   baseCacheKey, newDiagnostics, normalizeDiagnostics, planRadius, radiusTsconfig, readBaseCache, writeBaseCacheOk,
   compilerCrashed, SLOT_KINDS, type Compiler, type RadiusPlan, type SlotKind, type TscRadiusPolicy,
 } from '../../src/kit/tsc-radius/index.js';
-import { expandHome, loadTscRadiusPolicy, pidAlive, resolveCompiler, withTscSlot } from '../../src/kit/tsc-radius/live.js';
+import { expandHome, loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../../src/kit/tsc-radius/live.js';
 import tsApi from '../../src/self-implement/lazy-typescript.js';
 import { reverseImportAffectedRoots, suppliesAmbientTypes } from '../../src/self-implement/pwa-import-graph.js';
 import { changedPathPairs, readGitFile, requiredExportFieldsInChanges } from '../ci-typecheck-changed.js';
@@ -31,11 +32,6 @@ function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }
-function git(cwd: string, args: string[]): string {
-  const env = { ...process.env }; delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_COMMON_DIR;
-  return execFileSync('git', args, { cwd, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-}
-
 /** A changed module that augments the global scope / declares an ambient module, or a script file (no import/export) — AST, not text
  *  (a comment saying «declare global» is not an augmentation). */
 export function suppliesAmbient(file: string, source: string): boolean {
@@ -67,7 +63,6 @@ export function planInTree(cwd: string, base: string, policy: TscRadiusPolicy): 
   }, policy.radius);
 }
 
-type Judge = { compiler: Compiler; script: string };
 type TscOut = { rc: number | null; out: string; refused?: string };
 /** Run the judge (its script from the PR tree — base and head always share one compiler) on `config` in `tree`, under a slot. */
 function runTsc(tree: string, config: string, kind: SlotKind, owner: string, policy: TscRadiusPolicy, judge: Judge): TscOut {
@@ -80,23 +75,6 @@ function runTsc(tree: string, config: string, kind: SlotKind, owner: string, pol
   if ('refused' in r) return { rc: null, out: '', refused: r.refused };
   return { rc: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
-const compilerLabel = (c: Compiler) => (c.name === 'tsgo' ? `tsgo-${c.version}` : 'tsc');
-
-/** Single-flight O_EXCL lock with a wait; a lock whose holder pid is gone is broken. */
-function withFileLock<T>(path: string, waitSec: number, body: () => T): T | { lockTimeout: true } {
-  const deadline = Date.now() + waitSec * 1000;
-  for (;;) {
-    try { closeSync(openSync(path, 'wx')); writeFileSync(path, String(process.pid)); break; }
-    catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-      try { const holder = Number(readFileSync(path, 'utf8').trim()); if (holder > 0 && !pidAlive(holder)) unlinkSync(path); } catch { /* raced */ }
-      if (Date.now() >= deadline) return { lockTimeout: true };
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
-    }
-  }
-  try { return body(); } finally { try { unlinkSync(path); } catch { /* gone */ } }
-}
-
 function pruneCache(dir: string, keepHours: number): void {
   const cutoff = Date.now() - keepHours * 3600_000;
   for (const name of readdirSync(dir)) {
@@ -148,21 +126,33 @@ function check(args: string[]): number {
   function judgeWith(judge: Judge): number | 'crash' {
     const label = compilerLabel(judge.compiler);
     const compilerTail = judge.compiler.name === 'tsgo' ? `compiler=${label}` : `compiler=tsc fallback=${judge.compiler.fallback.replace(/\s+/g, '_')}`;
-    const config = plan.mode === 'affected' ? `tsconfig.radius.${process.pid}.json` : policy.radius.landConfig;
-    if (plan.mode === 'affected') writeFileSync(join(cwd, config), radiusTsconfig(plan, policy.radius));
-    let headRun: TscOut;
-    try { headRun = runTsc(cwd, config, kind, `land:${head.slice(0, 12)}`, policy, judge); }
-    finally { if (plan.mode === 'affected') rmSync(join(cwd, config), { force: true }); }
+    // Affected programs read every non-root module as a .d.ts of the main (hit · reuse · emit once per main) — no cache = whole source.
+    const dts = plan.mode === 'affected' ? ensureDts(main!, cwd, src, judge, policy, say) : null;
+    const dtsTail = plan.mode === 'affected' ? ` dts=${dts ? `${dts.kind}:${dts.main.slice(0, 12)}+${dts.extraRoots.length}` : 'none'}` : '';
+    const runProgram = (tree: string, roots: string[] | null, owner: string): { run: TscOut; trees: string[] } => {
+      if (roots === null) return { run: runTsc(tree, policy.radius.landConfig, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] };
+      if (dts) {
+        const ov = buildOverlay(tree, dts, roots, policy);
+        try { return { run: runTsc(ov.dir, ov.config, kind, owner, policy, judge), trees: [tree, realpathSync(tree), ov.dir, realpathSync(ov.dir)] }; }
+        finally { rmSync(ov.dir, { recursive: true, force: true }); }
+      }
+      const config = `tsconfig.radius.${process.pid}.json`;
+      writeFileSync(join(tree, config), radiusTsconfig({ mode: 'affected', reason: '', changed: 0, roots }, policy.radius));
+      try { return { run: runTsc(tree, config, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] }; }
+      finally { rmSync(join(tree, config), { force: true }); }
+    };
+    const headProgram = runProgram(cwd, plan.mode === 'affected' ? plan.roots : null, `land:${head.slice(0, 12)}`);
+    const headRun = headProgram.run;
     if (headRun.refused) return unm(`no-free-slot (${headRun.refused.replace(/\s+/g, '_').slice(0, 120)})`);
     if (headRun.rc === null && headRun.out.endsWith('-missing')) return judge.compiler.name === 'tsgo' ? 'crash' : unm('typescript-missing');
     if (compilerCrashed(headRun.rc, headRun.out)) return 'crash';
-    const headKeys = normalizeDiagnostics(headRun.out, [cwd, realpathSync(cwd)]);
-    if (headKeys.length === 0) { say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 head_rc=0 baseCache=skipped ${compilerTail}`); return 0; }
+    const headKeys = normalizeDiagnostics(headRun.out, headProgram.trees);
+    if (headKeys.length === 0) { say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 head_rc=0 baseCache=skipped ${compilerTail}${dtsTail}`); return 0; }
 
     // Base side — same program and compiler, cached per (main · program · compiler) on this host, computed once (single-flight).
     const dir = expandHome(policy.baseCache.dir);
     mkdirSync(dir, { recursive: true });
-    const key = `${baseCacheKey(main!, plan)}-${label}`;
+    const key = `${baseCacheKey(main!, plan)}-${label}${dts ? `-dts-${dts.main.slice(0, 12)}` : ''}`;
     const body = join(dir, `${key}.diag`); const ok = join(dir, `${key}.ok`);
     const read = () => readBaseCache(existsSync(body) ? readFileSync(body, 'utf8') : null, existsSync(ok) ? readFileSync(ok, 'utf8') : null);
     let baseCache = 'hit';
@@ -177,16 +167,11 @@ function check(args: string[]): number {
           const depChanged = git(cwd, ['diff', '--name-only', main!, 'HEAD']).split('\n').some((p) => /(^|\/)(package\.json|bun\.lockb?)$/.test(p));
           if (depChanged) { const i = spawnSync('bun', ['install', '--frozen-lockfile'], { cwd: bt, encoding: 'utf8' }); if (i.status !== 0) return { error: 'base-install-failed' }; }
           else symlinkSync(join(cwd, 'node_modules'), join(bt, 'node_modules'));
-          let baseConfig = policy.radius.landConfig;
-          if (plan.mode === 'affected') {
-            const present = { ...plan, roots: plan.roots.filter((r) => existsSync(join(bt, r))) };
-            baseConfig = `tsconfig.radius.${process.pid}.json`;
-            writeFileSync(join(bt, baseConfig), radiusTsconfig(present, policy.radius));
-          }
-          const run = runTsc(bt, baseConfig, kind, `land-base:${main!.slice(0, 12)}`, policy, judge);
+          const baseProgram = runProgram(bt, plan.mode === 'affected' ? plan.roots.filter((r) => existsSync(join(bt, r))) : null, `land-base:${main!.slice(0, 12)}`);
+          const run = baseProgram.run;
           if (run.refused) return { error: `no-free-slot (${run.refused.replace(/\s+/g, '_').slice(0, 120)})` };
           if (compilerCrashed(run.rc, run.out)) return { crash: true as const };
-          const keys = normalizeDiagnostics(run.out, [bt, realpathSync(bt)]);
+          const keys = normalizeDiagnostics(run.out, baseProgram.trees);
           const text = keys.join('\n');
           writeFileSync(body, text);
           writeFileSync(ok, writeBaseCacheOk(text, run.rc!));
@@ -203,11 +188,11 @@ function check(args: string[]): number {
     }
     const added = newDiagnostics(headKeys, baseKeys);
     if (added.length) {
-      for (const line of rawErrorsFor(added, headRun.out, [cwd, realpathSync(cwd)]).slice(0, 30)) say(`TSC_ERR ${line}`);
-      say(`TSC_PREFLIGHT result=failed ${tail} new_errors=${added.length} head_rc=${headRun.rc} baseCache=${baseCache} ${compilerTail}`);
+      for (const line of rawErrorsFor(added, headRun.out, headProgram.trees).slice(0, 30)) say(`TSC_ERR ${line}`);
+      say(`TSC_PREFLIGHT result=failed ${tail} new_errors=${added.length} head_rc=${headRun.rc} baseCache=${baseCache} ${compilerTail}${dtsTail}`);
       return 1;
     }
-    say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 head_rc=${headRun.rc} baseCache=${baseCache} ${compilerTail}`);
+    say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 head_rc=${headRun.rc} baseCache=${baseCache} ${compilerTail}${dtsTail}`);
     return 0;
   }
 }
@@ -253,7 +238,8 @@ export function landGraph(cwd: string, policy: TscRadiusPolicy): ImportGraph {
   });
 }
 
-/** `graph [--changed f …] [--shards 1,4,8] [--cuts 10]` — stats, shard plans (closure-aware vs naive) and the chain-cut ranking. */
+/** `graph [--changed f …] [--shards 1,4,8] [--cuts 10]` — stats, shard plans (closure-aware vs naive) and the chain-cut ranking.
+ * The TSC_GRAPH line (largestScc · closure p50 · p75 · mean) is the import-tangle measurement — an informational report, not a gate. */
 function graph(args: string[]): number {
   const policy = loadTscRadiusPolicy();
   const t0 = Date.now();
@@ -261,7 +247,7 @@ function graph(args: string[]): number {
   const buildMs = Date.now() - t0;
   const cb = closureBits(g);
   const sizes = g.files.map((f) => cb.sizeOfFile(f)).sort((a, b) => a - b);
-  console.log(`TSC_GRAPH files=${g.files.length} edges=${g.out.reduce((a, o) => a + o.length, 0)} buildMs=${buildMs} closureMs=${Date.now() - t0 - buildMs} sccs=${cb.scc.size.length} largestScc=${Math.max(...cb.scc.size)} closure p50=${sizes[sizes.length >> 1]} p90=${sizes[Math.floor(sizes.length * 0.9)]} max=${sizes.at(-1)}`);
+  console.log(`TSC_GRAPH files=${g.files.length} edges=${g.out.reduce((a, o) => a + o.length, 0)} buildMs=${buildMs} closureMs=${Date.now() - t0 - buildMs} sccs=${cb.scc.size.length} largestScc=${Math.max(...cb.scc.size)} closure p50=${sizes[sizes.length >> 1]} p75=${sizes[Math.floor(sizes.length * 0.75)]} mean=${Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length)} p90=${sizes[Math.floor(sizes.length * 0.9)]} max=${sizes.at(-1)}`);
   const changed: string[] = [];
   for (let i = 0; i < args.length; i++) if (args[i] === '--changed') while (args[i + 1] && !args[i + 1]!.startsWith('--')) changed.push(args[++i]!);
   if (changed.length) {

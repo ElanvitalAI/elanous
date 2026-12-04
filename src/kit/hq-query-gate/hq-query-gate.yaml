@@ -1,19 +1,30 @@
 # hq-query-gate · HQ 조회 관문 (HQ-QUERY-GATE · 대표 12-02 11:3x «조회 관문을 둬서 캐시가 쓰이도록 · git 관련 부하가 여기저기 · 원격손들»)
 # The only numbers of the gate — change them here, not in TypeScript (kit/hq-query-gate/index.ts parseHqGatePolicy).
+# HQ-CLI-RESIDENT (0.4.5 P0 · 12-04): the installed launcher (bin/hq-fast.sh) asks this gate before bun starts, so HQ-local
+# callers (hand tabs · timers · remote hands' ssh calls) ride it too.
 version: 1
 # The git/gh/pane-derived part of a `work next` read (owners' activity · open PRs ⊕ receipts ⊕ verdicts · park facts · lanes)
-# is reused for this long across every seat that asks. 출처: the shell gate's 45 s cache (seat-state hq-eln-gate.sh) held the
-# load at bay on 12-02; 30 s keeps one hand pool sweep (~30 hands knocking) on one computation.
-slowTtlSeconds: 30
+# is reused for this long across every seat that asks. 출처: 12-04 22:1x gcp1 profile (load 110) — one rebuild of that part
+# took 15 s wall (side ls 8.1 s · gh pr list 4.4 s · lanes 2.1 s) while a walk on it took 0.1–0.4 s; at 30 s the thread spent
+# half its time rebuilding. 60 s keeps a rebuild under a quarter of the thread.
+slowTtlSeconds: 60
 # Ledger files (board · blocks · roster · priority) are re-stat'ed on every query; a change rebuilds the ledger view at once.
 # A ledger view is also rebuilt at least this often even when no stamp moved (policy YAMLs · ladder · roles).
 ledgerMaxAgeSeconds: 30
-# One query's wall-clock budget inside nexus; over it the caller gets 503 and takes the ssh path (fallback, never a wait).
-# 출처: the wrapper's curl --max-time (6 s) minus a margin.
+# One query's wall-clock budget inside nexus; over it the caller gets 503 and takes the CLI path (fallback, never a wait).
+# A query still queued when its budget ends is dropped by the thread (never computed for nobody).
+# 출처: the wrapper's curl --max-time (6 s) minus a margin; the launcher's (bin/hq-fast.sh) is 7 s.
 queryTimeoutMs: 5000
-# A worker that has not answered for this long is ended and a new one starts on the next query (a wedged child read).
-workerWedgeMs: 20000
-# Queries the gate answers. Everything else (claims · acks · posts · sets) stays on the ssh + CLI path.
+# A thread whose RUNNING query has not answered for this long is ended and a new one starts on the next query (a wedged read).
+# Queue age does not count. 출처: 12-04 22:1x — at 20 s (queue age counted) the walk thread was ended 65 times in 2.3 h and
+# every restart threw the shared context away (gate failed 579 of 1028); one walk for a seat with no work took 79 s under load 110.
+workerWedgeMs: 120000
+# Queries the gate answers. Claims (`work next` that would claim → 409) and every other command stay on the CLI path.
 queries:
   - work-next
   - msg-list
+  - hq-tool
+# Door runtimes the gate leaves to the CLI: a call that waits (msg_ask waits up to 300 s for its reply) would hold the door
+# thread for every other hand.
+hqToolRefuse:
+  - msg_ask

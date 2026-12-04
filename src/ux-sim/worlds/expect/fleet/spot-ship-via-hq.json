@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-SHIP-VIA-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A capsule placed on a preemptible host (resource fact) is launched in ship mode with no push or gh step; it leaves its work on a local branch named on its envelope; the HQ conductor fetches that branch, pushes it, opens the draft PR with HQ's own remote and gh and queues the pregate; an older build's open-pr death with the branch kept is shipped the same way; a failing ship is carded after ship.retry_max; the spot hand proof counts the HQ-shipped PR."
+    }
+  }
+}

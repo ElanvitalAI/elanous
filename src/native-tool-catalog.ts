@@ -11,6 +11,8 @@ import { ptyAvailable } from './pty-shell/availability.js';
 import { krFlowAvailable } from './skills/tools/kr-flow.js';
 import { SELF_COGNITION_MCP_CATALOG_ENTRIES } from './tool-runtime/self-cognition-catalog.js';
 import { DESKTOP_BROWSER_MCP_CATALOG_ENTRIES } from './tool-runtime/desktop-browser-catalog.js';
+import { COMPANION_BROWSER_MCP_CATALOG_ENTRIES } from './tool-runtime/companion-browser-catalog.js';
+import { BROWSER_CONTRACT_MCP_CATALOG_ENTRIES } from './tool-runtime/browser-contract-catalog.js';
 import { SKILLS_LIST_DESCRIPTION } from './onboarding/entry-hints.js';
 
 export type { NativeToolHost } from './tool-surface.js';
@@ -142,8 +144,8 @@ export interface NativeToolCatalogEntry {
    *  When `alwaysLoad === false` and `shouldDefer === true`, only the
    *  tool's name + short summary is exposed in the prompt; the LLM must
    *  invoke `ToolSearch({query:"select:<name>"})` to fetch the full
-   *  schema mid-conversation. Mirrors claude-code-fork's
-   *  `src/Tool.ts` `shouldDefer`/`alwaysLoad` fields.
+   *  schema mid-conversation. Independent implementation of the
+   *  deferred-tool idea seen in Claude Code's UX (no code taken).
    *
    *  Transition strategy: MVP ships the primitive; existing entries
    *  remain implicitly always-load so nothing regresses. A follow-up PR
@@ -165,6 +167,9 @@ export interface NativeToolCatalogEntry {
 export const nativeToolCatalog: NativeToolCatalogEntry[] = [
   ...SELF_COGNITION_MCP_CATALOG_ENTRIES,
   ...DESKTOP_BROWSER_MCP_CATALOG_ENTRIES,
+  // ELANOUS-BROWSER-EXT-COMPANION — the person's own browser, shared tabs only.
+  ...COMPANION_BROWSER_MCP_CATALOG_ENTRIES,
+  ...BROWSER_CONTRACT_MCP_CATALOG_ENTRIES,
   {
     id: 'bash',
     kind: 'execute',
@@ -183,7 +188,7 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
     // 겹쳐야 메인 턴이 20s 안에 idle 로 복귀한다. 직렬 디스패치면 캡 10s×3 = 30s hold 로
     // 축 위반(C3-TRIO 빨강 원문). 호출마다 프로세스가 분리되므로(각 Bash = 자기 셸) 겹침
     // 실행이 가능하되, 쓰기/변이 명령은 bash-parallel-safety.ts 의 명령별 관문이 병렬
-    // 묶음에서 직렬로 되돌린다(JUD #39447 HOLD #122147) — claude-code toolOrchestration 선례.
+    // 묶음에서 직렬로 되돌린다(JUD #39447 HOLD #122147) — Claude Code 의 병렬 도구 실행 동작 선례.
     supportsParallel: true,
     defaultEnabled: true,
     coreReason: 'N1',
@@ -3018,17 +3023,18 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
     shouldDefer: true,
   },
 
-  // Coding Pipeline P1 — ToolSearch primitive. Returns the full schema
-  // (LLMToolSpec) for deferred tools on demand so the base system
-  // prompt can stay lean. Pattern adapted from claude-code-fork's
-  // `src/tools/ToolSearchTool/ToolSearchTool.ts`. alwaysLoad=true so
-  // the LLM always has a path to discover deferred tools.
+  // ToolSearch primitive. Independent implementation; behaviour modelled on
+  // Claude Code's UX (no code taken). alwaysLoad=true so the LLM always has
+  // a path to discover deferred tools.
   {
     id: 'tool_search',
     kind: 'other',
     aliases: ['ToolSearch', 'tool_search'],
     displayName: 'ToolSearch',
-    description: 'Fetch full JSONSchema definitions for deferred tools so they can be called. Use `select:<name>[,<name>...]` for direct selection, or keyword text for a ranked fuzzy search. Returns one `<functions>{...}</functions>` block per match — the same encoding as the base tool list, so once loaded the tool is callable exactly like any pre-loaded tool.',
+    description:
+      'Load the full input schema for a deferred tool — one whose name is listed but whose parameters have not been sent yet — so you can call it. '
+      + 'Query forms: `select:NameA,NameB` picks tools by exact name; any other text is a ranked keyword search; a `+word` term must appear in every match. '
+      + 'Each match comes back as one `<functions>` block in the same encoding as the starting tool list, and from then on it can be called like any tool you had from the start.',
     promptSummary: '`ToolSearch` (fetch deferred tool schemas · `select:Foo,Bar` or keyword search · up to max_results)',
     host: ['skill', 'tui'],
     safety: ['read-only'],

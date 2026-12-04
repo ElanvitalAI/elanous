@@ -7,6 +7,10 @@
 //   FAKE_ACP_LLM_STATE=<dir>  scratch dir for «die once» bookkeeping and persisted sessions (resume/load across processes)
 //   FAKE_ACP_LLM_SERVER_SUFFIX=<hex>  agy labels our MCP server `<name>_<hex>` (its rename on a name clash)
 //   FAKE_ACP_LLM_FLAVOR=claude  initialize like claude-agent-acp 0.81.2 (mcp http · fork · steering · goal); default = agy 1.5.20
+//                               and, like claude-agent-acp 0.114 / Claude Code 2.1.333 (captured 12-04), read the session's MCP
+//                               tool list (initialize → tools/list) before answering session/new · session/resume
+//   FAKE_ACP_LLM_MCP_DROP=<n>   claude flavor: the first n session opens skip that read — as Claude Code does when our bridge
+//                               misses its ~1 s connect bound — and the session's tool calls fail «No such tool available»
 // PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
 // MARK:attach (echo the prompt block kinds), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -24,7 +28,7 @@ const fail = (id: unknown, code: number, message: string): void => out({ jsonrpc
 
 let sessionSeq = 0;
 type McpEntry = { type?: string; name: string; url?: string; headers?: Array<{ name: string; value: string }>; command?: string; args?: string[]; env?: Array<{ name: string; value: string }> };
-type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; forkedFrom?: string };
+type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; forkedFrom?: string; noMcp?: boolean };
 const sessions = new Map<string, FakeSession>();
 const persist = (sid: string, s: FakeSession): void => { if (STATE) writeFileSync(join(STATE, `session-${sid}.json`), JSON.stringify({ history: s.history, goal: s.goal ?? null })); };
 const restore = (sid: string): { history: string[]; goal: string | null } | null => {
@@ -70,9 +74,27 @@ async function mcpRequest(entry: McpEntry, method: string, params: Record<string
   });
 }
 
+let mcpDrops = Number(process.env.FAKE_ACP_LLM_MCP_DROP ?? 0);
+/** claude flavor: connect to the session's MCP servers while the session opens (Claude Code 2.1.333). False = started without them. */
+async function attachMcp(entries: McpEntry[]): Promise<boolean> {
+  if (!CLAUDE || !entries.length) return true;
+  if (mcpDrops > 0) { mcpDrops--; return false; }
+  for (const entry of entries) {
+    await mcpRequest(entry, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' } });
+    await mcpRequest(entry, 'tools/list', {});
+  }
+  return true;
+}
+
 async function mcpTool(sid: string, s: FakeSession, name: string, args: Record<string, unknown>): Promise<string> {
   const entry = s.mcp[0]!;
   const toolCallId = `call_${name}_${s.prompts}`;
+  if (s.noMcp) {
+    // What claude sends when the session started without our server: the bare name, then a failed update.
+    upd(sid, { sessionUpdate: 'tool_call', toolCallId, name, status: 'pending', kind: 'other', title: name });
+    upd(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', rawOutput: `<tool_use_error>Error: No such tool available: ${name}</tool_use_error>` });
+    return `NO TOOL ${name}`;
+  }
   // FAKE_ACP_LLM_SERVER_SUFFIX: agy 1.5.22 renames a server whose name a continued session already holds (gcp3 12-03: `mcp_elanous_b5d263fa_MsgList`).
   const shown = process.env.FAKE_ACP_LLM_SERVER_SUFFIX ? `${entry.name}_${process.env.FAKE_ACP_LLM_SERVER_SUFFIX}` : entry.name;
   const label = CLAUDE ? { title: `mcp__${entry.name}__${name}`, _meta: { claudeCode: { toolName: `mcp__${entry.name}__${name}` } } } : { title: `Run mcp_${shown}_${name}` };
@@ -238,8 +260,11 @@ process.stdin.on('data', (chunk: Buffer) => {
       case 'session/new': {
         if (process.env.FAKE_ACP_LLM_AUTH === '1') { fail(m.id, -32000, 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}'); break; }
         const sessionId = `fake-session-${process.pid}-${++sessionSeq}`;
-        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp: (m.params?.mcpServers ?? []) as McpEntry[], history: [], how: 'new' });
-        answer(m.id, {
+        const mcp = (m.params?.mcpServers ?? []) as McpEntry[];
+        const id = m.id;
+        void attachMcp(mcp).then((attached) => {
+        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? {} : { noMcp: true }) });
+        answer(id, {
           sessionId,
           models: {
             availableModels: [
@@ -249,6 +274,7 @@ process.stdin.on('data', (chunk: Buffer) => {
             ],
             currentModelId: 'gemini-4-neon-high',
           },
+        });
         });
         break;
       }
@@ -277,7 +303,8 @@ process.stdin.on('data', (chunk: Buffer) => {
         const s: FakeSession = { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: saved.history.length, first: saved.history[0], mcp: (m.params?.mcpServers ?? []) as McpEntry[], history: [...saved.history], how, ...(saved.goal ? { goal: saved.goal } : {}) };
         if (live?.forkedFrom) s.forkedFrom = live.forkedFrom;
         sessions.set(sid, s);
-        answer(m.id, {});
+        const id = m.id;
+        void attachMcp(s.mcp).then((attached) => { if (!attached) s.noMcp = true; answer(id, {}); });
         break;
       }
       case 'session/fork': {

@@ -5251,8 +5251,8 @@ describe('CLI universal preamble wiring', () => {
       expect(withTools!.systemPrompt).toContain(anchor);
       expect(withoutTools!.toolCount).toBe(0);
       expect(withTools!.toolCount).toBeGreaterThan(0);
-      expect(withoutTools!.systemPrompt).not.toContain('# Session-specific guidance');
-      expect(withTools!.systemPrompt).toContain('# Session-specific guidance');
+      expect(withoutTools!.systemPrompt).not.toContain('# Notes on the tools in this session');
+      expect(withTools!.systemPrompt).toContain('# Notes on the tools in this session');
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

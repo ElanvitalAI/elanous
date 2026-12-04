@@ -1,0 +1,7 @@
+# LSP tool pool (src/skills/tools/lsp/pool.ts) — CFG-DEFAULT-LSP (0.4.5 · 대표 12-04 «global config 고정 키는 디폴트화»).
+# The value left the global config (lsp.idleTimeoutMs · never overridden on 7 hosts) and lives here — change it here, not in TS
+# (YAML-FIRST-RATCHET). A malformed pack throws — no silent default.
+version: 1
+pool:
+  # A language server idle this long is disposed; the next Lsp call spawns it again.
+  idle_reap_min: 10

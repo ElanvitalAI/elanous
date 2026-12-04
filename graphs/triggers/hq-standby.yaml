@@ -1,0 +1,40 @@
+graph_id: hq-standby
+version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 대기 본부 준비도(임시 본부·비상 승격 · A 수호자).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 대기 본부 준비도 — 거울 지연 · 무결성 · lint · 자격 · 승격 도구 · 마지막 연습 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    HQ-STANDBY-READINESS-GRAPH (was hq-survival-backup.sh ready · lag_alert). Every 10 min, LLM 0 (src/hq/standby-readiness):
+    probe the standby (mirror applied time · credentials · promote tool) and read the hq-backup evidence ledgers (the newest t1
+    mirror= row · the last OK drill) → the six-part readiness line → <stateRoot>/hq-standby/ready.json (the situation board's
+    hq_standby row) ⊕ READY.txt. Mirror lag past readiness.lag_warn_min mails the owner at most once per lag_realert_min and one
+    recovery line when it clears. Any red part raises the incident hq-standby-not-ready (kit/incident · owner/severity from
+    graphs/policies/hq-standby.yaml readiness) · all green resolves it. Done-when = hq-standby/ready.json rewritten.
+  owner: OP # failure cards (no tick · goal missed) → OP; the readiness incident's owner is GUARDIAN (policy readiness.incident_owner)
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/hq-standby/ready.json'
+  failure:
+    goal_deadline_min: 8
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: ready
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: ready
+    kind: agent
+    recipe: 'cmd:hq-standby-ready'
+    max_visits: 1
+    input:
+      ledger_dir: '{seatState}/RES/evidence/hq-backup'   # LEDGER.tsv (t1 mirror= rows) · DRILL.tsv · READY.txt
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: ready, on: outcome, map: { ok: done, fail: failed, error: failed } }

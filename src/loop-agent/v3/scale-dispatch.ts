@@ -15,7 +15,7 @@
 // 세 얼굴: 관측 = <stateRoot>/loop-agents/<id>/last-scale.json (loop dump «scale» line) / 판단 근거 = agent.yaml scale: ⊕ the guardian
 //   facts above / 수복과 인계 = a budget-refusal episode → ONE L0 card (deduped by episode key) · an unreadable source = that input
 //   is empty this wake (the dispatcher still reaps and re-leases what it holds).
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   loadScaleState,
@@ -55,6 +55,28 @@ export interface ScaleDispatchDeps {
   /** per-kind concurrent caps (security-review ← review slot cap − the review loop's in-flight reviews) */
   kindCaps(): Partial<Record<ScaleWorkKind, number>>;
   postCard(card: ScaleL0Card): void;
+}
+
+export function guardianBudgetGate(readRefusal: () => string | null): GuardianBudgetGate {
+  let refusal: string | null;
+  try { refusal = readRefusal(); } catch { refusal = 'guardian-budget: unavailable'; }
+  return { authorize: () => refusal ? { ok: false as const, reason: refusal } : { ok: true as const } };
+}
+
+export function withReviewSlots(runner: CapsuleDoorRunner, slots: import('../../kit/stage-ledger/review.js').ReviewSlotPort): CapsuleDoorRunner {
+  return { async run(ctx) {
+    const item = ctx.lease.item;
+    if (item.kind !== 'security-review') return runner.run(ctx);
+    if (!item.pr) return { ok: false, exitCode: 1, summary: 'security review requires a PR', verdict: 'HOLD' };
+    const slot = slots.acquire({ pr: String(item.pr), head: item.head, seat: 'scale-out', engine: ctx.lease.lane ?? 'scale-out' });
+    if (slot.status !== 'acquired' || !slot.token) return { ok: false, exitCode: 1, summary: `review slot unavailable: ${slot.reason ?? slot.status}`, verdict: 'HOLD' };
+    let outcome: Record<string, unknown> = { status: 'failed' };
+    try {
+      const result = await runner.run({ ...ctx, invocation: { ...ctx.invocation, env: { ...ctx.invocation.env, ELANOUS_REVIEW_SLOT_TOKEN: slot.token } } });
+      outcome = { status: result.ok ? 'done' : 'failed', reason: result.reason ?? result.summary };
+      return result;
+    } finally { slots.release(slot.token, outcome); }
+  } };
 }
 
 export interface ScaleDispatchResult { readonly status: ScaleOutStatus; readonly leased: number; readonly hostsRegistered: readonly string[]; readonly cards: number }
@@ -146,20 +168,21 @@ export async function scaleDispatchAndExecute(d: ScaleDispatchExecuteDeps): Prom
 }
 
 // ── work sources (what each scaled agent's own body already measured) ─────────────────────────────────────────────────
-const REASON_KIND: Readonly<Record<string, ScaleWorkKind>> = { sign: 'judge-candidate', missing: 'e4-run', security: 'security-review' };
+const REASON_KIND: Readonly<Record<string, ScaleWorkKind>> = { sign: 'judge-candidate', signable: 'judge-candidate', missing: 'e4-run', security: 'security-review' };
 
 /** judge-butler: the queue rows its last tick wrote (last-tick.json `queue` · a failed tick leaves the previous rows = still waiting). */
 /** estMs = the work estimate when the body gives none: one lease_ttl_min (the unit a live capsule renews in · the executor learns real ÷ estimate). */
 export function judgeQueueItems(lastTick: unknown, nowMs: number, estMs: number): ScaleWorkItem[] {
-  const rows = (lastTick as { queue?: ReadonlyArray<{ cell?: string; reason?: string; since?: string }> } | null)?.queue ?? [];
+  const tick = lastTick as { scaleQueue?: ReadonlyArray<{ cell?: string; reason?: string; since?: string; pr?: number; head?: string }>; queue?: ReadonlyArray<{ cell?: string; reason?: string; since?: string; pr?: number; head?: string }> } | null;
+  const rows = tick?.scaleQueue ?? tick?.queue ?? [];
   return rows.flatMap((r) => {
     const kind = r.reason ? REASON_KIND[r.reason] : undefined;
     if (!r.cell || !kind) return [];
     const at = r.since ? Date.parse(r.since) : NaN;
     const enq = Number.isFinite(at) ? at : nowMs;
-    // the queue row carries no PR head — the row's own entry time stands in for it (a cell that leaves and re-enters the queue is a
-    // new shard · the same stay is one shard, so cell+head fencing still gives one sign per stay)
-    return [{ id: `${r.cell}:${kind}`, kind, cell: r.cell, head: enq.toString(16).padStart(12, '0'), enqueuedAtMs: enq, estDurationMs: estMs, estCostUsd: 0 }];
+    // Legacy queue snapshots did not carry PR facts; retain their existing shard identity.
+    const head = r.head || enq.toString(16).padStart(12, '0');
+    return [{ id: r.pr ? `${r.cell}:${kind}:${r.pr}:${head}` : `${r.cell}:${kind}`, kind, cell: r.cell, head, ...(r.pr ? { pr: r.pr } : {}), enqueuedAtMs: enq, estDurationMs: estMs, estCostUsd: 0 }];
   });
 }
 
@@ -217,10 +240,15 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       pregateToolPath = join(seatStateRoot(), 'RES', 'tools', 'pregate');
     } catch { /* fallback to pregate on PATH */ }
     const startWall = Date.now();
+    mkdirSync(home, { recursive: true });
+    const pending = join(home, 'scale-dispatch-pending');
+    writeFileSync(pending, new Date(nowMs).toISOString());
     const r = await scaleDispatchAndExecute({
       agent, registry, nowMs,
       now: () => nowMs + Math.max(0, Date.now() - startWall),
-      runner: createLiveCapsuleDoorRunner(),
+      // CAPSULE-DOOR-REPO-CWD: review pins the PR head from the land repo, not the daemon's cwd.
+      runner: withReviewSlots(createLiveCapsuleDoorRunner(capsuleRepoContext()),
+        (require('../../kit/stage-ledger/review-live.js') as typeof import('../../kit/stage-ledger/review-live.js')).liveReviewSlotPort()),
       signSink: createFileCapsuleSignSink({ signerId: agent.address, stateRoot, agentId: id }),
       doorOpts: { ...(pregateToolPath ? { pregateToolPath } : {}) },
       ledgerPath: join(home, 'capsule-receipts.jsonl'),
@@ -247,17 +275,15 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
           return sl.liveLaneHosts(purpose, nowMs).map((h) => ({ name: h.host, healthy: h.ok, freeSlots: si.hostRoom(h, { slotsPerHost: null, headroom }) }));
         } catch { return []; }
       },
-      budgetGate: (() => {
-        let over: string | null = null;
-        try {
-          const sp = require('../../res-graphs/spend.js') as typeof import('../../res-graphs/spend.js');
-          const b = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
-          const { seatStateRoot } = require('../bodies/run-lifecycle-shared.js') as typeof import('../bodies/run-lifecycle-shared.js');
-          const s = sp.monthSpend(b.loadLeases(b.resRoot(seatStateRoot())), new Date(nowMs), sp.readResBudget());
-          if (s.capKrw !== null && s.estKrw >= s.capKrw) over = `guardian-budget: month ${s.month} est ${s.estKrw} KRW ≥ cap ${s.capKrw} KRW (res-budget.yaml)`;
-        } catch { /* spend unreadable → not a refusal (the guardian's own door reports it) */ }
-        return { authorize: () => (over ? { ok: false as const, reason: over } : { ok: true as const }) };
-      })(),
+      budgetGate: guardianBudgetGate(() => {
+        const sp = require('../../res-graphs/spend.js') as typeof import('../../res-graphs/spend.js');
+        const b = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
+        const { seatStateRoot } = require('../bodies/run-lifecycle-shared.js') as typeof import('../bodies/run-lifecycle-shared.js');
+        const s = sp.monthSpend(b.loadLeasesStrict(b.resRoot(seatStateRoot())), new Date(nowMs), sp.readResBudget());
+        if (s.capKrw === null) return 'guardian-budget: unavailable';
+        return s.estKrw >= s.capKrw
+          ? `guardian-budget: month ${s.month} est ${s.estKrw} KRW ≥ cap ${s.capKrw} KRW (res-budget.yaml)` : null;
+      }),
       supplyLanes: () => guardianSupplyLanes(id),
       kindCaps: () => {
         try {
@@ -301,8 +327,19 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       peakConcurrent: r.peakConcurrent,
       renewals: r.renewals,
     }));
+    unlinkSync(pending);
     return r;
   } finally { registry.close(); }
+}
+
+/** The repo a capsule door runs in (cwd ⊕ GH_REPO) — the land repo the in-tick review uses · {} = unresolved (fail-open: as before). */
+export function capsuleRepoContext(): { cwd?: string; env?: Record<string, string> } {
+  try {
+    const { resolveLandRepo } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
+    const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+    const repo = resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
+    return { ...(repo.root ? { cwd: repo.root } : {}), ...(repo.slug ? { env: { GH_REPO: repo.slug } } : {}) };
+  } catch { return {}; }
 }
 
 /** PIPELINE-RNR-ONE-STREAM: the receipts' health ⊕ the run doctor's incident on a fail streak (opened once · resolved on a success) ·

@@ -50,7 +50,12 @@ describe('SUP-SHELL-WORKER-SESSION sim-world', () => {
         ]);
         for (const row of persisted.scenarios) {
           const events = readFileSync(join(row.dir, 'events.jsonl'), 'utf8');
-          expect(events).toContain('shell-worker-session');
+          const event = events.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+            .find((entry) => entry.kind === 'shell-worker-session');
+          expect(event).toMatchObject({
+            kind: 'shell-worker-session',
+            data: { sameTabOnBg: true, noticesCount: 1, stateTransitions: ['working->done'] },
+          });
         }
       } finally {
         rmSync(root, { recursive: true, force: true });

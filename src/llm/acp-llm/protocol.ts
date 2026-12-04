@@ -62,7 +62,7 @@ export function rateLimitRejected(status: string): boolean {
   return /^(rejected|blocked|exceeded)$/i.test(status);
 }
 
-/** v1 PromptResponse.usage → LLMUsage (unknown fields ignored). */
+/** PromptResponse.usage (v1) / idle `state_update.usage` (v2) → LLMUsage (unknown fields ignored). */
 export function readPromptUsage(usage: unknown, model: string | undefined, stopReason: string | undefined): LLMUsage | undefined {
   const u = rec(usage);
   if (!u) return undefined;

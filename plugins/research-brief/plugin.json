@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "research-brief",
+  "name": "Research brief organ",
+  "version": "0.1.0",
+  "description": "One research question in, one checked and signed-off brief out — a researcher Elan and a writer Elan, one headline check",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "organs": [
+        {
+          "id": "research-brief",
+          "organ": "graphs/loop-agents/_organs/research-brief/organ.yaml",
+          "templates": [
+            "desk-researcher",
+            "report-writer"
+          ]
+        }
+      ]
+    }
+  }
+}

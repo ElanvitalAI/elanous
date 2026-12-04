@@ -31,8 +31,8 @@ export async function runCodexExec({ cwd, prompt, env, resumeSessionId, spawn = 
 }): Promise<CodexExecResult> {
   if (resumeSessionId !== undefined && !resumeSessionId.trim()) throw new Error('Codex resume session id must not be empty');
   const args = resumeSessionId === undefined
-    ? ['exec', '--json', '--approve-for-me', '-']
-    : ['exec', 'resume', '--json', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', resumeSessionId, '-'];
+    ? ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '-']
+    : ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', resumeSessionId, '-'];
   const base: CodexExecResult = {
     ok: false, reason: 'no-result', exitCode: null, sessionId: null, result: null, numTurns: 0, malformedLines: 0,
   };

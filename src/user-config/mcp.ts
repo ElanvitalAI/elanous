@@ -71,6 +71,9 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
   // ⛔ 권한 필드 — 네 반환 경로 «전부»에 실어야 한다(하나만 빠져도 그 조합에서 허가가 죽는다).
   const authorizedTools = parseMcpAuthorizedTools(r.authorizedTools);
   const handshakeTimeoutMs = parseMcpHandshakeTimeoutMs(r.handshakeTimeoutMs);
+  // An invalid OS restriction must not silently permit spawning everywhere.
+  if (r.os !== undefined && (!Array.isArray(r.os) || !r.os.every(v => typeof v === 'string' && v.length > 0))) return undefined;
+  const os = r.os as NodeJS.Platform[] | undefined;
   // Presence ≠ validity. `null` / `42` / `''` / `'   '` are explicit
   // malformed transports (silent drop), not "transport omitted".
   const transportPresent = Object.hasOwn(r, 'transport');
@@ -104,6 +107,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       id,
       transport: 'stdio',
       command,
+      ...spreadIfDefined('os', os),
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
       ...spreadIfDefined('authorizedTools', authorizedTools),
@@ -127,6 +131,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       ...spreadIfDefined('oauthIssuer', oauthIssuer),
       ...spreadIfDefined('oauthTokenEndpoint', oauthTokenEndpoint),
       ...spreadIfDefined('bearerTokenEnv', bearerTokenEnv),
+      ...spreadIfDefined('os', os),
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
       ...spreadIfDefined('authorizedTools', authorizedTools),
@@ -139,6 +144,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
     id,
     transport: 'stdio',
     command,
+    ...spreadIfDefined('os', os),
     ...spreadIfDefined('enabled', enabled),
     ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
     ...spreadIfDefined('authorizedTools', authorizedTools),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-FIRST-AUTHORING": {
+      "expect": "red",
+      "reason": "The wizard must confine script work to graph code nodes.",
+      "redReason": "wizard accepts script work in an agent node instead of a code node"
+    }
+  }
+}

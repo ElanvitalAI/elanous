@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm.js';
+import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm/types.js';
 import { compareLlmCassetteRecording } from './device-fidelity.js';
 import { debug } from '../debug/log.js';
 

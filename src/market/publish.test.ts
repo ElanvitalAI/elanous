@@ -432,6 +432,37 @@ describe('publishMarket', () => {
     expect(JSON.parse(readFileSync(join(outDir, 'marketplace.json'), 'utf8')).plugins.map((item: { name: string }) => item.name))
       .toEqual(['new-pack']);
   }));
+  test('a retired tombstone with keepExisting drops only that entry and its unpacked tree; archives and history stay', () => fixture(root => {
+    plugin(root, 'old-pack');
+    plugin(root, 'other-pack');
+    const pair = generateIndexKeyPair();
+    const outDir = join(root, 'out');
+    const base = { bundleRoot: root, outDir, market: { name: 'elanous', displayName: 'Elanous' }, key: pair };
+    publishMarket({ ...base, pluginsDir: join(root, 'plugins') });
+    const before = JSON.parse(readFileSync(join(outDir, 'marketplace.json'), 'utf8'));
+    const oldKey = before.plugins.find((item: { name: string }) => item.name === 'old-pack').artifact.key;
+    const next = join(root, 'next');
+    mkdirSync(join(next, 'old-pack'), { recursive: true });
+    mkdirSync(join(next, 'new-pack'), { recursive: true });
+    writeFileSync(join(next, 'old-pack', 'plugin.json'), JSON.stringify({ name: 'old-pack', version: '0.1.0', description: 'Retired',
+      extensions: { 'ai.elanous': { retired: { replacedBy: 'new-pack' }, capabilities: [], connectors: [] } } }));
+    writeFileSync(join(next, 'new-pack', 'plugin.json'), JSON.stringify({ name: 'new-pack', version: '1.0.0',
+      description: 'new', extensions: { 'ai.elanous': { capabilities: [], connectors: [] } } }));
+    writeFileSync(join(next, 'new-pack', 'payload'), 'new');
+    const result = publishMarket({ ...base, pluginsDir: next, keepExisting: true });
+    expect(result).toMatchObject({ ok: true, sequence: 2, skipped: [], retired: [{ name: 'old-pack', replacedBy: 'new-pack' }] });
+    expect(result.kept.map(item => item.name)).toEqual(['other-pack']);
+    const after = JSON.parse(readFileSync(join(outDir, 'marketplace.json'), 'utf8'));
+    expect(after.plugins.map((item: { name: string }) => item.name)).toEqual(['new-pack', 'other-pack']);
+    expect(existsSync(join(outDir, 'plugins', 'old-pack'))).toBe(false);
+    expect(existsSync(join(outDir, 'plugins', 'other-pack'))).toBe(true);
+    expect(existsSync(join(outDir, oldKey))).toBe(true);
+    expect(JSON.parse(readFileSync(join(outDir, '.publication-history.json'), 'utf8')).map((item: { name: string }) => item.name)).toContain('old-pack');
+    // A tombstone must name a different, valid successor.
+    writeFileSync(join(next, 'old-pack', 'plugin.json'), JSON.stringify({ name: 'old-pack', version: '0.1.0', description: 'Retired',
+      extensions: { 'ai.elanous': { retired: { replacedBy: 'old-pack' }, capabilities: [], connectors: [] } } }));
+    expect(publishMarket({ ...base, pluginsDir: next, keepExisting: true }).skipped).toEqual([{ dir: 'old-pack', reason: 'invalid-plugin.json' }]);
+  }));
   test('bundled skills are canonicalized, signed and unpacked identically for local Codex', () => fixture(root => {
     plugin(root, 'free-plugin');
     for (const [name, filename] of [['alpha', 'SKILL.md'], ['beta', 'skill.md']]) {
@@ -514,9 +545,10 @@ describe('publishMarket', () => {
       market: { name: 'elanous', displayName: 'Elanous' }, key: pair });
     const byName = new Map(result.published.map(item => [item.name, item]));
     expect(result.ok).toBe(false);
-    expect([...byName.keys()].sort()).toEqual(['elanous-basics', 'elanous-essentials', 'elanous-hwp', 'image-first-shorts', 'video-broll', 'video-explainer', 'web-publish']);
+    expect([...byName.keys()].sort()).toEqual(['elanous-basics', 'elanous-essentials', 'hangul-docs', 'image-first-shorts', 'video-broll', 'video-explainer', 'web-publish']);
     expect(byName.get('elanous-basics')?.bundled).toContain('google-workspace');
-    expect(byName.get('elanous-hwp')?.bundled).toEqual([]);
+    expect(byName.get('hangul-docs')?.bundled).toEqual([]);
+    expect(result.retired).toEqual([{ name: 'elanous-hwp', replacedBy: 'hangul-docs' }]);
     expect(JSON.parse(readFileSync(join(repo, 'packs', 'elanous-basics', '.codex-plugin', 'plugin.json'), 'utf8')).version).toBe('0.1.2');
     expect(byName.get('video-broll')?.bundled).toEqual(['motion-broll', 'graphs/broll-line.yaml']);
     expect(byName.get('video-explainer')?.bundled).toEqual(['explainer-video', 'graphs/explainer-line.yaml']);
@@ -535,14 +567,16 @@ describe('publishMarket', () => {
     expect(broll).toContain('skills/motion-broll/SKILL.md');
     expect(readFileSync(join(root, 'out', 'plugins', 'video-broll', 'graphs', 'broll-line.yaml')))
       .toEqual(readFileSync(join(repo, 'graphs', 'video', 'broll-line.yaml')));
-    const hwp = archiveNames(readFileSync(join(root, 'out', entry('elanous-hwp').artifact.key)));
-    expect(hwp).toContain('skills/hwp-read/SKILL.md');
-    expect(hwp).toContain('scripts/hwp.py');
-    expect(hwp).toContain('nodes/to-md.yaml');
+    const hangul = archiveNames(readFileSync(join(root, 'out', entry('hangul-docs').artifact.key)));
+    for (const name of ['skills/hangul-docs/SKILL.md', 'scripts/hangul.mjs', 'nodes/read.yaml', 'nodes/create.yaml', 'nodes/fill.yaml', 'nodes/convert.yaml', 'THIRD_PARTY_NOTICES.md']) {
+      expect(hangul).toContain(name);
+    }
+    expect(entry('elanous-hwp')).toBeUndefined();
     expect(verifyIndex({ marketplaceBytes: readFileSync(join(root, 'out', 'marketplace.json')),
       signatureText: readFileSync(join(root, 'out', 'index.sig'), 'utf8'),
       trustedKeys: [{ keyId: pair.keyId, publicKey: pair.publicKey }] }).ok).toBe(true);
-    expect(treeNames(join(root, 'out', 'plugins', 'elanous-hwp'))).toEqual(hwp);
+    expect(treeNames(join(root, 'out', 'plugins', 'hangul-docs'))).toEqual(hangul);
+    expect(existsSync(join(root, 'out', 'plugins', 'elanous-hwp'))).toBe(false);
     expect(byName.get('image-first-shorts')?.bundled).toEqual([]);
     const shorts = archiveNames(readFileSync(join(root, 'out', entry('image-first-shorts').artifact.key)));
     for (const name of ['LICENSE', 'SOURCE.md', 'graphs/image-first-shorts.yaml', 'graphs/recipes.yaml', 'graphs/run-step.ts', 'skills/image-first-shorts/SKILL.md']) {

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DECISION-TIERS-COORDINATOR-OWN
+    module: src/ux-sim/sim-world/ops/decision-tiers-coordinator-own.ts

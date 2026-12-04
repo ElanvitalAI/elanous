@@ -698,6 +698,8 @@ BUN_MISSING_MSG="$(t 'bun not found: %s — run the installer again' 'bun 을 �
   printf '[ -n "${ELANOUS_HOME:-}" ] || export ELANOUS_HOME=%s\n' "$(shell_quote "$PREFIX")"
   printf '[ -n "${ELANOUS_STATE_DIR:-}" ] || export ELANOUS_STATE_DIR="$HOME/.elanous"\n'
   printf 'case ":$PATH:" in *:%s:*) ;; *) export PATH=%s:"$PATH" ;; esac\n' "$(shell_quote "$PREFIX/bin")" "$(shell_quote "$PREFIX/bin")"
+  # HQ-CLI-RESIDENT: a gate-shaped read (work next · msg list · work hq-tool) is answered by the local nexus before bun starts.
+  printf '[ -r %s ] && . %s\n' "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/hq-fast.sh")" "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/hq-fast.sh")"
   printf 'if [ ! -x %s ]; then\n' "$(shell_quote "$BUN_EXEC")"
   printf '  printf '\''%s\\n'\'' %s >&2\n' "$BUN_MISSING_MSG" "$(shell_quote "$BUN_EXEC")"
   printf '  exit 127\n'

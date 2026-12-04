@@ -159,7 +159,7 @@ describe('research 정의 문면', () => {
 });
 
 // 표지 주석 정리는 별도 계획(W1~W5) — 여기선 «늘지 않게»만 막는다. 줄이면 상한도 같이 낮춘다.
-const FORK_MARKER_LINE_CEILING = 76;
+const FORK_MARKER_LINE_CEILING = 1;
 describe('래칫 — src·plugins 의 사본 이름 표지 줄 수', () => {
   test(`비시험 파일의 표지 줄 ≤ ${FORK_MARKER_LINE_CEILING}`, () => {
     const res = spawnSync('rg', ['-i', '--count', '--no-filename', 'claude-code-fork', 'src', 'plugins', '--glob', '!*.test.ts'], { cwd: REPO_ROOT, encoding: 'utf8' });

@@ -19,7 +19,8 @@
  */
 import { listDispatchRuns } from '../../dispatch/dispatch-metrics.js';
 
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 
 const DEFAULT_LIMIT = 50;

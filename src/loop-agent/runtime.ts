@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, readRetros, retro, retroDue, retroLine, shellIntent, shellPlan, type ActionRow, type RetroEntry, type ShellPlan, type SmartConfig } from './v3/smart.js';
 import type { AgentSoul } from './v3/agent-yaml.js';
+import { classifyVoiceReply, openingSentence } from './voice-refusal.js';
 import { raise as raiseIncident, readback as incidentReadback, resolve as resolveIncident, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
 import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, readFailureOwner } from '../kit/incident/read-failure.js';
 import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
@@ -68,7 +69,8 @@ export interface AgentBody {
   readonly rights?: { readonly text: string; run(cmd: Record<string, unknown>, from: string): Promise<{ readonly status: 'done' | 'refused' | 'denied'; readonly line: string; readonly refs: readonly string[] } | null> };
 }
 
-export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
+/** `opts.exclude` (DSP-VOICE-REFUSAL-LOOP): `provider/model` ids not to ask this turn — the one retry after a refusal. */
+export interface VoiceLlm { complete(system: string, user: string, opts?: { readonly exclude?: readonly string[] }): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
 export interface AgentPorts {
   readonly memory: AgentMemory;
   /** Durable mail, deduped by key (null = already sent). */
@@ -305,7 +307,7 @@ interface TickRun {
   readonly lvl: AgentLevel; readonly state: AgentState; ctx: BodyCtx | null;
   readonly smart: ShellSmart | null; planOut: ShellPlan | null; smartRows: ActionRow[]; learned: { created: string[]; promoted: string[] } | null; retro: RetroEntry | null;
   obs: Observation | null; ok: boolean | null; err: string | null; subjectLost: boolean;
-  plan: PlannedAction[]; acted: string[]; refused: string[]; failed: string[]; candidates: string[]; promoted: string[]; journal: JournalRow[];
+  plan: PlannedAction[]; actionSlotsUsed: number; acted: string[]; refused: string[]; failed: string[]; candidates: string[]; promoted: string[]; journal: JournalRow[];
   breach: TickReport['breach']; escalated: boolean; walked: string[];
   /** DETECT-TO-ACTION: why each planned action waits (cooldown · parked) — the 11-27 journals counted these as «거절». */
   deferred: string[];
@@ -347,7 +349,9 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `권한 꺼짐(카드 rights.actions 밖) — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     }
     // a parked target does not take a slot of max_per_tick from the targets that can still move (SUPERVISOR-JOURNAL-DEFECTS)
-    r.plan = planned.filter(p => card.rights.actions.includes(p.action) && !isParked(state, `${p.action}:${p.target}`, now)).slice(0, Math.max(0, card.rights.maxPerTick));
+    r.plan = planned.filter(p => card.rights.actions.includes(p.action) && !isParked(state, `${p.action}:${p.target}`, now)).slice(0, Math.max(0, card.rights.maxPerTick - r.actionSlotsUsed));
+    // Reserve slots across every act-node visit, even if an attempt is deferred.
+    r.actionSlotsUsed += r.plan.length;
     if (r.lvl === 'shadow') for (const pa of r.body.plan(obs, ctx).slice(0, card.rights.maxPerTick))
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `shadow — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     // a failure streak older than the pattern window is forgotten (its target is long gone or long fixed)
@@ -549,7 +553,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
   return withPolicies(opts.policies ?? baseCard.policies, async () => {
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
     const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
-      plan: [], acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
+      plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
       smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
     const visits = new Map<string, number>();
@@ -584,7 +588,9 @@ export interface VoiceMessage { readonly id: number | string; readonly from: str
   /** MAIL-CAPS-IMPORTANCE: the mail's canonical kind / intent · ledger priority · refs (dedupKey:/causeRef:) · the body without the
    *  context the inbox pass appends (the dedupe key reads this). Absent = immediate (a person at the terminal · els · ✋). */
   readonly kind?: string | null; readonly priority?: number | null; readonly refs?: readonly string[]; readonly rawBody?: string }
-export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean }
+/** `withheld` (DSP-VOICE-REFUSAL-LOOP): the voice refused its own role on every model asked — the reply is NOT mailed (the own-inbox
+ *  door acks the mail instead) and incident `voice-refused:<agent>` (owner TC) carries it. */
+export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean; readonly withheld?: boolean }
 
 export type VoiceCmd =
   | { cmd: 'act'; action: string; target: string; why?: string }
@@ -722,6 +728,17 @@ function foldedActionIncident(deps: VoiceDeps, msg: VoiceMessage, why: string, n
   } catch { /* fail-soft: the folded reply still goes out */ }
 }
 
+/** DSP-VOICE-REFUSAL-LOOP: every model asked refused the agent's role — ONE incident per agent (merged while unresolved), owned by TC
+ *  (the prompt / the route is a tech fault), the agent's L0 coordinating. No incident port → nothing (the withheld turn is still in
+ *  cases.jsonl as kind voice-refused). */
+function voiceRefusedIncident(deps: VoiceDeps, msg: VoiceMessage, models: readonly string[], now: Date): void {
+  const io = deps.ports.incidents; if (!io) return;
+  try {
+    raiseIncident(io, { key: `voice-refused:${deps.card.id}`, owner: 'TC', coordinator: deps.card.supervisor, by: deps.card.address,
+      detail: `${deps.card.name}: 목소리가 자기 역할 지시를 «주입»으로 거절 (${models.join(' → ')}) — ${msg.from} ${msg.channel}#${msg.id} 답 보류 · 프롬프트·모델 사슬 점검`, refs: [`${msg.channel}:${msg.id}`] }, now);
+  } catch { /* fail-soft: the case row is the fact */ }
+}
+
 /** MAIL-CAPS-IMPORTANCE: one voice message's lane from the shared rule (kit/mail-importance) — records the dedupe key, and a batched
  *  body in `state.voiceDigest`. A ✋ (channel hand) and a non-mail channel (els · terminal) are immediate. */
 export function voiceLane(state: AgentState, msg: VoiceMessage, answer: boolean, now: Date): ImportanceVerdict & { readonly record?: () => void } {
@@ -762,8 +779,8 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     const refs = [`${msg.channel}:${msg.id}`, ...r.refs];
     const reply = `${r.reply}\n— 근거: ${refs.join(' ')} · ${card.name}(${card.address} · L0 ${card.supervisor})`;
     mem.appendCase({ at, kind: 'voice', subject: `${msg.channel}#${msg.id}`, why: reply.slice(0, 400), refs, decidedBy: card.address, supervisedBy: card.supervisor,
-      extra: { from: msg.from, folded: r.folded, model: r.model, escalated: r.escalated, actions: r.actions, voicePerHourMax: card.voice.perHourMax } });
-    mem.appendThread(threadKey, { at, from: msg.from, text: msg.body.slice(0, 1_000), reply: r.reply.slice(0, 1_000) });
+      extra: { from: msg.from, folded: r.folded, model: r.model, escalated: r.escalated, actions: r.actions, voicePerHourMax: card.voice.perHourMax, ...(r.withheld ? { withheld: true } : {}) } });
+    mem.appendThread(threadKey, { at, from: msg.from, text: msg.body.slice(0, 1_000), reply: r.reply.slice(0, 1_000), ...(r.withheld ? { refused: true } : {}), ...(r.folded ? { folded: true } : {}) });
     return { msg, ...r, refs, reply };
   };
   if (lvl.level === 'off' || lvl.level === 'shadow')
@@ -818,6 +835,25 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     const why2 = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
     if (answer) foldedActionIncident(deps, msg, why2, now);
     return finish({ folded: true, reply: foldedReply(card, obs, state, why2, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
+  }
+  // DSP-VOICE-REFUSAL-LOOP (0.4.5 P0): a reply that refuses the agent's own role is not an answer — never mailed. One retry on the
+  // next model of the chain (the refusing model excluded) · refused again (or no other model) → incident voice-refused:<agent>
+  // (owner TC · the L0 coordinates) and the turn is withheld (thread-marked refused → never replayed as precedent).
+  if (classifyVoiceReply(out.text) === 'refusal') {
+    const refusedBy: string[] = [out.model];
+    mem.appendCase({ at, kind: 'voice-refused', subject: `${msg.channel}#${msg.id}`, why: `${out.model} 역할 지시 거절 → 다음 모델로 1회 재시도`, refs: [`${msg.channel}:${msg.id}`], decidedBy: card.address, supervisedBy: card.supervisor, extra: { from: msg.from, model: out.model, retry: false, head: openingSentence(out.text) } });
+    let retry: { text: string; model: string } | null = null;
+    try { retry = await llm!.complete(prompt.system, prompt.user, { exclude: refusedBy }); if (!retry.text.trim()) retry = null; } catch { retry = null; }
+    if (retry && classifyVoiceReply(retry.text) !== 'refusal') out = retry;
+    else {
+      if (retry) {
+        refusedBy.push(retry.model);
+        mem.appendCase({ at, kind: 'voice-refused', subject: `${msg.channel}#${msg.id}`, why: `${retry.model} 도 역할 지시 거절 → 답 보류 · 사건 voice-refused:${card.id}`, refs: [`${msg.channel}:${msg.id}`], decidedBy: card.address, supervisedBy: card.supervisor, extra: { from: msg.from, model: retry.model, retry: true, head: openingSentence(retry.text) } });
+      }
+      mem.writeState(state);
+      voiceRefusedIncident(deps, msg, refusedBy, now);
+      return finish({ folded: true, withheld: true, reply: `[${card.name} · 목소리 거절 보류] ${refusedBy.join(' → ')} 가 역할 지시를 거절 — 답을 보내지 않고 사건 voice-refused:${card.id}(TC) 로 올림`, refs: [`incident:voice-refused:${card.id}`], actions: [actionToken('voice-refused', refusedBy.join('>'))], model: null, escalated: true });
+    }
   }
   const parsed = parseVoice(out.text);
   if (digest.length) { state.voiceDigest = []; delete state.voiceDigestOverflow; }

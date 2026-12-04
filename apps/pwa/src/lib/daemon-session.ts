@@ -43,6 +43,11 @@ export function loadSessionId(): string | null {
 // so opening a project's chat never re-binds the person's current general conversation to that project.
 const PROJECT_SESSION_KEY_PREFIX = 'elanous.daemon.projectSession.';
 
+/** DESKTOP-PROJECT-CHATS — where the open conversation of a project (or, without one, the general slot) is remembered. */
+export function sessionSlotKey(projectId?: string | null): string {
+  return projectId ? PROJECT_SESSION_KEY_PREFIX + projectId : STORAGE_KEY;
+}
+
 /** The project this chat page belongs to (`?project=<id>`), unless an explicit `?session=` names the conversation. */
 export function chatProjectId(): string | undefined {
   if (typeof window === 'undefined') return undefined;

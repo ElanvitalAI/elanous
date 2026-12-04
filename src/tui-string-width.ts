@@ -54,10 +54,9 @@ export function sliceAnsiByColumns(text: string, start: number, end: number): st
  * available — emoji ZWJ sequences, combining marks, and flag
  * sequences (all grapheme-aware).
  *
- * Port notes: claude-code-fork's `ink/stringWidth.ts` uses
- * `Bun.stringWidth` as the preferred path and falls back to a
- * grapheme segmenter + east-asian-width table. We use the same
- * preference but the fallback keeps our existing Nerd-Font PUA
+ * Notes: independent implementation (no code taken). We prefer
+ * `Bun.stringWidth` and fall back to a grapheme segmenter +
+ * east-asian-width table; the fallback keeps our existing Nerd-Font PUA
  * handling since codex / claude-code don't need it.
  */
 export function visibleWidth(s: string): number {

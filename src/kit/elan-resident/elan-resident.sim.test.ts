@@ -12,6 +12,8 @@ import { tickAgent } from '../../loop-agent/runtime.js';
 import { createBody, type Cell, type DspDeps, type Hand, type Hint } from '../../loop-agent/bodies/hand-steward.js';
 import { lintAgentDir } from '../../loop-agent/v3/agent-yaml.js';
 import { supervisorTick } from '../../loop-agent/v3/supervisor.js';
+import { agentVoiceLlm, loopVoicePolicy, resetExhaustedVoiceProviders } from '../../loop-agent/role-llm.js';
+import { DEFAULT_LLM } from '../resource-facts/defaults.js';
 import { discoverWorkers, mergeDiscovered } from './discovery.js';
 import { parseElanResident, parseBrainPicks, withElanOrgans, type ElanOrganDeps, type ElanResidentSpec } from './index.js';
 
@@ -159,6 +161,36 @@ describe('self-check on a toy body (contradiction · budget · fail-safe)', () =
       expect(body.plan(o, ctx(11, state)).map(p => p.target)).toEqual(['A', 'B']);
       expect(o.incidents?.[0]?.detail).toContain('두뇌 막힘');
     }
+  });
+  test('apex route exhaustion and hourly limit retain the rule ladder and escalate to OP', async () => {
+    resetExhaustedVoiceProviders();
+    try {
+      const calls: string[] = [];
+      const routed = agentVoiceLlm(
+        { id: 'dsp', voice: { role: 'coordinator', model: 'apex' } },
+        { site: 'test:brain', declaredModelOnly: true, purpose: 'brain' },
+        { resolve: () => null, fallbacks: () => [], provider: (name, model) => ({ name, model }),
+          stream: async (_prompt, options) => { calls.push(String(options.model)); throw new Error('provider unavailable'); } },
+        loopVoicePolicy(), DEFAULT_LLM.routes,
+        { sample: () => ({ levels: { sol: 'L0', terra: 'L0', default: 'L0' }, at: T0.toISOString() }), now: () => T0.getTime() },
+      );
+      expect(routed.grade).toBe('apex-judge');
+      expect(routed.chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'claude-acp', 'grok']);
+      const state = { acted: {} as Record<string, string> };
+      const body = withElanOrgans(toy(2, 2, ['A', 'B']), { ...spec, brain: { ...spec.brain!, model: 'apex' } },
+        { agentId: 'dsp', existence: 'x', brain: () => routed.llm });
+      await body.observe(ctx(0, state));
+      const failed = await body.observe(ctx(11, state));
+      expect(calls).toHaveLength(4);
+      expect(body.plan(failed, ctx(11, state)).map(p => p.target)).toEqual(['A', 'B']);
+      expect(failed.incidents?.[0]?.owner).toBe('OP');
+      expect(failed.incidents?.[0]?.detail).toContain('두뇌 막힘');
+      const limited = await body.observe(ctx(15, state));
+      expect(calls).toHaveLength(4);
+      expect(body.plan(limited, ctx(15, state)).map(p => p.target)).toEqual(['A', 'B']);
+      expect(limited.incidents?.[0]?.owner).toBe('OP');
+      expect(limited.incidents?.[0]?.detail).toContain('두뇌 예산 소진 1/1(시간)');
+    } finally { resetExhaustedVoiceProviders(); }
   });
   test('parseBrainPicks keeps only table pairs · caps · unparseable = null', () => {
     const table = [{ action: 'assign', target: 'X@H1', why: 'w' }, { action: 'assign', target: 'Y@H2', why: 'w' }];

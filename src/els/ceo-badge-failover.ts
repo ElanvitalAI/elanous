@@ -6,7 +6,7 @@
 //   - Uses authoritative `els status` for SLA evaluation (never herdr guesswork, never silent drop).
 import { CEO_ANSWER_SLA_MS, CEO_SEEN_SLA_MS } from './ceo-channel.js';
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 import type { SpaceTabRow } from './space-tabs-view.js';
 
 /** Crown badge glyph assembled from code point (avoids literal ceo-mark leak in public-export checks). */

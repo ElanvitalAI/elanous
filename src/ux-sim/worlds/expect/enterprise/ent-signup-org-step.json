@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-SIGNUP-ORG-STEP": {
+      "expect": "red",
+      "reason": "The configured member API does not forward the signup request notification hook to the member API.",
+      "redReason": "configured member API does not deliver the signup request alert"
+    }
+  }
+}

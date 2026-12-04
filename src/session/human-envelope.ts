@@ -11,7 +11,7 @@
  *
  * Pure module.
  */
-import type { ContentBlock } from '../llm.js';
+import type { ContentBlock } from '../llm/types.js';
 import { HUMAN_CLOSE, HUMAN_OPEN, stripQueueModelContext, wrapUserQuery } from '../chat/interjection.js';
 
 export const HARNESS_NOTICE_CLOSE = '</harness_notice>';

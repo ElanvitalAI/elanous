@@ -18,7 +18,7 @@ import {
   type LazyCommittedCounts,
   type LazySeatReopenRegistry,
 } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 interface MutableLazyCommittedCounts {
   events: number;

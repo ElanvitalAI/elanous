@@ -25,7 +25,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // the session-facing transcript across turns.
 
 import { createHash } from 'node:crypto';
-import type { LLMMessage, LLMOpts } from '../llm.js';
+import type { LLMMessage, LLMOpts } from '../llm/types.js';
 import type { CompactProvider } from '../compact/provider.js';
 import { truncateProportional } from '../compact/truncate-proportional.js';
 import { appendArchiveEntry, archiveReferencePath, getDefaultArchiveDir, inspectArchive } from '../compact/archive.js';

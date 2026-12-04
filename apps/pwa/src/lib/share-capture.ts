@@ -4,73 +4,12 @@
 //   ② 내부 주소(사설·tailnet IP · *.ts.net · *.local · localhost:포트) · 토큰 모양 · 홈 경로 · 메일 · 계정 잔량/금액(Live 공개 가림 규칙).
 //   ③ `data-share-hide` 가 붙은 요소(연결 줄 등)는 통째로 회색 칸으로 바꾼다.
 // 결과 PNG 는 캔버스가 만든다(글자 메타 없음). 데몬이 받을 때 «그림 아닌» 덩어리를 한 번 더 걷는다(이중 방어).
-import { makePublicMasker } from './live-public';
-
-const MASK = '•••';
-
-const RULES: Array<[RegExp, string]> = [
-  // tokens
-  [/\b(?:elt|els)_[A-Za-z0-9_-]{8,}/g, MASK],
-  [/\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{10,}/g, MASK],
-  [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, MASK],
-  [/\bxox[abpr]-[A-Za-z0-9-]{10,}/g, MASK],
-  [/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/g, MASK], // Telegram bot token shape
-  [/(Bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi, `$1${MASK}`],
-  [/([?&](?:token|access_token|key|auth|code)=)[^&\s"'<>]+/gi, `$1${MASK}`],
-  // internal addresses (with an optional :port)
-  [/\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{2,5})?\b/g, MASK],
-  [/\b192\.168\.\d{1,3}\.\d{1,3}(?::\d{2,5})?\b/g, MASK],
-  [/\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(?::\d{2,5})?\b/g, MASK],
-  [/\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?::\d{2,5})?\b/g, MASK],
-  [/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d{2,5})?\b/gi, 'tailnet-host'],
-  [/\b[a-z0-9-]+\.local(?::\d{2,5})?\b/gi, 'local-host'],
-  [/\blocalhost:\d{2,5}\b/gi, 'localhost'],
-  // people
-  [/\/(?:Users|home)\/[^/\s"'<>]+/g, '~'],
-  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, `${MASK}@${MASK}`],
-];
-
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Values of THIS device that must never appear (host, daemon host, token). Short or empty values are ignored. */
-export function shareLiterals(input: { pageHost?: string; baseUrl?: string; token?: string }): string[] {
-  const out = new Set<string>();
-  const add = (v: string | undefined) => { if (v && v.trim().length >= 4) out.add(v.trim()); };
-  add(input.token);
-  add(input.pageHost);
-  if (input.baseUrl) {
-    try { const u = new URL(input.baseUrl); add(u.host); add(u.hostname); add(input.baseUrl.replace(/\/$/, '')); } catch { add(input.baseUrl); }
-  }
-  return [...out].sort((a, b) => b.length - a.length);
-}
-
-/** Mask one string; `hits` counts replacements (shown to the person as «가린 항목 N개»). */
-export function maskShareText(text: string, literals: readonly string[] = []): { text: string; hits: number } {
-  let hits = 0;
-  let out = text;
-  for (const literal of literals) {
-    const re = new RegExp(escapeRe(literal), 'g');
-    out = out.replace(re, () => { hits++; return MASK; });
-  }
-  for (const [re, to] of RULES) out = out.replace(re, (...m: string[]) => { hits++; return to.replace('$1', m[1] ?? ''); });
-  const publicMask = makePublicMasker([]);
-  const after = publicMask(out, false);
-  if (after !== out) hits++;
-  return { text: after, hits };
-}
-
-/** Mask serialized markup: scripts out, form values blank, then every rule over text AND attributes. */
-export function maskShareMarkup(markup: string, literals: readonly string[] = []): { markup: string; hits: number } {
-  const stripped = markup
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, '')
-    .replace(/(<input\b[^>]*?\bvalue=)("[^"]*"|'[^']*')/gi, '$1""')
-    .replace(/(<textarea\b[^>]*>)[\s\S]*?(<\/textarea>)/gi, '$1$2');
-  const { text, hits } = maskShareText(stripped, literals);
-  return { markup: text, hits };
-}
+//
+// 텍스트/마크업 가림 코어는 만드는 쪽(src/share/public-mask.ts) 에 있다 — OP #125405: 루트 프로그램(ux-sim) 이
+// 같은 마스커를 쓰면서 src → apps/pwa 역방향 import 로 루트 tsc 가 PWA paths 별칭을 끌어들이던 것을 바로잡는다.
+// 여기(브라우저)는 재수출 + 화면 캡처(캔버스) 만 담는다.
+export { maskShareText, maskShareMarkup, shareLiterals } from '../../../../src/share/public-mask';
+import { maskShareMarkup } from '../../../../src/share/public-mask';
 
 export interface ShareCaptureResult { blob: Blob; hits: number; width: number; height: number }
 

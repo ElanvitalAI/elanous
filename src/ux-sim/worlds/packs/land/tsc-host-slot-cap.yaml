@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TSC-HOST-SLOT-CAP
+    module: src/ux-sim/sim-world/land/tsc-host-slot-cap.ts

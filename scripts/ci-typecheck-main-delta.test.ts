@@ -42,18 +42,34 @@ function fixture(): { root: string; baseline: string; temp: string; fakeBin: str
   const fakeBunx = join(fakeBin, 'bunx');
   writeFileSync(fakeBunx, '#!/bin/sh\n[ "$1" = tsc ] && [ "$2" = --noEmit ] && [ "$3" = --pretty ] && [ "$4" = false ] || exit 64\ncat tsc-diagnostics.txt\nexit 1\n');
   chmodSync(fakeBunx, 0o755);
+  const host = join(root, 'home', 'source', 'elanous-agent');
+  mkdirSync(join(host, 'scripts', 'land'), { recursive: true });
+  mkdirSync(join(host, 'graphs', 'policies'), { recursive: true });
+  writeFileSync(join(host, 'scripts', 'land', 'tsc-radius.ts'), 'host runner');
+  writeFileSync(join(host, 'graphs', 'policies', 'tsc-radius.yaml'), 'host policy');
   const fakeBun = join(fakeBin, 'bun');
-  writeFileSync(fakeBun, '#!/bin/sh\n[ "$1" = install ] && [ "$2" = --frozen-lockfile ] || exit 64\nprintf "%s\\n" "$PWD" > "$BASELINE_INSTALL_MARKER"\nmkdir -p node_modules\n');
+  writeFileSync(fakeBun, `#!/bin/sh
+if [ "$1" = install ] && [ "$2" = --frozen-lockfile ]; then
+  printf '%s\\n' "$PWD" > "$BASELINE_INSTALL_MARKER"
+  mkdir -p node_modules
+  exit 0
+fi
+[ "$1" = "$HOME/source/elanous-agent/scripts/land/tsc-radius.ts" ] && [ "$2" = slot ] && [ "$3" = --kind ] && [ "$4" = land-full ] && [ "$5" = --owner ] && [ "$7" = -- ] || exit 64
+printf '%s %s\\n' "$6" "$PWD" >> "$SLOT_MARKER"
+if [ "${'$'}{REFUSE_LABEL:-}" = "$6" ]; then echo 'TSC_SLOT refused reason=no-free-slot' >&2; exit 75; fi
+shift 7
+exec "$@"
+`);
   chmodSync(fakeBun, 0o755);
   return { root: repo, baseline, temp, fakeBin };
 }
 
-function run(root: string, baseline: string, temp: string, fakeBin: string) {
+function run(root: string, baseline: string, temp: string, fakeBin: string, refuseLabel = '') {
   const script = join(dirname(fileURLToPath(import.meta.url)), 'ci-typecheck-main-delta.sh');
   return spawnSync('bash', [script, baseline], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, TMPDIR: temp, BASELINE_INSTALL_MARKER: join(temp, 'baseline-install-path') },
+    env: { ...process.env, HOME: join(dirname(root), 'home'), PATH: `${fakeBin}:${process.env.PATH ?? ''}`, TMPDIR: temp, BASELINE_INSTALL_MARKER: join(temp, 'baseline-install-path'), SLOT_MARKER: join(temp, 'slots'), REFUSE_LABEL: refuseLabel },
   });
 }
 
@@ -146,6 +162,38 @@ test('a failing diagnostics comparator fails closed', () => {
   const result = run(root, baseline, temp, fakeBin);
   expect(result.status).not.toBe(0);
   expect(result.stdout).not.toContain('new_errors=0');
+});
+
+test('both compilers use the host slot runner while keeping their own working trees', () => {
+  const { root, baseline, temp, fakeBin } = fixture();
+  const result = run(root, baseline, temp, fakeBin);
+  expect(result.status).toBe(1);
+  const lines = readFileSync(join(temp, 'slots'), 'utf8').trim().split('\n');
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatch(/^main-delta:baseline .*\/base$/);
+  expect(lines[1]).toBe(`main-delta:integration ${root}`);
+});
+
+for (const label of ['baseline', 'integration']) {
+  test(`${label} slot refusal is unmeasured, not a diagnostic verdict`, () => {
+    const { root, baseline, temp, fakeBin } = fixture();
+    const result = run(root, baseline, temp, fakeBin, `main-delta:${label}`);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('TSC_SLOT refused');
+    expect(result.stderr).toContain('unmeasured');
+    expect(result.stdout).not.toContain('new_errors=');
+    expect(readFileSync(join(temp, 'slots'), 'utf8').trim().split('\n')).toHaveLength(label === 'baseline' ? 1 : 2);
+    expect(git(root, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  });
+}
+
+test('missing host runner fails closed', () => {
+  const { root, baseline, temp, fakeBin } = fixture();
+  rmSync(join(dirname(root), 'home', 'source', 'elanous-agent', 'scripts', 'land', 'tsc-radius.ts'));
+  const result = run(root, baseline, temp, fakeBin);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('host-slot-runner-unavailable');
+  expect(result.stdout).not.toContain('new_errors=');
 });
 
 test('an invalid baseline refuses before running tsc', () => {

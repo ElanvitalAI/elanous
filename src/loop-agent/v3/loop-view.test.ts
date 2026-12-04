@@ -143,6 +143,21 @@ describe('els rows · view tabs', () => {
     writeLoopViewTab(state, { agent: 'steward-mail', ws: null });
     expect(readLoopViewTabs(state)).toEqual([]);
   });
+  test('LOOP-VIEW-NO-GARBAGE: one view per agent on the current install — duplicates and older-install views close', () => {
+    const known = new Map([['steward-mail', 'COS']]);
+    const decl = [{ agent: 'steward-mail', ws: 'OP' }];
+    const cmd = (bin: string): string[] => ['/bun', bin, 'loop', 'view', 'steward-mail'];
+    const oldBin = '/v/0.4.3/node_modules/elanous/bin/elanous.mjs', newBin = '/v/0.4.5/node_modules/elanous/bin/elanous.mjs';
+    const dup = { panes: [{ tab: 'ta', workspace: 'OP', command: cmd(newBin) }, { tab: 'tb', workspace: 'OP', command: cmd(newBin) }] };
+    expect(planLoopViewTabs(decl, dup, known)).toEqual({ open: [], close: [{ tab: 'tb', agent: 'steward-mail' }] });
+    const railed = { panes: [{ tab: 'to', workspace: 'OP', command: cmd(oldBin) }] };
+    expect(planLoopViewTabs(decl, railed, known, { currentBin: newBin })).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 'to', agent: 'steward-mail' }] });
+    expect(planLoopViewTabs(decl, railed, known)).toEqual({ open: [], close: [] });
+    const mixed = { panes: [{ tab: 'to', workspace: 'OP', command: cmd(oldBin) }, { tab: 'tn', workspace: 'OP', command: cmd(newBin) }] };
+    expect(planLoopViewTabs(decl, mixed, known, { currentBin: newBin })).toEqual({ open: [], close: [{ tab: 'to', agent: 'steward-mail' }] });
+    const bare = { panes: [{ tab: 'tx', workspace: 'OP', command: ['eln', 'loop', 'view', 'steward-mail'] }] };
+    expect(planLoopViewTabs(decl, bare, known, { currentBin: newBin })).toEqual({ open: [], close: [] });
+  });
 });
 
 describe('screen', () => {

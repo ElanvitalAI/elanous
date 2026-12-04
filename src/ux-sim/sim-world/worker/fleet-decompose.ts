@@ -1,0 +1,208 @@
+// SIM-WORLD worker · FLEET-GOAL-AUTO-DECOMPOSE (0.4.5 P0 · 대표 12-04 05:29). The real graph (graphs/work/goal-decompose.yaml) over
+// the real handlers (src/worker/fleet-decompose-graph.ts) with a fake world: a repo of named files, an outcomes ledger, a brain
+// that answers scripted plans, a board, a fleet whose children answer `CHILD_RESULT <id> pr=<n>` (or fail), a decision ledger.
+// Seven scenes: a big cell → 5 sub-cells in dependency order · a cyclic plan rejected and re-planned · a tiny cell untouched ·
+// an open-question cell → decision card, no launch · a sub-cell that fails twice → the parent blocked with the autopsy ·
+// a big cell the brain cannot split → indivisible (hand to a tab/Pod · no capsule · no board row · no card) ·
+// every board write refused (HQ relay too) → needs a person, no sub-cell launched.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runGoalDecompose, type DecomposeCard, type FleetDecomposePorts } from '../../../worker/fleet-decompose-graph.js';
+import { loadFleetDecomposePolicy, type DecomposeGoal, type SubCell } from '../../../worker/fleet-decompose.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+
+type Outcome = SimWorldScenarioOutcome;
+const canon = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) : x);
+const same = (name: string, got: unknown, want: unknown): Outcome | null =>
+  canon(got) === canon(want) ? null : { ok: false, reason: `${name} mismatch`, diff: `got ${canon(got)} · want ${canon(want)}` };
+const first = (...c: (Outcome | null)[]): Outcome => c.find((x) => x !== null) ?? { ok: true };
+
+const REPO = new Set([
+  'src/ent/orgs.ts', 'src/ent/members.ts', 'src/ent/billing.ts', 'src/ent/invites.ts', 'src/ent/audit.ts', 'src/ent/migrate.ts', 'src/ent/space.ts',
+  'src/util/one-liner.ts',
+]);
+// importers (depth 1) — orgs.ts is imported by members.ts and billing.ts
+const IMPORTERS: Readonly<Record<string, readonly string[]>> = { 'src/ent/orgs.ts': ['src/ent/members.ts', 'src/ent/billing.ts'] };
+
+const sub = (id: string, files: string[], dependsOn: string[] = []): Record<string, unknown> =>
+  ({ id, title: `${id} step`, files, done_when: `bun test ${files[0]!.replace(/\.ts$/, '.test.ts')} passes`, depends_on: dependsOn,
+    sim: `eln sim new enterprise/${id} --cell ${id} --title "${id} proves its step"` });
+
+const FIVE = { subcells: [
+  sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts']),
+  sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
+  sub('ENT-LEDGER-UNIFY-3', ['src/ent/invites.ts']),
+  sub('ENT-LEDGER-UNIFY-4', ['src/ent/migrate.ts'], ['ENT-LEDGER-UNIFY-2', 'ENT-LEDGER-UNIFY-3']),
+  sub('ENT-LEDGER-UNIFY-5', ['src/ent/space.ts'], ['ENT-LEDGER-UNIFY-4']),
+] };
+const CYCLIC = { subcells: [
+  sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts'], ['ENT-LEDGER-UNIFY-2']),
+  sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
+] };
+const TWO = { subcells: [
+  sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts']),
+  sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
+] };
+
+const BIG_GOAL: DecomposeGoal = { id: 'g1', cellId: 'ENT-LEDGER-UNIFY', goal: [
+  'ENT-LEDGER-UNIFY — one orgs table — five modules (src/ent/members.ts · src/ent/billing.ts · src/ent/invites.ts · src/ent/audit.ts) · migration',
+  '',
+  'Done-when (cell): five modules read and write one member DB',
+  '',
+  'Rules (read AGENTS.md):',
+  '- Last line: `CHILD_RESULT ENT-LEDGER-UNIFY pr=<number>`',
+].join('\n') };
+const TINY_GOAL: DecomposeGoal = { id: 'g2', cellId: 'ONE-LINER-FIX', goal: 'ONE-LINER-FIX — trim the trailing space in `src/util/one-liner.ts`\n\nDone-when (cell): bun test src/util/one-liner.test.ts passes' };
+const DESIGN_GOAL: DecomposeGoal = { id: 'g3', cellId: 'ENT-SIGNUP-ORG-STEP', goal: [
+  'ENT-SIGNUP-ORG-STEP — ask the company at signup',
+  '',
+  'Done-when (cell): signup asks the company code',
+  'Open questions:',
+  '- one company code per org, or one per invite?',
+  '- does a personal account skip the step?',
+].join('\n') };
+
+interface World {
+  readonly ports: FleetDecomposePorts;
+  readonly prompts: string[];
+  readonly registered: string[];
+  readonly launches: string[];
+  readonly cards: DecomposeCard[];
+  readonly blocked: string[];
+  readonly root: string;
+}
+
+function world(opts: { plans: unknown[]; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; random: () => number }): World {
+  const root = mkdtempSync(join(tmpdir(), 'sim-fleet-decompose-'));
+  const prompts: string[] = []; const registered: string[] = []; const launches: string[] = []; const cards: DecomposeCard[] = []; const blocked: string[] = [];
+  let answer = 0;
+  let pr = 43000 + Math.floor(opts.random() * 100) * 10;
+  const ports: FleetDecomposePorts = {
+    policy: loadFleetDecomposePolicy(),
+    fileExists: (p) => REPO.has(p),
+    pathState: (p) => (REPO.has(p) ? 'file' : [...REPO].some((f) => f.startsWith(`${p}/`)) ? 'dir' : 'missing'),
+    listFiles: () => [...REPO],
+    radiusOf: (files) => files.flatMap((f) => IMPORTERS[f] ?? []),
+    pastFailures: (cell) => opts.pastFailures?.[cell] ?? 0,
+    llm: async (system, user) => { prompts.push(`${system}\n${user}`); return JSON.stringify(opts.plans[Math.min(answer++, opts.plans.length - 1)]); },
+    register: async (s: SubCell, parent) => {
+      if (opts.boardRefuses) return { ok: false, detail: '원장 쓰기는 지금 본부로 보내라 (relay: ssh exit 255)' };
+      registered.push(`${s.id}<${parent.cellId}${s.dependsOn.length ? `|after ${s.dependsOn.join('+')}` : ''}`); return { ok: true, detail: 'added' }; },
+    runSubCell: async (s, attempt) => {
+      launches.push(`${s.id}#${attempt}`);
+      if (opts.failAlways?.includes(s.id)) return { ok: false, pr: null, summary: `tool budget spent before ${s.files[0]}` };
+      pr += 1;
+      return { ok: true, pr, summary: `CHILD_RESULT ${s.id} pr=${pr} head=abcdefabcdef tests=3/0 done` };
+    },
+    verifyParent: async () => ({ verdict: 'pass', detail: 'sim enterprise/ENT-LEDGER-UNIFY 5/0' }),
+    raiseCard: async (card) => { cards.push(card); return { ok: true, id: `D-${cards.length}`, detail: 'raised' }; },
+    markBlocked: async (parent, autopsy) => { blocked.push(`${parent.cellId}: ${autopsy}`); return { ok: true, detail: 'marked' }; },
+  };
+  return { ports, prompts, registered, launches, cards, blocked, root };
+}
+
+async function inWorld(opts: Parameters<typeof world>[0], goal: DecomposeGoal, check: (w: World, out: Awaited<ReturnType<typeof runGoalDecompose>>) => Outcome): Promise<Outcome> {
+  const w = world(opts);
+  try { return check(w, await runGoalDecompose(goal, w.ports, { root: w.root })); } finally { rmSync(w.root, { recursive: true, force: true }); }
+}
+
+/** past failures 4 → big → five sub-cells: 1 → 2 · 3 · (2,3) → 4 → 5 — four dependency waves: {1 ∥ 3} → 2 → 4 → 5. */
+async function bigFiveScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [FIVE], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'decomposed'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'register', 'fan-out', 'final-verify', 'decomposed']),
+    same('size', [out.size?.size_class, out.size?.past_failures], ['big', 4]),
+    same('registered', w.registered, ['ENT-LEDGER-UNIFY-1<ENT-LEDGER-UNIFY', 'ENT-LEDGER-UNIFY-2<ENT-LEDGER-UNIFY|after ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-3<ENT-LEDGER-UNIFY',
+      'ENT-LEDGER-UNIFY-4<ENT-LEDGER-UNIFY|after ENT-LEDGER-UNIFY-2+ENT-LEDGER-UNIFY-3', 'ENT-LEDGER-UNIFY-5<ENT-LEDGER-UNIFY|after ENT-LEDGER-UNIFY-4']),
+    same('launch order', w.launches, ['ENT-LEDGER-UNIFY-1#1', 'ENT-LEDGER-UNIFY-3#1', 'ENT-LEDGER-UNIFY-2#1', 'ENT-LEDGER-UNIFY-4#1', 'ENT-LEDGER-UNIFY-5#1']),
+    same('waves', out.lanes.map((l) => [l.wave, l.subcells]), [[0, ['ENT-LEDGER-UNIFY-1']], [0, ['ENT-LEDGER-UNIFY-3']], [1, ['ENT-LEDGER-UNIFY-2']], [2, ['ENT-LEDGER-UNIFY-4']], [3, ['ENT-LEDGER-UNIFY-5']]]),
+    same('prs', Object.keys(out.prs).length, 5),
+    same('llm calls', w.prompts.length, 1),
+    same('cards', w.cards.length, 0),
+  ));
+}
+
+/** a cyclic plan → verify names the cycle → the brain plans again with the reason → the second plan runs. */
+async function cyclicReplanScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [CYCLIC, TWO], pastFailures: { 'ENT-LEDGER-UNIFY': 2 }, random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'decomposed'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'decompose', 'verify-plan', 'register', 'fan-out', 'final-verify', 'decomposed']),
+    same('llm calls', w.prompts.length, 2),
+    same('replan names the cycle', w.prompts[1]?.includes('cycle in depends_on: ENT-LEDGER-UNIFY-1 → ENT-LEDGER-UNIFY-2 → ENT-LEDGER-UNIFY-1') ?? false, true),
+    same('launch order', w.launches, ['ENT-LEDGER-UNIFY-1#1', 'ENT-LEDGER-UNIFY-2#1']),
+  ));
+}
+
+/** a one-file cell with no history → small → launch as is: no brain, no board row, no child from the graph. */
+async function tinyUntouchedScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [FIVE], random: ctx.random }, TINY_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'launch'),
+    same('path', out.path, ['size', 'route', 'launch']),
+    same('size', [out.size?.size_class, out.size?.named_files, out.size?.reasons], ['small', 1, []]),
+    same('side effects', [w.prompts.length, w.registered.length, w.launches.length, w.cards.length], [0, 0, 0, 0]),
+  ));
+}
+
+/** open questions in the cell → a 대표 decision card with those questions · no brain · no launch. */
+async function needsDesignScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [FIVE], random: ctx.random }, DESIGN_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'needs-design'),
+    same('path', out.path, ['size', 'route', 'design-card', 'needs-design']),
+    same('card', w.cards.map((c) => [c.parent, c.questions]), [['ENT-SIGNUP-ORG-STEP', ['one company code per org, or one per invite?', 'does a personal account skip the step?']]]),
+    same('no launch', [w.prompts.length, w.launches.length, w.registered.length], [0, 0, 0]),
+    same('card id', out.card, 'D-1'),
+  ));
+}
+
+/** big, but every plan is one step (no split) → rejected max_replans times → indivisible: the caller hands it to a tab/Pod. */
+async function indivisibleScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const one = { subcells: [sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts', 'src/ent/members.ts'])] };
+  return inWorld({ plans: [one], pastFailures: { 'ENT-LEDGER-UNIFY': 2 }, random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'indivisible'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'decompose', 'verify-plan', 'decompose', 'verify-plan', 'indivisible']),
+    same('llm calls', w.prompts.length, 3),
+    same('no side effects', [w.registered.length, w.launches.length, w.cards.length, w.blocked.length], [0, 0, 0, 0]),
+    same('summary says tab/Pod', out.summary.includes('big but indivisible') && out.summary.includes('tab/Pod'), true),
+  ));
+}
+
+/** every board write refused (the HQ relay too) → unregistered → needs a person · not one sub-cell launched. */
+async function boardUnregisteredScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [FIVE], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, boardRefuses: true, random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'needs-human'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'register', 'needs-human']),
+    same('no launch', [w.launches.length, w.registered.length, w.cards.length], [0, 0, 0]),
+    same('summary names the rows', out.summary.includes('board rows not written: ENT-LEDGER-UNIFY-1') && out.summary.includes('no sub-cell launched'), true),
+  ));
+}
+
+/** sub-cell 2 fails both tries → its wave fails → 4 (next wave) never starts → the parent is blocked with the autopsy · 3 (wave 0) ran. */
+async function subcellFailsTwiceScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const plan = { subcells: [
+    sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts']),
+    sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
+    sub('ENT-LEDGER-UNIFY-3', ['src/ent/audit.ts']),
+    sub('ENT-LEDGER-UNIFY-4', ['src/ent/migrate.ts'], ['ENT-LEDGER-UNIFY-2']),
+  ] };
+  return inWorld({ plans: [plan], pastFailures: { 'ENT-LEDGER-UNIFY': 3 }, failAlways: ['ENT-LEDGER-UNIFY-2'], random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'blocked'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'register', 'fan-out', 'block', 'blocked']),
+    same('sub-cell 2 tries', w.launches.filter((l) => l.startsWith('ENT-LEDGER-UNIFY-2#')), ['ENT-LEDGER-UNIFY-2#1', 'ENT-LEDGER-UNIFY-2#2']),
+    same('never started', w.launches.some((l) => l.startsWith('ENT-LEDGER-UNIFY-4#')), false),
+    same('independent lane ran', w.launches.includes('ENT-LEDGER-UNIFY-3#1'), true),
+    same('blocked rows', w.blocked.length, 1),
+    same('autopsy', (w.blocked[0] ?? '').includes('ENT-LEDGER-UNIFY-2 failed 2/2 tries') && (w.blocked[0] ?? '').includes('not started: ENT-LEDGER-UNIFY-4'), true),
+  ));
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'DECOMPOSE-BIG-FIVE', title: 'goal-decompose: a big cell → 5 sub-cells registered under the parent · launched in dependency waves ({1 ∥ 3} → 2 → 4 → 5) · decomposed', run: bigFiveScene },
+  { id: 'DECOMPOSE-CYCLE-REPLAN', title: 'goal-decompose: a cyclic plan is rejected with the cycle named · re-planned · the second plan runs', run: cyclicReplanScene },
+  { id: 'DECOMPOSE-TINY-UNTOUCHED', title: 'goal-decompose: a tiny cell → launch as is · no brain · no board row · no child', run: tinyUntouchedScene },
+  { id: 'DECOMPOSE-NEEDS-DESIGN', title: 'goal-decompose: open questions → a decision card with them · no launch', run: needsDesignScene },
+  { id: 'DECOMPOSE-INDIVISIBLE', title: 'goal-decompose: a big cell with no valid split after max_replans → indivisible (tab/Pod) · no board row · no child · no card', run: indivisibleScene },
+  { id: 'DECOMPOSE-BOARD-UNREGISTERED', title: 'goal-decompose: every board write refused (HQ relay too) → needs a person · no sub-cell launched', run: boardUnregisteredScene },
+  { id: 'DECOMPOSE-SUBCELL-FAILS-TWICE', title: 'goal-decompose: a sub-cell fails twice → dependants never start · parent blocked with the autopsy', run: subcellFailsTwiceScene },
+];

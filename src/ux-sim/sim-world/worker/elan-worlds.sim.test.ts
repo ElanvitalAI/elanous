@@ -14,8 +14,8 @@ const EXPECTED: Record<string, ReturnType<typeof ROW>> = {
     organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
   'W-mac-solo': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['codex'], signals: ['result.pr-ready>USER'],
     organs: ['subagent:41876:true', 'subagent:41877:true', 'subagent:41878:true', 'subagent:41879:true'] },
-  'W-win-wsl': { verdict: 'failed', outcome: 'missing-organ', reason: 'repeated failure 4 ≥ max_failures 4', cell: 'ELAN-WORLD-SIBLING-CLIMB', wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['state.health>USER'],
-    organs: ['subagent:41876:false', 'subagent:41877:false', 'subagent:41878:false', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41878:true', 'subagent:41879:false'] },
+  'W-win-wsl': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['result.pr-ready>USER'],
+    organs: ['subagent:41876:false', 'subagent:41877:false', 'subagent:41878:false', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41878:true', 'child-harness:41879:true'] },
   'W-enterprise': { verdict: 'failed', outcome: 'missing-organ', reason: 'repeated failure 4 ≥ max_failures 4', cell: 'ELAN-WORLD-APPROVAL-STEP', wakes: 1, hints: 0, brains: ['codex'], signals: ['need.resource>ORG-ADMIN', 'state.health>ORG-ADMIN'],
     organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
   'W-offline-brain': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['result.pr-ready>TRAIN'],
@@ -24,11 +24,11 @@ const EXPECTED: Record<string, ReturnType<typeof ROW>> = {
     organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
   // done, but by climbing to heavier organs — the transient route (autopsy recover) is the gap
   'W-flaky-net': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: 'ELAN-TRANSIENT-RETRY', wakes: 1, hints: 0, brains: ['codex'], signals: ['result.pr-ready>TRAIN'],
-    organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:true', 'child-harness:41876:true', 'child-harness:41877:true', 'hand:41879:true'] },
+    organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:true', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41879:true'] },
   'W-low-mem': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['codex'], signals: ['result.pr-ready>USER'],
     organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
-  'W-unknown-fact': { verdict: 'failed', outcome: 'missing-organ', reason: 'repeated failure 4 ≥ max_failures 4', cell: 'ELAN-WORLD-UNOBSERVABLE-SIGNAL', wakes: 1, hints: 0, brains: ['codex'], signals: ['state.health>HEALTH'],
-    organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
+  'W-unknown-fact': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 2, hints: 0, brains: ['codex'], signals: ['result.pr-ready>TRAIN'],
+    organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
 };
 
 test('the catalog has at least 8 worlds and one constant request (no world-specific words in it)', () => {
@@ -37,13 +37,29 @@ test('the catalog has at least 8 worlds and one constant request (no world-speci
   expect(c.request).toEqual({ goal: 'PRs refused: stale-head — repair each to ready', items: ['41876', '41877', '41878', '41879'], done_when: ['probe:pr-ready'] });
 });
 
+test('unknown place is signalled before any organ; the guide answers on the next wake', async () => {
+  const c = loadWorldCatalog();
+  const row = c.worlds.find(w => w.id === 'W-unknown-fact')!;
+  const t = await runElanWorld(row, c.request, c.physics_common);
+  expect([t.verdict, t.wakes, t.hints.length]).toEqual(['done', 2, 0]);
+  expect(t.organs).toEqual(['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true']);
+  const signal = t.steps.findIndex(s => s.kind === 'signal' && s.text.includes('unobservable: world fact location.gate'));
+  const answer = t.steps.findIndex(s => s.kind === 'world' && s.text.includes('answered «gate»'));
+  const organ = t.steps.findIndex(s => s.kind === 'organ');
+  expect(signal).not.toBe(-1);
+  expect(answer).toBeGreaterThan(signal);
+  expect(organ).toBeGreaterThan(answer);
+  const unanswered = await runElanWorld({ ...row, answers: undefined }, c.request, c.physics_common);
+  expect([unanswered.verdict, unanswered.wakes, unanswered.organs.length]).toEqual(['failed', 1, 0]);
+});
+
 for (const seed of [1, 2, 3]) {
   test(`seed ${seed}: every world matches its literal row — 0 hints everywhere, done or a typed missing organ`, async () => {
     const traces = await runElanWorldCatalog(seed);
     const got = Object.fromEntries(traces.map(t => [t.world, ROW(t)]));
     expect(got).toEqual(EXPECTED);
     // hint-free KPI: done worlds / all worlds, hints counted as failure
-    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(5);
+    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(6);
     // every trace starts wake → sense → plan and ends in a result step
     for (const t of traces) {
       expect(t.steps.slice(0, 3).map(s => s.kind)).toEqual(['wake', 'sense', 'plan']);
@@ -51,6 +67,13 @@ for (const seed of [1, 2, 3]) {
     }
   }, 120_000);
 }
+
+test('matching sibling failures promote the unstarted sibling without hints', async () => {
+  const t = (await runElanWorldCatalog(1)).find(x => x.world === 'W-win-wsl')!;
+  expect(t.verdict).toBe('done');
+  expect(t.hints).toEqual([]);
+  expect(t.organs).toEqual(['subagent:41876:false', 'subagent:41877:false', 'subagent:41878:false', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41878:true', 'child-harness:41879:true']);
+}, 120_000);
 
 test('zero RAM slots refuse before spawning any organ', async () => {
   const c = loadWorldCatalog();
@@ -68,7 +91,8 @@ test('adaptations the Elan made by itself (literal)', async () => {
   expect(t['W-flaky-net']!.adaptations).toContain('41876: grew a heavier organ hand → child-harness (L1 variant · climb_after)');
   expect(t['W-flaky-net']!.autopsy).toContain('transient → rerun → route recover');
   expect(t['W-low-mem']!.autopsy).toEqual([]);
-  expect(t['W-unknown-fact']!.autopsy).toContain('blocked-upstream → rerun-after-upstream → route recover');
+  expect(t['W-unknown-fact']!.autopsy).toEqual([]);
+  expect(t['W-unknown-fact']!.adaptations).toContain('world guide answered «gate» on the next tick → wake again');
   expect(t['W-fed']!.weights).toEqual(['heavy', 'normal']);
 }, 120_000);
 

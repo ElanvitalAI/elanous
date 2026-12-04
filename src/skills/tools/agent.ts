@@ -4,8 +4,9 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── Agent tool (Claude Code-compatible Task spawn) ──
 //
 // Lets a skill's LLM delegate a focused unit of work to a sub-agent
-// running in its own context window. Ports the spawn semantics of
-// claude-code-fork's AgentTool: the parent calls Agent({ prompt,
+// running in its own context window. Independent implementation;
+// spawn behaviour modelled on Claude Code's Agent UX (no code taken):
+// the parent calls Agent({ prompt,
 // subagent_type? }), we resolve the named agent (or fall back to
 // 'general-purpose'), spawn a fresh task on the global registry, and
 // stream its final text back as the tool_result.
@@ -37,7 +38,7 @@ import { resolve } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { emitTurnLife } from '../../debug/turn-life.js';
 import { CAPSULE_SYNC_CAP_MS } from '../../turn-capsule/contract.js';
-import type { LLMProvider } from '../../llm.js';
+import type { LLMProvider } from '../../llm/types.js';
 import {
   globalAgentRegistry, collectAgentText,
 } from '../../agent/registry.js';

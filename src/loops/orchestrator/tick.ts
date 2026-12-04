@@ -31,7 +31,7 @@ import { readTaskAgentState, TASK_SEATS, type HandTaskOptions, type TaskCard as 
 import { runAskOpContextInbox, runCoordinatorAgentInbox, type CoordinatorInboxResult } from './inbox.js';
 import type { KnowhowOptions } from './knowhow-pack.js';
 import { loadAgentRolePack, type AgentReplyInput } from '../agent-reply.js';
-import type { LLMProvider } from '../../llm.js';
+import type { LLMProvider } from '../../llm/types.js';
 import { runSimImpactAudit, type SimImpactGap } from './sim-impact-audit.js';
 import { selfHealAfterChildExit } from '../../cli/ta-oom-self-heal.js';
 import { boardVersion } from '../../release-loop/board-version.js';

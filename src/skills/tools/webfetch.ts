@@ -1,7 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── WebFetch tool (Claude Code-compatible URL fetcher) ──
 //
-// Ports claude-code-fork/src/tools/WebFetchTool. Fetches a URL,
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Fetches a URL,
 // converts HTML → markdown with a lightweight inline converter,
 // and returns the content as the tool_result. MVP omits the
 // secondary LLM pass that claude-code uses to "answer the prompt

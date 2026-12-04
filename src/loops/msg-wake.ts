@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { requestEls } from '../els/client.js';
 import { herdrSnapshotPanes } from '../els/herdr-host.js';
-import { elsSocketPath, type ElsRequest } from '../els/server.js';
+import { elsSocketPath, type ElsRequest } from '../els/protocol.js';
 import { classifyElsPaneStatus, classifyHerdrSeatRows, classifyTmuxSeatList, findElsSeatPane, findTmuxSeatPane, type InboxLiveness } from './inbox-liveness.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { canonicalSeatId, readUnreadCount } from '../msg/msg-store.js';

@@ -15,6 +15,7 @@ import { formatPaneStatus, type PaneStatus } from '../els/pane-status.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { createLoopFactsSource } from '../els/loop-agents.js';
 import { nexusRootDir } from '../nexus/paths.js';
@@ -25,7 +26,7 @@ import { spawnElanous } from '../instance/spawn-elanous.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { createAttachApp, liveRightPanelDeps, type AttachAppDeps } from '../els/attach-app.js';
+import type { AttachAppDeps } from '../els/attach-app.js';
 import { attachEls, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachHandlers } from '../els/attach-client.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { attachElsOverSsh, resolveSshAttach } from '../els/attach-ssh.js';
@@ -36,7 +37,6 @@ import { createLineDecoder } from '../els/wire.js';
 import { guardLeave, realProcess } from '../els/attach-leave.js';
 import { sidebarWidthFor } from '../els/attach-view.js';
 import { watchOverlays } from '../els/overlay-watch-client.js';
-import { elementKeys, elementRenderers } from '../els/elements/index.js';
 import { configPopupStyleSource } from '../els/popup-style.js';
 import { parseStack } from '../els/overlay-stack.js';
 import { buildBadge, changedRowsPaint, createAppFrameWriter, createPaneViewMouse, createKeyDecoder, createPrefixFilter, drawView, ENTER_PANE_VIEW, ENTER_VIEW, fitCells, LEAVE_PANE_VIEW, LEAVE_VIEW, lastScreenText, statusLine } from '../els/attach-view.js';
@@ -94,9 +94,15 @@ import {
   type ProjectHandRuntime,
 } from '../els/project-space-onboard.js';
 import { emitCliHookState, type CliHookSource } from '../els/cli-hook-state.js';
-import { serveElsAcpStdio } from '../acp/els-acp-serve.js';
-import { elsHostName, elsSocketPath, elsSocketTaken, startElsServer, type ElsRequest } from '../els/server.js';
+import { elsHostName, elsSocketPath, elsSocketTaken, type ElsRequest } from '../els/protocol.js';
+// CLI-LAZY-IMPORT — the server (`side serve` · ~2,000 modules), the ACP bridge, the attach app and the element renderers belong
+// to the screen and serve paths only. `els ls` · `side new` · `side send` are socket requests — they load none of these.
+const elsServer = () => require('../els/server.js') as typeof import('../els/server.js');
+const elsAcpServe = () => require('../acp/els-acp-serve.js') as typeof import('../acp/els-acp-serve.js');
+const attachApp = () => require('../els/attach-app.js') as typeof import('../els/attach-app.js');
+const elements = () => require('../els/elements/index.js') as typeof import('../els/elements/index.js');
 import { loadRemoteLsPolicy } from '../els/remote-ls-policy.js';
+import { federation, federationListing, loopRowsForListing } from '../els/federation-client.js';
 import { ensureServer, elanousCommandFor, serveCommandFor, supervisorOff, supervisorOn, supervisorPaths, supervisorStatus, type SupervisorDeps } from '../els/supervisor.js';
 
 function emit(result: ElsResult): void {
@@ -108,9 +114,6 @@ const ask = async (request: ElsRequest): Promise<void> => emit(await requestEls(
 
 // ELS-REMOTE-LS-TOLERANCE: a host's /els/ls wait, the remote cadence and the down judgement are policy
 // (graphs/policies/els-remote-ls.yaml — msb1 under load answered in up to 2.35 s, past the old 2 s bound).
-
-// 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
-const DO_TIMEOUT_MS = 8_000;
 
 // 출처: ELS-EXTERNAL-SURFACES §3.1 — a person at the terminal has this long to approve a dangerous shell line.
 const HITL_TIMEOUT_MS = 60_000;
@@ -344,19 +347,6 @@ export async function routeElsInput(pane: string, text: string, from: string, de
   return deps.local({ op: 'input-line', pane, text, from });
 }
 
-function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot()))) {
-  // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
-  const hosts = withHerdrHost({
-    registry,
-    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicy().timeoutMs),
-    postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
-  });
-  return createFederation({
-    localHost: elsHostName(),
-    askLocal: (request) => requestEls(elsSocketPath(), request),
-    ...hosts,
-  });
-}
 
 /** ELS-GREP-PANES (칸5): one pattern across the last screen of every pane. The local panes are ONE `grep` request to
  *  the owner (it renders live PTYs plainly and never writes the journal); every remote pane — the registered hosts
@@ -437,78 +427,12 @@ export function peekDeps(): PeekDeps {
   };
 }
 
-/** FED-OBSERVE: the whole `els ls` answer (panes ⊕ workspaces) for `eln fed snapshot|chatlog` — null when unreadable. */
-/**
- * LOOP-AGENT-SPACE (대표 11-30 08:2x): the loop agents as `els ls` rows (kind=loop · under the space their agent.yaml declares, else
- * their L0 seat's) — state (alive · stalled · never · off) · last tick age · unread · the open view tab. Read from the agent.yaml
- * tree ⊕ each agent home ⊕ the mail ledger (read-only) by the CLI: the els server keeps no loop state (els stays light).
- */
-export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }): Promise<{ loops: unknown[] } | { loopsError: string }> {
-  try {
-    const lv = await import('../loop-agent/v3/loop-view.js');
-    const { cardsRoot } = await import('../loop-agent/card.js');
-    const { loadOrgMap } = await import('../org/org-map.js');
-    const { readUnreadCount } = await import('../msg/msg-store.js');
-    const { defaultMsgStorePath } = await import('../msg/msg-path.js');
-    const msgPath = defaultMsgStorePath();
-    const unread = (addresses: readonly string[]): number | null => {
-      let n = 0;
-      for (const a of addresses) { const c = readUnreadCount(a, msgPath); if (c === null) return null; n += c; }
-      return n;
-    };
-    return { loops: lv.loopElsRows({ cardsRoot: cardsRoot(), stateRoot: effectiveInstanceRoot(), now: new Date(), policy: lv.loadLoopViewPolicy(), org: loadOrgMap().org,
-      listing: listing as import('../loop-agent/v3/loop-view.js').ElsListing, unread }) };
-  } catch (error) { return { loopsError: error instanceof Error ? error.message : String(error) }; }
-}
-
-export async function federationListing(): Promise<{ panes: Record<string, unknown>[]; workspaces: Record<string, unknown>[] } | null> {
-  try {
-    const answer = await federation().list();
-    if (answer.exitCode !== 0) return null;
-    const parsed = JSON.parse(answer.message) as { panes?: Record<string, unknown>[]; workspaces?: Record<string, unknown>[] };
-    return { panes: parsed.panes ?? [], workspaces: parsed.workspaces ?? [] };
-  } catch { return null; }
-}
-
-export function parseFederationPoolPanes(message: string): readonly { seat?: unknown; status?: unknown }[] | null {
-  try {
-    const panes = (JSON.parse(message) as { panes?: unknown } | null)?.panes;
-    return Array.isArray(panes) && panes.every((pane) => pane !== null && typeof pane === 'object' && !Array.isArray(pane)) ? panes : null;
-  } catch { return null; }
-}
-
-export async function federationPanesForPool(): Promise<readonly { seat?: unknown; status?: unknown }[] | null> {
-  try {
-    const answer = await federation().list();
-    if (answer.exitCode !== 0) return null;
-    return parseFederationPoolPanes(answer.message);
-  } catch { return null; }
-}
-
-/** STUCK-HAND-DETECTION — one pane's screen through the federation (local or a registered host) · null = not readable. */
-export async function federationReadScreen(address: string): Promise<string | null> {
-  try {
-    const answer = await federation().read(address);
-    return answer.exitCode === 0 ? answer.message : null;
-  } catch { return null; }
-}
-
-/** HAND-QUESTION-AUTO-CONTINUE — type one line into a pane through the federation (local owner or a registered host). */
-export async function federationDo(address: string, text: string, from: string): Promise<{ ok: boolean; line: string }> {
-  try {
-    const answer = await federation().do(address, text, from);
-    return { ok: answer.exitCode === 0, line: answer.message.slice(0, 200) };
-  } catch (error) { return { ok: false, line: String(error).slice(0, 200) }; }
-}
-
-/** STUCK-HAND-DETECTION — the federation pane rows (address · host · seat · cwd · status · kind) · null = els does not answer. */
-export async function federationPaneRows(): Promise<readonly Record<string, unknown>[] | null> {
-  try {
-    const answer = await federation().list();
-    if (answer.exitCode !== 0) return null;
-    return parseFederationPoolPanes(answer.message) as readonly Record<string, unknown>[] | null;
-  } catch { return null; }
-}
+// The federation reads (ls · pool panes · pane rows · screen · do · loop rows) live in src/els/federation-client.ts
+// (CHAIN-CUT-9) so live loops and kits read the federation without importing this CLI entry; re-exported unchanged.
+export {
+  federationDo, federationListing, federationPaneRows, federationPanesForPool, federationReadScreen, loopRowsForListing,
+  parseFederationPoolPanes,
+} from '../els/federation-client.js';
 
 export function skillVerbs(side: Command): SkillVerb[] {
   const visible = (command: Command): boolean => !(command as unknown as { _hidden?: boolean })._hidden && !command.name().startsWith('_');
@@ -850,7 +774,7 @@ export function registerElsCommands(program: Command): void {
       }
       // ELS-WORKER-LEDGER-LIVE: the served els writes its panes into the ONE worker registry — the nexus file of this config dir.
       const workerLedger = await (await import('../els/worker-ledger-live.js')).openElsWorkerLedger();
-      const started = await startElsServer({ ...(http ? { http } : {}), ...(workerLedger ? { workerLedger } : {}) });
+      const started = await elsServer().startElsServer({ ...(http ? { http } : {}), ...(workerLedger ? { workerLedger } : {}) });
       if ('exitCode' in started) { emit(started); return; }
       process.stdout.write(`els serve: listening on ${elsSocketPath()} (pid ${process.pid})\n`);
       // SIDETAB-LOOP-AGENTS-FU: loop-agent tabs come back with the server — one detached `loop trigger tabs` (idempotent) a few
@@ -893,7 +817,7 @@ export function registerElsCommands(program: Command): void {
     // The same one control door (§3.1): principal acp-session:<sessionId>, minted by the transport at session/new —
     // never taken from the prompt. Default deny via control-allow.json · -32001.
     .action(async (opts: { pane: string }) => {
-      await serveElsAcpStdio(createControlledBackend({ stateDir: elsControlDir(), lookup: lookupLocalPane, inner: createSocketBackend(elsSocketPath()) }), opts.pane);
+      await elsAcpServe().serveElsAcpStdio(createControlledBackend({ stateDir: elsControlDir(), lookup: lookupLocalPane, inner: createSocketBackend(elsSocketPath()) }), opts.pane);
       process.exit(0);
     });
   const projectCmd = side.command('project').description('Onboard and inspect self-contained project spaces (1 coordinator + N hands)');
@@ -1060,6 +984,18 @@ export function registerElsCommands(program: Command): void {
       const handsSpace = liveHandsSpace();
       const panes = filterPanesBySeatState(listed.panes, { ...(opts.ws !== undefined ? { ws: opts.ws } : {}), ...(scope ? { scope } : {}), ...(opts.host !== undefined ? { host: opts.host } : {}), ...(handsSpace ? { hands: handsSpace } : {}) })
         .map((pane) => ({ ...pane, space: boardSpaceOf(pane, handsSpace) }));
+      // STATUS-BOARD-STALL-VISIBLE (0.4.3 P0): shared pure verdict with `els dump`.
+      let stalledHands: import('../els/pane-stall.js').StallSummary | null = null;
+      try {
+        const { collectStalledPanes, readMaintenanceHosts } = await import('../els/pane-stall.js');
+        const { readDumpPolicy } = await import('../els/dump.js');
+        const { seatStateRoot } = await import('../loop-agent/bodies/run-lifecycle-shared.js');
+        const maintenanceHosts = readMaintenanceHosts(join(seatStateRoot(), 'RES'), join(getElanousConfigDir(), 'config.json'));
+        stalledHands = await collectStalledPanes(panes as unknown as import('../els/pane-stall.js').PaneActivityRow[], async (address) => {
+          const frame = await federation().frame(address);
+          return frame.ok ? { ok: true as const, text: frame.plain } : { ok: false as const, error: frame.error };
+        }, { now: Date.now(), staleMin: readDumpPolicy().staleMin, maintenanceHosts });
+      } catch { stalledHands = null; }
       // HAND-RAISE-LADDER — the Federation Board line: open ✋ per level with age (fail-soft: no ledger → no line).
       let hands: string | null = null;
       // HAND-RAISE-SEMANTICS ④ — the holder of each seat's open ✋ (latest) for the «막힌 자리» line (same source as the ✋ board).
@@ -1134,8 +1070,8 @@ export function registerElsCommands(program: Command): void {
         judgeWeekly = null;
         judgeWeeklyLines = ['⚖ 판정국 주간 효과(M7) [미확보] — 비교값 미산출 (판정 기록 조회 실패)'];
       }
-      const boardTail = [blocked, ...(stuckHands ? [stuckHands] : []), ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...judgeWeeklyLines];
-      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(stuckHands ? { stuckHands } : {}), ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now(), { ...(handsSpace ? { hands: handsSpace } : {}) }), ...boardTail].join('\n')}\n`);
+      const boardTail = [blocked, ...(stalledHands ? [stalledHands.summaryLine, ...stalledHands.lines] : ['⚠ 멈춤 상태 미관측 (상태판 읽기 실패)']), ...(stuckHands ? [stuckHands] : []), ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...judgeWeeklyLines];
+      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(stalledHands ? { stalledHands } : { stalledHandsUnavailable: true }), ...(stuckHands ? { stuckHands } : {}), ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now(), { ...(handsSpace ? { hands: handsSpace } : {}) }), ...boardTail].join('\n')}\n`);
     });
   // SEAT-INPLACE-UPDATE (대표 11-25): rail chains move one seat to the current install in its own pane — no `els pane close`
   // / `els new`. The seat-control migrate door waits for the turn boundary, then the TUI execs itself (same pid · same
@@ -1305,12 +1241,25 @@ export function registerElsCommands(program: Command): void {
       const ws = opts.ws ?? target.member.space;
       const stateRoot = effectiveInstanceRoot();
       const listing = (await federationListing()) ?? { panes: [], workspaces: [] };
-      const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], listing as import('../loop-agent/v3/loop-view.js').ElsListing, new Map([[target.decl.id, target.decl.address]]));
-      lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, ws });
-      for (const one of plan.close) await requestEls(elsSocketPath(), { op: 'close-tab', tab: one.tab, confirmed: true });
-      if (!plan.open.length) { emit({ exitCode: 0, message: `els loop open: ${target.decl.address} view tab already open in ${ws}` }); return; }
       const root = resolvePath(import.meta.dir, '../..');
-      return createPane({ ws, cwd: root, title: target.decl.address }, [process.execPath, join(root, 'bin', 'elanous.mjs'), 'loop', 'view', target.decl.id, '--state-root', stateRoot], false);
+      // LOOP-VIEW-NO-GARBAGE: one view per agent on this install — duplicates and views of an older install are closed here.
+      const currentBin = join(root, 'bin', 'elanous.mjs');
+      const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
+      const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, target.decl.address]]), { currentBin });
+      lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, ws });
+      for (const one of plan.close) {
+        const closed = await requestEls(elsSocketPath(), { op: 'close-tab', tab: one.tab, confirmed: true });
+        if (closed.exitCode !== 0) process.stderr.write(`els loop open: close ${one.tab} refused — ${closed.message}\n`);
+      }
+      if (!plan.open.length) {
+        // Same agent opened twice → focus the existing view instead of a second pane (inside an els pane only).
+        const kept = lv.keptLoopViewPane(target.decl.id, ws, elsListing, currentBin);
+        const keptPane = kept?.pane ?? kept?.address?.split('/').pop();
+        if (keptPane && insideElsPane(process.env, elsSocketPath())) await requestEls(elsSocketPath(), { op: 'seat-focus', pane: keptPane });
+        emit({ exitCode: 0, message: `els loop open: ${target.decl.address} view tab already open in ${ws}${keptPane ? ` (${keptPane})` : ''}` });
+        return;
+      }
+      return createPane({ ws, cwd: root, title: target.decl.address }, [process.execPath, currentBin, 'loop', 'view', target.decl.id, '--state-root', stateRoot], false);
     });
   loopCmd.command('close <agent>').description('Close a loop agent\'s view tab and forget it (no reopen after a restart)')
     .action(async (agent: string) => {
@@ -1370,7 +1319,7 @@ export function registerElsCommands(program: Command): void {
       const stack = listed.exitCode === 0 ? parseStack(JSON.parse(listed.message)) : undefined;
       const layer = stack?.layers.find((one) => one.id === id);
       if (!layer) { emit({ exitCode: 1, message: `els overlay key: no layer ${id}` }); return; }
-      const reducer = elementKeys()[layer.kind];
+      const reducer = elements().elementKeys()[layer.kind];
       const named: Record<string, string> = { enter: '\r', back: '\u007f', esc: '\u001b', down: 'j', up: 'k', space: ' ' };
       let current = layer;
       for (const word of keys.split(/[\s,]+/).filter(Boolean)) {
@@ -1517,6 +1466,7 @@ export function registerElsCommands(program: Command): void {
       const result = await runDump({
         list: () => fed.list(),
         frame: (address) => fed.frame(address),
+        maintenanceHosts: await (async () => { try { const { seatStateRoot } = await import('../loop-agent/bodies/run-lifecycle-shared.js'); const { readMaintenanceHosts } = await import('../els/pane-stall.js'); return readMaintenanceHosts(join(seatStateRoot(), 'RES'), join(getElanousConfigDir(), 'config.json')); } catch { return new Set<string>(); } })(),
         now: () => Date.now(),
         mkdir: (path) => mkdirSync(path, { recursive: true }),
         write: (path, content) => writeFileSync(path, content),
@@ -2008,7 +1958,7 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
       return readSubagentUxFromStore(workerRegistryReader);
     } catch { return undefined; }
   };
-  const app = createAttachApp({
+  const app = attachApp().createAttachApp({
     // SIDETAB-LOOP-AGENTS-UNDER-SPACE: the side list's heartbeat rows read the trigger registry (cached ≥10 s, read-only).
     loopFacts: createLoopFactsSource(`${effectiveInstanceRoot()}/graph-trigger-registry.db`),
     subagentUx,
@@ -2032,8 +1982,8 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
         overlayActs = sent.then(() => undefined, () => undefined);
         return sent.catch(() => undefined);                       // ELS-ELEMENT-HOST-FU ①: the frame answer names the new tab
       },
-      renderers: elementRenderers(popupStyle.get),
-      keys: elementKeys(),
+      renderers: elements().elementRenderers(popupStyle.get),
+      keys: elements().elementKeys(),
       paintKey: popupStyle.get,
     },
     // ELS-FIRST-RUN-FU3 ② · ELS-APP-RENDER-SINGLE-FRAME: an unchanged screen writes nothing; otherwise only the changed
@@ -2053,7 +2003,7 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     // ELS-LAYOUT-MODES: split menu actions and side-tab open / close, with the input that drove them (elanous logs · els).
     log: (event, data) => debug.log('els', event, data),
     // ELS-RIGHT-SIDETAB: the right slot's first view (config els.rightView) and a remote tab's file reads (right-views/live.ts).
-    ...liveRightPanelDeps(),
+    ...attachApp().liveRightPanelDeps(),
     ...(sidebar === undefined ? {} : { sidebar }),
     ...(tile ? { tile } : { stageWatch: orchestrationStageWatch }),
   });

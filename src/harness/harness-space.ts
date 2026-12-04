@@ -29,7 +29,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { ensureHostId } from '../platform/host-id.js';
-import { resolveTaskMemoryMode, TASK_MEMORY_ENV, type TaskMemoryMode } from '../seat-memory/seat-memory-layers.js';
+import { resolveTaskMemoryMode, TASK_MEMORY_ENV, type TaskMemoryMode } from '../seat-memory/task-memory-mode.js';
 
 /** 하니스 공간 종류 — 어떤 자율 실행이 이 격리 공간을 열었나. */
 export type HarnessSpaceKind = 'self-implement' | 'dev-harness' | 'solve-mission' | 'dev-hold';

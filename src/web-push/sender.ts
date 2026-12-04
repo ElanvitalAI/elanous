@@ -98,6 +98,12 @@ async function sendOne(
   }
 }
 
+/** Send a single explicitly selected subscription (never falls back to broadcast). */
+export async function sendPushToRecord(record: PushSubscriptionRecord, payload: PushPayload): Promise<{ ok: boolean; remove: boolean }> {
+  await ensureVapidConfigured();
+  return sendOne(record, payload);
+}
+
 /** Send one notification to every active subscription. Returns a
  *  summary so the caller (e.g. agent-turn hook) can log + decide
  *  whether to surface a UI error when delivery is degraded. */

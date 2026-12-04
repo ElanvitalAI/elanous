@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-OP-RHYTHM-ONE-PULSE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 OP-RHYTHM-ONE-PULSE (PR #41332)",
+      "reason": "Unified OP pulse rhythm over 24h clock: build phase <= 2 wakes/h (1/h normal, 2/h away mode), Section 0 federation log/signal analysis + retro brief folded into op-pulse body, hourly retro/<YYYYMMDD>-<HH>.md written for every non-night hour and skipped in night phase, 0 op-cron-fire/op-hourly-retro-send crons (5 seeds · legacy+graph)"
+    }
+  }
+}

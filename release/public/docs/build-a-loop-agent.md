@@ -64,15 +64,15 @@ elanous loop stop stale-draft-digest --yes     # remove it again
 
 ## Inspect a YAML agent definition
 
-A source checkout also includes v3 agent definitions, such as `graphs/loop-agents/land-steward/agent.yaml`. Before changing one, inspect its supported root keys and check the file:
+A source checkout also includes v3 agent definitions, such as `graphs/loop-agents/memory-steward/agent.yaml`. Before changing one, inspect its supported root keys and check the file:
 
 ```bash
 elanous def schema agent
-elanous def lint graphs/loop-agents/land-steward/agent.yaml
-elanous def show graphs/loop-agents/land-steward/agent.yaml
+elanous def lint graphs/loop-agents/memory-steward/agent.yaml
+elanous def show graphs/loop-agents/memory-steward/agent.yaml
 ```
 
-`schema agent` describes root keys only, not the complete nested schema. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent.
+`schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.3-dev.0 build checked on 2026-12-03, that command exited 0, while `def lint` and `def show` both exited 1 for the memory-steward file and reported unknown keys `rights`, `space`, `memory_steward`, and `card`. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
 
 ## 5. Going further
 

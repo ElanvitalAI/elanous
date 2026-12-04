@@ -54,11 +54,12 @@ describe('desktop_browser_* tools', () => {
     expect(seen[1]).toBe('http://127.0.0.1:45123/v1/browser/state Bearer first {}');
   });
 
-  test('eleven tools, each with an MCP catalog row', () => {
+  test('thirteen tools, each with an MCP catalog row', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
       'desktop_browser_click', 'desktop_browser_type', 'desktop_browser_evaluate', 'desktop_browser_pick',
       'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential',
+      'desktop_browser_import_session', 'desktop_browser_fill_otp',
     ]);
     for (const r of DESKTOP_BROWSER_RUNTIMES) {
       expect(r.spec.name).toBe(r.id);
@@ -187,5 +188,57 @@ describe('desktop_browser_* tools', () => {
     const out = await rt('desktop_browser_fill_credential').run({}, { surface: 'mcp' }) as Record<string, unknown>;
     expect(out.code).toBe('no-credential');
     expect(out.output).toBe('desktop_browser_fill_credential failed (no-credential): no saved sign-in for login.test; the person can save one with «eln secret set site:login.test:password», or hand the tab over (desktop_browser_handoff)');
+  });
+});
+
+// ELANOUS-BROWSER-SESSION-IMPORT — the import waits for the person (consent + keychain): its own longer wait, counts-only summary.
+describe('desktop_browser_import_session', () => {
+  test('posts to /import and summarizes counts and domains', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'eln-dbi-'));
+    mkdirSync(join(home, '.elanous', 'desktop'), { recursive: true });
+    writeFileSync(join(home, '.elanous', 'desktop', 'browser-bridge-77-zzz.json'), JSON.stringify({ port: 45177, token: 'tk', pid: process.pid }));
+    const seen: string[] = [];
+    setDesktopBrowserDeps({
+      home: () => home,
+      fetchImpl: async (url, init) => {
+        seen.push(`${url} ${String(init.body)}`);
+        return new Response(JSON.stringify({ ok: true, host: 'github.com', label: 'Google Chrome', profile: 'elanoustest', imported: 3, skipped: 0, domains: ['github.com', 'gist.github.com'], url: 'https://github.com/', title: 'GitHub' }));
+      },
+    });
+    try {
+      const out = await DESKTOP_BROWSER_RUNTIMES.find((r) => r.id === 'desktop_browser_import_session')!.run({ site: 'github.com' }, { surface: 'mcp' }) as Record<string, unknown>;
+      expect(seen).toEqual(['http://127.0.0.1:45177/v1/browser/import {"site":"github.com"}']);
+      expect(out.output).toBe('brought the github.com sign-in over from Google Chrome «elanoustest»: 3 cookies (github.com, gist.github.com) · https://github.com/ «GitHub» — take a new snapshot');
+    } finally {
+      setDesktopBrowserDeps(null);
+    }
+  });
+});
+
+// ELANOUS-BROWSER-OTP-AUTOFILL — the agent asks, the app fills from Messages: the result says how many digits, never which.
+describe('desktop_browser_fill_otp', () => {
+  test('a code page points at the tool; the fill posts to /otp and summarizes counts only', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'eln-dbo-'));
+    mkdirSync(join(home, '.elanous', 'desktop'), { recursive: true });
+    writeFileSync(join(home, '.elanous', 'desktop', 'browser-bridge-78-yyy.json'), JSON.stringify({ port: 45178, token: 'tk', pid: process.pid }));
+    const seen: string[] = [];
+    setDesktopBrowserDeps({
+      home: () => home,
+      fetchImpl: async (url, init) => {
+        seen.push(`${url} ${String(init.body)}`);
+        if (url.endsWith('/otp')) return new Response(JSON.stringify({ ok: true, filled: true, host: 'bank.example', digits: 6, fields: 1, kind: 'single', source: 'Messages', submitted: true, url: 'https://bank.example/home', title: 'Home' }));
+        return new Response(JSON.stringify({ ok: true, url: 'https://bank.example/verify', title: 'Verify', otpCode: { fromMessages: true, host: 'bank.example' } }));
+      },
+    });
+    try {
+      const byId = (id: string) => DESKTOP_BROWSER_RUNTIMES.find((r) => r.id === id)!;
+      const opened = await byId('desktop_browser_open').run({ url: 'https://bank.example/verify' }, { surface: 'mcp' }) as Record<string, unknown>;
+      expect(opened.output).toBe('browser pane open · https://bank.example/verify «Verify»\nVerification code page (bank.example): call desktop_browser_fill_otp (submit: true). The app fills the code texted to the person from Messages; you never see it. Do not ask for the code in chat.');
+      const out = await byId('desktop_browser_fill_otp').run({ submit: true }, { surface: 'mcp' }) as Record<string, unknown>;
+      expect(seen[1]).toBe('http://127.0.0.1:45178/v1/browser/otp {"submit":true}');
+      expect(out.output).toBe('filled the verification code (6 digits · from Messages) for bank.example and submitted the form · https://bank.example/home «Home»');
+    } finally {
+      setDesktopBrowserDeps(null);
+    }
   });
 });

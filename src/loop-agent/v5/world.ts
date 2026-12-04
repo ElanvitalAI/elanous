@@ -21,6 +21,8 @@ export interface ElanWorld {
   /** The world's own name (what the guide calls it) — `minimal` when no guide answered. */
   readonly name: string;
   readonly minimal: boolean;
+  /** Universe state root for shared operational observations, when supplied by the world. */
+  readonly stateRoot?: string;
   /** Host facts for the organ concurrency budget; absent means the local host. */
   readonly host?: BatchHost;
   /** Organs (fleet driver ids) this world lets an Elan grow, in no particular order (the template's ladder keeps the order). */
@@ -94,6 +96,13 @@ export function overlayGuideWorkdir(world: ElanWorld, guide: { readonly version:
   return { ...world, workdir, locations: workdir.repo ? { ...world.locations, repo: workdir.repo.value } : world.locations };
 }
 
+/** A plain (non-git) folder names no repo: neither the workdir nor the locations carry one,
+ *  even when a world guide would overlay one — the body works in its own contract dir. */
+export function plainFolderWorld<W extends { readonly workdir?: ElanWorldWorkdir | null; readonly locations: Readonly<Record<string, string>> }>(world: W): W {
+  const { repo: _repo, ...locations } = world.locations;
+  return { ...world, locations, ...(world.workdir ? { workdir: { ...world.workdir, repo: null } } : {}) };
+}
+
 export interface WorldGuideRequest {
   readonly template: string;
   readonly goal: string;
@@ -127,6 +136,7 @@ export function minimalWorld(input: MinimalWorldInput): ElanWorld {
   return {
     name: 'minimal',
     minimal: true,
+    stateRoot: input.stateRoot,
     organs: [input.localOrgan],
     skillsAvailable: [],
     secrets: [],

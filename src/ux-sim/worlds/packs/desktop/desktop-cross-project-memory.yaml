@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CROSS-PROJECT-MEMORY
+    module: src/ux-sim/sim-world/desktop/desktop-cross-project-memory.ts

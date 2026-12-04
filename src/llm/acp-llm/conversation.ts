@@ -9,7 +9,7 @@
 // arguments, tool results, media bytes). A miss is never wrong, only slower: the
 // call falls back to a fresh session with the transcript.
 import { createHash } from 'node:crypto';
-import type { ContentBlock, LLMMessage } from '../../llm.js';
+import type { ContentBlock, LLMMessage } from '../../llm/types.js';
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;

@@ -18,7 +18,7 @@ import { parse } from 'yaml';
 
 export const RESOURCE_OBSERVATION_EVENT_TYPES = [
   'phase-declared', 'phase-policy', 'vm-state-observed', 'pool-gate-observed',
-  'host-util-observed', 'subscription-observed', 'image-pin-observed',
+  'host-util-observed', 'subscription-observed', 'image-pin-observed', 'brain-observed',
 ] as const;
 export type ResourceObservationEventType = typeof RESOURCE_OBSERVATION_EVENT_TYPES[number];
 
@@ -46,10 +46,16 @@ export interface SubscriptionObservation extends ObservationBase {
   event: 'subscription-observed'; provider: string; usedPercent: number | null; resetAt?: string | null;
 }
 export interface ImagePinObservation extends ObservationBase { event: 'image-pin-observed'; host: string; digest: string }
+/** GUARDIAN-BRAIN-ROUTER — one brain supply fact on one host (kit/brain-door): a sign-in check, a call that worked, or a call
+ *  that failed (classified). `provider` = the usage-snapshot provider (codex · claude · agy · grok · zai · openrouter). */
+export interface BrainObservation extends ObservationBase {
+  event: 'brain-observed'; host: string; provider: string; fact: 'signin' | 'ok' | 'fail';
+  account?: string; route?: string; signedIn?: boolean; class?: string; error?: string; resetAt?: string | null; consumer?: string;
+}
 
 export type ResourceObservationEvent =
   | PhaseDeclaredObservation | PhasePolicyObservation | VmStateObservation | PoolGateObservation
-  | HostUtilObservation | SubscriptionObservation | ImagePinObservation;
+  | HostUtilObservation | SubscriptionObservation | ImagePinObservation | BrainObservation;
 
 const ts = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v));
 const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && v.length <= 500;
@@ -76,6 +82,12 @@ export function validResourceObservationEvent(row: Record<string, unknown>): boo
       return text(row.provider) && count(row.usedPercent)
         && (row.resetAt === undefined || row.resetAt === null || ts(row.resetAt));
     case 'image-pin-observed': return host(row.host) && text(row.digest);
+    case 'brain-observed':
+      return host(row.host) && text(row.provider) && (row.fact === 'signin' || row.fact === 'ok' || row.fact === 'fail')
+        && (row.fact !== 'signin' || typeof row.signedIn === 'boolean') && (row.fact !== 'fail' || text(row.class))
+        && (['account', 'route', 'consumer'] as const).every(k => row[k] === undefined || text(row[k]))
+        && (row.error === undefined || (typeof row.error === 'string' && row.error.length <= 500))
+        && (row.resetAt === undefined || row.resetAt === null || ts(row.resetAt));
   }
 }
 

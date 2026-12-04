@@ -19,18 +19,19 @@ export function codexHealthCredential(tokens: { refreshToken?: string; accessTok
 }
 
 /** A rejected refresh grant stays excluded until a new grant replaces it. No credential bytes are persisted. */
-export function recordCodexUnauthorized(storePath: string, storeKey: string, refreshToken: string): void {
-  if (!refreshToken) return;
+export function recordCodexUnauthorized(storePath: string, storeKey: string, refreshToken: string): boolean {
+  if (!refreshToken) return false;
   // A delayed 401 from the former grant must not reject a replacement already in the store.
   const current = loadTokens(storeKey, storePath);
-  if (codexHealthCredential(current?.tokens ?? {}) !== refreshToken) return;
+  if (codexHealthCredential(current?.tokens ?? {}) !== refreshToken) return false;
   const path = recordPath(storePath, storeKey, fingerprint(refreshToken));
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify({ fingerprint: fingerprint(refreshToken), at: Date.now() }), { mode: 0o600 });
-    if (codexHealthCredential(loadTokens(storeKey, storePath)?.tokens ?? {}) !== refreshToken) return;
+    if (codexHealthCredential(loadTokens(storeKey, storePath)?.tokens ?? {}) !== refreshToken) return false;
     renameSync(temporary, path);
+    return true;
   } finally { if (existsSync(temporary)) rmSync(temporary); }
 }
 

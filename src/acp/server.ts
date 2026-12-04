@@ -108,7 +108,7 @@ import { flattenMcpServersToCodexConfig } from './codex-approval-adapter.js';
 import { runAcpTurn } from './turn-runner.js';
 import type { AcpPermissionApprovalRequest } from './client.js';
 import { createAcpSessionApprovalPolicy, type AcpToolApprovalResult } from './tool-approval.js';
-import { projectPwaToolResult, type ToolResultMeta } from '../nexus/api/meta-api.js';
+import { projectPwaToolResult, type ToolResultMeta } from '../nexus/api/tool-result-projection.js';
 import type { LlmBrand } from '../llm-vision-capability.js';
 import {
   LLM_TIER_MAP_BY_PROVIDER,
@@ -2307,8 +2307,14 @@ function wireAcpConnection(
         }
 
         const { PreviewTerminal } = await import('../preview/terminal.js');
+        // DESKTOP-NEEDS-YOU-STRIP — a desktop pane's shell (`split-…`) gets the pane-event wire, so an `eln` started in it
+        // reports its own state to the Overview (src/desktop-overview/pane-events-host.ts) instead of being read off its screen.
+        const paneEventEnv = /^split-/.test(tid)
+          ? await import('../desktop-overview/live-panes.js').then((m) => m.desktopPaneSpawnEnv(tid)).catch(() => null)
+          : null;
         const pt = (opts.createWebTerminal ?? ((terminalOpts) => new PreviewTerminal(terminalOpts)))({
           cols, rows, cwd,
+          ...(paneEventEnv ? { env: paneEventEnv } : {}),
           // Web-terminal child shell renders inside the PWA's xterm.js,
           // which implements the xterm-256color terminfo. When the daemon
           // is launched inside tmux/ghostty/etc, the inherited TERM

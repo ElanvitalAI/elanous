@@ -90,3 +90,27 @@ test('--update only shrinks: a migrated file drops out, a grown file keeps its o
     expect(found.every(x => x.startsWith('src/production.ts:') || x.startsWith('src/not-test.ts:'))).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+
+test('fixed account homes, user homes and numeric usage limits are detected without flagging dynamic values', () => {
+  expect(kindsInLine("const home = '~/.codex-work';")).toContain('path');
+  expect(kindsInLine("const home = '/Users/alice/project';")).toContain('path');
+  expect(kindsInLine('const usageLimit = 85;')).toContain('usage');
+  expect(kindsInLine('if (usageCap >= 0.85) return;')).toContain('usage');
+  expect(kindsInLine('const usageLimit = policy.usageLimit;')).not.toContain('usage');
+  expect(kindsInLine('const maxRetries = 85;')).not.toContain('usage');
+});
+
+test('operational scripts are scanned and policy sources stay outside the scan', () => {
+  const root = mkdtempSync(join(tmpdir(), 'facts-ops-'));
+  try {
+    mkdirSync(join(root, 'scripts/ops'), { recursive: true });
+    mkdirSync(join(root, 'policies'), { recursive: true });
+    writeFileSync(join(root, 'scripts/ops/check.sh'), 'usage_limit=80\nHOME_DIR="/Users/alice/project"\n');
+    writeFileSync(join(root, 'policies/ops.yaml'), 'usage_limit: 80\n');
+    expect(growth(scanRepo(root), emptyCounts())).toEqual([
+      'scripts/ops/check.sh: path 1 > 0',
+      'scripts/ops/check.sh: usage 1 > 0',
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

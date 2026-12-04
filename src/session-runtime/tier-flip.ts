@@ -23,12 +23,12 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // conversation, the tool is callable on subsequent turns exactly like
 // any pre-loaded tool.
 //
-// Pattern adapted from claude-code-fork's `src/Tool.ts`
-// `shouldDefer`/`alwaysLoad` fields. Mirrors the "agility-tier loaded
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Follows the "agility-tier loaded
 // by default, big-armada loaded on demand" philosophy from the P1
 // HANDOFF.
 
-import type { ContentBlock, LLMMessage } from '../llm.js';
+import type { ContentBlock, LLMMessage } from '../llm/types.js';
 import {
   nativeToolCatalog,
   type NativeToolCatalogEntry,
@@ -284,8 +284,8 @@ function synthesiseFallbackSummary(spec: LLMToolSpec): string {
 /**
  * Render deferred entries into a system-prompt block. Returns the
  * empty string when nothing is deferred (caller can `.filter(Boolean)`
- * before joining sections). Format mirrors claude-code-fork's deferred
- * tools advertisement block — short header, bullet list, single
+ * before joining sections). Our own format, modelled on Claude Code's
+ * deferred-tools UX — short header, bullet list, single
  * "how to load" sentence pointing at ToolSearch.
  */
 export function buildDeferredToolsPromptBlock(

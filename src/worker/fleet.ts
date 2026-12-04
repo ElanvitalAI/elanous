@@ -50,6 +50,7 @@ export interface WorkerFleetPolicy {
   readonly drivers: Readonly<Record<string, FleetDriverPolicy>>;
   readonly refusals: Readonly<Record<string, string>>;
   readonly observeMaxEvents: number;
+  readonly brief?: { readonly verifyHow: string };
 }
 
 export const workerFleetPolicyPath = (repoRoot = resolve(import.meta.dir, '../..')): string =>
@@ -133,7 +134,10 @@ export function parseWorkerFleetPolicy(text: string): { policy: WorkerFleetPolic
   const observe = (raw.observe && typeof raw.observe === 'object' ? raw.observe : {}) as Record<string, unknown>;
   const maxEvents = count(observe.max_events);
   if (maxEvents === null) errors.push('observe.max_events: a positive integer is required');
-  return errors.length > 0 ? { policy: null, errors } : { policy: { ladder, drivers, refusals, observeMaxEvents: maxEvents! }, errors };
+  const brief = (raw.brief && typeof raw.brief === 'object' ? raw.brief : {}) as Record<string, unknown>;
+  const verifyHow = typeof brief.verify_how === 'string' ? brief.verify_how : '';
+  if (!verifyHow.trim()) errors.push('brief.verify_how: a non-empty string is required');
+  return errors.length > 0 ? { policy: null, errors } : { policy: { ladder, drivers, refusals, observeMaxEvents: maxEvents!, brief: { verifyHow } }, errors };
 }
 
 export function loadWorkerFleetPolicy(path = workerFleetPolicyPath()): WorkerFleetPolicy {
@@ -197,13 +201,13 @@ export interface FleetDriverSpawned {
 
 export interface FleetDriverCollect {
   readonly tail?: string;
-  readonly result?: { readonly ok: boolean; readonly summary: string };
+  readonly result?: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string };
 }
 
 /** One worker family. Optional operations are the ones the policy may leave out; the fleet refuses before calling. */
 export interface FleetDriver {
   readonly id: string;
-  spawn(input: FleetSpawnInput, policy: FleetDriverPolicy, emit: (event: WorkerOwnEvent) => void): Promise<FleetDriverSpawned>;
+  spawn(input: FleetSpawnInput, policy: FleetDriverPolicy, emit: (event: WorkerOwnEvent) => void, fleetPolicy?: WorkerFleetPolicy): Promise<FleetDriverSpawned>;
   send?(ref: string, envelope: MessageEnvelope): Promise<string>;
   steer?(ref: string, input: string): Promise<string>;
   /** `state` = the registry row's state now (a driver whose rows els writes reads its outcome from it). */
@@ -283,10 +287,11 @@ export interface FleetCollect {
   readonly workerId: string;
   readonly state: WorkerState;
   readonly final: boolean;
-  readonly result: { readonly ok: boolean; readonly summary: string } | null;
+  readonly result: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string } | null;
   readonly tail: string | null;
   /** Set once the capsule ended and its cleanup ran (null = still running or the driver has no workspace). */
   readonly cleanup: FleetCleanup | null;
+  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
 }
 
 /** WORKER-UNIFY §18-2 KPI rows. */
@@ -366,8 +371,13 @@ const terminal = (state: WorkerState): boolean => WORKER_TERMINAL_STATES.include
 /** A door hook never breaks a spawn: a throw reads as the fallback (no brain · no claim · nothing bound). */
 function safeDoor<T>(f: () => T, fallback: T): T { try { return f(); } catch { return fallback; } }
 
+export function normalizeWorkerFleetPolicy(policy?: WorkerFleetPolicy, path?: string): WorkerFleetPolicy {
+  if (!policy) return loadWorkerFleetPolicy(path);
+  return policy.brief ? policy : { ...policy, brief: loadWorkerFleetPolicy(path).brief };
+}
+
 export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
-  const policy = opts.policy ?? loadWorkerFleetPolicy();
+  const policy = normalizeWorkerFleetPolicy(opts.policy);
   const now = opts.now ?? (() => new Date());
   const drivers = new Map(opts.drivers.map((d) => [d.id, d]));
   const bindings = new Map<string, Binding>();
@@ -459,7 +469,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
     if (!b.driver.rss || b.endedAtMs !== null) return;
     try {
       const v = await b.driver.rss(b.ref);
-      if (v === null) return;
+      if (v === null || !Number.isFinite(v) || v < 0) return;
       b.lastRss = v;
       b.peakRss = Math.max(b.peakRss ?? 0, v);
     } catch { /* unmeasured this time */ }
@@ -538,7 +548,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       }
       let spawned: FleetDriverSpawned;
       try {
-        spawned = await driver.spawn(request, dp, emit);
+        spawned = await driver.spawn(request, dp, emit, policy);
       } catch (error) {
         if (request.cellId && opts.door) safeDoor(() => opts.door!.release(request), undefined);
         return { ok: false, refused: `${target} spawn: ${error instanceof Error ? error.message : String(error)}`, selection };
@@ -577,6 +587,9 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       const b: Binding = { workerId: spawned.registryId, driver, policy: dp, ref: spawned.ref, adopted, log: [], lastState: adopted ? existing!.actualState : 'working', result: null,
         startedAtMs: now().getTime(), endedAtMs: null, lastRss: null, peakRss: null, cleanup: null, cleaning: null };
       bindings.set(b.workerId, b);
+      // RSS is sampled here and on every observe · collect · stop — the batch polls collect each poll_ms,
+      // so the peak follows that cadence with no resident timer of its own (SETINTERVAL ratchet).
+      if (driver.rss) await sample(b);
       binding = b;
       if (!adopted) record(b, { kind: 'state', state: 'working', message: selection ? `selected: ${selection.reason}` : `spawned by ${request.owner}` });
       for (const event of pending.splice(0)) record(b, event);
@@ -619,7 +632,12 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       const state = currentState(b);
       const final = terminal(state);
       const cleanup = final ? await finish(b) : null;
-      return { workerId, state, final, result: b.result, tail: got.tail ?? null, cleanup };
+      const measurement = final && b.endedAtMs !== null ? {
+        driver: b.driver.id, rss_mb: b.peakRss === null ? null : b.peakRss / (1024 ** 2),
+        minutes: Math.max(0, b.endedAtMs - b.startedAtMs) / 60_000,
+        source: b.peakRss === null ? 'unmeasured' : `${b.driver.id} driver rss`,
+      } : undefined;
+      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(measurement ? { measurement } : {}) };
     },
 
     async stop(workerId, reason) {

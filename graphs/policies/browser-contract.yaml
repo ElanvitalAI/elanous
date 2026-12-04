@@ -1,0 +1,101 @@
+# ELANOUS-BROWSER-ONE-CONTRACT (0.4.6 P0 · 대표 12-04 16:54 «몸은 여럿, 계약은 하나»).
+# Design: 내부 문서 `ELANOUS-BROWSER` §6 · seat note «엘라누스 확장 × 회원 연동 × 내장 브라우저 통합» §4.
+# ONE reader: src/browser-contract/contract.ts.
+#
+# S: an agent had to pick a browser by tool name — desktop_browser_* (the app's built-in browser), companion_browser_*
+#    (the person's own Chrome/Edge/Whale through the Elanous extension), and the ego lite / Aside worker drivers.
+# C: the agent had to know which body exists on this machine right now and which one fits the step; a wrong guess meant a
+#    failed call, a sign-in wall, or the person's tab being touched for work that should stay apart.
+# Q: how does an agent say only WHAT it wants (open · read · click · type · hand off) and HOW the step must be done
+#    (with the person's sign-in · kept apart from the person · either), and get the right body every time?
+# A: two tools — browser_bodies (what answers now, and which body each need would pick, with the reason) and browser_act
+#    (one action; the router picks the body). Bodies, needs, action names and numbers live here; the code only maps.
+#
+# 세 얼굴: 관측 = every browser_act result names the body and why · `[browser-contract]` log lines · friction rows in
+#          <config dir>/browser-contract/friction.jsonl / 판단 근거 = needs.<need>.order ⊕ recent failures (demotion) ⊕
+#          the sticky body of the current page / 수복과 인계 = a body that fails is tried next in order; when none can take
+#          the step the answer says what the person can do (open the app · pair the extension · share the tab).
+version: 1
+
+# Bodies. `kind: tools` = the action maps to one existing tool runtime; `kind: visit` = a worker driver
+# (graphs/policies/browser-workers.yaml provider) that can only do a one-shot visit (open → read text → screenshot).
+bodies:
+  desktop:
+    label: Elanous desktop browser
+    kind: tools
+    session: machine            # the agent's own tab in the app's own cookie jar
+    actions:
+      state: desktop_browser_state
+      open: desktop_browser_open
+      snapshot: desktop_browser_snapshot
+      screenshot: desktop_browser_screenshot
+      click: desktop_browser_click
+      type: desktop_browser_type
+      handoff: desktop_browser_handoff
+      takeover: desktop_browser_takeover
+      import_session: desktop_browser_import_session
+  companion:
+    label: Your browser (Elanous extension)
+    kind: tools
+    session: human              # the person's own signed-in browser, only the tabs they shared
+    actions:
+      state: companion_browser_state
+      tabs: companion_browser_tabs
+      open: companion_browser_navigate
+      snapshot: companion_browser_snapshot
+      screenshot: companion_browser_screenshot
+      click: companion_browser_click
+      type: companion_browser_type
+  ego-lite:
+    label: ego lite
+    kind: visit
+    provider: ego-lite          # graphs/policies/browser-workers.yaml providers.ego-lite
+    session: machine
+    actions: [open, visit]
+  aside:
+    label: Aside
+    kind: visit
+    provider: aside
+    session: human
+    actions: [open, visit]
+
+# Needs: how the step must be done. The router walks `order` and takes the first body that answers and can do the action.
+# The cloud overflow browser is not a body here: it stays behind browser-workers.yaml overflow reasons and daily cap.
+needs:
+  signed-in:
+    help: Use the person's sign-in for this site
+    order: [companion, desktop, aside]
+    # On the desktop body a signed-in open first brings that one site's sign-in over (consent · desktop_browser_import_session).
+    desktop_imports_session: true
+  apart:
+    help: Keep this work apart from the person's own browsing
+    order: [desktop, ego-lite]
+    desktop_imports_session: false
+  any:
+    help: Any browser that can do it
+    order: [desktop, companion, ego-lite, aside]
+    desktop_imports_session: false
+default_need: any
+
+# Actions that read or act on «the page» stay on the body that opened it (sticky) until this much quiet.
+page_actions: [snapshot, screenshot, click, type, handoff, takeover]
+sticky_idle_ms: 1800000
+
+# A body that failed this many times inside the window goes to the end of every order until the window passes.
+demote:
+  failures: 2
+  window_ms: 600000
+
+# Moving a task between bodies («Continue in Elanous» · «Do this step in my browser»).
+move:
+  # companion → desktop: bring that site's sign-in over first (consent), then open the same URL in the agent tab.
+  to_desktop_imports_session: true
+
+# One-shot visit bodies: text handed back is cut here; screenshots are written under the temp folder.
+visit:
+  timeout_ms: 45000
+  text_max_chars: 4000
+
+ledger:
+  dir: browser-contract
+  friction: friction.jsonl

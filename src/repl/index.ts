@@ -838,7 +838,8 @@ export function buildReplTools(options: {
           inheritGeneralPurposeToolCatalog: true,
           buildChildToolCatalog: (childCwd: string) => {
             const cli = require('../cli/agent-cli.js') as typeof import('../cli/agent-cli.js');
-            const child = cli.buildCliAgentTools(undefined, undefined, childCwd, {});
+            const child = cli.buildCliAgentTools(undefined, undefined, childCwd,
+              (require('../cli/child-plugin-runtime.js') as typeof import('../cli/child-plugin-runtime.js')).childPluginRuntimeBinding({}));
             const childNames = new Set(child.specs.map(spec => spec.name));
             const seatOnly = specs.filter(spec => !childNames.has(spec.name));
             const seatOnlyNames = new Set(seatOnly.map(spec => spec.name));
@@ -1028,6 +1029,15 @@ function buildReplStableSystemPrompt(ctx: ReplSystemPromptContext): string | und
 
 function buildReplVolatileContext(ctx: ReplSystemPromptContext): string[] {
   const out: string[] = [];
+  // OP-PURPOSE-ANCHOR-CONVENE — a purpose seat (graphs/policies/op-purpose.yaml seats · OP) leads every turn with the 3-axis block
+  // (조직 · KPI · 전달 구조 now) ⊕ the readjust contract; the turn end judges it (judgeOpPurposeTurn).
+  try {
+    const seatContext = resolveSeatMemoryContext(ctx.cwd, ctx.seatBootDeps ?? {});
+    if (seatContext) {
+      const purpose = (require('../kit/op-purpose/live.js') as typeof import('../kit/op-purpose/live.js')).opPurposeBlockForSeatTurn(seatContext.seat, ctx.sessionId ?? null);
+      if (purpose) out.push(purpose);
+    }
+  } catch { /* the purpose block only drops out */ }
   // ELN-ELS-SELF-CONTEXT — «my els location» changes while the session runs; every turn carries the current block.
   try {
     const els = (require('../els/els-self-context.js') as typeof import('../els/els-self-context.js')).elsSelfContextVolatileText(ctx.cwd);
@@ -1107,6 +1117,16 @@ export function createReplSystemPromptPin(
     }
     return { stable: pinned.stable, volatile: buildReplVolatileContext(ctx) };
   };
+}
+
+/** OP-PURPOSE-ANCHOR-CONVENE — the turn end judges the readjust contract the turn's 3-axis block demanded (actioned · no-action ·
+ *  missed → kit/op-purpose ledger · eln fed kpi). Non-purpose seats and non-seats are a no-op; never throws into the loop. */
+function judgeOpPurposeAtTurnEnd(cwd: string, sessionId: string, reply: string | undefined): void {
+  try {
+    const seatContext = resolveSeatMemoryContext(cwd, {});
+    if (!seatContext) return;
+    (require('../kit/op-purpose/live.js') as typeof import('../kit/op-purpose/live.js')).judgeOpPurposeTurn(seatContext.seat, sessionId, reply ?? '');
+  } catch { /* fail-open */ }
 }
 
 function safeFingerprint(fingerprint: (cwd: string) => string, cwd: string): string {
@@ -2095,6 +2115,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       if (busTurn?.digest.blocks.some((b) => b.ackTo)) {
         try { (require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js')).ackSeatDigests(busTurn.stateRoot, busTurn.seat, busTurn.digest); } catch { /* fail-open */ }
       }
+      judgeOpPurposeAtTurnEnd(getSessionCwd(), sessionIdRef.current, result.reply);
       const failures = applyAsserts(result.reply, turn.asserts, undefined, turn.id ?? 't?');
       const out = {
         turnId: turn.id ?? null,
@@ -2201,7 +2222,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
     const turnAttachments = pendingAttachments.splice(0);
     backgroundBridge?.beginTurn();
     const replPrompt = systemPromptForTurn();
-    await runOneTurn(
+    const ttyResult = await runOneTurn(
       cfg,
       sessionIdRef.current,
       trimmed,
@@ -2216,6 +2237,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       undefined, // workReferences (main #seat-owner-handoff) — this plain chat path carries none
       replPrompt.volatile,
     );
+    judgeOpPurposeAtTurnEnd(getSessionCwd(), sessionIdRef.current, ttyResult.reply);
     backgroundBridge?.emit();
     if (exitRequested) break;
     rl.prompt();

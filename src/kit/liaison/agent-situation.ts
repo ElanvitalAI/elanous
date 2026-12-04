@@ -49,6 +49,9 @@ export function agentSituationTail(dir: string, idOrAddress: string, map: Liaiso
     const me = agentAddress(idOrAddress);
     const lines = [situationLine(s, { stable: true })];
     if (map) lines.push(gapLine(map, s, { stable: true }), yourAreaLine(map, s, me));
+    // HQ-STANDBY-READINESS-GRAPH — «대기 본부 준비됨 / 안 됨(빨강 칸)» (no minutes · byte-stable) · only when the row was read.
+    const hq = (require('../../hq/standby-readiness.js') as typeof import('../../hq/standby-readiness.js')).hqStandbyStableLine(s.hqStandby);
+    if (hq) lines.push(hq);
     const aExec = aExecutionSituationLine(s.aExecutionKpi, { stable: true });
     if (aExec) lines.push(aExec);
     // OPS-WORK (대표 12-01 12:5x «누가 관리하고 소속은 어떻게»): the ops graphs this agent owns (graph ops.owner) — one line, '' when none.

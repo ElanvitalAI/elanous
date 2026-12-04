@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-HINT-FREE-KPI": {
+      "expect": "red",
+      "reason": "Goal-embedded external retry instructions are not recorded as hints in the Elan result envelope.",
+      "redReason": "goal retry instruction absent from envelope hints"
+    }
+  }
+}

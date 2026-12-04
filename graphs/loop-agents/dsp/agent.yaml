@@ -174,6 +174,7 @@ supervises:
   - { graph: space-advisor-tc, kpis: [idle_hands_with_ready_cells] }     # TC 공간 조언
   - { graph: idle-with-work-wake, kpis: [idle_hands_with_ready_cells] }  # 일 있는 유휴 자리 깨움
   - { graph: steward-space, file: steward/space.yaml, kpis: [idle_hands_with_ready_cells] }  # 행정관 steward:<scope> ⊕ steward:hq (R1 짝짓기 = 같은 claim-for 문)
+  - { graph: fleet-conductor, kpis: [idle_hands_with_ready_cells] }      # 함대 지휘자 (FLEET-CONDUCTOR-AS-ELAN · 대표 12-04) — 보드 칸 → 캡슐 골 → fleet batch → light pregate → ready ⊕ 증거 명령
   # HAND-TAB-NORMALIZE (대표 11-30 05:2x «손탭 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): 손탭 건강 = 이 행정관 몫
   # (손 풀 크기·호스트는 수호자 hand-pool) — 옛 build · 우편 감시 · 입력 대기열 · 턴 없음 · 탭 종료 → 같은 세션 재기동 → work next 깨움 → 2회 실패 사건
   # hand-tab-health → loop:run-doctor (HAND-LLM-ERROR-AUTO-RESUME · 대표 12-02 «손들 정상화 책임» — the assigner is not the healer)
@@ -225,6 +226,10 @@ voice:   # tier ③ — one LLM turn only when spoken to (role router · coordin
   # the hour answering is the action conversation — outside it (VOICE-BUDGET-NOT-ACTIONS · runtime isActionAnswer); a folded
   # action answer is an incident (voice-action-folded:dsp), never silent.
   channel: loop:dsp
+  # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0): the coordinator-role voice on grade super ran grok first, which refused this agent's own
+  # prompt as «injection» (12-03 18:47 → 12-04 05:4x KST · 361 refusals mailed). brain-high-voice = terra (3 codex accounts on
+  # their subscription) → Claude ACP → Gemini ACP · no grok. A refusal on any model is withheld + retried once (runtime).
+  model: brain-high-voice
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 6

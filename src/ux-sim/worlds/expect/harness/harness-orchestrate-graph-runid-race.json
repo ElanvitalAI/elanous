@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HARNESS-ORCHESTRATE-GRAPH-RUNID-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-04 HARNESS-ORCHESTRATE-GRAPH-RUNID-RACE",
+      "reason": "Eight independent children sharing a parent run id acquire distinct exclusive si-pipeline ledgers and execute implement; the implement node retains the failure cause."
+    }
+  }
+}

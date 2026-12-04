@@ -147,8 +147,9 @@ async function cancelMidRun(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const lateDone = await w.finish(); // the ports ignored the abort — their late answers are dropped
   const d = decideMapReduce(m, loadMapReducePolicy());
   ctx.recorder.event('mr-cancel', { queuedBefore, ok: m.ok, cancelled: m.cancelled });
-  return first(same('before cancel', queuedBefore, 9),
-    same('end', [m.cancelled, m.ok, m.failed, m.leasesLeft, m.rows.find((r) => !r.ok)?.output, lateDone], [true, 3, 37, 0, 'cancelled: operator stop', 31]),
+  // UNIFIED-FLEET-POOL: no remote live cap — 11 local + every free host slot (10 · 9 · 5) = 35 run, 5 wait
+  return first(same('before cancel', queuedBefore, 5),
+    same('end', [m.cancelled, m.ok, m.failed, m.leasesLeft, m.rows.find((r) => !r.ok)?.output, lateDone], [true, 3, 37, 0, 'cancelled: operator stop', 35]),
     same('decision', d.outcome, 'cancelled'));
 }
 

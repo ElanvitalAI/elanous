@@ -13,7 +13,9 @@ import type { LLMMessage } from '../llm.js';
 import { debug } from '../debug/log.js';
 import { resolveRoleLlm } from '../user-config.js';
 import { releasePathHold, releasePathHoldShouldPost, releasePathHoldComment, releasePathHoldCommentsArgs, releasePrFilePaths, RELEASE_PATH_LABEL } from '../self-dev/release-path-guard.js';
-import { runAgentMission, resolveBackend, type AgentMissionResult, type EvidenceMode } from './driver.js';
+import { resolveBackend } from './backends.js';
+import type { AgentMissionResult, EvidenceMode } from './driver-types.js';
+import { runAgentMissionSeam, type RunAgentMissionFn } from './mission-seam.js';
 import { judgeWithAcp, prepareJudgeDiff } from './acp-judge.js';
 import { verifyMergeAndMaybeRevert } from './merge-safety.js';
 import { assessReviewDepth, parseReviewDepthFromFilesJson, type ReviewDepth, type ReviewDepthConfig } from './review-depth.js';
@@ -99,7 +101,7 @@ export interface ReviewLoopOpts {
   /** ⭐ rework 미션 심(테스트 전용 주입). ⛔ 이 심이 있어야 「고른 backend 가 «미션까지» 갔나」를
    *  구조적으로 물 수 있다 — 없으면 실제 PTY 에이전트를 띄우게 되어 테스트가 불가능하다
    *  (`judge` 심과 같은 결). 기본값은 실제 `runAgentMission`. */
-  runMission?: typeof runAgentMission;
+  runMission?: RunAgentMissionFn;
 }
 export interface ReviewLoopResult {
   pr: string;
@@ -242,7 +244,7 @@ export async function runReworkMission(
   const choice = resolveReworkBackendChoice(opts);
   const reuseOwnedWorktree = opts.reuseOwnedWorktree === true;
   debug.log('review-loop', 'rework-start', { pr, reworkBranch, round, asks: asks.length, reworkBackend: choice.backend, reworkBackendSource: choice.source, reuseOwnedWorktree });
-  const runMission = opts.runMission ?? runAgentMission;
+  const runMission = opts.runMission ?? runAgentMissionSeam();
   return runMission({
     mission: buildReworkMission(asks, branch, reviewerContext), branch: reworkBranch, base: branch,
     evidence: opts.evidence ?? { kind: 'tsc' },

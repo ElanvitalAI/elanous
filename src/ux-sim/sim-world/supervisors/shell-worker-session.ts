@@ -22,7 +22,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
   diff: typeof diff === 'string' ? diff : JSON.stringify(diff),
 });
 
-function makeSimShellHandle(id: string) {
+export function makeSimShellHandle(id: string) {
   let status: ShellStatus = 'running';
   const chunkSubs = new Set<(c: OutputChunk) => void>();
   const boundarySubs = new Set<(ev: BoundaryEvent) => void>();
@@ -195,7 +195,7 @@ async function runShellWorkerSession(ctx: SimWorldScenarioContext): Promise<SimW
       paneId: bound.paneId,
       sameTabOnBg: afterBg.paneId === bound.paneId,
       stateTransitions,
-      noticesCount: notices.length,
+      noticesCount: notices.filter((notice) => notice.workerId === bound.workerId).length,
       extraOk,
     });
     return { ok: true };

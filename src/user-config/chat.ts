@@ -130,8 +130,8 @@ export interface ChatConfig {
    *  air-gapped environments, or `mcp__github` to disable a whole
    *  MCP server). Matching: exact tool name OR `mcp__<server>` prefix
    *  (matches all tools from that MCP server). Empty array = no
-   *  filtering. ref/claude-code-fork `filterToolsByDenyRules` pattern
-   *  (`src/tools.ts:262-269`). */
+   *  filtering. Behaviour modelled on Claude Code's tool deny rules
+   *  (independent implementation, no code taken). */
   toolDeny: string[];
 }
 

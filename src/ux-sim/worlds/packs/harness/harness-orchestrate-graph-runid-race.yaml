@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: HARNESS-ORCHESTRATE-GRAPH-RUNID-RACE
+    module: src/ux-sim/sim-world/harness/harness-orchestrate-graph-runid-race.ts

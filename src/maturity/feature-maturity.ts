@@ -16,6 +16,7 @@ export const FEATURE_MATURITY = {
     '/member/invite': { pwa: 'stable' },
     '/signup': { pwa: 'stable' },
     '/signup/complete': { pwa: 'stable' },
+    '/space/admin': { pwa: 'beta' },
     '/voice-notes': { pwa: 'beta' },
     '/scraps': { pwa: 'beta' },
     '/intake': { pwa: 'beta' },
@@ -33,6 +34,9 @@ export const FEATURE_MATURITY = {
     '/apps': { pwa: 'beta' },
     '/apps/report': { pwa: 'stable' },
     '/space': { pwa: 'beta' },
+    '/space/market': { pwa: 'beta' },
+    '/space/market/publish': { pwa: 'beta' },
+    '/space/bucket': { pwa: 'beta' },
     '/rooms': { pwa: 'stable' },
     // DESKTOP-WORK-CANVAS (0.4.5 P0): the Work view — Home «Working now» Watch opens it.
     '/work': { pwa: 'stable' },
@@ -40,12 +44,20 @@ export const FEATURE_MATURITY = {
     '/project': { pwa: 'stable' },
     // DESKTOP-HOME-FIRST-SCREEN (0.4.5 P0): the desktop window opens here; a browser tab keeps /chat.
     '/home': { pwa: 'stable' },
+    // DESKTOP-COPILOT-VIEW (0.4.5 P0): one goal → the conductor drives the bodies to done · on the desktop rail and ⌘6 (대표 12-04 10:53).
+    '/copilot': { pwa: 'stable' },
+    // DESKTOP-UTILITIES-MENU (0.4.5 P0): one utility of graphs/policies/desktop-utilities.yaml (/utility?id=).
+    '/utility': { pwa: 'stable' },
+    // DESKTOP-NOTE-MARKDOWN-PREVIEW (0.4.5 P0): one Markdown note of a local folder, rendered — the desktop Files preview embeds it.
+    '/note-view': { pwa: 'stable' },
+    // DESKTOP-OVERVIEW-GRID (0.4.5 P0): the desktop window opens here — every pane and chat across projects.
+    '/overview': { pwa: 'stable' },
     '/design-check': { pwa: 'tool' },
     '/ops/release': { pwa: 'ops' },
   },
   // Canonical CLI command names only; aliases inherit their command's grade.
   cliRoot: {
-    pulse: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
+    turn: 'beta', pulse: 'beta', brain: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
     where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
     pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
     research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
@@ -62,7 +74,7 @@ export const FEATURE_MATURITY = {
     provider: 'stable', 'provider:set': 'beta', 'provider:restore': 'beta',
     'provider:rotate': 'beta', 'provider:use': 'beta', 'status-bar': 'beta', statusline: 'beta',
     schedule: 'beta', guardian: 'beta', review: 'beta', res: 'beta', intake: 'beta', logs: 'stable', retro: 'beta', ad: 'beta', docs: 'beta', secret: 'beta',
-    decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', hosts: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
+    decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', copilot: 'beta', hosts: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
     env: 'beta', 'agent-mission': 'beta', mission: 'beta', dev: 'beta', keys: 'beta', finance: 'beta',
     config: 'stable', tasks: 'stable', brief: 'beta', 'burst-board': 'beta', 'workers-board': 'beta', demo: 'beta', orchestrate: 'beta', notify: 'beta', away: 'beta', labels: 'beta', msg: 'beta', autopilot: 'beta', announce: 'beta', commitment: 'beta', ask: 'stable', do: 'beta', q: 'beta', 'shell-init': 'beta',
     onboarding: 'beta', login: 'stable', session: 'beta', chat: 'stable', repl: 'stable',

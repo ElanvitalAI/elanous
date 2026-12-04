@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-comm/ELAN-COMM-BODY-AGNOSTIC": {
+      "expect": "red",
+      "reason": "The Nexus organ event store appends a repeated idempotency key instead of processing it once.",
+      "redReason": "duplicate idem processed once"
+    }
+  }
+}

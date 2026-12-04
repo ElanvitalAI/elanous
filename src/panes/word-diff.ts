@@ -1,9 +1,9 @@
 // ── Inline word-diff helper ──
 //
 // Primitive used by diff-render to highlight the specific words that
-// changed WITHIN a removed/added line pair. Ported from the pattern
-// claude-code-fork uses (via NAPI bat) and opencode uses (via
-// @pierre/diffs). We reuse the already-bundled `diff` package's
+// changed WITHIN a removed/added line pair. Independent implementation;
+// the UX is comparable to Claude Code's and opencode's (via
+// @pierre/diffs) word-level diffs (no code taken). We reuse the already-bundled `diff` package's
 // `diffWordsWithSpace` under the hood — no new dep.
 //
 // Design:

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-ELN-MODEL-ARGV": {
+      "expect": "red",
+      "reason": "The child-harness eln-model runtime still uses root-only flags instead of the environment contract.",
+      "redReason": "eln-model child argv still contains root-only provider/model flags"
+    }
+  }
+}

@@ -96,6 +96,7 @@ const PRODUCERS: Record<string, { file: string; text: string; sample: string }> 
   'kpi-drop': { file: 'src/kit/kpi-drop/index.ts', text: "KPI_DROP_KEY = 'kpi-drop'", sample: KPI_DROP_KEY },
   'loop-read-failure': { file: 'src/kit/incident/read-failure.ts', text: '`subject-lost:${agentId}:', sample: 'subject-lost:dsp:abc123' },
   'voice-folded': { file: 'src/loop-agent/runtime.ts', text: 'key: `voice-action-folded:${', sample: 'voice-action-folded:dsp' },
+  'voice-refused': { file: 'src/loop-agent/runtime.ts', text: 'key: `voice-refused:${', sample: 'voice-refused:dsp' },
   'land-refusal': { file: 'src/land-graph/refusal-incident.ts', text: 'caseId = (pr: number, cls: string) => `pr-${pr}-${cls}`', sample: caseId(42233, 'ratchet-preflight') },
   'hand-switch-slow': { file: 'src/kit/work-pull/hand-switch-live.ts', text: "HAND_SWITCH_KEY = 'hand-switch-slow'", sample: 'hand-switch-slow:HAND-3' },
   'hq-standby-not-ready': { file: 'src/kit/hq-standby/baseline.ts', text: '`hq-standby-not-ready:${probe.host}`', sample: 'hq-standby-not-ready:msb1' },

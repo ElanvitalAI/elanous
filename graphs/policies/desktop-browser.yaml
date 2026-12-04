@@ -116,3 +116,95 @@ google_session:
       continue: https://www.youtube.com/signin?action_handle_signin=true&app=desktop&next={next}
       # Paths that are themselves the sign-in return — never hopped (no loop).
       skip_paths: [/signin, /signin_passive, /logout]
+# ELANOUS-BROWSER-SESSION-IMPORT (0.4.6 · 대표 12-04 16:05 «로그인 세션 재사용») — bring the person's sign-in for ONE site from their
+# everyday browser into the Elanous browser, after they say yes (and macOS unlocks that browser's cookies). Only the site's
+# cookies (its host, parent domains and the companions below) are copied; the agent sees counts and domain names only.
+session_import:
+  # Offered in this order; the first installed one with a profile is the default. Folders are under the home folder.
+  sources:
+    - id: chrome
+      label: Google Chrome
+      mac_dir: Library/Application Support/Google/Chrome
+      linux_dir: .config/google-chrome
+      keychain_service: Chrome Safe Storage
+      keychain_account: Chrome
+    - id: brave
+      label: Brave
+      mac_dir: Library/Application Support/BraveSoftware/Brave-Browser
+      linux_dir: .config/BraveSoftware/Brave-Browser
+      keychain_service: Brave Safe Storage
+      keychain_account: Brave
+    - id: edge
+      label: Microsoft Edge
+      mac_dir: Library/Application Support/Microsoft Edge
+      linux_dir: .config/microsoft-edge
+      keychain_service: Microsoft Edge Safe Storage
+      keychain_account: Microsoft Edge
+    - id: arc
+      label: Arc
+      mac_dir: Library/Application Support/Arc/User Data
+      keychain_service: Arc Safe Storage
+      keychain_account: Arc
+    - id: chromium
+      label: Chromium
+      mac_dir: Library/Application Support/Chromium
+      linux_dir: .config/chromium
+      keychain_service: Chromium Safe Storage
+      keychain_account: Chromium
+  # The cookie store inside a profile folder (newer Chromium keeps it under Network/).
+  cookie_files: [Network/Cookies, Cookies]
+  # Profile folder used when the person or the agent names none (and «Local State» lists none).
+  default_profile: Default
+  # A sign-in on the left also needs the cookies of these domains (Google-family sites sign in through google.com).
+  companions:
+    youtube.com: [google.com]
+    gmail.com: [google.com]
+  # The cookie store is read with this SQLite command line (macOS ships it at /usr/bin/sqlite3).
+  sqlite_cli: sqlite3
+  # Keychain unlock and each SQLite read give up after this long (the person may take a while on the keychain question).
+  cli_timeout_ms: 60000
+  # More cookies than this for one site = a sweep, not a sign-in → refused.
+  max_cookies: 400
+  # The «Bring your sign-in?» question closes itself (= not now) after this long.
+  consent_wait_ms: 60000
+  # The daemon waits this long for an import (the consent question + the keychain question + the read).
+  request_timeout_ms: 150000
+# ELANOUS-BROWSER-OTP-AUTOFILL (0.4.6 · 대표 12-04 17:38 «Safari·Aside 는 문자 인증 코드를 자동으로 가져와 웹폼에 채운다») — a code texted
+# to the person (iPhone Text Message Forwarding → this Mac's Messages) fills the page's one-time-code field: a chip under the
+# field for the person («Fill 123456 from Messages»), desktop_browser_fill_otp for the agent. The app fills; the agent, the
+# bridge and logs get «filled · N digits · from Messages», never the digits. Consent first (stored once), and macOS Full Disk
+# Access for the Elanous app — when Messages cannot be opened a one-time card opens that settings page.
+otp_autofill:
+  # Where Messages is read. Elsewhere (Windows · Linux) the feature is off — the phone relay is ELANOUS-BROWSER-OTP-PHONE-RELAY.
+  # ELANOUS_DESKTOP_MESSAGES_DB=<path> names another database (test universe · fixtures) on any platform.
+  platforms: [darwin]
+  # Under the home folder. Opened read-only with the SQLite command line (macOS ships /usr/bin/sqlite3).
+  messages_db: Library/Messages/chat.db
+  sqlite_cli: sqlite3
+  cli_timeout_ms: 5000
+  # Texts received up to this long before the field showed up count (a code that arrived just before the page did).
+  lookback_ms: 180000
+  # After a field shows up (or gets focus) the app keeps looking this long, every poll_ms (the text may arrive later).
+  watch_ms: 180000
+  poll_ms: 2000
+  # desktop_browser_fill_otp waits this long for a code, then hands the tab to the person.
+  agent_wait_ms: 60000
+  # The daemon waits this long for desktop_browser_fill_otp (the consent question + agent_wait_ms + slack).
+  request_timeout_ms: 150000
+  # Newest received texts read per look.
+  max_messages: 20
+  # A code is this many digits (origin-bound «@host #code» lines may also carry letters, up to 10 characters).
+  min_digits: 4
+  max_digits: 8
+  # A text without an origin-bound line counts only when it contains one of these (case-insensitive substrings).
+  keywords: ["인증번호", "인증 번호", "인증코드", "인증 코드", "승인번호", "확인번호", "확인 코드", "보안코드", "[web발신]", "verification code", "security code", "login code", "sign-in code", "one-time", "passcode", "otp", "code is", "your code", "code:"]
+  # A text/number field whose name, id, label, placeholder or class contains one of these is a one-time-code field …
+  field_hints: [one-time, onetime, otp, totp, 2fa, mfa, verification, verify, passcode, code, 인증, 확인번호, 승인번호]
+  # … unless it also contains one of these.
+  field_excludes: [zip, postal, coupon, promo, gift, voucher, country, area, phone, card, cvc, cvv, captcha, discount, referral, invite, 우편, 쿠폰, 할인, 추천]
+  # «Allow» lives in ~/.elanous/desktop/<this> (0600). Delete it to be asked again.
+  consent_file: browser-otp-consent.json
+  # The consent question closes itself (= not now) after this long.
+  consent_wait_ms: 60000
+  # System Settings › Privacy & Security › Full Disk Access.
+  settings_url: x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles

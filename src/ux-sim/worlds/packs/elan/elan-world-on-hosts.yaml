@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-WORLD-ON-HOSTS
+    module: src/ux-sim/sim-world/elan/elan-world-on-hosts.ts

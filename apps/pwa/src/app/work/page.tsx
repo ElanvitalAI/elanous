@@ -2,7 +2,8 @@
 
 // DESKTOP-WORK-CANVAS · DESKTOP-ORGAN-WATCH-VIEW (대표 12-04 00:27 «엘란 군집 시연 영상처럼 … 칸반 보드처럼 일의 진척 · 하단에 결과물들이
 // 아티팩트처럼 등록 · 조회») — the Work view of one organ run:
-//   Board   To do · Doing · Review · Needs you · Done (the daemon's board fold · src/work-canvas/work-board.ts)
+//   Board   To do · Doing · Review · Needs you · Done (the daemon's board fold · src/work-canvas/work-board.ts) — a Needs you
+//           card carries its decision (DESKTOP-HITL-CARD · components/hitl/HitlCard) and is answered in place
 //   Canvas  the swarm demo's organ view (public/organ-view · organ-view.js unchanged) fed the same organ-event@1 lines
 //   Shelf   every artifact the run produced (the artifacts ledger) · preview · open · attach to chat · versions
 // Live: one long-poll per organ (`waitMs`) wakes the page when a line lands — no polling loop. Product text is English.
@@ -12,6 +13,10 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { StatusDot } from '@/components/home/StatusDot';
 import { debugLog } from '@/lib/debug';
 import { writeSharePrefill } from '@/lib/share-prefill';
+import { HitlCard } from '@/components/hitl/HitlCard';
+import { DesktopArtifactActions, useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
+import { stageApi } from '@/lib/elan-stage-client';
+import { cardsOfElan, onStageLink, postStageLink, shelfIdOfRef } from '@/lib/stage-link';
 import {
   KIND_LABEL, artifactFileUrl, artifactForRef, attachLine, canvasEvents, elapsedLabel, moveFocus, previewTarget, shelfKinds, statusWord, thumbUrl, workApi,
   type ArtifactView, type BoardCard, type OrganSummary, type WorkBoard,
@@ -37,9 +42,11 @@ function OwnerChip({ card }: { card: BoardCard }) {
   );
 }
 
-function Card({ card, focused, onOpen }: { card: BoardCard; focused: boolean; onOpen: () => void }) {
+function Card({ card, focused, linked, onOpen }: { card: BoardCard; focused: boolean; linked: boolean; onOpen: () => void }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (focused) ref.current?.focus({ preventScroll: false }); }, [focused]);
+  // The stage pointed at this card's Elan: bring it into view (the ring says which).
+  useEffect(() => { if (linked) ref.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }, [linked]);
   return (
     <button
       ref={ref}
@@ -47,7 +54,8 @@ function Card({ card, focused, onOpen }: { card: BoardCard; focused: boolean; on
       onClick={onOpen}
       data-elanous-work-card={card.id}
       data-status={card.status}
-      className={`w-full rounded-lg border bg-card px-2.5 py-2 text-left outline-none transition-colors hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-primary ${card.status === 'needs-you' ? 'border-[var(--status-need,var(--destructive))]' : 'border-border'}`}
+      data-linked={linked ? '' : undefined}
+      className={`w-full rounded-lg border bg-card px-2.5 py-2 text-left outline-none transition-colors hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-primary ${linked ? 'ring-2 ring-primary' : ''} ${card.status === 'needs-you' ? 'border-[var(--status-need,var(--destructive))]' : 'border-border'}`}
       style={{ borderLeft: `3px solid ${card.owner.color}` }}
     >
       <div className="flex items-start gap-2">
@@ -55,7 +63,7 @@ function Card({ card, focused, onOpen }: { card: BoardCard; focused: boolean; on
         <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">{card.label}</span>
         <KindBadge card={card} />
       </div>
-      {card.ask && <p className="mt-1.5 line-clamp-2 text-xs text-[var(--status-need,var(--destructive))]">{card.ask}</p>}
+      {card.ask && !card.decision && <p className="mt-1.5 line-clamp-2 text-xs text-[var(--status-need,var(--destructive))]">{card.ask}</p>}
       {!card.ask && card.note && card.status !== 'waiting' && <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">{card.note}</p>}
       <div className="mt-1.5 flex items-center gap-2">
         <OwnerChip card={card} />
@@ -148,6 +156,7 @@ function Preview({ a, list, onClose, onPick }: { a: ArtifactView; list: Artifact
         {(a.hasFile || a.url) && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={a.url ?? artifactFileUrl(a.id)} target="_blank" rel="noreferrer">Open</a>}
         {a.hasFile && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={artifactFileUrl(a.id)} download={a.ref.split('/').pop()}>Download</a>}
         <button type="button" onClick={attach} className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" title="Attach to chat (A)">{attached ? 'Attached' : 'Attach to chat'}</button>
+        <DesktopArtifactActions path={a.path} />
         <span className="flex-1" />
         {a.chain.length > 0 && (
           <span className="flex items-center gap-1 text-muted-foreground">
@@ -188,6 +197,13 @@ export default function WorkPage() {
   const [focus, setFocus] = useState<[number, number] | null>(null);
   const [live, setLive] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
+  // DESKTOP-ELAN-STAGE ⇄ Work: the stage names the live organ, an Elan, or an artifact that just landed; this page lights it.
+  const desktop = useIsDesktopEmbed();
+  const [flashMs, setFlashMs] = useState<number | null>(null);
+  const [lit, setLit] = useState<{ elan: string | null; ref: string | null }>({ elan: null, ref: null });
+  const [epoch, setEpoch] = useState(0);
+  const organRef = useRef<string | null>(null);
+  organRef.current = organ;
 
   // The organ: ?organ= (Home «Watch»), else the latest one. ?view=canvas opens the canvas.
   useEffect(() => {
@@ -198,6 +214,23 @@ export default function WorkPage() {
       setOrgan(q.get('organ') ?? r.organs[0]?.organ ?? null);
     }).catch((e) => { setOrgans([]); setError(e instanceof Error ? e.message : String(e)); });
   }, [client]);
+
+  useEffect(() => { stageApi.policy(client).then((r) => setFlashMs(r.policy.link.flashMs)).catch(() => setFlashMs(null)); }, [client]);
+  useEffect(() => onStageLink((link) => {
+    if (link.kind === 'live') {
+      // the same organ may run again (a new gen): re-read it from the start
+      setOrgan(link.organ);
+      setEpoch((e) => e + 1);
+      return;
+    }
+    if (link.organ !== organRef.current || (link.kind === 'focus' && link.from === 'work')) return;
+    setLit(link.kind === 'focus' ? { elan: link.elan, ref: null } : { elan: null, ref: link.ref });
+  }), []);
+  useEffect(() => {
+    if ((!lit.elan && !lit.ref) || flashMs === null) return;
+    const t = setTimeout(() => setLit({ elan: null, ref: null }), flashMs);
+    return () => clearTimeout(t);
+  }, [lit, flashMs]);
 
   const refresh = useCallback(async (id: string) => {
     const [b, s] = await Promise.all([workApi.board(client, id), workApi.artifacts(client, { organ: id })]);
@@ -229,11 +262,14 @@ export default function WorkPage() {
       }
     })();
     return () => ac.abort();
-  }, [organ, client, refresh]);
+  }, [organ, client, refresh, epoch]);
 
   const columns = board?.columns ?? [];
   const card = useMemo(() => columns.flatMap((c) => c.cards).find((c) => c.id === openCard) ?? null, [columns, openCard]);
   const shown = useMemo(() => (kind === 'all' ? artifacts : artifacts.filter((a) => a.kind === kind)), [artifacts, kind]);
+  const litCards = useMemo(() => new Set(cardsOfElan(columns.flatMap((c) => c.cards), lit.elan)), [columns, lit.elan]);
+  const litShelf = organ ? shelfIdOfRef(artifacts, organ, lit.ref) : null;
+  const pointAt = (c: BoardCard) => { if (organ && c.owner.kind === 'elan') postStageLink({ kind: 'focus', organ, elan: c.owner.id, node: c.node, from: 'work' }, { desktop }); };
 
   // Canvas: hand the organ's lines to organ-view.js (artifact files from the daemon) and show the end state.
   const feedCanvas = useCallback(async (play: boolean) => {
@@ -286,7 +322,7 @@ export default function WorkPage() {
   const pct = board && board.progress.total ? Math.round((board.progress.done / board.progress.total) * 100) : 0;
   return (
     <main data-elanous-work className="flex h-full min-h-0 flex-col bg-background">
-      <header className="flex items-center gap-3 border-b border-border px-4 py-2">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-4 py-2">
         <select aria-label="Organ" value={organ} onChange={(e) => { setOrgan(e.target.value); setOpenCard(null); setPreview(null); }} className="max-w-[220px] truncate rounded-md border border-border bg-card px-2 py-1 text-xs">
           {(organs.length ? organs : [{ organ, title: organ } as OrganSummary]).map((o) => <option key={o.organ} value={o.organ}>{o.title ?? o.organ}</option>)}
         </select>
@@ -311,18 +347,32 @@ export default function WorkPage() {
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-hidden">
           {view === 'board' ? (
-            <div className="grid h-full min-h-0 grid-cols-4 grid-rows-[minmax(0,1fr)] gap-3 overflow-x-auto p-3" data-elanous-work-board>
+            // Narrow (the desktop's right panel · a phone): the columns stack and the board scrolls. Five side-by-side
+            // columns only once the board itself is wide enough for all five, so cards never overlap a neighbour column.
+            // Stacked, an open «Needs you» leads the board, so the person's ask is in view without scrolling.
+            <div className="@container h-full min-h-0">
+            <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 @min-[1080px]:grid @min-[1080px]:grid-cols-5 @min-[1080px]:grid-rows-[minmax(0,1fr)] @min-[1080px]:overflow-y-hidden" data-elanous-work-board>
               {columns.map((col, ci) => (
-                <section key={col.id} aria-label={col.label} className="flex min-h-0 min-w-[200px] flex-col rounded-lg bg-muted/50">
-                  <h2 className="flex items-center gap-2 px-2.5 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {col.label}<span className="rounded bg-card px-1.5 tabular-nums">{col.total}</span>
+                <section key={col.id} aria-label={col.label} data-elanous-work-column={col.id} className={`flex min-w-0 shrink-0 flex-col rounded-lg bg-muted/50 @min-[1080px]:order-none @min-[1080px]:min-h-0 @min-[1080px]:shrink ${col.id === 'needs' && col.total > 0 ? 'order-first' : ''}`}>
+                  <h2 className={`flex items-center gap-2 px-2.5 py-2 text-[11px] font-semibold uppercase tracking-wide ${col.id === 'needs' && col.total > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                    {col.label}<span className={`rounded px-1.5 tabular-nums ${col.id === 'needs' && col.total > 0 ? 'bg-amber-500 text-black' : 'bg-card'}`}>{col.total}</span>
                   </h2>
-                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
-                    {col.cards.map((c, ri) => <Card key={c.id} card={c} focused={focus?.[0] === ci && focus?.[1] === ri} onOpen={() => { setOpenCard(c.id); setPreview(null); }} />)}
+                  <div className="space-y-2 px-2 pb-2 @min-[1080px]:min-h-0 @min-[1080px]:flex-1 @min-[1080px]:overflow-y-auto">
+                    {col.cards.map((c, ri) => (
+                      <div key={c.id} className="space-y-1.5">
+                        <Card card={c} focused={focus?.[0] === ci && focus?.[1] === ri} linked={litCards.has(c.id)} onOpen={() => { setOpenCard(c.id); setPreview(null); pointAt(c); }} />
+                        {/* DESKTOP-HITL-CARD — the unit's open decision, answerable right here (same id as the tile, the badge, the notifications). */}
+                        {c.decision && (
+                          <HitlCard id={c.decision.id} question={c.ask ?? c.label} options={c.decision.options} defaultKey={c.decision.default} dueAt={c.decision.dueAt}
+                            tier={c.decision.tier} surface="work" onAnswered={() => { if (organ) void refresh(organ); }} />
+                        )}
+                      </div>
+                    ))}
                     {col.cards.length === 0 && <p className="px-1 py-2 text-xs text-muted-foreground/70">Nothing here</p>}
                   </div>
                 </section>
               ))}
+            </div>
             </div>
           ) : (
             <div className="relative h-full">
@@ -350,7 +400,7 @@ export default function WorkPage() {
             const thumb = thumbUrl(a, artifacts);
             return (
               <li key={a.id}>
-                <button type="button" onClick={() => { setPreview(a); setOpenCard(null); }} data-elanous-work-artifact={a.id} className={`flex w-[168px] flex-col overflow-hidden rounded-lg border bg-background text-left hover:border-foreground/30 ${preview?.id === a.id ? 'border-primary' : 'border-border'}`}>
+                <button type="button" onClick={() => { setPreview(a); setOpenCard(null); }} data-elanous-work-artifact={a.id} data-linked={litShelf === a.id ? '' : undefined} ref={litShelf === a.id ? (el) => el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) : undefined} className={`flex w-[168px] flex-col overflow-hidden rounded-lg border bg-background text-left hover:border-foreground/30 ${litShelf === a.id ? 'ring-2 ring-primary' : ''} ${preview?.id === a.id ? 'border-primary' : 'border-border'}`}>
                   <span className="relative flex h-[84px] items-center justify-center overflow-hidden bg-muted">
                     {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" loading="lazy" /> : <span aria-hidden className="text-2xl">{ICON[a.icon] ?? ICON.file}</span>}
                     {a.version > 1 && <span className="absolute right-1 top-1 rounded bg-card/90 px-1 text-[10px] font-medium">v{a.version}</span>}

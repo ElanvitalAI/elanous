@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-REFUSAL-IN-ENVELOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "Organ launch refusal is retained in the Elan result and emitted to its logger."
+    }
+  }
+}

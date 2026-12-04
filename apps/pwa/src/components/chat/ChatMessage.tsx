@@ -20,6 +20,10 @@ import { SearchHitList } from './blocks/SearchHitList';
 import { ToolProgressCard } from './blocks/ToolProgressCard';
 import { PerfTickSparkline } from './blocks/PerfTickSparkline';
 import { McpAppBlock } from './blocks/McpAppBlock';
+import { ImageGallery, type GalleryImage } from './blocks/ImageGallery';
+import { SheetWidget } from './blocks/SheetWidget';
+import { extractLanguage, extractText } from '@/lib/code-block-preview';
+import { sheetSourceOfLanguage } from '@/lib/rich-widgets';
 
 // 근거 URL 인용은 새 탭으로 연다 — 같은 탭 이동이면 bare 웹채팅(대화 상태 메모리뿐)이 사라진다.
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
@@ -28,7 +32,18 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
     ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
     : <a href={href}>{children}</a>;
 }
-const MARKDOWN_COMPONENTS = { pre: CollapsibleCodeBlock, a: MarkdownLink };
+/** DESKTOP-CHAT-RICH-WIDGETS — a ```csv / ```tsv block in an answer is a sheet, not code. */
+function RichPre({ children }: { children?: ReactNode }) {
+  const source = sheetSourceOfLanguage(extractLanguage(children));
+  if (source) return <SheetWidget text={extractText(children)} source={source} />;
+  return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
+}
+/** DESKTOP-CHAT-RICH-WIDGETS — a markdown picture opens in the same viewer as a tool's picture. */
+function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+  if (typeof src !== 'string' || !src) return null;
+  return <ImageGallery images={[{ src, mediaType: 'image/*', ...(alt ? { alt } : {}) }]} />;
+}
+const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage };
 
 interface Props {
   message: ChatMessageT;
@@ -215,6 +230,19 @@ function ToolPill({
  *  renderer. text → markdown; image → inline `<img>`; tool_use →
  *  status pill with optional args expand. */
 function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatBlock[]; showCards: boolean; mobileSimple?: boolean }) {
+  // DESKTOP-CHAT-RICH-WIDGETS — pictures next to each other become one gallery (thumbnail grid · click = full view).
+  const galleryAt = new Map<number, GalleryImage[]>();
+  const inGallery = new Set<number>();
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i]!.kind !== 'image' || inGallery.has(i)) continue;
+    const run: GalleryImage[] = [];
+    for (let j = i; j < blocks.length && blocks[j]!.kind === 'image'; j++) {
+      const b = blocks[j] as Extract<ChatBlock, { kind: 'image' }>;
+      run.push({ src: b.src, mediaType: b.mediaType, ...(b.alt ? { alt: b.alt } : {}) });
+      inGallery.add(j);
+    }
+    galleryAt.set(i, run);
+  }
   return (
     <div className="flex flex-col gap-2">
       {blocks.map((block, idx) => {
@@ -228,16 +256,11 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
           return <CardTextBody key={idx} text={block.text} showCards={showCards} />;
         }
         if (block.kind === 'image') {
-          return (
-            <img
-              key={idx}
-              src={block.src}
-              alt={block.alt ?? `inline image (${block.mediaType})`}
-              className="max-w-full rounded border border-border"
-              data-elanous-block-kind="image"
-              data-elanous-media-type={block.mediaType}
-            />
-          );
+          const run = galleryAt.get(idx);
+          return run ? <ImageGallery key={idx} images={run} /> : null;
+        }
+        if (block.kind === 'sheet') {
+          return <SheetWidget key={`sheet-${idx}`} text={block.text} source={block.source} name={block.name} />;
         }
         if (block.kind === 'tool_use') {
           return (
@@ -321,7 +344,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const priorText = split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
   const visible = blocks.filter((block) =>
     block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'citation',
+    || block.kind === 'citation' || block.kind === 'sheet',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'

@@ -1,0 +1,46 @@
+version: 1
+# OP-RHYTHM-ONE-PULSE (0.4.7 · P1 · SCHEDULE-TIME-MAP.md §②-1 · §④ · §⑤)
+# Unifies 7/h OP wake crons (op-cron-fire 1..5 + op-hourly-retro-send + op-pulse) into ONE
+# phase-driven op-pulse rhythm (1–2/h in build phase), folding hourly retro instructions and
+# federation log/signal analysis directly into the pulse body.
+rhythm:
+  max_wakes_per_hour_build: 2
+  away_cadence_min: 30
+  retro_file_template: '{seatState}/OP/retro/{yyyymmdd}-{hh}.md'
+  skip_retro_phases:
+    - night
+retired_crons:
+  - id: op-cron-fire-1
+    pattern: 'op-cron-fire.sh 1'
+    absorbed_by: op-pulse
+    role: '30m landing/green check -> op-pulse rhythm table'
+  - id: op-cron-fire-2
+    pattern: 'op-cron-fire.sh 2'
+    absorbed_by: op-pulse
+    role: 'duplicate :43 20/h check -> removed (same minute as #1)'
+  - id: op-cron-fire-3
+    pattern: 'op-cron-fire.sh 3'
+    absorbed_by: guardian
+    role: 'machine/VM/session optimization -> guardian resource owner'
+  - id: op-cron-fire-4
+    pattern: 'op-cron-fire.sh 4'
+    absorbed_by: op-pulse
+    role: 'idle hand utilization -> op-pulse lend-hands lever + hand-steward'
+  - id: op-cron-fire-5
+    pattern: 'op-cron-fire.sh 5'
+    absorbed_by: op-pulse
+    role: 'away mode hourly report -> op-pulse away_cadence_min'
+  - id: op-hourly-retro-send
+    pattern: 'op-hourly-retro-send'
+    absorbed_by: op-pulse
+    role: 'hourly retro + log/signal analysis brief -> op-pulse body & retro node'
+retro_brief:
+  top_events_limit: 5
+  growth_multiplier: 2
+  sections:
+    - '0. 연방 로그·시그널 분석 (warn/error 상위 5 · 새 꼴/2배 증가/조용한 실패 · fed 이상 · 버스 기한 초과 · 감사 위반 2h+)'
+    - '1. 숫자 (착지/h · 초록/h · 손들기 · 일하는 손 · 판정 대기 · 신선 PR)'
+    - '2. Bloom 4 분석 (병목 하나: 꼴 → 원인 사슬 왜×3 → 근거)'
+    - '3. Bloom 5 평가 (구조 문제면 칸 1개)'
+    - '4. 이번 시간 실행 1개 (실행 + 결과 1줄)'
+    - '5. 지난 회고 실행 1개 이행 여부'

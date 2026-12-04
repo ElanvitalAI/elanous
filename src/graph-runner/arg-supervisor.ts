@@ -11,6 +11,19 @@ import { proposeOpenArg, recordOpenArgMemory, validateOpenArgProposal, type ArgO
 import { ArgFeedbackDurabilityError, readArgFeedback, type ArgFeedbackLedgerPort, type ArgFeedbackSignature } from './arg-feedback-consumer.js';
 import { readGraphRun, runGraph, type GraphRunState } from './runner.js';
 import { assertReleaseKnownIssueWaiverApproval, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
+export {
+  freezeRunSupervisorBindings,
+  loadSupervisorBindPolicy,
+  parseSupervisorBindPolicy,
+  resolveSupervisorConflict,
+  verifyFrozenSupervisorBindings,
+  type FrozenRunSupervisorBindings,
+  type FrozenSupervisorBinding,
+  type SupervisorAuthority,
+  type SupervisorBindPolicy,
+  type SupervisorConflictResolution,
+  type SupervisorRole,
+} from './supervisor-bind.js';
 import {
   buildKnowhowPack,
   fragmentFromClause,

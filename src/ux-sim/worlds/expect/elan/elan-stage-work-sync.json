@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/DESKTOP-ELAN-STAGE-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "KD real4 organ run read page by page by the stage reducer and the Work board on the same wake: every working tile's card sits in the column its status means, the ask is Needs you on both sides, the send-back takes the Design card out of Done, and all 20 flown artifacts are Work shelf cards."
+    }
+  }
+}

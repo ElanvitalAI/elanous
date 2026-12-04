@@ -15,7 +15,7 @@ import {
 const CLOCK = { rehearsalAt: '2026-11-25T13:00:00.000Z', cutAt: '2026-11-25T19:00:00.000Z', publishAt: '2026-11-25T21:00:00.000Z' };
 const V = '0.3.36';
 const SHA = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
-const OPTS = { seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i' };
+const OPTS = { seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i', pregateHosts: ['minim5', 'gcp3', 'msb1'] };
 
 let root: string;
 let now: Date;
@@ -197,6 +197,19 @@ describe('plan', () => {
   });
 
   // RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 0.4.4 = Linux cloud HQ gcp1): hosts are config values, the OS picks the service manager.
+  test('pregate plan uses world fact hosts and rejects unavailable configured hosts', () => {
+    const files = { notesFile: '/h/notes.md', prepDir: '/h/prep' };
+    const hostOptions = { ...OPTS, pregateHosts: ['msb1', 'gcp3'] };
+    const gate = releaseSteps(V, CLOCK, files, hostOptions).find(s => s.id === 'pregate')!;
+    expect(gate.host).toBe('msb1');
+    expect(gate.cmd).toContain('pregate.py --host msb1 --light ');
+    const explicit = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: 'gcp3' }).find(s => s.id === 'pregate')!;
+    expect(explicit.host).toBe('gcp3');
+    expect(explicit.cmd).toContain('--host gcp3');
+    expect(() => releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: 'minim5' })).toThrow('host minim5 is absent from world fact hosts.pregate');
+    expect(() => releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHosts: [] })).toThrow('hosts.pregate has no available hosts');
+  });
+
   test('tail hosts follow release.graph config (cloud HQ: gcp3 pregate · local docs · cloud rail)', () => {
     const cloud = { ...OPTS, pregateHost: 'gcp3', pagesHost: 'local', railHosts: 'local aws2 gcp3' };
     const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));

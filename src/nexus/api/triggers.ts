@@ -15,7 +15,8 @@ import {
   isWebhookTriggerNode,
 } from '../../workflow-runtime/schema.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export interface TriggerSnapshotEntry {
   workflowName: string;

@@ -511,11 +511,19 @@ export function measureOpSignalWindowKpi(input: {
 }): OpSignalWindowKpi {
   const policy = input.policy ?? readCosDoorPolicy()?.signalOwnerBatch;
   if (!policy) throw new Error('missing signal_owner_batch policy');
+  if (!Number.isFinite(input.windowMs) || input.windowMs <= 0
+    || ![input.opInboundCount, input.mailTriggerTurns, input.allTurns].every(n => Number.isSafeInteger(n) && n >= 0)
+    || input.allTurns === 0 || input.mailTriggerTurns > input.allTurns) {
+    throw new Error('invalid or insufficient OP signal KPI observations');
+  }
   const hours = input.windowMs / msPerHour;
-  const opInboundPerHour = hours === 0 ? 0 : Number((input.opInboundCount / hours).toFixed(2));
-  const mailTriggerTurnRatio = input.allTurns === 0 ? 0 : Number((input.mailTriggerTurns / input.allTurns).toFixed(4));
-  const meetsTargets = opInboundPerHour <= policy.kpiTargets.opInboundPerHourMax
-    && mailTriggerTurnRatio <= policy.kpiTargets.mailTriggerTurnRatioMax;
+  const rawInboundPerHour = input.opInboundCount / hours;
+  const rawTurnRatio = input.mailTriggerTurns / input.allTurns;
+  const opInboundPerHour = Number(rawInboundPerHour.toFixed(2));
+  const mailTriggerTurnRatio = Number(rawTurnRatio.toFixed(4));
+  // Round for display only: a measurement just over a target must not produce a green receipt.
+  const meetsTargets = rawInboundPerHour <= policy.kpiTargets.opInboundPerHourMax
+    && rawTurnRatio <= policy.kpiTargets.mailTriggerTurnRatioMax;
   return {
     windowMs: input.windowMs,
     opInboundCount: input.opInboundCount,

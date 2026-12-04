@@ -1,0 +1,14 @@
+# Organ pack research-brief (ELAN-ORGAN-PLUGIN-PACK · ELAN-CANARY-ORGAN · 대표 12-04 07:53 «연합 형상을 플러그인으로»). The whole organ
+# ships in this pack: its organ.yaml (departments · checks · sign-off · brain grades) and its department templates (each declares its
+# deliverable kind — the body comes from the fleet policy's generic selector). No src/ edit per organ: after
+# `eln plugin add plugins/research-brief --yes` the organ runner loads it from the installed package (src/kit/elan-organ/organ-packs.ts).
+# Run: eln elan organs --run research-brief --units <units.json>   (units = [{id, role: research|writer, goal}])
+# plugin.json is GENERATED (bun scripts/plugins/generate-plugin-json.ts --plugin-dir plugins/research-brief).
+apiVersion: elanous.dev/plugin/v2
+id: research-brief
+name: Research brief organ
+version: 0.1.0
+description: "One research question in, one checked and signed-off brief out — a researcher Elan and a writer Elan, one headline check"
+organ: graphs/loop-agents/_organs/research-brief/organ.yaml
+trust: builtin
+capabilities: [proc:elanous]

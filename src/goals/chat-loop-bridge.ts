@@ -21,7 +21,7 @@
 //     a small gain.
 
 import { debug } from '../debug/log.js';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { getCurrentGoal, isGoalActive, requireGoalResumeFromFollowUp, setStatus } from './registry.js';
 import { shouldContinueAfterAssistantTurn, type LoopOptions } from './loop.js';
 import { buildGoalStatusSummary } from './continuation.js';

@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: MEMBER-JOIN-ENTERPRISE-WORKSPACE
+    module: src/ux-sim/sim-world/enterprise/member-join-enterprise-workspace.ts

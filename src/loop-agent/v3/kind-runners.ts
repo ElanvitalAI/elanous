@@ -5,13 +5,13 @@
 // 세 얼굴: 관측 = the body's own tick report → <stateRoot>/loop-agents/<id>/last-tick.json (the trigger's goal file) ⊕ the
 //   heartbeat / 판단 근거 = the body (unchanged) / 수복과 인계 = a kind without a runner refuses with its own door named · a
 //   failed tick beats with err (watchers-check · the registry's goal deadline → exception card to the trigger owner).
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { LandTickReport } from './land-graph-kind.js';
 import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
 
-export interface KindRunResult { readonly summary: unknown; readonly text: string }
-export type KindRunner = (o: { stateRoot: string; agentId?: string }) => Promise<KindRunResult>;
+export interface KindRunResult { readonly summary: unknown; readonly text: string; readonly outcome?: string }
+export type KindRunner = (o: { stateRoot: string; agentId?: string; nowMs?: number }) => Promise<KindRunResult>;
 
 /** Distinct cells the butler signed within the last hour that are still green — the judge-butler KPI greens_per_hour. */
 export function greensInWindow(cases: ReadonlyArray<{ at: string; kind: string; subject: string }>, reversed: Readonly<Record<string, unknown>>, nowMs: number, windowMs: number): number {
@@ -204,6 +204,25 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   return { summary: r, text };
 };
 
+/** Evaluate the declared scale target against the last queue snapshot, while allowing in-flight leases to be recovered. */
+const scaleOutReady: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now() }) => {
+  if (!agentId) throw new Error('loop-scale-out.ready needs the agent id');
+  const { cardsRoot } = await import('../card.js');
+  const { lintAgentDir } = await import('./agent-yaml.js');
+  const { judgeQueueItems } = await import('./scale-dispatch.js');
+  const root = cardsRoot();
+  const agent = lintAgentDir(join(root, agentId), { triggersDir: join(root, '..', 'triggers') }).compiled;
+  if (!agent?.scale) throw new Error(`${agentId}: missing scale policy`);
+  const home = join(stateRoot, 'loop-agents', agentId);
+  const read = (file: string): unknown => { try { return JSON.parse(readFileSync(join(home, file), 'utf8')); } catch { return null; } };
+  const status = read('last-scale.json') as { capsules?: unknown; queued?: unknown } | null;
+  const recovery = existsSync(join(home, 'scale-dispatch-pending')) || (typeof status?.capsules === 'number' && status.capsules > 0) || (typeof status?.queued === 'number' && status.queued > 0);
+  const items = judgeQueueItems(read('last-tick.json'), nowMs, agent.scale.leaseTtlMin * 60_000);
+  const oldestMs = items.reduce((age, item) => Math.max(age, nowMs - item.enqueuedAtMs), 0);
+  const ready = recovery || oldestMs > agent.scale.queueAgeTargetMin * 60_000;
+  return { summary: { oldestMs, recovery }, text: ready ? 'scale ready' : 'scale waiting', outcome: ready ? 'ok' : 'wait' };
+};
+
 /** loop-scale-out.dispatch — JUDGE-SCALE-OUT-WIRE: the agent's scale-out dispatch (src/loop-agent/v3/scale-dispatch.ts). */
 const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
   if (!agentId) throw new Error('loop-scale-out.dispatch needs the agent id (run it through runAgentBody)');
@@ -272,6 +291,7 @@ const riskReportRespond: KindRunner = async ({ stateRoot, agentId }) => {
 export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'judge-butler.tick': judgeButlerTick,
   'land-graph.tick': landGraphTick,
+  'loop-scale-out.ready': scaleOutReady,
   'loop-scale-out.dispatch': scaleOutDispatch,
   'shadow-agreement.observe': shadowAgreementObserve,
   'gate-desk.scale': gateDeskScale,
@@ -288,7 +308,7 @@ export interface BodyNodeRun { readonly node: string; readonly kind: string; rea
  * door still exits non-zero (the trigger's backoff ⊕ goal deadline see the failure).
  */
 export async function runAgentBody(o: {
-  readonly agentId: string; readonly stateRoot: string;
+  readonly agentId: string; readonly stateRoot: string; readonly nowMs?: number;
   readonly body: { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: ReadonlyArray<{ readonly node_id: string; readonly kind: string; readonly max_visits?: number }>; readonly edges: ReadonlyArray<{ readonly from: string; readonly map: Readonly<Record<string, string>> }> };
   readonly runners?: Readonly<Record<string, KindRunner>>;
 }): Promise<{ readonly runs: BodyNodeRun[]; readonly failed: Error | null }> {
@@ -302,13 +322,13 @@ export async function runAgentBody(o: {
     const v = (visits.get(node) ?? 0) + 1; visits.set(node, v);
     if (v > (n.max_visits ?? 1)) break;
     const run = runners[n.kind];
-    let outcome: BodyNodeRun['outcome'] = 'skip';
+    let outcome = 'ok';
     if (run) {
-      try { const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId }); runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text }); outcome = 'ok'; }
+      try { const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}) }); runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text }); outcome = r.outcome ?? 'ok'; }
       catch (e) { const err = e instanceof Error ? e : new Error(String(e)); failed ??= err; runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', error: err.message }); outcome = 'error'; }
     }
     const map = o.body.edges.find((e) => e.from === node)?.map ?? {};
-    node = outcome === 'error' ? map.error ?? map.fail : map.ok;
+    node = outcome === 'error' ? map.error ?? map.fail : map[outcome];
   }
   return { runs, failed };
 }

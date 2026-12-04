@@ -30,6 +30,14 @@ export function hostOwnerMirrorExists(root: string = prodInstanceRoot()): boolea
  *  HARNESS-CHILD-PROVIDER-BLOCKED (12-04 aws1 · `harness orchestrate --concurrency 8` → 10/12 children «openai-codex not
  *  configured»): the host mirror counts when the config names an owner host OR the host's own mirror file exists. */
 export function shouldPreferHostCodexMirror(): boolean {
+  return process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1' && isHostMirrorTestChild();
+}
+
+/** The test-child half of shouldPreferHostCodexMirror, without the access-only exclusion. FLEET-CHILD-ACCESS-ONLY-MIRROR
+ *  (12-04 minih · 17+ fleet capsules «Codex owner access mirror rejected (reason=missing-file)» with 0 tool calls): an
+ *  access-only host (ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 in its shell profile) passes neither CODEX_HOME nor
+ *  ELANOUS_REMOTE_CODEX_MIRROR_PATH to a capsule child, so the child looked for the mirror inside its own isolated root. */
+function isHostMirrorTestChild(): boolean {
   if (
     process.env.ELANOUS_LLM_MODE !== 'real'
     && (
@@ -46,8 +54,7 @@ export function shouldPreferHostCodexMirror(): boolean {
     || (process.env.NODE_ENV === 'test' && basename(stateRoot) === '.elanous-test')
     || (process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived' && Boolean(process.env.ELANOUS_STATE_DIR?.trim())
       && resolve(process.env.ELANOUS_STATE_DIR!.trim()) === resolve(stateRoot));
-  return process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1'
-    && testUniverse
+  return testUniverse
     && stateRoot !== prodInstanceRoot()
     && (shouldUseCodexOwnerMirror() || hostOwnerMirrorExists());
 }
@@ -56,9 +63,10 @@ export function codexOwnerMirrorAuthPath(): string {
   const stateRoot = getElanousConfigDir();
   // A --test child has its own config root. The access snapshot belongs to the
   // host, so a fleet nonowner must resolve it outside that isolated universe.
-  const mirrorRoot = shouldPreferHostCodexMirror() ? prodInstanceRoot() : stateRoot;
-  const derivedPath = join(mirrorRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH);
+  // An access-only test child with no explicit path below falls back to the host root too (FLEET-CHILD-ACCESS-ONLY-MIRROR).
   const accessOnly = process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1';
+  const mirrorRoot = shouldPreferHostCodexMirror() || (accessOnly && isHostMirrorTestChild()) ? prodInstanceRoot() : stateRoot;
+  const derivedPath = join(mirrorRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH);
   const explicitCodexHome = accessOnly ? process.env.CODEX_HOME?.trim() : undefined;
   const codexHomePath = explicitCodexHome ? join(resolve(explicitCodexHome), 'auth.json') : undefined;
   const configuredPath = accessOnly

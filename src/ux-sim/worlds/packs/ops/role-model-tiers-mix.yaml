@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ROLE-MODEL-TIERS-MIX
+    module: src/ux-sim/sim-world/ops/role-model-tiers-mix.ts

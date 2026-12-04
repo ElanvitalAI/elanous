@@ -6,8 +6,9 @@
 // A: `probeHost` reads 1-min load and ncpu (local or one ssh, 10 s bound); `pickHost` takes the reachable, unreserved
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
+import { MEM_AVAIL_KB, memGb } from '../kit/resource-facts/capacity';
 import { spawnSync } from 'node:child_process';
-import { cpus, hostname, loadavg } from 'node:os';
+import { cpus, freemem, hostname, loadavg } from 'node:os';
 import { debug } from '../debug/log.js';
 import { activeResourceLeases, readResourceLedger, recordWorldEvents, resourceLedgerPath, slotLeaseRecords, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
@@ -22,6 +23,8 @@ export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
 // Headroom (load per core) = the guardian policy host_load_per_cpu_max (graphs/loop-agents/guardian/agent.yaml · def.ts gp()).
 
 export interface HostProbe { readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
+  /** HOST-CAPACITY-ORDER: free RAM (GB · Linux MemAvailable · macOS free+inactive+speculative pages) · absent = unread */
+  readonly memAvailGb?: number | null;
   /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
   readonly hq?: boolean }
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
@@ -47,16 +50,16 @@ const short = (h: string) => h.split('.')[0]!.toLowerCase();
 export function probeHost(host: string): HostProbe {
   let me = short(hostname());
   try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
-  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length };
+  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30) };
   try {
     const { liveTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
     if (liveTailnetPresence(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
   } catch { /* no tailnet view → the ssh probe decides */ }
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, 'sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg'], { encoding: 'utf8', timeout: 10_000 });
+  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; ${MEM_AVAIL_KB}`], { encoding: 'utf8', timeout: 10_000 });
   if (r.status !== 0) return { host, reachable: false, load1: null, ncpu: null, why: (r.stderr || r.error?.message || `rc ${r.status}`).trim().slice(0, 80) };
   const lines = (r.stdout ?? '').trim().split('\n');
   const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
-  return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
+  return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]) } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
 }
 
 // ── 임대관 host facts → WORLD-REGISTRY (CEO 10:5x «machines must be routed by the ledger») ──────────────────────
@@ -66,6 +69,8 @@ export function probeHost(host: string): HostProbe {
 
 /** The facts the 임대관 writes into a host's world row (`meta`), in the resource-facts schema. */
 export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserved'; readonly healthNote?: string; readonly load1: number | null; readonly ncpu: number | null; readonly leases: number; readonly factsAt: string;
+  /** HOST-CAPACITY-ORDER: free RAM (GB) at the probe · absent = unread */
+  readonly memAvailGb?: number | null;
   /** CLOUD-HQ-FORMAL: when the host stopped answering (null = answering) — graphs/policies/host-availability.yaml threshold. */
   readonly unreachableSince?: string | null }
 
@@ -76,6 +81,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 const prevFacts = (m: Record<string, unknown> | undefined): HostFacts | null => {
   if (!m || (m.health !== 'healthy' && m.health !== 'unhealthy' && m.health !== 'reserved') || typeof m.factsAt !== 'string') return null;
   return { health: m.health, ...(typeof m.healthNote === 'string' ? { healthNote: m.healthNote } : {}), load1: num(m.load1), ncpu: num(m.ncpu), leases: num(m.leases) ?? 0, factsAt: m.factsAt,
+    ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
     ...(typeof m.unreachableSince === 'string' ? { unreachableSince: m.unreachableSince } : {}) };
 };
 /** A host whose row says it is in a maintenance window (draining · maintenance) — set by the 임대관's maintenance planner. */
@@ -92,7 +98,7 @@ export function hostFacts(p: HostProbe, leases: number, at: string, maintenance 
   const step = availabilityStep(prev, measured, p.why ?? (p.reachable ? 'unmeasured probe' : 'unreachable'), new Date(at), policy ?? POLICY_ABSENT);
   const health = maintenance ? 'reserved' as const : step.health;
   const note = maintenance ? 'maintenance window' : step.note ?? undefined;
-  return { health, ...(note ? { healthNote: note.slice(0, 160) } : {}), load1: p.load1, ncpu: p.ncpu, leases, factsAt: at, ...(step.unreachableSince ? { unreachableSince: step.unreachableSince } : {}) };
+  return { health, ...(note ? { healthNote: note.slice(0, 160) } : {}), load1: p.load1, ncpu: p.ncpu, leases, factsAt: at, ...(typeof p.memAvailGb === 'number' ? { memAvailGb: p.memAvailGb } : {}), ...(step.unreachableSince ? { unreachableSince: step.unreachableSince } : {}) };
 }
 
 /** Pure: rewrite only on a material change (health · leases · load/ncpu moved ≥ 0.25) or when the last write is ≥ FACTS_REFRESH_MS old. */
@@ -102,6 +108,7 @@ export function factsChanged(prev: HostFacts | null, next: HostFacts): boolean {
   const pr = r(prev); const nr = r(next);
   return prev.health !== next.health || prev.leases !== next.leases || (prev.unreachableSince ?? null) !== (next.unreachableSince ?? null)
     || (pr === null) !== (nr === null) || (pr !== null && nr !== null && Math.abs(pr - nr) >= 0.25)
+    || Math.abs((prev.memAvailGb ?? 0) - (next.memAvailGb ?? 0)) >= 4
     || Date.parse(next.factsAt) - Date.parse(prev.factsAt) >= FACTS_REFRESH_MS;
 }
 

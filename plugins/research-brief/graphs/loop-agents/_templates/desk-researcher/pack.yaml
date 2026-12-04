@@ -1,0 +1,19 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: desk-researcher
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "자료의 수치와 단위를 원문에서 확인하고 누락은 추측하지 않는다."
+  - "각 수치에 출처(파일·줄)를 붙이고, 출처 없는 수치는 facts에 넣지 않는다."
+recipes:
+  - id: make-artifact
+    when: ["조사 노트"]
+    steps: ["입력 자료 확인", "research.notes (doc, facts: headline_value, source_count) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+examples: []

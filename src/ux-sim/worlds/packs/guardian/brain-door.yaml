@@ -1,0 +1,13 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: BRAIN-DOOR-AGY-SIGNIN
+    module: src/ux-sim/sim-world/guardian/brain-door-scenes.ts
+  - id: BRAIN-DOOR-CLAUDE-QUOTA
+    module: src/ux-sim/sim-world/guardian/brain-door-scenes.ts
+  - id: BRAIN-DOOR-PAID-IN-BUDGET
+    module: src/ux-sim/sim-world/guardian/brain-door-scenes.ts
+  - id: BRAIN-DOOR-OVERLOAD-REROUTE
+    module: src/ux-sim/sim-world/guardian/brain-door-scenes.ts
+  - id: BRAIN-DOOR-BUDGET-OUT-CARD
+    module: src/ux-sim/sim-world/guardian/brain-door-scenes.ts

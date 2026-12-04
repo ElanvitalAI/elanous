@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-EXTERNAL-SENSE-ADAPT
+    module: src/ux-sim/sim-world/elan/elan-external-sense-adapt.ts

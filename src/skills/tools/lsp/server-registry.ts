@@ -1,9 +1,8 @@
 // ── LSP server registry (Phase L4) ──
 //
 // Maps language → { command, args, extensions } and handles binary
-// probing per language. Built lazily from user-config so tests /
-// live config reloads see the current state without a process
-// restart.
+// probing per language. Language disable switches are read on each lookup
+// so live config reloads see the current state without a process restart.
 //
 // Adapter per language is thin: tsserver / pyright / rust-analyzer
 // all speak LSP over stdio, so the generic spawn flow in pool.ts
@@ -14,7 +13,6 @@ import { spawnSync } from 'node:child_process';
 import { extname } from 'node:path';
 import { debug } from '../../../debug/log.js';
 import { getUserConfig } from '../../../user-config/reader.js';
-import type { LspLanguageConfig } from '../../../user-config/types.js';
 
 export type LspLanguageName = 'typescript' | 'python' | 'rust';
 
@@ -27,6 +25,12 @@ export interface LspLanguageEntry {
    *  binary probe fails. */
   installHint: string;
 }
+
+const SERVER_DEFAULTS: Record<LspLanguageName, { command: string; args: readonly string[]; extensions: readonly string[] }> = {
+  typescript: { command: 'typescript-language-server', args: ['--stdio'], extensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'] },
+  python: { command: 'pyright-langserver', args: ['--stdio'], extensions: ['py'] },
+  rust: { command: 'rust-analyzer', args: [], extensions: ['rs'] },
+};
 
 const INSTALL_HINTS: Record<LspLanguageName, string> = {
   typescript: 'Install with `npm i -g typescript-language-server typescript`.',
@@ -48,9 +52,8 @@ export function __resetServerRegistryForTests(): void {
  *  the language is disabled in user config (`false`). */
 export function resolveLanguageByName(name: LspLanguageName): LspLanguageEntry | null {
   const cfg = getUserConfig();
-  if (!cfg.lsp.enabled) return null;
-  const raw = cfg.lsp[name];
-  if (raw === false) return null;
+  if (cfg.lsp[name] === false) return null;
+  const raw = SERVER_DEFAULTS[name];
   return {
     language: name,
     command: raw.command,
@@ -66,16 +69,13 @@ export function resolveLanguageByName(name: LspLanguageName): LspLanguageEntry |
  *  the extension or when the matched language is disabled. */
 export function resolveLanguageForFile(filePath: string): LspLanguageEntry | null {
   const cfg = getUserConfig();
-  if (!cfg.lsp.enabled) return null;
   const ext = extname(filePath).slice(1).toLowerCase();
   if (!ext) return null;
-  // Ordered list — typescript first so .js / .jsx go there even if
-  // python or rust later claims them (user's explicit config order
-  // wins, but the default order is intentional).
+  // Ordered list — typescript first, then python and rust.
   const order: LspLanguageName[] = ['typescript', 'python', 'rust'];
   for (const name of order) {
-    const raw = cfg.lsp[name];
-    if (raw === false) continue;
+    if (cfg.lsp[name] === false) continue;
+    const raw = SERVER_DEFAULTS[name];
     if (raw.extensions.includes(ext)) {
       return {
         language: name,
@@ -124,5 +124,3 @@ export function installHintError(entry: LspLanguageEntry): Error {
     `Lsp: \`${entry.command}\` (${entry.language}) is not installed. ${entry.installHint}`,
   );
 }
-
-export type { LspLanguageConfig };

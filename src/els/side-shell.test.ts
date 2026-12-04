@@ -205,7 +205,7 @@ describe('serveSideShell over fake ports', () => {
   });
   test('an unknown action and an empty selection say so', async () => {
     const w = world();
-    expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'nope' as never }, eln))).toEqual({ ok: false, message: 'side shell: action must be status · run · read · wait · cwd · stop · capture · ensure · mission · need · secret · script · record · snapshot' });
+    expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'nope' as never }, eln))).toEqual({ ok: false, message: 'side shell: action must be status · run · read · wait · cwd · stop · capture · ensure · mission · need · secret · script · record · snapshot · diagnose' });
     expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'capture', what: 'selection', text: '  ' }, { human: true }))).toEqual({ ok: false, message: 'nothing is selected in the side shell' });
   });
   test('each eln tab drives its OWN shell: tab A\'s run never lands in tab B\'s shell; a person\'s named tab without a shell reads the shared one', async () => {

@@ -4,7 +4,7 @@ import { countSessionBackgroundFanout, dispatchAgent } from '../../../skills/too
 import { SessionCache } from '../../../session/cache.js';
 import { dispatchAgentStop } from '../../../agent/agent-stop-tool.js';
 import { globalAgentRegistry } from '../../../agent/registry.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { globalTaskNotificationQueue, resolveTaskNotificationPaths } from '../../../agent/task-notification.js';

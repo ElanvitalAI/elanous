@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { __setProtectedZonesPolicyForTesting, loadProtectedZonesPolicy } from '../harness/protected-zones.js';
 import { withSimClock } from '../ux-sim/fake-clock.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -238,7 +239,7 @@ describe('ElanousHold runtime', () => {
     }
   });
 
-  test('checks only cwd against the harness boundary and normalizes string worktree values', async () => {
+  test('checks only cwd against the protected zones and normalizes string worktree values', async () => {
     const root = mkdtempSync(join(tmpdir(), 'elanous-hold-boundary-'));
     const boundary = join(root, 'boundary');
     const outside = join(root, 'outside');
@@ -265,9 +266,14 @@ describe('ElanousHold runtime', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]).toContain('--worktree');
 
-      const refused = await dispatchElanousHold({ worktree: false, cwd: outside });
-      expect(refused.output).toBe(`ElanousHold refused: cwd ${outside} is outside the harness boundary ${realpathSync(boundary)}`);
-      expect(calls).toHaveLength(1);
+      __setProtectedZonesPolicyForTesting({ ...loadProtectedZonesPolicy(), zones: [{ id: 'test-zone', kind: 'path', paths: [`${realpathSync(outside)}/**`], hint: 'test hint' }] });
+      try {
+        const refused = await dispatchElanousHold({ worktree: false, cwd: outside });
+        expect(refused.output).toBe(`ElanousHold refused: cwd ${outside} is inside protected zone test-zone — test hint`);
+        expect(calls).toHaveLength(1);
+      } finally {
+        __setProtectedZonesPolicyForTesting(null);
+      }
 
       const stringWorktree = await dispatchElanousHold({ worktree: 'true', cwd: boundary });
       expect(stringWorktree.ptyId).toBe('pty_abcd1234');

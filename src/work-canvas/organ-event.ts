@@ -52,7 +52,21 @@ export function normalizeOrganEvent(raw: unknown, organ: string, seq: number, no
   const at = typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)) ? r.at : now.toISOString();
   const gen = typeof r.gen === 'number' && Number.isSafeInteger(r.gen) && r.gen > 0 ? r.gen : 1;
   const { kind: _kind, ...rest } = r;
-  return { event: { ...rest, v: 1, seq, at, organ, gen, type } as OrganEvent };
+  return { event: { ...rest, ...askFields(type, r), v: 1, seq, at, organ, gen, type: type === 'human.answered' ? 'human.replied' : type } as OrganEvent };
+}
+
+// The organ kit (src/kit/elan-organ/live.ts) raises its own ledger decision and writes it as `decision`, and writes the
+// answer as `human.answered` { decision, choice, by }. The board, the stage and the ask sync speak `human.replied`
+// { decisionId, who, text } — read the kit's words as those, or an answered ask stays on «Needs you» forever.
+function askFields(type: string, r: Record<string, unknown>): Record<string, unknown> {
+  const decision = typeof r.decision === 'string' && r.decision ? r.decision : null;
+  if (type === 'human.needed') return decision && typeof r.decisionId !== 'string' ? { decisionId: decision } : {};
+  if (type !== 'human.answered') return {};
+  return {
+    ...(decision && typeof r.decisionId !== 'string' ? { decisionId: decision } : {}),
+    ...(typeof r.who !== 'string' && typeof r.by === 'string' ? { who: r.by } : {}),
+    ...(typeof r.text !== 'string' && typeof r.choice === 'string' ? { text: r.choice } : {}),
+  };
 }
 
 export const artifactRef = (value: unknown): OrganArtifactRef | null => {

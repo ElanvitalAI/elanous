@@ -126,12 +126,14 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
 }
 
 /** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only). */
-export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput): void }
+export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput): void;
+  /** LAND-REFUSAL-SELF-HEAL ④: the red line of a PREGATE-RED step (receipt dir · step) for the cell body · null = unreadable. */
+  redLine?(dir: string, step: string): string | null }
 /** TickResult.repairCells — added · would-add · add-failed · skip with why · error = policy / board unreadable. */
 export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'added' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
 
 /** LAND-REPAIR-CELL-AUTO: plan this tick's repair cells and (live) register them · every failure is reported, never thrown. */
-export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean): RepairCellTick {
+export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>): RepairCellTick {
   let policy: RepairCellPolicy;
   let board: { version: string; ids: ReadonlySet<string> } | null;
   try { policy = rc.policy(); } catch (e) { return { outcomes: [], error: `policy unreadable: ${String(e).slice(0, 200)}` }; }
@@ -142,7 +144,10 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     const pr = prs.get(x.pr);
     if (x.action === 'land' || !x.cls || !pr || pr.head !== x.head) continue;
     const fin = x.next?.owner === 'land-graph' && x.next.action.startsWith('finisher ') ? x.next.action.slice('finisher '.length).split(' ')[0]! : null;
-    refused.push({ pr, cls: x.cls, why: x.why, finisher: fin });
+    // LAND-REFUSAL-SELF-HEAL ④: a pregate RED goes to the fleet repair capsule with the red line itself, not only the step name.
+    const r = x.cls === 'pregate-red' ? red?.get(x.pr) : undefined;
+    const lines = r && rc.redLine ? r.steps.flatMap(s => { try { const l = rc.redLine!(r.dir, s); return l ? [`${s}: ${l}`] : []; } catch { return []; } }) : [];
+    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin });
   }
   const outcomes: RepairCellTick['outcomes'] = [];
   for (const p of planRepairCells(refused, jobs, board.ids, policy)) {
