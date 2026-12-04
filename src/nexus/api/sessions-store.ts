@@ -21,7 +21,8 @@ import {
 import { getProject } from '../../project/project-store.js';
 import { sessionRoot, updateSessionMeta } from '../../session/index.js';
 import { debug } from '../../debug/log.js';
-import { checkAuth, relayHostSessionReadRouteAllowed, relayHostSessionWriteRouteAllowed, relayHostWebChatMember, type MetaApiOpts } from './meta-api.js';
+import { checkAuth, relayHostSessionReadRouteAllowed, relayHostSessionWriteRouteAllowed, relayHostWebChatMember } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { deleteMemberSession, isMemberSessionId, renameMemberSession, sessionOwnedByMember } from './webchat-session-owner.js';
 import { jsonResponse } from './json-response.js';
 import { defaultChatEventBus } from './chat-event-bus.js';

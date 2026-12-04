@@ -63,7 +63,7 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'git -C "$OPS_SEAT_STATE/../repo.git" fetch -q origin main && git -C "$OPS_SEAT_STATE/../repo.git" rev-parse origin/main', timeout_ms: 120000 }
+    input: { run: 'git -C "$OPS_SEAT_STATE/../repo.git" fetch -q origin +refs/heads/main:refs/remotes/origin/main && git -C "$OPS_SEAT_STATE/../repo.git" rev-parse origin/main', timeout_ms: 120000 }
   - node_id: install
     kind: agent
     recipe: 'cmd:ops-step'

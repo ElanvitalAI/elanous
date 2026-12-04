@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { Command } from 'commander';
+import { registerGraphCommands } from './graph-cli.js';
 
 const repo = resolve(import.meta.dir, '../..');
 const dirs: string[] = [];
@@ -102,7 +104,7 @@ test('unknown plan fields are rejected without starting a graph run', () => {
   expect(existsSync(join(state, 'graph-runs'))).toBe(false);
 });
 
-test('a paused variant resumes from its saved graph after the original template changes', () => {
+test('a paused variant resumes from its saved graph after the original template changes', async () => {
   const { graph, state, spawn } = fixture();
   const recipes = join(graph, '../recipes.yaml');
   writeFileSync(recipes, 'start:\n  command: "printf \'{\\"outcome\\":\\"alpha\\"}\\n\'"\na:\n  command: "printf a"\nb:\n  command: "printf b"\nstop:\n  approval: "Continue?"\n');
@@ -115,7 +117,11 @@ test('a paused variant resumes from its saved graph after the original template 
   writeFileSync(graph, original);
   const cli = (...args: string[]) => Bun.spawnSync(['bun', join(repo, 'bin/elanous.mjs'), `--test=${state}`, 'graph', ...args],
     { cwd: repo, env: { ...process.env, ELANOUS_STATE_DIR: state }, stdout: 'pipe', stderr: 'pipe' });
-  expect(cli('approve', pending.graphId, pending.runId).exitCode).toBe(0);
+  // Keep approval on the real Commander action without a third full CLI startup;
+  // variant and resume still exercise the process entrypoint.
+  const program = new Command();
+  registerGraphCommands(program, { root: state });
+  await program.parseAsync(['bun', 'elanous', 'graph', 'approve', pending.graphId, pending.runId]);
   const resumed = cli('runs', 'resume', pending.runId, '--json');
   expect(resumed.exitCode, new TextDecoder().decode(resumed.stderr)).toBe(0);
   expect(JSON.parse(new TextDecoder().decode(resumed.stdout))).toMatchObject({ status: 'done', path: ['start', 'b', 'done'] });

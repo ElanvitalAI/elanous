@@ -88,7 +88,15 @@ export function liveRouterPorts(stateRoot: string, opts: { post?: (to: string, t
     policy, overrideError: warnings.find(w => !w.startsWith('default used')) ?? null,
     now: () => Date.now(),
     readUsage: readAccountFacts, refreshUsage,
-    veto: accountPolicyVeto,
+    veto: (def) => brainDoorVeto(def) ?? accountPolicyVeto(def),
+    receptor: (route, error) => {
+      try {
+        const def = policy.routes[route];
+        if (!def) return;
+        const { liveBrainDoor } = require('../kit/brain-door/live.js') as typeof import('../kit/brain-door/live.js');
+        liveBrainDoor().report({ candidate: { id: route, provider: def.provider, account: def.accounts.length === 1 ? def.accounts[0]! : null }, result: { ok: false, error }, consumer: 'llm-route' });
+      } catch { /* the router's own health mark stands */ }
+    },
     readState: () => readRouterState(stateRoot),
     writeState: (s) => writeRouterState(stateRoot, s),
     post: opts.post ?? ((to, text) => {
@@ -99,6 +107,18 @@ export function liveRouterPorts(stateRoot: string, opts: { post?: (to: string, t
       } catch { process.stderr.write(`${text}\n`); }
     }),
   };
+}
+
+/** GUARDIAN-BRAIN-ROUTER — the guardian's brain door holds this route's brain on this host now (not signed in here · its window
+ *  closed until a reset · a recent failure of its class): the router (review · compaction · capsule · hands) walks past it like the
+ *  door's other consumers. Every account of the route held = vetoed. Fail-soft: the door unavailable = no veto. */
+export function brainDoorVeto(def: import('./router.js').RouteDef): string | null {
+  try {
+    const { liveBrainDoor, thisHost } = require('../kit/brain-door/live.js') as typeof import('../kit/brain-door/live.js');
+    const door = liveBrainDoor(); const host = thisHost();
+    const holds = (def.accounts.length ? def.accounts : ['*']).map(a => door.holdNow(host, def.provider, a));
+    return holds.every(Boolean) ? `brain door: ${holds[0]}` : null;
+  } catch { return null; }
 }
 
 /** LLM-ACCOUNT-POLICY-YAML — route provider names → account-policy providers. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-SCALE-OUT-WIRE": {
+      "expect": "red",
+      "reason": "Review leases name a host, but security-review execution is local rather than remote.",
+      "redReason": "security-review capsule invocation does not execute on the leased remote host"
+    }
+  }
+}

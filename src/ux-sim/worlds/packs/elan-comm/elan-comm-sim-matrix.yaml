@@ -1,0 +1,5 @@
+schema: 1
+world: elan-comm
+scenarios:
+  - id: ELAN-COMM-SIM-MATRIX
+    module: src/ux-sim/sim-world/elan-comm/elan-comm-sim-matrix.ts

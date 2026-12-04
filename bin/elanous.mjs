@@ -9,6 +9,8 @@ if (!shouldRunCliEntry()) {
 } else {
   const { prependElanousBinToPath } = await import('../src/instance/cli-bin.ts');
   prependElanousBinToPath(process.env);
+  // REMOTE-CHILD-TEST-UNIVERSE: a test/sim parent's child on a worker host refuses to boot in the host's operational root.
+  if (process.env.ELANOUS_REMOTE_UNIVERSE) await (await import('../src/worker/remote-universe.ts')).assertRemoteUniverseBoot();
   // REMOTE-HAND-HQ-LEDGER-VIEW: a remote hand's seat folder wrapper (.hq-bin/eln) is its HQ mark even when the tab was reopened
   // with a plain command (loop-stall restart · host move · reboot) — adopt it before anything reads a ledger.
   if (!process.env.ELANOUS_HQ_ELN && process.cwd().includes('/seats/')) (await import('../src/kit/remote-hand/cli-forward.ts')).adoptRemoteHandMark(process.env);
@@ -28,10 +30,26 @@ if (!shouldRunCliEntry()) {
     // `els` is the argv0 alias of `elanous side` (same package, same entry).
     const invokedAsEls = process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.(mjs|cjs|js)$/, '') === 'els';
     if (invokedAsEls && process.argv[2] !== 'side') process.argv.splice(2, 0, 'side');
-    const route = process.env.ELANOUS_FAST_ROUTER === '0'
+    // CLI-LAZY-IMPORT — root help is the only answer that needs the whole command tree; it is cached per code version
+    // under the universe's state root (src/cli/help-cache.ts · key = sources + HEAD + output shape · stale = miss).
+    const rootHelp = process.env.ELANOUS_FAST_ROUTER !== '0' && process.argv.length === 3
+      && ['--help', '-h', '--help-all'].includes(process.argv[2]);
+    let helpServed = false;
+    if (rootHelp) {
+      const helpCache = await import('../src/cli/help-cache.ts');
+      const { effectiveInstanceRoot } = await import('../src/instance/resolve.ts');
+      const stateRoot = effectiveInstanceRoot();
+      const key = helpCache.helpCacheKey({ packageRoot: `${import.meta.dir}/..`, args: process.argv.slice(2), env: process.env, stdout: process.stdout });
+      const cached = helpCache.readHelpCache(stateRoot, key);
+      if (cached !== undefined) { process.stdout.write(cached); helpServed = true; }
+      else helpCache.captureHelpOutput(stateRoot, key);
+    }
+    const route = helpServed || process.env.ELANOUS_FAST_ROUTER === '0'
       ? undefined
       : (await import('../src/cli/light-entry-route.ts')).selectLightCliRoute(process.argv.slice(2));
-    if (route) {
+    if (helpServed) {
+      // served from the help cache — no registrar loaded
+    } else if (route) {
       const { runLightCli } = await import('../src/light-cli.ts');
       await runLightCli(route);
     } else {

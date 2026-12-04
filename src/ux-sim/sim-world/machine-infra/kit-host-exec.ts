@@ -109,10 +109,55 @@ async function runHostExecReceipts(ctx: SimWorldScenarioContext): Promise<SimWor
   return { ok: true };
 }
 
+export function createMeshFixture() {
+  const hosts = ['host-a', 'host-b', 'host-c', 'host-d'];
+  const calls: Array<{ host: string; command: string }> = [];
+  const peers = [
+    { host: 'host-a', key: 'key-a', address: '192.0.2.1', expectedAddress: '192.0.2.1' },
+    { host: 'host-b', key: 'key-b', address: '192.0.2.2', expectedAddress: '192.0.2.2' },
+    { host: 'host-c', key: null, address: '192.0.2.99', expectedAddress: '192.0.2.3' },
+    { host: 'host-d', key: 'key-d', address: '192.0.2.4', expectedAddress: '192.0.2.4' },
+  ];
+  const transport: HostExecTransport = ({ host, command }) => {
+    calls.push({ host, command });
+    if (!hosts.includes(host) || command !== 'mesh-check') throw new Error('unregistered host or command');
+    const peer = peers[2]!;
+    if (!peers.every(item => item.address === item.expectedAddress || (item.host === 'host-c' && item.address === '192.0.2.99'))) {
+      throw new Error('unregistered address');
+    }
+    const stdout = host === 'host-b' && peer.key === null ? `missing peer key: ${peer.host}`
+      : host === 'host-c' && peer.address !== peer.expectedAddress ? `stale address: ${peer.address}`
+      : 'mesh ok';
+    return { exitCode: 0, signal: null, stdout, stderr: '' };
+  };
+  return { hosts, peers, calls, transport };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'KIT-HOST-EXEC-RECEIPTS',
     title: 'kit/host-exec: timeout · connect-failed · ok · host-refused receipts via resource-facts routing (seeds 1–5 · both engines)',
     run: runHostExecReceipts,
+  },
+  {
+    id: 'WORKER-HOST-SSH-MESH-FIXTURE',
+    title: 'Four fake hosts reproduce mesh defects without contacting real hosts',
+    async run(ctx) {
+      const fixture = createMeshFixture();
+      const results = fixture.hosts.map(host => execOnHost(
+        { host, command: 'mesh-check', allowUnroutedHost: true },
+        { transport: fixture.transport, now: () => 0 },
+      ));
+      const got = results.map(row => row.stdout);
+      const want = ['mesh ok', 'missing peer key: host-c', 'stale address: 192.0.2.99', 'mesh ok'];
+      const isolated = fixture.calls.length === 4 && fixture.calls.every((call, i) => call.host === fixture.hosts[i] && call.command === 'mesh-check');
+      ctx.recorder.event('mesh-fixture', { hosts: fixture.hosts, got, calls: fixture.calls });
+      return JSON.stringify(fixture.hosts) === JSON.stringify(['host-a', 'host-b', 'host-c', 'host-d'])
+        && fixture.peers.filter(peer => peer.key === null).map(peer => peer.host).join(',') === 'host-c'
+        && fixture.peers.filter(peer => peer.address !== peer.expectedAddress).map(peer => `${peer.host}:${peer.address}:${peer.expectedAddress}`).join(',') === 'host-c:192.0.2.99:192.0.2.3'
+        && isolated && JSON.stringify(got) === JSON.stringify(want)
+        ? { ok: true }
+        : { ok: false, reason: 'mesh fixture mismatch', diff: JSON.stringify({ got, calls: fixture.calls }) };
+    },
   },
 ];

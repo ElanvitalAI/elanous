@@ -18,6 +18,8 @@ import { createHash } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
+import type { StallSummary } from '../../els/pane-stall.js';
+import { spawnSync } from 'node:child_process';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
 import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scanRunLedgers, seatStateRoot } from './run-lifecycle-shared.js';
@@ -40,6 +42,7 @@ import {
 import { elanHandRows, stallElanFacet, stallKpis, trackResolve, EMPTY_RESOLVE, type ElanHandRow, type HandInput, type ResolveState, type StallElanPolicy } from '../../kit/stall-elan/index.js';
 import { accountKpis, accountLine, type AccountRow, type KpiReading } from '../../kit/stall-elan/contract.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
+import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
 
 
 export interface RedGate {
@@ -79,6 +82,8 @@ export interface RunDoctorDeps {
   } | null>;
   /** Type one line into the hand's pane (els federation do · local or remote host) — the result line. */
   continueHand?(address: string, text: string): Promise<{ ok: boolean; line: string }>;
+  /** STATUS-BOARD-STALL-VISIBLE: exact shared status-board verdict, read-only. */
+  stalledHands?(now: Date): Promise<StallSummary | null>;
   /** LAND-SMART-MERGE-NOT-REFUSE ③(b) (kit/feature-overlap/hot-record): the ONE overlap record DSP wrote at assignment ⊕ the
    *  land graph's actual files — a hand whose real files overlap an earlier in-flight PR gets one line. Absent = lane off. */
   hot?: { rows(): HotRow[]; append(row: HotRow): void; post(seat: string, body: string): number | string | null | false } | null;
@@ -178,6 +183,15 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
   };
   const factCache = new Map<string, { exit: number | null; failure: string | null; focused: string[] }>();
   return {
+    async stalledHands(_now) {
+      try {
+        const bin = process.env.ELANOUS_BIN || 'elanous';
+        const result = spawnSync(bin, ['side', 'status-board', '--json'], { encoding: 'utf8', timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+        if (result.status !== 0 || !result.stdout) return null;
+        const parsed = JSON.parse(result.stdout) as { stalledHands?: StallSummary };
+        return parsed.stalledHands && Array.isArray(parsed.stalledHands.stalls) ? parsed.stalledHands : null;
+      } catch { return null; }
+    },
     redGates(now) {
       const reds = scanPregateLane(pregateLane('PREGATE-RED', seat), now.getTime() - pn('window_h') * 3_600_000);
       if (!reds) return null;
@@ -254,7 +268,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
     },
     async continueHand(paneAddress, text) {
       try {
-        const cli = await import('../../cli/els-cli.js');
+        const cli = await import('../../els/federation-client.js');
         return await cli.federationDo(paneAddress, text, address);
       } catch (e) { return { ok: false, line: String(e).slice(0, 160) }; }
     },
@@ -576,6 +590,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     const obs = observeSync(ctx);
+    let boardStallSummary: StallSummary | null = null;
+    try { boardStallSummary = await deps.stalledHands?.(ctx.now) ?? null; } catch { boardStallSummary = null; }
+    const boardStallFacts = boardStallSummary ? [boardStallSummary.summaryLine] : deps.stalledHands ? ['멈춘 손 상태 관측 실패(모름)'] : [];
+    const boardStallSubjects: Subject[] = (boardStallSummary?.stalls ?? []).map((stall) => ({ id: `board-stall:${stall.address}`, kind: `stall-${stall.kind}`, summary: stall.boardLine, ageMin: stall.minutes }));
     // COS-LOOP-V4: a stopped loop agent (threads: · stall_after_min) is the run doctor's case — one incident per agent (merged while open)
     const loopStallCards: NonNullable<Observation['incidents']>[number][] = [];
     if (deps.loopStalls) {
@@ -588,7 +606,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     const extra = [...questionCards, ...loopStallCards];
-    const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
+    const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects, ...boardStallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...boardStallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
     return elanPolicy() ? elanContract(out, ctx) : out;
   };
   /** RUN-DOCTOR-FULL-ELAN — the «엘란 지능 계약» for this tick: every KPI in breach gets an action record or a «missing organ»
@@ -828,8 +846,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       async run(target, ctx): Promise<ActionResult> {
         const s = stalls.get(target);
         if (!s || !deps.elan) return { ok: false, line: `${target}: 방금 관측에서 옛 판 손이 아니다` };
-        const r = await deps.elan.restart(s.seat, s.address, ctx.now).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
-        const rec = elanDone(ctx, s, 'restart-hand', r);
+        const lease = await withHandActionLease(env.stateRoot, s.seat, ctx.now, () => deps.elan!.restart(s.seat, s.address, ctx.now).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) })));
+        if (!lease.acquired) return { ok: false, line: lease.reason };
+        const rec = elanDone(ctx, s, 'restart-hand', lease.value);
         return { ok: rec.ok, line: `${s.seat} 재기동 — ${rec.line}`, ref: target, ...(rec.ok ? { undo: '없음 — 같은 세션으로 다시 연 것뿐(맥락 유지) · 다음 관측에서 화면 확인' } : {}) };
       },
     },

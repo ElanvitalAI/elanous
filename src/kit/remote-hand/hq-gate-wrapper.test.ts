@@ -21,7 +21,7 @@ beforeAll(() => {
   const gate = createHqGate({
     policy: () => FALLBACK_HQ_GATE_POLICY,
     run: async (q) => {
-      asked.push(q.query === 'work-next' ? `work-next ${q.seat}` : `msg-list ${q.argv.join(' ')}`);
+      asked.push(q.query === 'work-next' ? `work-next ${q.seat}` : q.query === 'msg-list' ? `msg-list ${q.argv.join(' ')}` : `hq-tool ${q.seat} ${q.runtime}`);
       if (q.query === 'work-next' && q.seat === 'HAND-CLAIM') return { kind: 'needs-cli', why: 'claimable C-1', ageMs: 0 };
       if (q.query === 'msg-list') return { kind: 'answered', code: 0, stdout: '[]\n', stderr: '+2 더 · --after 41\n', ageMs: 0, source: 'ledger' };
       return { kind: 'answered', code: 3, stdout: '일감 0 — HAND-07 claimable 0 (0.4.3)\n', stderr: '', ageMs: 840, source: 'cache' };

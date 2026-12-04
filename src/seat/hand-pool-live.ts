@@ -99,7 +99,7 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
   // OWNER-IDLE-WAKE: an unreadable pane list (null) is «unknown», not «no panes» — the ledgers alone decide then.
   let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[] | null | undefined = input.panes;
   if (!panes) {
-    try { panes = await (require('../cli/els-cli.js') as typeof import('../cli/els-cli.js')).federationPanesForPool(); } catch { panes = null; }
+    try { panes = await (require('../els/federation-client.js') as typeof import('../els/federation-client.js')).federationPanesForPool(); } catch { panes = null; }
   }
   const hours = idleCloseHours();
   const aliases = liveAliases(stateRoot);

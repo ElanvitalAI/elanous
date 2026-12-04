@@ -33,8 +33,13 @@ export interface HostFact {
   /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */
   readonly load1?: number | null;
   readonly loadAt?: string | null;
+  /** The guardian's last free-RAM reading for the host (meta.memAvailGb · GB) · absent = unmeasured. */
+  readonly memAvailGb?: number | null;
   /** Why the health is what it is (ledger reason / policy note). */
   readonly note: string | null;
+  /** SPOT-IMPLEMENT-ROLE: a disposable worker the cloud may take back (the guardian's spot row) · absent = permanent. Callers that
+   *  place work with credentials read this fact — never a host-name pattern (a spot host gets no copied codex login). */
+  readonly preemptible?: boolean;
   readonly source: FactSource;
 }
 
@@ -130,7 +135,7 @@ export interface ResourceFacts {
 /** The policy file (under state) — every field optional; a missing field falls through to the code default. */
 export interface PolicyFile {
   readonly warmPoolQuotas?: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
-  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note'>>>>;
+  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible'>>>>;
   readonly accountNames?: Readonly<Record<string, readonly string[]>>;
   readonly review?: Partial<ReviewPolicy>;
   /** Routes / uses replace same-named defaults; alarmTo replaces the default. */

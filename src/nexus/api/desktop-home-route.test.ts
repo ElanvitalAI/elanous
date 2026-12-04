@@ -67,6 +67,18 @@ test('Working now = working, needs-approval and stalled workers plus active Elan
   ]);
 });
 
+test('worker conversation identity is projected only for session-owned agents', async () => {
+  const body = await desktopHomeBody({
+    listOpenDecisions: async () => [],
+    workerSnapshot: () => snapshot([
+      { ...worker('a', 'working', 'Review'), kind: 'inline-agent', fanout: 'session-1', owner: 'session-1' },
+      { ...worker('b', 'working', 'Capsule'), kind: 'inline-agent', fanout: 'cell-1', owner: 'capsule-1' },
+    ]),
+    listElans: () => [],
+  });
+  expect(body.working.workers.items.map((item) => item.sessionId)).toEqual(['session-1', null]);
+});
+
 test('a source that fails or is missing says so; Noticed names the cell that will bring it', async () => {
   const body = await desktopHomeBody({
     listOpenDecisions: async () => { throw new Error('ledger locked'); },
@@ -98,4 +110,13 @@ test('DESKTOP-ORGAN-WATCH-VIEW — organs at work join Working now with a Watch 
   });
   const none = await desktopHomeBody({ listOpenDecisions: async () => [] });
   expect(none.working.organs).toBeUndefined();
+});
+
+test('operational approvals are not decision cards even when they have two options', async () => {
+  const body = await desktopHomeBody({ listOpenDecisions: async () => [
+    { id: 'heal', title: 'Continue heal run?', options: [{ id: 'yes', label: 'Approve' }, { id: 'no', label: 'Decline' }] },
+    { id: 'pick', title: 'Pick storage', options: [{ id: 'a', label: 'SQLite' }, { id: 'b', label: 'Postgres' }] },
+  ] });
+  expect(body.needsYou.items.map(item => item.id)).toEqual(['pick']);
+  expect(body.needsYou.total).toBe(1);
 });

@@ -8,7 +8,7 @@
 // Tool calling is emulated: the declared tools become a JSON reply contract, the
 // reply is parsed back into `tool_call` events. The graph above sees the same
 // events an API provider emits.
-import type { ContentBlock, LLMMessage, LLMOpts, ToolChoice } from '../../llm.js';
+import type { ContentBlock, LLMMessage, LLMOpts, ToolChoice } from '../../llm/types.js';
 import type { LLMToolSpec } from '../tool-spec.js';
 
 export interface AcpPromptBlockText { type: 'text'; text: string }

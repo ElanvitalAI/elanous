@@ -6,11 +6,14 @@
 //     `org:<orgId>` per active enterprise membership (org ledger · left/suspended memberships are not spaces).
 // Built lazily on the first `/v1/rooms` request — a daemon that never opens a room pays nothing.
 import { join } from 'node:path';
+import { createRoomPush } from './room-push.js';
 import { debug } from '../debug/log.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { nexusRootDir } from '../nexus/paths.js';
 import { createRoomLedger, type RoomSpace } from './room-ledger.js';
 import { cliRoomResponder, createRoomRouter, mailRoomResponder } from './room-mention-route.js';
+import { roomsDecisions } from './room-decisions.js';
 import { readRoomsPolicy } from './room-policy.js';
 import { createRoomsApi, type RoomsApi, type RoomsCaller } from './rooms-api.js';
 
@@ -21,10 +24,13 @@ export interface NexusRoomsDeps {
   readonly isOwner: (request: Request) => boolean;
   /** Members server only: the member behind a session cookie (absent off the members server). */
   readonly memberForSession?: (token: string) => { readonly id: string; readonly name: string } | null;
+  readonly memberActive?: (memberId: string) => boolean;
   readonly orgsForMember?: (memberId: string) => readonly { readonly id: string; readonly displayName: string; readonly status: string }[];
   /** Pointer mail for the mail runtime (seat · hand · elan). */
   readonly postMail?: (envelope: { readonly from: string; readonly to: string; readonly body: string; readonly kind: string; readonly refs: readonly string[] }) => void;
   readonly dir?: string;
+  /** DESKTOP-HITL-CARD — the decisions ledger a card's decisionRef points into (default: this host's ledger). */
+  readonly decisions?: Pick<DecisionLedger, 'list' | 'decide'>;
 }
 
 function sessionCookie(request: Request): string | null {
@@ -65,5 +71,16 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): RoomsApi {
     debug.log('rooms.auth', 'denied', { path: new URL(request.url).pathname });
     return null;
   };
-  return createRoomsApi({ ledger, router, policy, authenticate });
+  const push = createRoomPush({
+    dir: deps.dir ?? join(nexusRootDir(), 'rooms'), ledger,
+    principalForOwner: (owner) => {
+      if (owner === 'human:owner') return { kind: 'human', address: owner, spaces: ['personal:owner'] };
+      if (!owner.startsWith('human:')) return null;
+      const id = owner.slice('human:'.length);
+      if (!deps.memberActive?.(id)) return null;
+      const spaces: RoomSpace[] = [`personal:${id}`, ...(deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
+      return { kind: 'human', address: `human:${id}`, spaces };
+    },
+  });
+  return createRoomsApi({ ledger, router, policy, authenticate, push, decisions: roomsDecisions(deps.decisions ?? new DecisionLedger()) });
 }

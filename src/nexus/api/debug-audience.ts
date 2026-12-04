@@ -4,7 +4,8 @@
 // member cookies are not. A verified member owner always wins (member = never). Else 'unknown'.
 import type { AcpAudience } from '../../acp/transport/types.js';
 import { offeredAcpTokenFromUpgrade } from '../../boot/ws-bridge.js';
-import { bearerCredential, promptVerifiedOwner, type MetaApiOpts } from './meta-api.js';
+import { bearerCredential, promptVerifiedOwner } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export function requestDebugAudience(req: Request, opts: MetaApiOpts | undefined): AcpAudience {
   if (!opts) return 'unknown';

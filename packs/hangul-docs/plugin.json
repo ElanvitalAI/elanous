@@ -1,0 +1,20 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "hangul-docs",
+  "version": "0.1.0",
+  "description": "Hangul Docs (HWP · HWPX): read Korean HWP and HWPX documents to Markdown with tables as JSON and CSV, create HWPX or HWP from Markdown in Korean official-document layouts, fill existing forms keeping their formatting, and convert HWP to HWPX. Powered by the open-source kordoc library (MIT); writing binary HWP uses rhwp (MIT).",
+  "license": "Apache-2.0",
+  "attribution": "Uses kordoc © 2026 chrisryugj (MIT) — https://github.com/chrisryugj/kordoc — and @rhwp/core © 2025-2026 Edward Kim (MIT) — https://github.com/edwardkim/rhwp — installed from npm at pinned versions on first use, not bundled. See THIRD_PARTY_NOTICES.md.",
+  "extensions": {
+    "ai.elanous": {
+      "skills": ["skills/hangul-docs"],
+      "nodes": ["./nodes/read.yaml", "./nodes/create.yaml", "./nodes/fill.yaml", "./nodes/convert.yaml"],
+      "capabilities": ["fs:workdir", "proc:node", "proc:npm", "net:registry.npmjs.org"],
+      "connectors": [],
+      "requires": { "tools": ["node", "npm"] },
+      "pricing": { "model": "free" },
+      "trust": "official",
+      "category": "Productivity"
+    }
+  }
+}

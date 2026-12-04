@@ -1,0 +1,56 @@
+graph_id: guardian-spot-workers
+version: 1
+# GUARDIAN-SPOT-WORKERS (0.4.5 P0 · 대표 12-04 05:46 «언제든지 종료될 수 있는 VM 싸게 · 느슨한 연합이 리질리언스를 키우게»).
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = facts · guard · launch · join · retire · report · decision = Jev closed choice launch | retire | keep ·
+#             judge = onboard (the onboarding door's one real task PASS — resource-onboard-verify-first).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian spot workers — cheap disposable capacity under backlog (price/stock aware · onboard first · retire idle)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every window the guardian reads the spot fleet ledger, the guardian-vm-autoscale pressure (and whether the on-demand start pool is
+    exhausted), the month VM spend and the load of each ready spot worker; guards launch (sustained pressure · fleet cap · cooldown ·
+    budget) and retire (idle · max life · drained · stuck); asks Jev one closed question (launch · retire · keep) only when a guard
+    allowed something; launches through the spot actuator trying offers in order (live spot price · spike · budget · no stock → next ·
+    spot out → on-demand within budget); joins the worker to the tailnet and the worker mesh with its preemption watcher; and admits it
+    only after the onboarding door's sanitize ⊕ one real task PASS. Every number lives in graphs/policies/guardian-spot-workers.yaml.
+    Live by default — safety = guards ⊕ budget ⊕ the owner mark ⊕ a one-line revert PR (no shadow).
+  owner: GUARDIAN
+  trigger:
+    cron: '7-59/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/last.json'
+  failure:
+    goal_deadline_min: 45
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-workers'
+  cutover_after: 0
+entry_node: facts
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: facts, kind: agent, recipe: 'cmd:res-spot-facts', max_visits: 1 }
+  - { node_id: guard, kind: agent, recipe: 'cmd:res-spot-guard', max_visits: 1 }
+  - { node_id: decide, kind: decision, recipe: 'cmd:res-spot-decide', max_visits: 1 }
+  - { node_id: launch, kind: agent, recipe: 'cmd:res-spot-launch', max_visits: 1 }
+  - { node_id: join, kind: agent, recipe: 'cmd:res-spot-join', max_visits: 1 }
+  - { node_id: onboard, kind: judge, recipe: 'cmd:res-spot-onboard', max_visits: 1 }
+  - { node_id: retire, kind: agent, recipe: 'cmd:res-spot-retire', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:res-spot-report', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: facts, on: outcome, map: { ok: guard, error: failed } }
+  - { from: guard, on: outcome, map: { candidates: decide, none: report, error: failed } }
+  - { from: decide, on: outcome, map: { launch: launch, retire: retire, keep: report, error: failed } }
+  - { from: launch, on: outcome, map: { ok: join, none: report, fail: retire, error: retire } }      # fail = not a stock answer → clean up
+  - { from: join, on: outcome, map: { ok: onboard, fail: retire, error: retire } }                    # a worker that never joined is terminated
+  - { from: onboard, on: outcome, map: { ok: report, fail: retire, error: retire } }                  # no real task PASS → never takes work
+  - { from: retire, on: outcome, map: { ok: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, error: failed } }

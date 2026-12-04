@@ -62,6 +62,10 @@ export interface RoomCard {
   /** The decision this card stands for in the decisions ledger (pointer only). */
   readonly decisionRef?: string;
 }
+/** DESKTOP-HITL-CARD — runs after the answer is valid and before it is written (the decisions ledger decides first):
+ *  a refusal stops the answer (nothing is written); null lets it through. */
+export type RoomCardGate = (card: RoomCard, option: { readonly key: string; readonly label: string }, by: { readonly address: RoomMemberAddress; readonly name?: string }) =>
+  { readonly status: 400 | 409; readonly error: string; readonly message: string } | null;
 export interface RoomCardAnswer { readonly choice: string; readonly by: RoomMemberAddress; readonly byName?: string; readonly at: number }
 
 export type RoomEvent =
@@ -218,7 +222,7 @@ export interface RoomLedger {
   readonly system: (roomId: string, body: string, replyTo?: string) => RoomMessage | undefined;
   readonly read: (principal: RoomPrincipal, roomId: string, options?: { readonly after?: number; readonly limit?: number; readonly thread?: string }) => RoomResult<{ readonly lastSeq: number; readonly rev: number; readonly messages: RoomMessageViewModel[]; readonly cards: Readonly<Record<string, RoomCardAnswer>> }>;
   /** ROOMS-CARD-APPROVAL: a person in the room's space answers a card; the first answer closes it. */
-  readonly answerCard: (principal: RoomPrincipal, roomId: string, cardId: string, choice: string) => RoomResult<{ readonly card: string; readonly answer: RoomCardAnswer; readonly line: RoomMessage }>;
+  readonly answerCard: (principal: RoomPrincipal, roomId: string, cardId: string, choice: string, gate?: RoomCardGate) => RoomResult<{ readonly card: string; readonly answer: RoomCardAnswer; readonly line: RoomMessage }>;
   readonly markRead: (principal: RoomPrincipal, roomId: string, seq: number) => RoomResult<{ readonly seq: number }>;
   /** Long-poll: resolves with the first message after `after` (or undefined at the deadline). Access is checked first. */
   /** Long-poll: the first message after `after`, or 'changed' once the room's rev passes `rev` (a reaction, an edit…). */
@@ -585,7 +589,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       for (const m of messages) { const a = m.card ? room.answers.get(m.id) : undefined; if (a) cards[m.id] = a; }
       return accept({ lastSeq: room.lastSeq, rev: room.rev, messages: messages.map((m) => viewOf(room, m)), cards });
     },
-    answerCard(principal, roomId, cardId, choice) {
+    answerCard(principal, roomId, cardId, choice, gate) {
       if (principal.kind !== 'human') return refuse(403, 'people-answer-cards', 'only a person answers a decision card');
       const found = visible(principal, roomId);
       if (!found.ok) return found;
@@ -598,6 +602,8 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!option) return refuse(400, 'bad-choice', `choice must be one of ${cardMsg.card.options.map((o) => o.key).join(', ')}`);
       const joined = ensureJoined(principal, room);
       if (!joined.ok) return joined;
+      const refused = gate?.(cardMsg.card, option, { address: principal.address, ...(principal.name ? { name: principal.name } : {}) });
+      if (refused) return refuse(refused.status, refused.error, refused.message);
       const at = now();
       append({ type: 'card.answered', room: room.id, card: cardMsg.id, choice: option.key, by: principal.address, ...(principal.name ? { byName: principal.name } : {}), at });
       const line = appendMessage(room, { kind: 'system', from: 'server', fromKind: 'server',

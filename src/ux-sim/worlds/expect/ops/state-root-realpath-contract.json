@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STATE-ROOT-REALPATH-CONTRACT": {
+      "expect": "red",
+      "reason": "Candidate contract: permit a private state-root symlink while refusing linked or insecure authority keys; handback must enforce the same contract.",
+      "redReason": "private state-root symlink is refused by authority"
+    }
+  }
+}

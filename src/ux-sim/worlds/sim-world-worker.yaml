@@ -5,6 +5,7 @@ scenarios:
   - { id: WORKER-STALL, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-DEATH, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-APPROVAL, module: src/ux-sim/sim-world/worker/scenarios.ts }
+  - { id: WORKER-CLI-APPROVAL, module: src/ux-sim/sim-world/worker/cli-worker-approval.ts }
   - { id: WORKER-REORDER, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-FLOOD, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-MIXED, module: src/ux-sim/sim-world/worker/scenarios.ts }
@@ -22,10 +23,39 @@ scenarios:
   - { id: SUBAGENT-CHILD-CRASH, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: SUBAGENT-TURN-ENDED, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: SUBAGENT-NESTED, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
-  - { id: SUBAGENT-BUDGET-CAP, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-NO-COUNT-CAP, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: SUBAGENT-DUPLICATE, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: MAP-REDUCE-30-SHARDS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-HOST-DIES, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-SHARD-FAILS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-DUPLICATE, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-CANCEL, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: RTU-SAME-SHA, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-SHA-FETCH, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-DIRTY-PATCH, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-PROD-WRITE-REFUSED, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-WORKER-OFFLINE, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-PROD-PARENT, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: RTU-CACHE-LRU, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: DECOMPOSE-BIG-FIVE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-CYCLE-REPLAN, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-TINY-UNTOUCHED, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-NEEDS-DESIGN, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-INDIVISIBLE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-BOARD-UNREGISTERED, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-SUBCELL-FAILS-TWICE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: FLEET-POOL-60-MIXED, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-ACCOUNT-PACING, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-PARENT-CONTEXT, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-BODY-BY-SHAPE, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-HOST-DIES, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-DUPLICATE, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-JOIN-MID-RUN, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-LEAVE-MID-RUN, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-MERGE-SPLIT, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-GOING-AWAY, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-LEASE-EXPIRY, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-CHAOS-30, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-SIZE-BODIES, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-SIZE-MIXED-PLAN, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  - { id: FLEET-POOL-CONTRACT-MATRIX, module: src/ux-sim/sim-world/worker/fleet-pool.ts }

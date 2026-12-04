@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-COPILOT-FOLDER-PICK": {
+      "expect": "green",
+      "reason": "The goal box's «Choose…» asks the desktop shell for a folder and fills the field (a cancel keeps it); a browser tab has the path field only; a typed Windows path (\\\\wsl.localhost\\… or C:\\…) reaches the WSL daemon as the same folder.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: NEXUS-MCP-OS-GUARD
+    module: src/ux-sim/sim-world/ops/nexus-mcp-os-guard.ts

@@ -146,6 +146,11 @@
       "greenSince": "TRIGGER-MCP (this PR)",
       "reason": "bidirectional MCP triggers: inbound graph.event/run (PAT auth fail-closed, read fires once, replay deduplicates, write holds first firing until approved and re-asks on repoint) + subscribed McpClient resources/subscribe & notifications → mcp.notify:<server>/<method> (0 notification-dropped, shared dispatch entrance, external-send first-firing gate) ⊕ 13 registry ledger rows in graph_trigger_mcp_ledger + dispatch lease bindings (seeds 1–5 · both engines)"
     },
+    "graph/HQ-STANDBY-READINESS": {
+      "expect": "green",
+      "greenSince": "HQ-STANDBY-READINESS-GRAPH (this PR)",
+      "reason": "대기 본부 준비도 그래프(graphs/triggers/hq-standby.yaml · hq-standby-drill.yaml): 거울 지연 45분 → 사건 hq-standby-not-ready 1회 열림 · 20분 뒤 재경보 없음(병합) · 전부 초록 → 해소 ⊕ 회복 줄 «[hq-backup ✅] standby-host 거울 지연 회복 5분» · 마지막 연습 9일 → «안 됨(연습)» 새 사건 · situation.json hq_standby 줄 = READY 줄 · 주간 cron '30 5 * * 0' 은 일 05:30 에만 연습 장치를 1회 부른다(토·월·수 05:30 · 일 06:30 미발화) · 연습 뒤 다시 준비됨(seeds 1–5 · runGraph 와 노드 직접 호출)"
+    },
     "graph/GRAPH-STAB-EDGES-MAP": {
       "expect": "green",
       "greenSince": "2026-12-01 GRAPH-STABILITY-GATE (this PR)",

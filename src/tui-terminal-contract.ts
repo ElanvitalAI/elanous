@@ -44,7 +44,7 @@ export const ansi = {
   modKeysOff:  `${CSI}>4;0m`,
   // Bracketed paste: terminal wraps pastes with CSI 200~ ... CSI 201~ so
   // we can distinguish a paste from fast typing and tokenize file paths
-  // in-place. See claude-code-fork's PromptInput for the reference UX.
+  // in-place (behaviour modelled on Claude Code's paste UX).
   pasteOn:     `${CSI}?2004h`,
   pasteOff:    `${CSI}?2004l`,
 };

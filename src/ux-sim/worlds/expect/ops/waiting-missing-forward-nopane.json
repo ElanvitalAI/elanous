@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WAITING-MISSING-FORWARD-NOPANE": {
+      "expect": "green",
+      "reason": "Forward and automation owners override NO-PANE waits, including case ownership and hand notices.",
+      "greenSince": "2026-12-03 WAITING-MISSING-FORWARD-NOPANE simulation"
+    }
+  }
+}

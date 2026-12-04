@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, type GraphRunOptions } from './runner.js';
+import { readGraphRun, runGraph, type GraphRunOptions } from './runner.js';
 import { CAP_REQUIREMENT, capChangeAllowed, graphRunCap, nodeEffectiveCap, parseCapLevel } from './cap-inherit.js';
 import { lowerGraphV2 } from '../graph-v2/lower.js';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from './capabilities.js';
@@ -183,4 +183,41 @@ test('GRAPH-CAP-ENFORCE rejects invalid cap declarations and inherited cap', () 
   expect(() => graphRunCap(graph)).toThrow('invalid graph cap');
   expect(() => graphRunCap(graph, 4 as never)).toThrow('invalid inherited graph cap');
   expect(() => nodeEffectiveCap(graph, { effective: 2 }, 'n')).toThrow('invalid cap for node n');
+});
+
+test("fan-out children inherit the completing node's narrowed cap", async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-fanout-cap-'));
+  dirs.push(root);
+  const graph = join(root, 'graph.yaml');
+  const once = 1; // each node runs once (YAML max_visits)
+  writeFileSync(join(root, 'recipes.yaml'), 'start:\n  command: start\nbranch:\n  command: branch\n');
+  writeFileSync(graph, `grow: on
+graph_id: fanout-cap
+version: 1
+entry_node: start
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: start, kind: agent, recipe: 'cmd:start', max_visits: ${once}, cap: L0 }
+  - { node_id: left, kind: agent, recipe: 'cmd:branch', max_visits: ${once}, needs: [start] }
+  - { node_id: right, kind: agent, recipe: 'cmd:branch', max_visits: ${once}, needs: [start] }
+  - { node_id: joined, kind: gate, recipe: none, max_visits: ${once}, needs: [left, right] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: ${once} }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: ${once} }
+edges:
+  - { from: start, on: outcome, map: { fail: failed } }
+  - { from: joined, on: outcome, map: { ok: done, fail: failed } }
+`);
+  const result = await runGraph(graph, { quiet: true, inheritedCap: 3, deps: {
+    root, growthScope: 'task-agent', growthProposer,
+    runBash: async (command: string) => ({ stdout: JSON.stringify({ outcome: command === 'branch' ? 'odd' : 'ok' }), stderr: '', exitCode: 0 }),
+  } });
+  expect(result.effectiveCap).toBe(3);
+  const branches = Object.values(result.fanOuts?.['start:ok']?.branches ?? {});
+  expect(branches).toHaveLength(2);
+  // Fan-out branches are single-node subruns with no outgoing edges, so growth
+  // is not attempted here. Verify the inherited ceiling directly instead.
+  for (const branch of branches) {
+    const child = readGraphRun('fanout-cap', branch.runId, root);
+    expect(child.effectiveCap).toBe(0);
+  }
 });

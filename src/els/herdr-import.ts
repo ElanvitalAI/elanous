@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { asRecord } from '../primitives/guards.js';
 import type { HerdrCliRunner } from '../pty-shell/herdr-prompt.js';
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 // 출처: same bound as the herdr host rows (herdr-host.ts SNAPSHOT_TIMEOUT_MS): a local herdr answers in well under 2 s.
 const SNAPSHOT_TIMEOUT_MS = 2_000;

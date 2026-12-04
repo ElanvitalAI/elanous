@@ -142,6 +142,11 @@
       "greenSince": "2026-11-29 GH-BUDGET-PER-ACTOR",
       "reason": "one actor of seat OP (a pump by cwd) exhausts its GraphQL cap: only it is refused; eln OP (own els pane) and the land graph (reserved lane) still read"
     },
+    "smart-merge/SM-GH-REST-QUOTA-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-04 GH-QUOTA-BURN-1204",
+      "reason": "GitHub REST core 0/5000: reads answer from git and the shared open-PR snapshot with no GitHub call; REST writes HOLD (exit 75, never red) and pass after the reset; GraphQL untouched; a primary hit holds only its kind"
+    },
     "smart-merge/SM-GH-MIRROR-20FETCH": {
       "expect": "green",
       "greenSince": "2026-11-28 GH-PROXY-LAYER",

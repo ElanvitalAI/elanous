@@ -406,8 +406,8 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
 }
 
 /** Existing graphs without a graph manifest remain valid during the 0.3.8 transition. */
-export function loadGraphManifestForFile(graphPath: string, graphId: string): GraphManifestDeclaration | undefined {
-  const file = realpathSync(graphPath);
+export function loadGraphManifestForFile(graphPath: string, graphId: string, missingSnapshotSource?: string): GraphManifestDeclaration | undefined {
+  const file = missingSnapshotSource !== undefined && !existsSync(graphPath) ? resolve(graphPath) : realpathSync(graphPath);
   let root = dirname(file);
   while (true) {
     const path = join(root, 'plugin.json');
@@ -433,7 +433,7 @@ export function loadGraphManifestForFile(graphPath: string, graphId: string): Gr
     if (parent === root) break;
     root = parent;
   }
-  const source = readFileSync(file, 'utf8');
+  const source = missingSnapshotSource !== undefined && !existsSync(file) ? missingSnapshotSource : readFileSync(file, 'utf8');
   const rawGraph = parseYaml(source) as unknown;
   const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
     && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';

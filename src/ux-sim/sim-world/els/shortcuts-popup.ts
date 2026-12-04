@@ -10,7 +10,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ElsRequest } from '../../../els/server.js';
+import type { ElsRequest } from '../../../els/protocol.js';
 import type { OverlayRequest } from '../../../els/overlay-registry.js';
 import { focusTop } from '../../../els/overlay-stack.js';
 import type { SimWorldScenario } from '../types.js';

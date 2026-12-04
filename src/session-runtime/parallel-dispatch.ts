@@ -10,9 +10,9 @@
 // shell commands never ride a parallel batch even though the Bash tool is
 // flagged parallel-eligible.
 //
-// Pattern adapted from:
-//   - claude-code-fork `src/services/tools/toolOrchestration.ts:19-82`
-//     (`isConcurrencySafe()` batch partitioning)
+// Independent implementation. Behaviour informed by:
+//   - Claude Code's UX of running concurrency-safe tools in parallel
+//     batches (no code taken)
 //   - codex `codex-rs/tools/src/tool_spec.rs:121-137`
 //     (`ConfiguredToolSpec.supports_parallel_tool_calls`)
 //

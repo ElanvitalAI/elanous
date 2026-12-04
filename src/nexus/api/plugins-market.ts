@@ -9,7 +9,8 @@ import { installPlugin, listInstalledPlugins, removePlugin, type InstallEvent } 
 import { updateMarket, type MarketFetchOptions } from '../../plugins/install/market-fetch.js';
 import { userConfigPath } from '../../user-config.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export type MarketSignature = 'ok' | 'missing' | 'unknown-key' | 'malformed' | 'stale';
 export interface MarketPlugin {

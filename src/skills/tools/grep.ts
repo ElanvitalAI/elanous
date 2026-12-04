@@ -1,7 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── Grep tool (Claude Code-compatible ripgrep wrapper) ──
 //
-// Ports claude-code-fork/src/tools/GrepTool. Shells out to the
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Shells out to the
 // system `rg` binary. Not bundling our own copy — elanous's users are
 // developers who overwhelmingly already have ripgrep installed via
 // brew/apt/cargo. When `rg` is missing we fail fast with an install

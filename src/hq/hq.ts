@@ -14,9 +14,14 @@ import type { HqConfig, HqFenceRole } from '../user-config/types.js';
 import { fenceOutcomeDir, recordFenceOutcome } from './fence-outcomes.js';
 import { declaredStandby } from './declaration.js';
 import { decideHqPriorityCandidate, HQ_PRIORITY, type HqHostObservation, type HqPriorityHost } from './arbiter.contract.js';
-import { localPromoteRunner, mirrorAgeLimits, promoteHq, proposeHqPromotion, writeOpSeatRequest } from './promote.js';
+// CLI-LAZY-IMPORT — promote.ts reaches the graph runner web; only the arbiter's promotion branch calls it. A plain lease read
+// (the board fence on every checklist write) must not load it — require at the call sites.
+const promote = () => require('./promote.js') as typeof import('./promote.js');
 import type { HqOpRequestWriter, PromoteResult } from './promote.js';
-import { reconcileHqLeaseServices, type HqServiceController, type HqServiceReconcileResult } from './transfer.js';
+import type { HqServiceController, HqServiceReconcileResult } from './transfer.js';
+// CLI-LAZY-IMPORT — transfer.ts (service start/stop on a lease move) reaches fence-audit → promote → the graph runner web.
+// A lease read never reconciles services — require it where the lease actually moves.
+const transfer = () => require('./transfer.js') as typeof import('./transfer.js');
 import {
   DEFAULT_TTL_SECONDS, LOCAL_LEASE_CACHE_SECONDS, decideAcquire, decideArbiterCheck, decideFence, decideRelease, decideRenew, defaultSshRunner,
   fileLeaseStore, leaseExpired, parseLease, probeReachable, recordView, serializeLease, serializeLocalLeaseCache, sshLeaseStore, sshReachable, localShellRunner,
@@ -385,7 +390,7 @@ export function hqLease(action: LeaseAction, deps: HqDeps = {}, opts: { host?: s
     result.ok ? { generation: result.record.generation } : { reason: result.reason });
   let services: HqServiceReconcileResult | undefined;
   if (result.ok && deps.serviceController) {
-    services = reconcileHqLeaseServices({
+    services = transfer().reconcileHqLeaseServices({
       host: r.me,
       hostNames: [r.me],
       lease: action === 'release' ? null : result.record,
@@ -420,7 +425,7 @@ export function hqHeartbeat(deps: HqDeps = {}) {
   noteSeen(r, record);
   const reconcileServices = (leaseForServices: LeaseRecord | null, nowSec: number): HqServiceReconcileResult | undefined => {
     if (!deps.serviceController) return undefined;
-    const synced = reconcileHqLeaseServices({
+    const synced = transfer().reconcileHqLeaseServices({
       host: r.me,
       hostNames: [r.me],
       lease: leaseForServices,
@@ -524,7 +529,7 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   }
   const proposed = proposal as { holder: string; generation: number; streak: number; standby: string } | undefined;
   if (result.ok && proposed) {
-    try { proposeHqPromotion(proposed, { request: deps.opRequest, log: r.log }); }
+    try { promote().proposeHqPromotion(proposed, { request: deps.opRequest, log: r.log }); }
     catch (error) { try { r.log('hq.arbiter', 'promote-proposal-failed', { ...proposed, error: String(error) }); } catch { /* observation is fail-soft */ } }
   }
   observe(r, 'hq.lease', outcome.promoted ? 'promoted' : 'arbiter-check', { ...outcome, ok: result.ok });
@@ -549,14 +554,14 @@ function emergencyPartialPromotion(r: Resolved, deps: HqDeps, from: string, gene
   catch (error) { return { ok: false, skipped: `marker unavailable: ${String(error).slice(0, 120)}` }; }
   let failed: string | undefined;
   try {
-    const result = (deps.promote ?? ((host: string, apply: boolean) => promoteHq(host, apply, localPromoteRunner(), { maxMirrorAgeSeconds: mirrorAgeLimits((deps.config ?? getUserConfig().hq ?? {}).mirrorMaxAgeSeconds).emergency })))(r.me, true);
+    const result = (deps.promote ?? ((host: string, apply: boolean) => promote().promoteHq(host, apply, promote().localPromoteRunner(), { maxMirrorAgeSeconds: promote().mirrorAgeLimits((deps.config ?? getUserConfig().hq ?? {}).mirrorMaxAgeSeconds).emergency })))(r.me, true);
     if (!result.ok) failed = result.lines.filter((line) => line.status === 'failed').map((line) => `${line.step}: ${line.measurement}`).join(' · ') || 'runbook returned ok=false';
     else try { writeFileSync(marker, `${r.now()} promoted from=${from} ${result.lines.find((line) => line.step.startsWith('②'))?.measurement ?? ''}\n`, { mode: 0o600 }); } catch { /* the attempt marker already blocks a retry */ }
   } catch (error) { failed = String(error); }
   if (failed === undefined) { observe(r, 'hq.lease', 'promoted', { from, generation, mode: 'partial' }); return { ok: true }; }
   try { r.log('hq.arbiter', 'promote-runbook-failed', { from, to: r.me, generation, error: failed.slice(0, 300) }); } catch { /* fail-soft */ }
   try {
-    (deps.opRequest ?? ((request) => writeOpSeatRequest(request)))({
+    (deps.opRequest ?? ((request) => promote().writeOpSeatRequest(request)))({
       key: `hq:promote-failed:${r.me}:${generation}`,
       text: `비상 부분 승격 실패 — 임대는 ${r.me}(세대 ${generation})에 있지만 서비스 이전이 끝나지 않았다: ${failed.slice(0, 400)}. OP 가 \`eln hq promote --to ${r.me}\` 로 확인한다.`,
     });

@@ -31,7 +31,8 @@ import { userConfigPath } from '../../user-config.js';
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 
 const STREAM_POLL_MS = 500;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-LAND-REPAIR": {
+      "expect": "red",
+      "reason": "The shipped land-repair organ remains shadow after the observation window.",
+      "redReason": "no live repair dispatch after 24 hours of observation"
+    }
+  }
+}

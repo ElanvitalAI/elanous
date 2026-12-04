@@ -25,3 +25,11 @@
 - 종류: playbook
 - 검증: 2026-11-27 참 (대표 «1. 본다 2. 정상화»)
 - 출처: DETECT-TO-ACTION · 상태: active
+
+## K-GUARDIAN-SPOT 끊겨도 되는 일은 스팟이 기본 — 수요 × 게이트 시간이 대수를 정하고 예산 페이스가 막는다 (2026-12-04)
+- 상황: 일이 호스트 자리를 기다릴 때(stage-slots 의 대기/슬롯 > 목표 · host-room), 또는 온디맨드 VM 이 일 없이 켜져 있을 때.
+- 처방(힐링): guardian-spot-workers 가 스팟 워커를 띄운다(r8g.2xlarge arm · 가격·재고 순 · 온보딩 PASS 뒤 gate·test 풀). 대수 = max(바닥 2 · ⌈대기 초과 × 게이트 분 ÷ (슬롯 3 × 30분)⌉) ≤ 6. 바닥 위 증설은 월말 페이스가 예산 안일 때만. 넘으면 바닥 위부터 줄이고, 30분 보고에 온디맨드 정지 후보를 올린다(정지는 대표 결정). 선점 예고 → «곧 떠남» 사실 → 드레인. 대량 선점이면 60분 보류. 착지 기록자·본부·루프·레일은 스팟 금지.
+- 재는 명령: cat <seatState>/RES/graph-state/spot-workers/status.json · eln loop trigger list
+- 종류: playbook
+- 검증: 2026-12-04 참 (실주행 스팟 1대 온보딩 → 과제 3 → 합성 선점 → 드레인 → 종료 ≈ $0.04)
+- 출처: graphs/policies/guardian-spot-workers.yaml · 대표 12-04 05:46·06:38·06:39·06:41·07:02 · 상태: active

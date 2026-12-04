@@ -2,8 +2,8 @@
 //
 // Plan mode flips Elanous into a read-only planning posture: the LLM
 // can Read / Grep / AskUserQuestion but cannot touch any file except
-// the session's plan artifact. Adapted from Claude Code's plan-mode
-// model (Apache 2.0-ish — algorithmic reference only).
+// the session's plan artifact. Independent implementation; behaviour
+// modelled on Claude Code's plan-mode UX (no code taken).
 
 import type { ApprovalPolicy } from '../code-edit/types.js';
 

@@ -15,7 +15,7 @@ import type {
   TurnHookInput,
   TurnHookOutput,
 } from '../plugin-hooks/events.js';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import {
   detectKeywords,
   parseExplicitInvocation,

@@ -69,22 +69,24 @@ function world(opts: { hosts?: Record<string, { target: OverflowTarget; cap: num
 
 describe('policy and local ceiling — numbers from graphs/policies/subagent-scale-out.yaml', () => {
   test('the policy file reads as written', () => {
-    expect(policy.local).toEqual({ subagentRssMb: 160, osReserveMb: 4096, cpuPerSubagent: 0.25, minSlots: 11, maxSlots: 24 });
-    expect(policy.overflow).toEqual({ targets: ['child-harness', 'pod'], heavyBudgetMinutes: 30, heavySubagentTypes: [], maxRedispatch: 2, maxRemotePerSession: 40, maxRemoteLive: 20, perHostSlots: 6, remoteTimeoutMin: 30 });
+    // UNIFIED-FLEET-POOL: no local floor/cap and no remote budget / live / per-host count in the file any more
+    expect(Object.keys(policy).sort()).toEqual(['kpiLedgerMaxLines', 'kpiStaleMin', 'kpiWindowMin', 'maxDepth', 'overflow']);
+    expect(policy.overflow).toEqual({ targets: ['child-harness', 'pod'], heavyBudgetMinutes: 30, heavySubagentTypes: [], maxRedispatch: 2, remoteTimeoutMin: 30 });
     expect(policy.maxDepth).toBe(1);
     expect([policy.kpiWindowMin, policy.kpiLedgerMaxLines, policy.kpiStaleMin]).toEqual([60, 5000, 120]);
   });
 
   test('a malformed file names every bad key', () => {
-    expect(() => parseSubagentScaleOutPolicy({ local: { subagent_rss_mb: 0 }, overflow: { targets: ['vm'] }, nesting: {}, kpi: {} }))
-      .toThrow('graphs/policies/subagent-scale-out.yaml: overflow.targets: a list of child-harness | pod is required; local.subagent_rss_mb: a positive integer is required; local.os_reserve_mb: a number ≥ 0 is required');
+    expect(() => parseSubagentScaleOutPolicy({ overflow: { targets: ['vm'] }, nesting: {}, kpi: {} }))
+      .toThrow('graphs/policies/subagent-scale-out.yaml: overflow.targets: a list of child-harness | pod is required; overflow.heavy.budget_minutes_at_least: a positive integer is required');
   });
 
-  test('ceiling = clamp(min(RAM · CPU · max), min 11, max 24) — host-sized, never below the old 11', () => {
-    expect(localSubagentCeiling({ totalRamMb: 16384, freeRamMb: 16000, cpus: 4, load1: 0 }, policy)).toEqual({ ceiling: 16, ramSlots: 76, cpuSlots: 16, limitedBy: 'cpu' });
-    expect(localSubagentCeiling({ totalRamMb: 16384, freeRamMb: 16000, cpus: 4, load1: 3 }, policy)).toEqual({ ceiling: 11, ramSlots: 76, cpuSlots: 4, limitedBy: 'min_slots' });
-    expect(localSubagentCeiling({ totalRamMb: 65536, freeRamMb: 60000, cpus: 32, load1: 2 }, policy)).toEqual({ ceiling: 24, ramSlots: 375, cpuSlots: 120, limitedBy: 'max_slots' });
-    expect(localSubagentCeiling({ totalRamMb: 8192, freeRamMb: 2000, cpus: 16, load1: 0 }, policy)).toEqual({ ceiling: 12, ramSlots: 12, cpuSlots: 64, limitedBy: 'ram' });
+  test('ceiling = min(RAM · CPU) of the fleet pool in-process body — no floor 11, no cap 24, never below 1 (liveness)', () => {
+    expect(localSubagentCeiling({ totalRamMb: 16384, freeRamMb: 16000, cpus: 4, load1: 0 })).toEqual({ ceiling: 16, ramSlots: 76, cpuSlots: 16, limitedBy: 'cpu' });
+    expect(localSubagentCeiling({ totalRamMb: 16384, freeRamMb: 16000, cpus: 4, load1: 3 })).toEqual({ ceiling: 4, ramSlots: 76, cpuSlots: 4, limitedBy: 'cpu' });
+    expect(localSubagentCeiling({ totalRamMb: 65536, freeRamMb: 60000, cpus: 32, load1: 2 })).toEqual({ ceiling: 120, ramSlots: 375, cpuSlots: 120, limitedBy: 'cpu' });
+    expect(localSubagentCeiling({ totalRamMb: 8192, freeRamMb: 2000, cpus: 16, load1: 0 })).toEqual({ ceiling: 12, ramSlots: 12, cpuSlots: 64, limitedBy: 'ram' });
+    expect(localSubagentCeiling({ totalRamMb: 8192, freeRamMb: 100, cpus: 4, load1: 4 })).toEqual({ ceiling: 1, ramSlots: 0, cpuSlots: 0, limitedBy: 'liveness' });
   });
 });
 
@@ -184,19 +186,14 @@ describe('scene — one session fans out over in-process slots, worker hosts and
     expect(w.so.snapshot()).toMatchObject({ launched: 0, refused: 1, concurrent: 0 });
   });
 
-  test('budget cap (5 remote per session) → 11 local · 5 remote · 14 wait locally · all 30 delivered', async () => {
-    const capped = parseSubagentScaleOutPolicy({
-      local: { subagent_rss_mb: 160, os_reserve_mb: 4096, cpu_per_subagent: 0.25, min_slots: 11, max_slots: 24 },
-      overflow: { targets: ['child-harness', 'pod'], heavy: { budget_minutes_at_least: 30 }, max_redispatch: 2, max_remote_per_session: 5, max_remote_live: 20, per_host_slots: 6, remote_timeout_min: 30 },
-      nesting: { max_depth: 1 }, kpi: { window_min: 60, ledger_max_lines: 5000, stale_min: 120 },
-    });
-    const w = world({ policy: capped });
-    for (let i = 1; i <= 30; i++) w.so.launch(env(i));
-    expect(w.where()).toEqual({ local: 11, 'worker-b': 3, 'worker-a': 2 });
-    expect(w.so.snapshot()).toMatchObject({ queued: 14, remoteDispatched: 5 });
-    for (let wave = 0; wave < 3; wave++) await w.finish();
-    expect(w.notes.length).toBe(30);
-    expect(w.so.snapshot()).toMatchObject({ delivered: 30, remoteDispatched: 5, byHost: { local: 25, 'worker-b': 3, 'worker-a': 2 } });
+  test('no session count (old budget 40 · live 20 gone): 60 launches → 11 local · every free host slot (10 · 9 · 5) · 25 queued', async () => {
+    const w = world();
+    for (let i = 1; i <= 60; i++) w.so.launch(env(i));
+    expect(w.where()).toEqual({ local: 11, 'worker-b': 10, 'worker-a': 9, 'pod-a': 5 });
+    expect(w.so.snapshot()).toMatchObject({ queued: 25, concurrent: 35, remoteDispatched: 24 });
+    for (let wave = 0; wave < 4; wave++) await w.finish();
+    expect(w.notes.length).toBe(60);
+    expect(w.so.snapshot()).toMatchObject({ delivered: 60, leases: [] });
   });
 
   test('a duplicate result (late envelope after the task was answered) is dropped and counted', async () => {

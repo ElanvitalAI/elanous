@@ -289,11 +289,11 @@ describe('workflowToLayout — _meta.layout overrides (ROADMAP W3)', () => {
 
 describe('plugin node badge (K3 실물 2026-09-30 · plugin nodes showed «UNKNOWN»)', () => {
   it('a plugin kind node is labelled by its kind and previews its first input', () => {
-    const graph = buildGraphFromDefinition({ name: 'w', nodes: [{ id: 'report', kind: 'elanous-hwp:from-md', inputs: { markdown: '# 주간 보고\n- 한 줄', template: 'report' } }] } as never);
+    const graph = buildGraphFromDefinition({ name: 'w', nodes: [{ id: 'report', kind: 'hangul-docs:create', inputs: { markdown: '# 주간 보고\n- 한 줄', output: 'weekly.hwpx', preset: 'report' } }] } as never);
     const node = graph.nodes.find((n) => n.id === 'report')!;
-    expect(node.badge).toBe('elanous-hwp:from-md');
+    expect(node.badge).toBe('hangul-docs:create');
     expect(node.preview).toBe('# 주간 보고');
-    expect(nodeBadgeLabel({ kind: 'elanous-hwp:to-md' }, 'unknown')).toBe('elanous-hwp:to-md');
+    expect(nodeBadgeLabel({ kind: 'hangul-docs:read' }, 'unknown')).toBe('hangul-docs:read');
   });
   it('core nodes keep their variant badge', () => {
     expect(nodeBadgeLabel({ bash: 'echo hi' }, 'bash')).toBe('bash');

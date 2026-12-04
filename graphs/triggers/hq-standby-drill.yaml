@@ -1,0 +1,41 @@
+graph_id: hq-standby-drill
+version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 대기 본부 계획 전환 연습(주 1회).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 대기 본부 계획 전환 연습 — 일 05:30 · 시험 우주 승격 → 우편·칸 → 복귀 시간 실측 → DRILL.tsv
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    HQ-STANDBY-READINESS-GRAPH (was hq-survival-backup.sh drill · directive 12-01 «휴지기는 정식 방법으로»). Sunday 05:30 local: pipe the
+    switch sim script to the standby (a test universe — isolated ELANOUS_STATE_DIR · --config-dir), promote (mirror restore ·
+    lease · mail write/read · cells · federation), then the return leg (the universe's mail ledger backed up and counted here ·
+    lease released · universe removed). One DRILL.tsv row (OK/FAIL · promote_s · return_s) — the readiness line's «마지막 연습»
+    reads it (fresh ≤ readiness.drill_fresh_days). A FAIL mails the owner; no retry (one switch per week). Done-when =
+    hq-standby/drill.json rewritten.
+  owner: OP # failure cards → OP; the drill's red part feeds hq-standby-not-ready (GUARDIAN)
+  trigger:
+    cron: '30 5 * * 0'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/hq-standby/drill.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: drill
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: drill
+    kind: agent
+    recipe: 'cmd:hq-standby-drill'
+    max_visits: 1
+    input:
+      ledger_dir: '{seatState}/RES/evidence/hq-backup'   # DRILL.tsv ⊕ LEDGER.tsv
+      sim_script: '{seatState}/OP/tools/hq-switch-sim.sh' # piped to the standby (KEEP=1 bash -s)
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: drill, on: outcome, map: { ok: done, fail: failed, error: failed } }

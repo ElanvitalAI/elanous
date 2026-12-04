@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CONDUCTOR-BOARD-LAUNCH": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "The fleet conductor logs the board reader's own error, moves a launch that failed on one host to the next host in the same tick, and makes a missing host fleet checkout (HQ-repo worktree, else a clone) on origin/main."
+    }
+  }
+}

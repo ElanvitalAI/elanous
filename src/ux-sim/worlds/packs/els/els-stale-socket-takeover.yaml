@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-STALE-SOCKET-TAKEOVER
+    module: src/ux-sim/sim-world/els/els-stale-socket-takeover.ts

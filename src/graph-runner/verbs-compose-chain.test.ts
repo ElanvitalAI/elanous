@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { runGraph, validateUnitCalls } from './runner.js';
+import { taDecideHandler } from './ta-decide-make-handlers.js';
 
 let workDir: string;
 
@@ -34,8 +35,6 @@ function setupComposeSimWorld(root: string, opts: { verifyOutcome?: 'pass' | 'fa
     join(unitsDir, 'recipes.yaml'),
     `research:
   command: 'printf ''{"outcome":"done","result":{"facts":["fact-1"],"sources":["https://example.invalid/doc"]},"evidence":{"method":"sim-research"}}\\n'''
-decide:
-  prompt: 'decide'
 verify-envelope:
   command: 'printf ''{"outcome":"gate","worktree":"/tmp/sim","changed-files":["src/a.ts"],"diff":"+a","review-intent":"sim","must-fix":[],"gate-log":""}\\n'''
 gate-baseline:
@@ -74,20 +73,13 @@ describe('VERBS-COMPOSE-CHAIN (T3): research -> decide -> make-code -> verify ->
       runId: 't3-compose-sim-1',
       input: {
         ask: 'Add unit verification for compose chain',
-        context: { repo: 'elanous-sim' },
+        context: { repo: 'elanous-sim', options: ['proceed-to-make-code'] },
         prior: {},
       },
       deps: {
         root: workDir,
-        callLLM: async () => {
-          order.push('decide');
-          return JSON.stringify({
-            outcome: 'done',
-            result: { decision: 'proceed-to-make-code' },
-            evidence: { method: 'sim-decide' },
-          });
-        },
         inProcessHandlers: {
+          'ta-decide': taDecideHandler,
           'make-code-harness-say': async () => {
             order.push('make-code');
             return {
@@ -112,7 +104,11 @@ describe('VERBS-COMPOSE-CHAIN (T3): research -> decide -> make-code -> verify ->
 
     expect(state.status).toBe('done');
     expect(state.path).toEqual(['research', 'decide', 'make-code', 'verify', 'remember', 'done']);
-    expect(order).toEqual(['decide', 'make-code', 'remember']);
+    expect(order).toEqual(['make-code', 'remember']);
+    expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'decide')!.output)).result).toMatchObject({
+      decided: true,
+      choice: 'proceed-to-make-code',
+    });
 
     // Structured simulation receipt across all 5 verb subgraph unit calls.
     const receipt = (state.unitCalls ?? []).map((u) => ({
@@ -138,18 +134,13 @@ describe('VERBS-COMPOSE-CHAIN (T3): research -> decide -> make-code -> verify ->
       runId: 't3-compose-sim-fail',
       input: {
         ask: 'Negative test: verify fails',
-        context: { repo: 'elanous-sim' },
+        context: { repo: 'elanous-sim', options: ['proceed-to-make-code'] },
         prior: {},
       },
       deps: {
         root: workDir,
-        callLLM: async () =>
-          JSON.stringify({
-            outcome: 'done',
-            result: { decision: 'proceed' },
-            evidence: { method: 'sim-decide' },
-          }),
         inProcessHandlers: {
+          'ta-decide': taDecideHandler,
           'make-code-harness-say': async () => ({
             ok: true,
             outcome: 'launched',

@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
-import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -145,13 +145,51 @@ export function measuredThroughput(stateRoot: string, signalRows: readonly unkno
 
 // ── busy consumer · review measure (the allocator's own signal rows) ───────────────────────────────────────────────────
 
+/** The land tick lock's live holder info (pid alive + lock file mtime as tick start) · null = no live tick. */
+export function landTickInfo(stateRoot = elanousStateRoot()): ActiveTick | null {
+  try {
+    const p = join(stateRoot, 'land-graph', 'tick.lock');
+    const pid = Number(readFileSync(p, 'utf8').trim());
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    if (!alive) return null;
+    const startedAt = (() => { try { return statSync(p).mtimeMs; } catch { return null; } })();
+    return { startedAt };
+  } catch { return null; }
+}
+
 /** The land tick lock is held by a live process (a long tick is busy, not silent). */
 export function landTickBusy(stateRoot = elanousStateRoot()): boolean {
+  return landTickInfo(stateRoot) !== null;
+}
+
+/** ALLOC-SIGNAL-GAP-CARRY: carry-row heartbeat interval (ms) for a long land tick — derived from YAML signal_period_min
+ *  (sustainMin) · null when the land stage is unwired or the policy cannot be read. */
+export function landCarryIntervalMs(path = stageSlotsPolicyPath()): number | null {
   try {
-    const pid = Number(readFileSync(join(stateRoot, 'land-graph', 'tick.lock'), 'utf8').trim());
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
-  } catch { return false; }
+    const land = liveStageSlotsPolicy(path).stages.land;
+    return land && land.sustainMin > 0 ? land.sustainMin * 60_000 : null;
+  } catch { return null; }
+}
+
+/** ALLOC-SIGNAL-GAP-CARRY: emit one carried land signal row while a long land tick is running so stage-signals.jsonl
+ *  never crosses signal_max_age_min. Skips when no prior land row exists or a land row was written within `minGapMs`. */
+export function recordLandCarriedSignal(
+  at: Date = new Date(),
+  why = 'land tick in progress',
+  opts: { stateRoot?: string; minGapMs?: number } = {},
+): boolean {
+  const path = stageSignalsPath(opts.stateRoot);
+  const rows = readStageSignals(path);
+  const policy = liveStageSlotsPolicy();
+  if (!policy.stages.land) return false;
+  const lastLand = stageSignals(rows, 'land').at(-1);
+  if (!lastLand) return false;
+  const minGap = opts.minGapMs ?? 60_000;
+  if (at.getTime() - lastLand.at < minGap) return false;
+  const c = carriedSignalOf(rows, 'land', at, why);
+  return c ? recordStageSignal(c, { path, keepRows: policy.signalsKeepRows }) : false;
 }
 
 const reviewSlotRoot = (): string => process.env.ELANOUS_REVIEW_SLOT_ROOT
@@ -227,7 +265,7 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
 export interface StageSlotsMeasure { readonly snapshot: StageSlotsSnapshot; readonly dropped: ReadonlyArray<{ host: string; why: string }>; readonly open: readonly string[]; readonly policy: StageSlotsPolicy }
 
 /** Measure (read only): the land cap ⊕ the remote lane ⊕ the KPI from the live ledgers. */
-export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null } = {}): StageSlotsMeasure {
+export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null; landActiveTick?: ActiveTick | null } = {}): StageSlotsMeasure {
   const now = opts.now ?? Date.now();
   const policy = withGuardianHeadroom(liveStageSlotsPolicy());
   const land = policy.stages.land;
@@ -239,6 +277,7 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
     if (m.lands !== null) throughput.lands_per_hour = { measured: m.lands, target: t.landsPerHour };
     if (m.greens !== null) throughput.greens_per_hour = { measured: m.greens, target: t.greensPerHour };
   } catch { /* no targets file → no target link (the pressure rules alone) */ }
+  const landActiveTick = opts.landActiveTick === undefined ? landTickInfo(opts.stateRoot) : opts.landActiveTick;
   const testP = policy.stages.test;
   const implP = policy.stages.impl;
   const landHosts = land?.remoteLane ? liveLaneHosts(land.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : [];
@@ -246,7 +285,7 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
   const implHosts = implP?.remoteLane ? (() => { try { return liveLaneHosts(implP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin); } catch { return undefined; } })() : undefined;
   const r = stageSlotsTick({ now, policy, signalRows, prev: readJson(stageSlotsSnapshotPath(opts.stateRoot)),
     hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
-    review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null,
+    review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null, landActiveTick,
     fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now), ceilings: liveStageCeilings(policy, opts.stateRoot, now) });
   const dropped = [...(r.lane?.dropped ?? []), ...(r.testLane?.dropped ?? []), ...(r.implLane?.dropped ?? [])];
   const open = [...new Set([...(r.lane?.open ?? []), ...(r.testLane?.open ?? []), ...(r.implLane?.open ?? [])].map((o) => o.host))];

@@ -176,7 +176,7 @@ export async function executePluginKindNode(
       }, ctx, deps);
     }
     const spec = (entry.run as { skill: { name: string; prompt?: string } }).skill;
-    // 플러그인 kind 의 스킬은 그 플러그인 설치 폴더의 `skills/` 에서 먼저 찾는다(팩이 스킬 본체를 싣는다 · `elanous-hwp` → `hwp-write`).
+    // 플러그인 kind 의 스킬은 그 플러그인 설치 폴더의 `skills/` 에서 먼저 찾는다(팩이 스킬 본체를 싣는다 · `hangul-docs` → `hangul-docs`).
     let skillsDir: string | undefined;
     if (entry.plugin) {
       try {

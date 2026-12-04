@@ -88,8 +88,8 @@ export function pwaBuildTypecheckRemoteArgv(): string[] {
     'comm -23 "$PWA_TMP/merged.errors" "$PWA_TMP/main.errors" > "$PWA_TMP/introduced.errors"',
     'merged_count=$(wc -l < "$PWA_TMP/merged.errors" | tr -d " "); main_count=$(wc -l < "$PWA_TMP/main.errors" | tr -d " "); introduced_count=$(wc -l < "$PWA_TMP/introduced.errors" | tr -d " ")',
     'printf "PWA_TYPECHECK_MAIN rc=%s diagnostics=%s\\nPWA_TYPECHECK_MERGED rc=%s diagnostics=%s introduced=%s\\n" "$main_rc" "$main_count" "$merged_rc" "$merged_count" "$introduced_count"',
-    '[ "$main_rc" -eq 0 ] || [ "$main_count" -gt 0 ] || exit 25',
-    '[ "$merged_rc" -eq 0 ] || [ "$merged_count" -gt 0 ] || exit 26',
+    'case "$main_rc" in 0) [ "$main_count" -eq 0 ] || exit 25 ;; 1|2) [ "$main_count" -gt 0 ] || exit 25 ;; *) cat "$PWA_TMP/main.log" >&2; exit 25 ;; esac',
+    'case "$merged_rc" in 0) [ "$merged_count" -eq 0 ] || exit 26 ;; 1|2) [ "$merged_count" -gt 0 ] || exit 26 ;; *) cat "$PWA_TMP/merged.log" >&2; exit 26 ;; esac',
     '[ "$introduced_count" -eq 0 ] || { cat "$PWA_TMP/introduced.errors"; exit 1; }',
     'exit 0',
   ].join('\n')];
@@ -147,6 +147,9 @@ export function runPwaBuildTypecheck(input: { repo: string; host: string; mirror
       tail: outcome.kind === 'infra' ? outcome.stderr?.trim().slice(-1000) ?? '' : '' };
   }
   const tail = [outcome.stdout.toString('utf8').trim(), outcome.stderr.toString('utf8').trim()].filter(Boolean).join('\n').slice(-1000);
+  if (outcome.rc === 25 || outcome.rc === 26) {
+    return { status: 'unmeasured', summary: `PWA typecheck ${outcome.rc === 25 ? 'main' : 'merged'} measurement failed (rc=${outcome.rc})`, host: outcome.host, tail };
+  }
   return outcome.rc === 0
     ? { status: 'passed', summary: `PWA typecheck introduced no errors versus origin/main after merge at ${head.stdout.trim().slice(0, 12)}`, host: outcome.host, tail }
     : { status: 'failed', summary: `PWA typecheck introduced errors versus origin/main (rc=${outcome.rc})`, host: outcome.host, tail };

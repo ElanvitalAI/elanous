@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-CELL-CLAIM-DEDUPE": {
+      "expect": "green",
+      "reason": "Competing batches respect the assignment-door lease and release it on completion.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

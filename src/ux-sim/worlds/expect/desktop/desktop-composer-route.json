@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-COMPOSER-ROUTE": {
+      "expect": "red",
+      "reason": "Home's routeHint uses recent project metadata, not the input, and cannot route to browser or terminal.",
+      "redReason": "composer does not route at least 18 of 20 inputs to their intended destinations"
+    }
+  }
+}

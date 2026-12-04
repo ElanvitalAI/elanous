@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-UTILITY-ADD": {
+      "expect": "green",
+      "reason": "A manifest appended to the utility registry is listed by rail, palette and menu; its unmet folder need is a setup step; Notes lists a plain folder's notes through the real daemon handler.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

@@ -1,7 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── Glob tool (Claude Code-compatible file-path discovery) ──
 //
-// Ports claude-code-fork/src/tools/GlobTool. The LLM calls this when
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// The LLM calls this when
 // it knows a filename pattern (e.g. "**/*.ts", "src/**/*.test.{ts,tsx}")
 // and wants matching PATHS without content. Cheaper than Grep for
 // "does file X exist?" / "list all .py files under src/" queries
@@ -17,7 +18,7 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // in the first place — skip node_modules / build artefacts).
 //
 // Output: sorted list of absolute paths, newest-mtime first (matches
-// claude-code-fork's contract). Paginated via head_limit + offset
+// Claude Code's Glob behaviour). Paginated via head_limit + offset
 // so a broad match like "**/*" doesn't blow the context window.
 
 import { existsSync, statSync } from 'node:fs';

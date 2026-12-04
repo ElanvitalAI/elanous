@@ -15,7 +15,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openSeat } from '../../../els/seat-open.js';
 import type { ElsResult } from '../../../els/core.js';
-import type { ElsRequest } from '../../../els/server.js';
+import type { ElsRequest } from '../../../els/protocol.js';
 import {
   buildCodexHandLaunchCommand,
   waitForCodexHandFirstTurnReadback,

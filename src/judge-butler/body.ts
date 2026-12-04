@@ -29,7 +29,8 @@ import { emptyQueueLedger, loadJudgeQueuePolicy, planJudgeQueue, queueReasonFor,
 import { BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type ButlerState, type Case } from './memory.js';
 import { cardBody, decideStanding, disputeOf, loadJudgeStandards, strictRefusal, type EvidenceStandard, type JudgeStandardsPolicy, type StandardCase } from '../kit/judge-standards/index.js';
 import { restrictionsFor, type Restriction, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
-import { resolveWriterSeat, type WriterPick, type WriterRules } from '../kit/writer-seat/index.js';
+import { doorFingerprint, doorHolds, doorReasonOf, pruneDoor, type DoorReason } from '../kit/judge-door/index.js';
+import { resolveJudgeRefusalOwner, type WriterPick, type WriterRules } from '../kit/writer-seat/index.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
 
 /** JUD-LOOP-STANDARDS: the policy row the butler's veto HOLDs are added under (hold-ledger `policy`). */
@@ -357,6 +358,9 @@ export interface ButlerPorts {
   decomposeCriterion?(cellId: string, criterion: string): Promise<CriterionDecomposition>;
   /** Observation: «provider/model» the criterion judge calls (JUDGE-NOT-OVERSTRICT · judging.yaml judge_llm), or «unavailable: why». */
   readonly judgeModel?: string;
+  /** JUDGE-REJECT-TO-DOOR-GUARD: how long a door block holds an unchanged cell (ms) · absent = the self-run retry window
+   *  (e4_retry_min) · 0 = the door is off (every tick judges again — the pre-door behaviour). */
+  readonly doorHoldMs?: number;
   expireHolds(by: string, unlockFacts: { merged: ReadonlySet<number>; green: ReadonlySet<string> }): ExpireRow[];
   /** Idempotent mail by provenance key; returns the mail id (null = already sent or failed). */
   post(key: string, to: string, body: string, kind?: string): number | null;
@@ -438,7 +442,10 @@ export interface TickReport {
   readonly digest: number | null;
   /** E4 runs (opportunistic before a sign ⊕ «E4 대기» greens): tried/ok/fail · greens signed with «E4 대기» · why the rest were not tried. */
   readonly e4: { tried: number; ok: number; fail: number; waiting: number; noCommand: number; cooldown: number; cap: number };
-  /** JUDGE-TICK-BUDGET: own runs skipped because the tick budget was spent (next tick) · the tick's elapsed seconds. */
+  /** Door blocks and holds this tick. */
+  readonly doorBlocked?: Array<{ cell: string; reason: DoorReason }>;
+  readonly doorHeld?: Array<{ cell: string; reason: DoorReason }>;
+  /** Own runs deferred by the tick budget and elapsed seconds. */
   readonly budget?: { limitSec: number; usedSec: number; deferredRuns: number };
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
   readonly queue?: QueueRow[];
@@ -479,7 +486,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   /** Persist the retry mark BEFORE a run — a tick killed mid-run must not re-run the same cell next tick (the 12-01 livelock). */
   const persist = (): void => { const fresh = mem.readState(); state.voiceTurns = fresh.voiceTurns; if (fresh.voiceSeen) state.voiceSeen = fresh.voiceSeen; mem.writeState(state); };
   if (state.version !== view.version) Object.assign(state, { version: view.version, signed: {}, reversed: {} });
-  const empty: TickReport = { level, at: now.toISOString(), signed: [], signRefused: [], notSigned: [], expired: [], proposed: [], escalated: [], answered: [], freed: [], frozenHands: 0, planned: 0, digest: null, e4: { tried: 0, ok: 0, fail: 0, waiting: 0, noCommand: 0, cooldown: 0, cap: 0 } };
+  const empty: TickReport = { level, at: now.toISOString(), signed: [], signRefused: [], notSigned: [], expired: [], proposed: [], escalated: [], answered: [], freed: [], frozenHands: 0, planned: 0, digest: null, e4: { tried: 0, ok: 0, fail: 0, waiting: 0, noCommand: 0, cooldown: 0, cap: 0 }, doorBlocked: [], doorHeld: [] };
   if (level === 'off') return empty;
   if (view.actable === false) { // TARGET-VERSION: never judge/sign/run on a published or non-target release
     const key = `off-target:${view.version ?? '?'}`;
@@ -495,6 +502,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // GATE-DESK harvest: the jobs submitted on earlier ticks that ended — receipts are already on the cell (E4 line) / in the sim
   // root (summary), so the signing below reads them fresh. A result of an old build / an old PR head is set aside (never signs);
   // a lost or timed-out job is submitted again once (the desk's max_attempts); a second loss is a case for the cell's owner.
+  const deskFailKey = (kind: 'e4-evidence' | 'sim-scene', cellId: string): string => `desk-fail:${selfRunKey(kind === 'sim-scene' ? 'sim-run' : 'e4', cellId, view.build)}`;
   const desk = { submitted: 0, reused: 0, collected: 0, done: 0, failed: 0, lost: 0, stale: 0, resubmitted: 0 };
   if (ports.desk) {
     let got: readonly DeskJobView[] = [];
@@ -503,6 +511,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       desk.collected++;
       const subject = j.params.cell || j.key;
       const caseKind: Case['kind'] = j.kind === 'sim-scene' ? 'sim-run' : j.kind === 'pregate-light' ? 'pregate-light' : 'e4-run';
+      const jobKind: 'e4-evidence' | 'sim-scene' = j.kind === 'sim-scene' ? 'sim-scene' : 'e4-evidence';
       const fact = j.kind === 'sim-scene' || j.kind === 'pregate-light' ? view.prFacts.get(Number(j.params.pr)) : undefined;
       const stale = j.kind === 'e4-evidence' ? !!view.build && j.params.build !== view.build
         : !!fact?.landedHead && !(fact.landedHead.startsWith(j.params.head ?? '') || (j.params.head ?? '').startsWith(fact.landedHead));
@@ -511,7 +520,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
         : `E4 @${(j.params.build ?? '').slice(0, 12)}`;
       if (stale) { desk.stale++; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} — 지금 빌드/head 가 아니라 버림(서명 근거 아님)`, now, [`job:${j.key}`])); continue; }
       if (j.status === 'done') {
-        desk.done++; r.e4.tried++; if (j.result?.rc === 0) r.e4.ok++; else r.e4.fail++;
+        desk.done++; r.e4.tried++; if (j.result?.rc === 0) { r.e4.ok++; delete state.sent[deskFailKey(jobKind, subject)]; } else { r.e4.fail++; state.sent[deskFailKey(jobKind, subject)] = `의뢰 ${j.key} rc ${j.result?.rc ?? '-'}`; }
         mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} @${j.host ?? '?'} rc ${j.result?.rc ?? '-'} — ${(j.result?.outTail ?? '').slice(-160)}`, now, [`job:${j.key}`, ...(j.result?.receiptPath ? [`receipt:${j.result.receiptPath}`] : [])]));
         continue;
       }
@@ -519,8 +528,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       if (j.status === 'lost') desk.lost++; else desk.failed++;
       let again: ReturnType<DeskPort['submit']> | null = null;
       try { again = ports.desk.submit(j.kind as DeskJobKind, j.params); } catch { again = null; }
-      if (again?.requeued) { desk.resubmitted++; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) → 재의뢰 ${again.attempt}회째`, now, [`job:${j.key}`])); }
-      else { r.e4.fail++; mem.appendCase(kase('verify-failed', subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) — 재의뢰 상한(${j.attempt}회) · 칸 주인에게 남은 실행 요청`, now, [`job:${j.key}`])); }
+      if (again?.requeued) { desk.resubmitted++; delete state.sent[deskFailKey(jobKind, subject)]; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) → 재의뢰 ${again.attempt}회째`, now, [`job:${j.key}`])); }
+      else { r.e4.fail++; state.sent[deskFailKey(jobKind, subject)] = `의뢰 ${j.key} ${j.status}(${j.result?.why ?? '?'}) 재의뢰 상한`; mem.appendCase(kase('verify-failed', subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) — 재의뢰 상한(${j.attempt}회) · 칸 주인에게 남은 실행 요청`, now, [`job:${j.key}`])); }
     }
   }
   /** GATE-DESK submit: one job (idempotent) — the note for the case line, or null when this tick's submit cap is spent. */
@@ -537,17 +546,29 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // JUDGE-NOT-OVERSTRICT: the criterion path's policy once per tick (judging.yaml)
   const signPolicy = loadJudgingSignPolicy();
   const L0 = std?.l0 ?? L0_UNREADABLE;
-  // AUTHOR-RESOLVE (kit/writer-seat): a refusal / request about a cell goes to the hand that writes it — the cell's writer, then its
-  // owner, then DSP — and the case row keeps who and why (the question ledger's `to` · never the placeholder AUTHOR).
+  // AUTHOR-RESOLVE + QA-UP-JUDGE-SIGN-REFUSED-B5545E: a refusal / request about a cell goes to the PR's writer (body/branch),
+  // then cell writer, then non-L0 cell owner, then DSP — never bypassing coordinators straight to OP (L0).
   const writerRules = ports.writerRules ?? liveWriterRules();
-  const writerOfCell = (cellId: string, cell?: CellIn | null): WriterPick => {
+  const writerOfCell = (cellId: string, cell?: CellIn | null, facts?: ReadonlyMap<number, PrFacts>): WriterPick => {
     const c = cell ?? view.cells.find(x => x.id === cellId) ?? null;
+    // CELL-WRITER-LEASE-LEDGER (main #42112): the active nexus lease seat overrides a stale/absent checklist
+    // writer before the checklist/owner fallback rungs — folded into the cell-writer rung of the chain below.
     let leasedSeat: string | undefined;
     try { leasedSeat = ports.leaseOf?.(cellId); } catch { leasedSeat = undefined; }
-    const writer = leasedSeat ?? c?.writerSeat ?? null;
-    return resolveWriterSeat({ cell: (c || writer) ? { writer, owner: c?.owner ?? null } : null }, writerRules);
+    // AUTHOR-RESOLVE + QA-UP-JUDGE-SIGN-REFUSED-B5545E: a refusal / request about a cell goes to the PR's writer
+    // (body/branch, skipping L0), then cell writer (the lease above), then non-L0 cell owner, then DSP.
+    const effectiveCell = leasedSeat ? ({ ...(c ?? {}), writerSeat: leasedSeat } as unknown as CellIn) : c;
+    return resolveJudgeRefusalOwner(effectiveCell, facts ?? view.prFacts, writerRules, L0);
   };
   const toExtra = (w: WriterPick): Record<string, unknown> => ({ to: w.seat, toBasis: w.basis, toPath: w.path });
+  /** QA-UP-JUDGE-SIGN-REFUSED-B5545E: deduplicate sign-refused / sign-deferred cases per cell + reason fingerprint (matches not-signed). */
+  const appendRefusalCase = (kind: 'sign-refused' | 'sign-deferred', cellId: string, why: string, extra?: Record<string, unknown>, fingerprintWhy = why): void => {
+    const key = `${kind}:${cellId}`;
+    const fp = new Bun.CryptoHasher('sha256').update(fingerprintWhy).digest('hex').slice(0, 12);
+    if (state.sent[key]?.endsWith(`#${fp}`)) return;
+    state.sent[key] = `${now.toISOString()}#${fp}`;
+    mem.appendCase(kase(kind, cellId, why, now, undefined, extra));
+  };
   const ownerOf = (cellId: string): string | null => { const o = view.cells.find(c => c.id === cellId)?.owner ?? ports.readCell(cellId)?.owner; return o ? o.split('/')[0]! : null; };
   /** One L0 card for a case outside the table (or the table unreadable) — key-idempotent. */
   const l0Card = (key: string, subject: string, facts: string): number | null => {
@@ -607,6 +628,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler's own evidence runs this tick (E4 ⊕ named scenes) share one cap (agent.yaml policies)
   let selfRuns = plan.e4.candidates;
   const runsCap = pv('e4_runs_per_tick', E4_RUNS_PER_TICK); const retryMs = pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000;
+  const doorHoldMs = ports.doorHoldMs ?? retryMs;
+  if (state.door) state.door = pruneDoor(state.door, new Set(view.cells.filter(c => c.status === 'yellow').map(c => c.id)), now.getTime(), doorHoldMs);
   /** The sim / E4 receipt the criterion asks for (the kit) — disk summaries ⊕ `extra` (PR comment summaries) · main baselines. */
   const assessSim = (cellId: string, cell: CellIn, prs: Parameters<typeof assessSimEvidence>[0]['prs'], extra: readonly SimSummaryIn[] = []): ReturnType<typeof assessSimEvidence> =>
     assessSimEvidence({ cellId, criterion: cell.doneCriterion ?? '', e4Line: simEvidenceLine(cell), prs }, { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
@@ -657,17 +680,33 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const trySign = async (cellId: string, doneByHint: string | null, e4Tried = false): Promise<boolean> => {
     const fresh = ports.readCell(cellId);
     const facts = fresh && fresh.status === 'yellow' ? ports.freshFacts(fresh) : new Map<number, PrFacts>();
+    // JUDGE-REJECT-TO-DOOR-GUARD: a cell refused before on the SAME inputs waits at the door — no judgment, no case
+    const doorFp = fresh && fresh.status === 'yellow' ? doorFingerprint({ ...fresh, facts: facts.entries(), build: view.build ?? null }) : null;
+    const held = doorFp ? state.door?.[cellId] : undefined;
+    if (doorFp && doorHolds(held, doorFp, now.getTime(), doorHoldMs)) {
+      r.signRefused.push({ cell: cellId, why: held.why }); r.doorHeld!.push({ cell: cellId, reason: held.reason });
+      return false;
+    }
+    /** A refusal that will repeat on these inputs: close the door (one `door-block` case) · a transient one stays a sign-refused. */
+    const closeDoor = (why: string, caseWhy = why): void => {
+      if (!doorFp || doorHoldMs <= 0) { appendRefusalCase('sign-refused', cellId, caseWhy, toExtra(writerOfCell(cellId, fresh, facts)), why); return; }
+      const reason = doorReasonOf(why);
+      state.door = { ...(state.door ?? {}), [cellId]: { reason, fp: doorFp, at: now.toISOString(), why } };
+      r.doorBlocked!.push({ cell: cellId, reason });
+      mem.appendCase(kase('door-block', cellId, `${reason} · ${caseWhy}`, now, [`cell:${cellId}`, `door:${reason}`, `fp:${doorFp}`], toExtra(writerOfCell(cellId, fresh, facts))));
+    };
     const v = fresh && fresh.status === 'yellow' ? judgeCell(fresh, facts) : null;
     if (!fresh || !v || v.kind !== 'sign') {
       const why = !fresh ? 'cell gone' : fresh.status !== 'yellow' ? `now ${fresh.status}` : `re-judge: ${v!.kind} — ${v!.why}`;
-      r.signRefused.push({ cell: cellId, why }); mem.appendCase(kase('sign-refused', cellId, why, now, undefined, toExtra(writerOfCell(cellId, fresh))));
+      r.signRefused.push({ cell: cellId, why });
+      if (v && v.kind === 'missing') closeDoor(why); else appendRefusalCase('sign-refused', cellId, why, toExtra(writerOfCell(cellId, fresh, facts)));
       if (v?.kind === 'security' && !state.sent[`security:${cellId}`]) { const id = standSecurity(cellId, v, `security:${cellId}`); if (id !== null && id !== 'loop') state.sent[`security:${cellId}`] = now.toISOString(); }
       return false;
     }
-    const refuse = (why: string) => {
+    const refuse = (why: string, transient = false) => {
       r.signRefused.push({ cell: cellId, why });
-      const writer = writerOfCell(cellId, fresh);
-      mem.appendCase(kase('sign-refused', cellId, why, now, undefined, toExtra(writer)));
+      const writer = writerOfCell(cellId, fresh, facts);
+      if (transient) appendRefusalCase('sign-refused', cellId, why, toExtra(writer)); else closeDoor(why);
       const key = `criterion:${cellId}:${new Bun.CryptoHasher('sha256').update(why + (fresh.doneCriterion ?? '')).digest('hex').slice(0, 12)}`;
       // JUD-LOOP-STANDARDS must_unmet: the musts go back to the cell's owner (edges dropped · no FU cell) — not a judge tab
       if (!state.sent[key]) {
@@ -701,8 +740,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (sim.need === 'missing') { const ran = selfRun(cellId, fresh, sim, simPrs); sim = ran.sim; selfNote = ran.note; }
     if (sim.need === 'missing') {
       // not green — one line to the owner with the exact run and what the butler already ran (quiet for JUD: this is supply)
-      const writer = writerOfCell(cellId, fresh);
-      r.signRefused.push({ cell: cellId, why: sim.why }); mem.appendCase(kase('sign-refused', cellId, `${sim.why} · ${selfNote} · 요청: ${sim.request}`, now, undefined, toExtra(writer)));
+      const writer = writerOfCell(cellId, fresh, facts);
+      r.signRefused.push({ cell: cellId, why: sim.why });
+      if (selfNote.includes('상한')) appendRefusalCase('sign-refused', cellId, `${sim.why} · ${selfNote} · 요청: ${sim.request}`, toExtra(writer), sim.why);
+      else closeDoor(sim.why, `${sim.why} · ${selfNote} · 요청: ${sim.request}`);
       const to = writer.seat;
       // JUDGE-SCENE-FROM-PR-DIFF: ONE request per cell to its owner (the hand that wrote it) — a why that only changes its numbers
       // («regression 20 → 4» · a new note) is no new event; a key from before (per-why hash) counts as already sent
@@ -712,13 +753,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     }
     if (sim.need === 'met') evidence.push(...sim.rows);
     const decision = await assessCriterionForSign({ cellId, criterion: fresh.doneCriterion, evidence }, { decompose: ports.decomposeCriterion, judge: ports.judgeCriterion, policy: signPolicy, ...(ports.judgeModel ? { model: ports.judgeModel } : {}) });
-    if (!decision.sign) return refuse(decision.why);
+    // a criterion judgment may differ on the same inputs (judge model · policy) → never held at the door
+    if (!decision.sign) return refuse(decision.why, true);
     // NO-AUTO-PAPER-CELLS (대표 11-29): what the sign did not verify rides on this cell's sign line — no new cell
     const notes = decision.notes.map(n => n.line);
     const semanticEvidence = ` · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
     if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion ||
-        JSON.stringify([...ports.freshFacts(current).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경');
+        JSON.stringify([...ports.freshFacts(current).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
     const doneBy = fresh.owner ? fresh.owner.split('/')[0]! : doneByHint;
     const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion };
     const line = `🟢 판정 집사 서명 ${now.toISOString().slice(0, 16)}Z — ${v.why}${semanticEvidence} · decidedBy judge-butler · supervisedBy ${BUTLER_SUPERVISOR}`;
@@ -727,7 +769,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       ? e4WaitLine(e4Tried ? 'E4 실행 실패' : evidenceCommandOf({ title: fresh.title ?? '', ...(fresh.doneCriterion ? { doneCriterion: fresh.doneCriterion } : {}) }) ? 'E4 아직 안 돌림' : 'E4 증거 명령 없음(제목·완료 조건)') : null;
     const signed = `${expected.evidence ? `${expected.evidence}\n` : ''}${line}${wait ? `\n${wait}` : ''}`;
     try { ports.sign(cellId, signed, expected, { decidedBy: BUTLER_SEAT, ...(doneBy ? { doneBy } : {}), supervisedBy: BUTLER_SUPERVISOR }); }
-    catch (e) { const why = e instanceof Error ? e.message : String(e); r.signRefused.push({ cell: cellId, why }); mem.appendCase(kase('sign-refused', cellId, why, now, undefined, toExtra(writerOfCell(cellId, fresh)))); return false; }
+    catch (e) { const why = e instanceof Error ? e.message : String(e); r.signRefused.push({ cell: cellId, why }); appendRefusalCase('sign-refused', cellId, why, toExtra(writerOfCell(cellId, fresh, facts))); return false; }
     // verify node: the green must be on the ledger, written by the butler
     const after = ports.readCell(cellId);
     if (!after || after.status !== 'green' || (after.updatedBy ?? '').toUpperCase() !== BUTLER_SEAT) {
@@ -737,6 +779,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       return false;
     }
     state.signed[cellId] = now.toISOString(); green.add(cellId.toUpperCase()); r.signed.push(cellId);
+    if (state.door?.[cellId]) { const { [cellId]: _gone, ...rest } = state.door; state.door = rest; }
     // JUDGE-MAIN-RED-NOT-BLOCKING ②: a scene red on main by a main baseline (not a registered xfail — that one is main's own record)
     // goes to one «main 빨강» cell, once per scene
     if (sim.need === 'met' && sim.mainRed?.length && ports.openMainRed) for (const red of sim.mainRed.filter(x => x.basis.some(b => b.startsWith('main-')))) {
@@ -956,7 +999,17 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   }
   if (qPolicy.error && !state.sent['judge-queue-policy']) { state.sent['judge-queue-policy'] = now.toISOString(); mem.appendCase(kase('verify-failed', 'judge-queue', qPolicy.error, now)); }
   state.judgeQueue = qPlan.ledger;
-  Object.assign(r, { queue: qPlan.rows, queueKpi: qPlan.kpi, woke });
+  const scaleQueue = qPlan.rows.flatMap(row => {
+    const cell = view.cells.find(c => c.id === row.cell);
+    const refs = evidencePrRefs(cell?.evidence ?? '').filter(pr => view.prFacts.get(pr)?.merged);
+    const prs = boundPrs(row.cell, refs, pr => view.prFacts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
+    const bound = prs.flatMap(pr => {
+      const head = view.prFacts.get(pr)?.landedHead;
+      return head ? [{ ...row, pr, head }] : [];
+    });
+    return bound.length ? bound : [row];
+  });
+  Object.assign(r, { queue: qPlan.rows, scaleQueue, queueKpi: qPlan.kpi, woke });
   state.frozenLast = Object.fromEntries(plan.frozen);
   // report: one OP digest per 30 min, only when something closed or stuck
   const moved = r.signed.length + r.expired.length + r.escalated.length + r.answered.length + r.proposed.length;

@@ -397,7 +397,11 @@ export function llmAccountDecision(consumer?: string, now = new Date()): LlmAcco
   const loaded = loadLlmAccountPack();
   const { events, warning } = readLlmPolicyEvents(now.getTime());
   let pace: DecideInput['pace'];
-  try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch { pace = undefined; }
+  try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch (error) {
+    const { remoteHandHqEln } = require('../remote-hand/hq-ledger.js') as typeof import('../remote-hand/hq-ledger.js');
+    if (remoteHandHqEln()) throw error;
+    pace = undefined;
+  }
   const d = decideLlmAccounts({ loaded, state: latestState(events), events, now, ...(ledgerReadAt ? { ledgerReadAt } : {}), ...(pace && Object.keys(pace).length ? { pace } : {}) });
   const out = warning ? { ...d, warnings: [...d.warnings, warning] } : d;
   if (consumer) reportApplied(consumer, out.revision, out.phase.value, now, loaded.changedAtMs);

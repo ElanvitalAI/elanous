@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-AGGREGATE-CHECK": {
+      "expect": "green",
+      "reason": "The captain graph packages and checks artifacts, reassigns conflicts, and fences missing inputs.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { AttachHandlers, Attached } from '../../../els/attach-client.js';
 import { createAttachApp, type AttachApp } from '../../../els/attach-app.js';
 import type { ElsResult } from '../../../els/core.js';
-import type { ElsRequest } from '../../../els/server.js';
+import type { ElsRequest } from '../../../els/protocol.js';
 import { createOverlayRegistry, type OverlayRegistry } from '../../../els/overlay-registry.js';
 import { elementKeys, elementRenderers } from '../../../els/elements/index.js';
 import type { ElementContext } from '../../../els/elements/element.js';

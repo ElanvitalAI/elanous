@@ -25,6 +25,8 @@ import { ptyAvailable } from '../../pty-shell/registry.js';
 import { buildElsControlTool, dispatchElsControl, elsControlSocketPath } from '../../els/els-control-tool.js';
 import { dispatchToolByName, getToolRuntime, listToolRuntimes, registerToolRuntime } from '../../tool-runtime/registry.js';
 import { DESKTOP_BROWSER_RUNTIMES } from '../../tool-runtime/desktop-browser-runtimes.js';
+import { COMPANION_BROWSER_RUNTIMES } from '../../tool-runtime/companion-browser-runtimes.js';
+import { BROWSER_CONTRACT_RUNTIMES } from '../../tool-runtime/browser-contract-runtimes.js';
 import { findNativeTool } from '../../native-tool-catalog.js';
 import { probeOkInline } from '../../tool-hints/probe.js';
 import { ACP_SESSION_RUNTIMES } from '../../tool-runtime/acp-session-runtime.js';
@@ -287,6 +289,14 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
   // first request), so the desktop_browser_* runtimes were absent from this process's registry and the chat join below
   // could not see them. Register just these (same objects → idempotent); the join lists them only while the bridge exists.
   for (const runtime of DESKTOP_BROWSER_RUNTIMES) {
+    if (!getToolRuntime(runtime.id)) registerToolRuntime(runtime);
+  }
+  // ELANOUS-BROWSER-EXT-COMPANION — same for the companion_browser_* tools (listed only while the hub runs).
+  for (const runtime of COMPANION_BROWSER_RUNTIMES) {
+    if (!getToolRuntime(runtime.id)) registerToolRuntime(runtime);
+  }
+  // ELANOUS-BROWSER-ONE-CONTRACT — the one browser contract over every body.
+  for (const runtime of BROWSER_CONTRACT_RUNTIMES) {
     if (!getToolRuntime(runtime.id)) registerToolRuntime(runtime);
   }
 

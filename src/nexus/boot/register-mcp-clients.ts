@@ -511,6 +511,18 @@ export async function registerMcpClients(
       perServer[spec.id] = { status: 'disabled', toolCount: 0 };
       continue;
     }
+    if (spec.os && !spec.os.includes(process.platform)) {
+      const reason = `unsupported OS ${process.platform}; allowed: ${spec.os.join(', ')}`;
+      perServer[spec.id] = { status: 'failed', toolCount: 0, reason };
+      logger.warn(`[nexus] mcp-client skipped: ${JSON.stringify(spec.id)} (${JSON.stringify(reason)})`);
+      continue;
+    }
+    if (spec.transport === 'stdio' && !Bun.which(spec.command[0] ?? '')) {
+      const reason = `executable not found or not executable: ${spec.command[0] ?? ''}`;
+      perServer[spec.id] = { status: 'failed', toolCount: 0, reason };
+      logger.warn(`[nexus] mcp-client skipped: ${JSON.stringify(spec.id)} (${JSON.stringify(reason)})`);
+      continue;
+    }
     let client: McpClient | undefined;
     try {
       client = createClient(spec) as McpClient;

@@ -1,0 +1,75 @@
+# Elan organ — research brief (ELAN-CANARY-ORGAN · 0.4.5 · 대표 12-04 07:25 «한 도메인 전용이 아니라 유니버설 — 다른 도메인 카나리»).
+# One research question over given sources → a researcher Elan writes the research notes, a writer Elan writes a one-page brief, each in
+# its own workdir body through the generic body selector (deliverable: document) → the captain aggregates one brief package and checks
+# that the brief's headline number and source count agree with the notes → the owner signs off on one real decision card → dissolve.
+# Same organ runner · body kinds · world receptors · brain door as every organ: nothing here is specific to one domain.
+# Run: eln elan organs --run research-brief --units <units.json>   (units = [{id, role: research|writer, goal}])
+apiVersion: elanous/elan-organ@1
+id: research-brief
+title: "Research brief — one question in, one checked brief out"
+goal: "The question has research notes and a one-page brief whose headline number and sources agree — packaged, checked and signed off"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convenes on the question's units (the live driver acts as the convener it was asked to run)" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Reaps a dead Elan — its units go back to the board on a new lease" }
+  - { role: research, kind: task, template: desk-researcher, isolation: none, max: $policies.one_per_role, brain: brain-high, label: "Research", color: "#3b6fd6", duty: "Sources → research notes with the headline number and its sources" }
+  - { role: writer, kind: task, template: report-writer, isolation: none, max: $policies.one_per_role, brain: brain-base, label: "Writer", color: "#2f9e6b", duty: "Sources → one-page brief with the headline number" }
+form:
+  source: unit-list
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, research, doctor]
+verbs:
+  - { verb: research }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: captain
+  arg: { max_edits: $policies.arg_max_edits, allowed_kinds: [agent], authority: [repair, add-node] }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.artifact, organ.aggregate, organ.dissolved]
+  subscribers: [convener, doctor, research, writer]
+package:
+  package:
+    id: brief-package
+    title: "Brief package"
+    parts:
+      - { role: research, artifact: research.notes, required: true }
+      - { role: writer, artifact: report.brief, required: true }
+  checks:
+    - { id: headline, label: "Headline number — brief vs notes", left: report.brief.headline_value, op: eq, right: research.notes.headline_value, owner: writer }
+  conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign }
+sign_off:
+  wait_min: $policies.sign_off_wait_min
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  one_per_role: 1
+  units_min: 1
+  window_min: 1440
+  idle_dissolve_min: 60
+  elan_runs_max: 6     # 2 roles ⊕ rework ⊕ one death per role
+  wall_min: 90
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  max_reassign: 2
+  arg_max_edits: 2
+  sign_off_wait_min: 30

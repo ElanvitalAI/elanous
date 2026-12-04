@@ -32,7 +32,6 @@ import { buildCodexFamilyAddendum } from './codex-family-addendum.js';
 import { buildGpt6CoordinatorAddendum, buildGpt6FamilyAddendum } from './gpt6-family-addendum.js';
 import type { SeatRole } from '../seat/seat-role.js';
 import { buildGeminiFamilyAddendum, buildGeminiSeatAddendum } from './gemini-family-addendum.js';
-import { buildAnthropicFamilyAddendum } from './anthropic-family-addendum.js';
 import { handWorkRootPreamble } from '../instance/work-root.js';
 import { buildGrokFamilyAddendum } from './grok-family-addendum.js';
 import { buildSessionGuidanceAddendum } from './session-guidance.js';
@@ -274,14 +273,13 @@ export interface UniversalPreambleContext {
   sessionId?: string;
   /** Optional model family. When provided, family-specific behavioral
    *  addendums append after the project anchor. codex (L-1, anti-
-   *  reread), gemini (Wave 2, multi-turn activation), claude (Wave 3,
-   *  engineering-standards) — each addresses a distinct family weak
-   *  spot. */
+   *  reread), gemini (Wave 2, multi-turn activation), gpt, grok — each
+   *  addresses a distinct family weak spot. claude gets none. */
   modelFamily?: ModelFamily;
   /** Active tool names for session-specific guidance. When provided,
    *  `buildSessionGuidanceAddendum` emits per-tool one-liner directives
-   *  (Wave 3 — pattern source ref/claude-code-fork
-   *  `getSessionSpecificGuidanceSection`). When omitted or empty, no
+   *  (Wave 3 — our own wording; behaviour modelled on Claude Code's
+   *  UX, no text taken). When omitted or empty, no
    *  session guidance section appears. Family-agnostic — all providers
    *  benefit. */
   enabledTools?: readonly string[];
@@ -1365,17 +1363,8 @@ export function buildUniversalPreamble(ctx: UniversalPreambleContext): LLMMessag
     const isSeatContext = Boolean(ctx.seatRole || leader || workerTabAddendum.length > 0 || harnessSpaceAddendum.length > 0);
     out.push(...(isSeatContext ? buildGeminiSeatAddendum() : buildGeminiFamilyAddendum()));
   }
-  // Wave 3 (2026-05-04) — claude family is already aligned on
-  // elanous's analysis benchmark (15-17 calls / 9-10K chars baseline);
-  // addendum codifies engineering standards (read-first, no gold-
-  // plating, faithful reporting, verification) so behavior matches
-  // the model's full capability rather than a quality push. Pattern
-  // source: ref/claude-code-fork `getSimpleDoingTasksSection` +
-  // related sections; conciseness directives intentionally NOT
-  // brought over (collide with elanous's analysis depth requirement).
-  if (ctx.modelFamily === 'claude') {
-    out.push(...buildAnthropicFamilyAddendum());
-  }
+  // claude family: no family addendum — the shared anchor, tree, tool and
+  // lifecycle sections already carry the engineering discipline it needs.
   if (ctx.modelFamily === 'grok') {
     out.push(...buildGrokFamilyAddendum(ctx.enabledTools));
   }
@@ -1383,8 +1372,7 @@ export function buildUniversalPreamble(ctx: UniversalPreambleContext): LLMMessag
   // active toolset. Family-agnostic; emits 0-1 system message with
   // per-tool one-liners (e.g. `AskUserQuestion` active → use it for
   // tool-deny clarification; `Agent` active → search vs Agent split;
-  // `TaskCreate` active → don't batch). Pattern source: ref/claude-
-  // code-fork `getSessionSpecificGuidanceSection`. Lands AFTER the
+  // `TaskCreate` active → don't batch). Lands AFTER the
   // family addendum so a per-tool directive can override family
   // defaults when the tool is in scope.
   out.push(...buildSessionGuidanceAddendum(ctx.enabledTools));

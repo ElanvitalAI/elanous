@@ -4,10 +4,10 @@
 import { existsSync } from 'node:fs';
 import { requestEls } from '../../src/els/client.js';
 import { wireElsGraphProducer, type ElsGraphProducerSources } from '../../src/els/graph-producer.js';
-import { elsSocketPath } from '../../src/els/server.js';
+import { elsSocketPath } from '../../src/els/protocol.js';
 import { onGraphNodeLifecycle, onGraphNodeProgress, onGraphRunIdleWake } from '../../src/graph-runner/runner.js';
 import type { ElsResult } from '../../src/els/core.js';
-import type { ElsRequest } from '../../src/els/server.js';
+import type { ElsRequest } from '../../src/els/protocol.js';
 import { debug } from '../../src/debug/log.js';
 
 export interface ObserveGraphInElsOptions {

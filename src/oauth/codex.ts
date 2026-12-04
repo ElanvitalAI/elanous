@@ -419,8 +419,29 @@ export function _setCodexAuthObserverForTesting(observer: CodexAuthObserver | nu
 /** 관측 이벤트 «고정 어휘» — 테스트가 이 목록으로 분기 커버를 잰다. */
 export const CODEX_AUTH_EVENTS = [
   'no-credential', 'fresh', 'refresh-start', 'refreshed',
-  'refresh-lost-race-recovered', 'refresh-failed-relogin-required', 'refresh-failed-using-stale',
+  'refresh-lost-race-recovered', 'refresh-rejected-rotating', 'refresh-failed-relogin-required', 'refresh-failed-using-stale',
 ] as const;
+
+/** One decision per rejected grant; a replacement grant must be able to raise a new card. */
+function raiseRejectedDefaultCard(credential: string): void {
+  if (!credential) return;
+  const ref = `codex-default-relogin:${createHash('sha256').update(credential).digest('hex')}`;
+  try {
+    const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
+    new DecisionLedger().raiseOnce({
+      title: 'Codex default 인증 갱신 거부 — 재로그인 필요', category: 'secret',
+      scqa: {
+        s: 'openai-codex default 저장소의 갱신 요청이 401로 거부됐다.',
+        c: '해당 자격은 회전 후보에서 제외되며 다른 정상 계정이 있으면 사용한다.',
+        q: 'default 인증을 어떻게 복구하나?',
+        a: '자격 소유 호스트에서 elanous login openai-codex로 다시 로그인하고 인증 상태를 확인한다. 토큰을 복사하거나 공유하지 않는다.',
+      },
+      options: [{ key: 'a', label: '재로그인', consequence: '새 자격으로 default를 복구한다' }, { key: 'b', label: 'default 사용 중지', consequence: '다른 정상 계정으로 계속한다' }],
+      recommendation: { option: 'a', why: '거부된 자격은 다시 로그인해야 복구된다' },
+      raisedBy: { agent: 'codex-oauth' }, refs: [ref],
+    }, ref);
+  } catch { debug.log('llm.oauth-refresh', 'default-relogin-card-failed', { provider: 'openai-codex' }, { level: 'warn' }); }
+}
 
 function observeCodexAuth(event: string, data: Record<string, unknown>): void {
   const payload = { provider: 'openai-codex', ...data };
@@ -549,7 +570,16 @@ export async function loadFreshCodexAuthState(
   //   ⛔ 사람이 명시한 계정은 안 넘긴다 · 「모른다」로도 안 넘긴다 — 판정은 순수 함수가 한다.
   // ⛔⭐ 설정을 «여기서 다시 읽지 않는다» — 해석기 안에 한 자리만 둔다(리뷰 must-fix).
   //   호출자마다 읽으면 「설정 읽기는 한 자리」라는 배선을 호출자가 스스로 깬다.
-  const account = resolveCodexAccountForRun();
+  return loadFreshCodexAccount(opts, resolveCodexAccountForRun(), new Set());
+}
+
+async function loadFreshCodexAccount(
+  opts: { fetchImpl?: typeof fetch; mirrorCodex?: boolean; ownerMirrorPath?: string;
+    onSelectedAccount?: (storeKey: string, storePath: string) => void },
+  account: ReturnType<typeof resolveCodexAccountForRun>,
+  attempted: Set<string>,
+): Promise<ProviderAuthState | null> {
+  attempted.add(account.storeKey);
   opts.onSelectedAccount?.(account.storeKey, authStorePath());
   const stored = loadTokens(account.storeKey);
   // HQ-VAULT V2 mirror lease: an access-only entry with lease metadata. Use it before expiry; at/after expiry (or once
@@ -672,8 +702,19 @@ export async function loadFreshCodexAuthState(
       return reconciled;
     }
     if (classifyAuthError(err).errorKind === 'unauthorized') {
-      try { recordCodexUnauthorized(authStorePath(), account.storeKey, codexHealthCredential(state.tokens)); }
-      catch { /* auth failure remains authoritative when health recording fails */ }
+      try {
+        const credential = codexHealthCredential(state.tokens);
+        if (recordCodexUnauthorized(authStorePath(), account.storeKey, credential) && account.storeKey === 'openai-codex') {
+          raiseRejectedDefaultCard(credential);
+        }
+      } catch { /* auth failure remains authoritative when health recording fails */ }
+      // Let the normal policy select a replacement; explicit accounts and disabled
+      // rotation remain pinned. Bound attempts so a broken health store cannot loop.
+      const next = resolveCodexAccountForRun();
+      if (!attempted.has(next.storeKey)) {
+        observeCodexAuth('refresh-rejected-rotating', { storeKey: account.storeKey, nextStoreKey: next.storeKey, refreshed: false });
+        return loadFreshCodexAccount(opts, next, attempted);
+      }
     }
     // Both stores dead → genuine re-login needed.
     if (isExpiringSoon(state, 0)) {

@@ -44,7 +44,8 @@ describe('registered ops heal CLI with three synthetic signal cards', () => {
     expect(outputs[2]).toMatchObject({ outcome: 'ready', diagnose: [{ action: 'host.load.read', ok: true }], repair: [{ action: 'host.load.wait', ok: true }], verify: [{ action: 'host.load.verify', ok: true }] });
     const ledger = readFileSync(join(ops, 'heal-events.jsonl'), 'utf8').trim().split('\n');
     expect(ledger).toHaveLength(5);
-    const checklist = await simCli(['release', 'checklist', 'status', '--version', '0.3.33', '--json'], {
+    // RELEASE-LINE-SINGLE-SOURCE: the improvement opens on the current board — the same board `status` reads by default
+    const checklist = await simCli(['release', 'checklist', 'status', '--json'], {
       mode: 'spawn', stateRoot: root, allowPaths: [['release', 'checklist', 'status']], timeoutMs: 30_000,
     });
     expect(checklist.exitCode).toBe(0);

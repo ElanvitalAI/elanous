@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ALLOC-SIGNAL-GAP-CARRY": {
+      "expect": "green",
+      "reason": "Backlog pressure and five-minute carried rows persist during a 30-minute landing tick.",
+      "greenSince": "2026-12-03 ALLOC-SIGNAL-GAP-CARRY simulation"
+    }
+  }
+}

@@ -32,6 +32,7 @@ import { resolveAgentRights } from '../../kit/agent-rights/profile.js';
 import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
 import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type TaskSpec } from '../v5/task-spec.js';
 import { parseElanPack, parseElanWorkflow } from '../v5/elan-pack.js';
+import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
 
 export const AGENT_API_VERSION = 'elanous/loop-agent@3';
 export const AGENT_FILE = 'agent.yaml';
@@ -115,6 +116,7 @@ export interface AgentSub {
   readonly resource?: 'hosts' | 'local';
 }
 export interface CompiledAgent {
+  readonly workers?: WorkersTarget;
   readonly id: string; readonly address: string; readonly name: string; readonly version: string; readonly description: string;
   readonly rank: string;
   /** Optional loop-voice grade or route id used by the Elan brain resolver. */
@@ -273,7 +275,7 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
   // DSP-TO-ELAN: `elan` (resident Elan organs · src/kit/elan-resident — parsed below)
-  'elan',
+  'elan', 'workers',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -480,7 +482,10 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     const nid = str(n.node_id); const kind = str(n.kind); const optional = n.optional === true;
     if (!nid) { errors.push(`${at}.node_id is required`); return; }
     if (nodes.some(x => x.node_id === nid)) errors.push(`${at}: duplicate node_id ${nid}`);
-    if (!kindOk(kind)) errors.push(`${at}: unknown node kind ${kind || '—'} (this install: ${EXECUTOR_TAG})`);
+    // The supervisor tick executor cannot execute graph-runner subgraphs yet. A custom
+    // nodeKindOk must not turn a subgraph into graphOf's no-op gate fallback.
+    if (kind === 'subgraph') errors.push(`${at}: subgraph calls are not supported by the supervisor tick executor`);
+    else if (!kindOk(kind)) errors.push(`${at}: unknown node kind ${kind || '—'} (this install: ${EXECUTOR_TAG})`);
     else if (nodeKind(kind)?.status === 'hook' && !optional) errors.push(`${at}: ${kind} is a v3 hook kind — mark it optional: true (${EXECUTOR_TAG} runs hooks as fail-open slots around the body)`);
     usedKinds.add(kind);
     nodes.push({ node_id: nid, kind, optional, ...(typeof n.max_visits === 'number' ? { max_visits: n.max_visits } : {}) });
@@ -880,8 +885,14 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     }
   }
 
+  let workers: WorkersTarget | undefined;
+  if (j.workers !== undefined) {
+    try { workers = parseWorkersTarget(j.workers); }
+    catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
+  }
   const ok = errors.length === 0;
   const compiled: CompiledAgent | null = ok && wake ? {
+    ...(workers ? { workers } : {}),
     id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), brain: typeof brain === 'string' ? brain : null, supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },

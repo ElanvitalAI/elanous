@@ -15,6 +15,7 @@
 import { fileURLToPath } from 'node:url';
 import { judgePredictionAccuracy, mustFixTrendFromHistory, renderJudgeOwnSignals, renderJudgePredictionAccuracy } from './judge-prediction-accuracy.js';
 import { isElanousRuntimeArtifactPath } from './gate-scope.js';
+import { hasLadderConflictMarkers } from '../kit/smart-merge/conflict-markers.js';
 import { buildPrConclusionCard, firstParagraphOf, prConclusionCardHeader } from '../context-card/index.js';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -644,6 +645,18 @@ export function unstageElanousRuntimeArtifacts(cwd: string): string[] {
   return staged;
 }
 
+/** Files whose staged ADDED lines carry a conflict marker (`<<<<<<<` · `>>>>>>>` · `|||||||` — a bare `=======` is a Markdown underline too). */
+export function stagedConflictMarkerFiles(cwd: string): string[] {
+  const diff = git(cwd, ['diff', '--cached', '-U0', '--no-color', '--no-renames']).stdout;
+  const hits = new Set<string>();
+  let file = '';
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? '' : line.slice(4).replace(/^b\//, ''); continue; }
+    if (line.startsWith('+') && file && hasLadderConflictMarkers(line.slice(1))) hits.add(file);
+  }
+  return [...hits];
+}
+
 /** worktree 변경을 브랜치에 커밋(add -A + commit). 커밋/PR 은 하니스 Deployer 가 소유(#4815 버그B) —
  *  자식(goal-loop)은 파일만 남기므로, 이 커밋이 브랜치를 실제로 '준비'시킨다. PR-open(원격 push)은
  *  별개의 HITL 게이트. 'nothing to commit' 은 무해(경고만). */
@@ -661,6 +674,16 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
   //    ⇒ 사전 제외가 아니라 ***사후 조건***으로 막는다 — 경합이 구조적으로 없어진다.
   //    ⭐ `--diff-filter=A` 라 «새로 들어온 것»만 문다 — 이미 추적 중이던 경로는 그대로 남는다.
   unstageElanousRuntimeArtifacts(cwd);
+  // SMART-MERGE-GRAPH (대표 12-04 06:50 · #42378): a child must never commit conflict markers — a bad main merge left
+  // `<<<<<<<` lines that only tsc (TS1185) caught at land time. Scan the ADDED lines of the staged diff; any marker
+  // unstages everything and refuses the commit (the harness sees ok=false and the gate reruns the merge).
+  const markers = stagedConflictMarkerFiles(cwd);
+  if (markers.length) {
+    git(cwd, ['reset', '-q']);
+    const out = `REFUSE commit: conflict markers in staged lines of ${markers.slice(0, 5).join(', ')} — resolve the merge first`;
+    debug.log('self-implement', 'commit.conflict-markers', { files: markers.slice(0, 20) }, { level: 'warn' });
+    return { ok: false, out };
+  }
   const commit = git(cwd, ['commit', '-m', message]);
   if (!commit.ok && !/nothing to commit/.test(commit.out)) {
     debug.log('self-implement', 'commit.warn', { out: commit.out.slice(0, 300) }, { level: 'warn' });

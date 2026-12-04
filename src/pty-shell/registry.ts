@@ -35,7 +35,8 @@ import { processPtyControlRequests } from './pty-control-ipc.js';
 import { tapPtyOutput, autoStopPtyRecording } from './pty-recording.js';
 import { forgetExternalWriteProvenance, noteExternalWrite, notePtyAccessMode } from './pty-write-provenance.js';
 import { resolveRunIdentity } from '../harness/harness-space.js';
-import { addSelfDevRunParticipant, selfDevRunsDir } from '../self-dev/run-store.js';
+import { addSelfDevRunParticipant } from '../self-dev/run-participants.js';
+import { selfDevRunsDir } from '../self-dev/run-store-checkpoint.js';
 import { debug } from '../debug/log.js';
 
 /**
@@ -822,7 +823,7 @@ export function startPty(opts: StartOpts): PtyHandle {
         // Dynamic import — keeps the (heavy · sharp-loading) screenshot
         // renderer out of registry's static graph and sidesteps any cycle.
         const { renderTerminalSvg } = await import(
-          '../tool-runtime/web-terminal-screenshot.js'
+          '../capture/terminal-svg-render.js'
         );
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const { svg } = renderTerminalSvg(t as any, { scale: 2 });

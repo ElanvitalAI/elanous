@@ -763,8 +763,9 @@ export function inspectCodexRotation(
   const rawThreshold = rotationThresholdFromConfig();
   const thresholdPercentByAccount = rotationThresholdsByAccountFromConfig();
   const creditAccounts = codexCreditAccountsFromConfig();
+  const accountOrder = accountOrderFromConfig();
   const decision = decideCodexRotation({
-    current, explicit, enabled, disabledProvenance: rotationConfig.state, currentReached, currentUsedPercent, accountOrder: accountOrderFromConfig(), balanceKey: env.ELANOUS_RUN_ID?.trim(), accountWeights: accountWeightsForHost(), resetCreditAvailability: resetCreditAvailability(currentHome, now), thresholdPercent: rawThreshold, thresholdPercentByAccount, creditsAllowed: rotationCreditsGrant(candidates).allowed, creditReserve: codexCreditReserveFromConfig(), creditAccounts: creditAccounts.names, ...currentCredits, candidates, creditPace: rotationCreditPace(candidates, now),
+    current, explicit, enabled, disabledProvenance: rotationConfig.state, currentReached, currentUsedPercent, accountOrder, balanceKey: env.ELANOUS_SUBSTRATE === 'pod' && accountOrder?.length ? undefined : env.ELANOUS_RUN_ID?.trim(), accountWeights: accountWeightsForHost(), resetCreditAvailability: resetCreditAvailability(currentHome, now), thresholdPercent: rawThreshold, thresholdPercentByAccount, creditsAllowed: rotationCreditsGrant(candidates).allowed, creditReserve: codexCreditReserveFromConfig(), creditAccounts: creditAccounts.names, ...currentCredits, candidates, creditPace: rotationCreditPace(candidates, now),
   });
   // ⛔⭐ 나이는 «만료돼도» 낸다 — 「65분 전」과 「3일 전」은 다른 진단이다(리뷰 must-fix).
   const observedAtByHome: Record<string, number> = {};
@@ -865,10 +866,12 @@ export function resolveCodexAccountForRun(
         try { readCodexOwnerAccessMirror(pinned.resolution.storeKey, { path }); }
         catch { mirrorExpired = true; }
       }
-      if (!exhausted && !mirrorExpired) { noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
+      const pinnedTokens = loadTokens(pinned.resolution.storeKey, path);
+      const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedTokens?.tokens ?? {}));
+      if (!exhausted && !mirrorExpired && !unauthorized) { noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
       pinnedByRun.delete(runKey);
       debug.log('oauth.codex-account', 'pin-released',
-        { account: pinned.resolution.name, why: mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
+        { account: pinned.resolution.name, why: unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
     }
   }
   const now = Date.now();
@@ -881,6 +884,7 @@ export function resolveCodexAccountForRun(
 
   const creditPace = rotationCreditPace(candidates, now);
   const creditsGrant = rotationCreditsGrant(candidates);
+  const accountOrder = accountOrderFromConfig();
   const decision = decideCodexRotation({
     current,
     explicit,
@@ -892,12 +896,14 @@ export function resolveCodexAccountForRun(
     resetCreditAvailability: resetCreditAvailability(currentHome, now),
     thresholdPercent: rotationThresholdFromConfig(),
     thresholdPercentByAccount: rotationThresholdsByAccountFromConfig(),
+    accountOrder,
     creditsAllowed: creditsGrant.allowed,
     creditReserve: codexCreditReserveFromConfig(),
     creditAccounts: codexCreditAccountsFromConfig().names,
     ...currentCreditsInput(currentQuota),
     candidates,
-    balanceKey: runId,
+    // The Pod's order is the host's decided route, including demotions; balancing must not reorder it.
+    balanceKey: env.ELANOUS_SUBSTRATE === 'pod' && accountOrder?.length ? undefined : runId,
     accountWeights: accountWeightsForHost(),
     creditPace,
   });

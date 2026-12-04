@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-FIRST-RUN-FOLDER-SUGGEST
+    module: src/ux-sim/sim-world/desktop/desktop-first-run-folder-suggest.ts

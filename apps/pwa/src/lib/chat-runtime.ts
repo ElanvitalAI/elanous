@@ -44,6 +44,7 @@ import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
 import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/media';
 
 export { mcpResultImages, mcpAppResourceUriOf };
+import { mcpResultSheets } from './rich-widgets';
 
 // PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M1 — process-wide HUD
 // state lives OUTSIDE the per-turn `ChatBlock[]` because HUD is shared
@@ -275,6 +276,8 @@ export type ChatBlock =
   | { kind: 'deploy_result'; toolId: string; result: DeployResult }
   | { kind: 'text'; text: string }
   | { kind: 'image'; src: string; mediaType: string; alt?: string }
+  /** DESKTOP-CHAT-RICH-WIDGETS — a CSV/TSV table a tool returned (the file the turn wrote) · rendered as a sheet. */
+  | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
   /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
    *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
    *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
@@ -1645,6 +1648,11 @@ export async function runChatTurnAcp(
         if (blocks.some((b) => b.kind === 'image' && b.src === img.src)) continue;
         imageCount += 1;
         blocks.push({ kind: 'image', ...img });
+      }
+      // DESKTOP-CHAT-RICH-WIDGETS — a table the tool returned shows as a sheet, not a link.
+      for (const sheet of mcpResultSheets(update.rawOutput)) {
+        if (blocks.some((b) => b.kind === 'sheet' && b.name === sheet.name && b.text === sheet.text)) continue;
+        blocks.push({ kind: 'sheet', ...sheet });
       }
       const acpResourceUri = mcpAppResourceUriOf(update.rawOutput);
       if (acpResourceUri) {

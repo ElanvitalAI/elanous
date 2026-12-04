@@ -246,7 +246,9 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
           // previous plan is then unusable; generate the new plan from its start.
           // A corrupt checkpoint for the *same* plan must still fail closed.
           const replanned = ['repair-plan', 'repair-generation', 'repair-verification']
-            .some(node => output(context, node).cause === node.slice('repair-'.length));
+            .some(node => output(context, node).cause === node.slice('repair-'.length))
+            || Object.keys(context.outputs).some(node => node.startsWith('app-build-arg-repair-')
+              && typeof output(context, node).cause === 'string');
           if (!generated.ok && generated.code === 'INVALID_RESUME' && resume && replanned
             && generated.resume?.planDigest && generated.resume.planDigest !== resume.planDigest) generated = await generate();
           if (!generated.ok) {

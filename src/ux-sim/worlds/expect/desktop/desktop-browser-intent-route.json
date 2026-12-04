@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-INTENT-ROUTE": {
+      "expect": "red",
+      "reason": "The question plan must recognize the available desktop browser surface.",
+      "redReason": "question plan is not told that the desktop browser surface is available"
+    }
+  }
+}

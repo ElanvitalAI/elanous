@@ -489,14 +489,14 @@ export function readCapsuleReceipts(ledgerPath: string, limit = 200): CapsuleRec
 }
 
 /** Live remote door runner — invokes the existing CLI / RES pregate binary without introducing any new remote runner. */
-export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number; readonly cwd?: string } = {}): CapsuleDoorRunner {
+export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number; readonly cwd?: string; readonly env?: Readonly<Record<string, string>> } = {}): CapsuleDoorRunner {
   const timeoutMs = opts.timeoutMs ?? 10 * minuteMs;
   return {
-    run({ invocation, signal }) {
+    run({ invocation, lease, signal }) {
       return new Promise<CapsuleDoorOutcome>((resolve) => {
         const child = spawn(invocation.command, [...invocation.args], {
           cwd: opts.cwd,
-          env: { ...process.env, ...(invocation.env ?? {}) },
+          env: { ...process.env, ...(opts.env ?? {}), ...(invocation.env ?? {}) },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -531,14 +531,25 @@ export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number;
           const receiptMatch = /PREGATE_RECEIPT_KEPT\s+(\S+)/u.exec(tail);
           const shaMatch = /"receiptSha256"\s*:\s*"([0-9a-f]{12,64})"/u.exec(tail);
           const verdictMatch = /"verdict"\s*:\s*"([^"]+)"/u.exec(tail);
+          let reviewValid = true;
+          if (lease.item.kind === 'security-review') {
+            let review: Record<string, unknown> | null = null;
+            for (const line of stdout.split('\n').reverse()) {
+              try {
+                const parsed: unknown = JSON.parse(line);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { review = parsed as Record<string, unknown>; break; }
+              } catch { /* other output is not the JSON result */ }
+            }
+            reviewValid = review?.reviewed === true && String(review.pr) === String(lease.item.pr) && review.headCommit === lease.item.head;
+          }
           finish({
-            ok: exitCode === 0,
+            ok: exitCode === 0 && reviewValid,
             exitCode,
             summary: tail.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300) || `exit ${exitCode}`,
             ...(receiptMatch?.[1] ? { receiptPath: receiptMatch[1] } : {}),
             ...(shaMatch?.[1] ? { receiptSha256: shaMatch[1] } : {}),
             ...(verdictMatch?.[1] ? { verdict: verdictMatch[1] } : {}),
-            ...(exitCode !== 0 ? { reason: `exit-${exitCode}` } : {}),
+            ...(exitCode !== 0 ? { reason: `exit-${exitCode}` } : !reviewValid ? { reason: 'review-result-mismatch' } : {}),
           });
         });
       });

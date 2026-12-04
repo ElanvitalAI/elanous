@@ -3,13 +3,15 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  batchSlots, hotFileLanes, parseFleetBatchPolicy, placeBatch, runFleetBatch,
+  batchSlots, batchSummaryLine, hotFileLanes, parseFleetBatchPolicy, placeBatch, planFleetBatch, runFleetBatch,
   type BatchHost, type FleetBatchPolicy, type RunFleetBatchInput,
 } from './fleet-batch.js';
 
 // 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · test peak / reserve ported from #42118
 const POLICY: FleetBatchPolicy = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true };
 const host = (gib: number, over: Partial<BatchHost> = {}): BatchHost => ({ hostname: 'laptop', totalRamMb: gib * 1024, freeRamMb: gib * 1024, cpus: 16, load1: 0, ...over });
+// 출처: #42726 fixture capsule — 1 GiB peak RSS × 60 min = exactly 1 GB·h (sample numbers, not policy)
+const ONE_GB_HOUR = { rss_mb: 1024, minutes: 60 };
 
 test('the repo policy file carries the batch block with the measured numbers', () => {
   const { policy, errors } = parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8'));
@@ -33,6 +35,83 @@ test('RAM slots: 16 GiB → 3 · 32 GiB → 8 · low available RAM and a busy CP
   expect(batchSlots(host(32, { cpus: 8, load1: 6.5 }), POLICY)).toMatchObject({ slots: 1, cpuSlots: 1, limitedBy: 'cpu' });
   expect(batchSlots(host(32), POLICY, 2)).toMatchObject({ slots: 2, llmSlots: 2, limitedBy: 'llm' });
   expect(batchSlots(host(4), POLICY)).toMatchObject({ slots: 0, ramSlots: 0 });
+});
+
+test('only confirmed output PRs count, not references or repeated output mentions', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'change' }, { goal: 'repeat' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const measurement = { driver: 'child-harness', ...ONE_GB_HOUR, source: 'test' };
+  const envelopes = [
+    { id: 'g1', goal: 'change', lane: 'a', workerId: 'w1', state: 'done' as const, summary: 'output https://github.com/o/r/pull/10, reference https://github.com/o/r/pull/99', left: [], measurement, outputPr: 'o/r#10' },
+    { id: 'g2', goal: 'repeat', lane: 'b', workerId: 'w2', state: 'done' as const, summary: 'https://github.com/o/r/pull/10 again', left: [], measurement, outputPr: 'o/r#10' },
+  ];
+  expect(batchSummaryLine(plan, envelopes, 2, 0)).toContain('GB·h/PR 2.0000');
+});
+
+test('batchSummaryLine contains literal refused and done counts', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'alpha' }, { goal: 'beta' }, { goal: 'gamma' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const summary = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'alpha', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'beta', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'gamma', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(summary).toContain('refused 1');
+  expect(summary).toContain('done 2');
+});
+
+test('batchSummaryLine reports one refused and two done envelopes', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'red' }, { goal: 'green' }, { goal: 'blue' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const line = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'red', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'green', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'blue', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(line).toContain('refused 1');
+  expect(line).toContain('done 2');
+});
+
+test('batch summary counts one refused and two done envelopes', () => {
+  const goals = [{ goal: 'a' }, { goal: 'b' }, { goal: 'c' }];
+  const plan = planFleetBatch({ goals, kind: 'child-harness', host: host(16), policy: POLICY });
+  const line = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'a', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'b', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'c', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(line).toContain('refused 1');
+  expect(line).toContain('done 2');
+});
+
+test('batch summary includes refused and done counts for three envelopes', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'first' }, { goal: 'second' }, { goal: 'third' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const summary = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'first', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'second', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'third', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(summary).toContain('refused 1');
+  expect(summary).toContain('done 2');
+});
+
+test('batchSummaryLine reports refused 1 and done 2 for three envelopes', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'one' }, { goal: 'two' }, { goal: 'three' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const line = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'one', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'two', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'three', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(line).toContain('refused 1');
+  expect(line).toContain('done 2');
+});
+
+test('batchSummaryLine includes literal counts for one refusal and two completions', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'alpha' }, { goal: 'beta' }, { goal: 'gamma' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const line = batchSummaryLine(plan, [
+    { id: 'g1', goal: 'alpha', lane: 'lane:g1', workerId: null, state: 'refused', summary: '', left: [] },
+    { id: 'g2', goal: 'beta', lane: 'lane:g2', workerId: null, state: 'done', summary: '', left: [] },
+    { id: 'g3', goal: 'gamma', lane: 'lane:g3', workerId: null, state: 'done', summary: '', left: [] },
+  ], 2, 0);
+  expect(line).toContain('refused 1');
+  expect(line).toContain('done 2');
 });
 
 test('hot-file lanes: goals sharing a file (also transitively) are one serial lane', () => {
@@ -83,7 +162,8 @@ function fakeFleet(opts: { fail?: string[]; throws?: string[]; refuse?: string[]
       if (!leave) worktrees.delete(id);
       const ok = !c.stopped && !opts.fail?.includes(c.goal);
       return { workerId: id, state: ok ? 'done' : 'failed', final: true, result: { ok, summary: ok ? `did ${c.goal}` : `exit 137 · ${c.goal} killed` }, tail: null,
-        cleanup: { salvaged: [], removed: leave ? [] : [id], left: leave ? [{ path: `/wt/${id}`, reason: 'worktree remove failed: busy' }] : [] } };
+        cleanup: { salvaged: [], removed: leave ? [] : [id], left: leave ? [{ path: `/wt/${id}`, reason: 'worktree remove failed: busy' }] : [] },
+        measurement: { driver: 'child-harness', ...ONE_GB_HOUR, source: 'fake rss' } };
     },
     async stop(id) { live.get(id)!.stopped = true; return { ok: true, detail: 'stopped' }; },
   };
@@ -92,6 +172,29 @@ function fakeFleet(opts: { fail?: string[]; throws?: string[]; refuse?: string[]
 
 const run = (goals: RunFleetBatchInput['goals'], f: ReturnType<typeof fakeFleet>, over: Partial<RunFleetBatchInput> = {}) =>
   runFleetBatch({ goals, kind: 'child-harness', fleet: f.fleet, host: host(16), policy: POLICY, sleep: async () => {}, ...over });
+
+test('three capsules record measured cost and report cleanup leak red', async () => {
+  const f = fakeFleet({ leave: ['b'] });
+  const r = await run([{ goal: 'a' }, { goal: 'b' }, { goal: 'c' }], f);
+  expect(r.summary).toContain('GB·h/PR');
+  expect(r.summary).toContain('idle RSS');
+  expect(r.summary).toContain('worktrees left 1');
+  expect(r.summary).toContain('RED');
+  expect(r.summary).toContain('GB·h/PR unmeasured');
+  expect(r.envelopes.map((e) => e.measurement)).toEqual(Array(3).fill({ driver: 'child-harness', ...ONE_GB_HOUR, source: 'fake rss' }));
+  const clean = await run([{ goal: 'a' }, { goal: 'b' }, { goal: 'c' }], fakeFleet());
+  expect(clean.summary).toContain('worktrees left 0');
+  expect(clean.summary).not.toContain('RED');
+});
+
+test('GB-hours per PR uses measured capsules and distinct PR links, never missing samples', () => {
+  const plan = planFleetBatch({ goals: [{ goal: 'a' }], kind: 'child-harness', host: host(16), policy: POLICY });
+  const e = { id: 'g1', goal: 'a', lane: 'lane:g1', workerId: 'w', state: 'done' as const, outputPr: 'o/r#42', summary: 'https://github.com/o/r/pull/42', left: [], measurement: { driver: 'child-harness', ...ONE_GB_HOUR, source: 'sample' } };
+  expect(batchSummaryLine(plan, [e], 1, 0, 1048576)).toContain('GB·h/PR 1.0000 · idle RSS 1.0 MiB · worktrees left 0');
+  expect(batchSummaryLine(plan, [{ ...e, measurement: { ...e.measurement, rss_mb: null } }], 1, 0)).toContain('GB·h/PR unmeasured');
+  expect(batchSummaryLine(plan, [{ ...e, state: 'failed' }], 1, 0)).toContain('GB·h/PR unmeasured');
+  expect(batchSummaryLine(plan, [{ ...e, measurement: { ...e.measurement, minutes: NaN } }], 1, 0)).toContain('GB·h/PR unmeasured');
+});
 
 test('a killed child and a thrown spawn do not stop the others · every capsule is cleaned', async () => {
   const f = fakeFleet({ fail: ['b'], throws: ['c'], refuse: ['e'] });

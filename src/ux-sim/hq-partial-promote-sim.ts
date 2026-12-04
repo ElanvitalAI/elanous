@@ -39,7 +39,16 @@ const sh = (script: string, home: string, env: Record<string, string> = {}) => {
 };
 
 /** Run the formal rest once in a fresh isolated world under `root`. */
-export function runHqPartialPromoteSimulation(root: string, seed: number, options: { mirrorAgeSeconds?: number } = {}): HqPartialPromoteResult {
+export type HqPartialPromotePhase = 'before' | 'promoted' | 'standby' | 'handback' | 'after';
+export interface HqPartialPromoteOptions {
+  mirrorAgeSeconds?: number;
+  /** Crontab both hosts report to transfer ③ (default: heartbeat ⊕ line-fenced cron). HQ-MOVE-TRIGGERS feeds the migrated one. */
+  crontab?: string;
+  /** Called at each phase boundary with the cron fence decision of either host (what the registry tick's hqGate asks). */
+  onPhase?: (phase: HqPartialPromotePhase, fence: (host: HqHost) => { run: boolean; reason: string; holder?: string; generation?: number }) => void;
+}
+
+export function runHqPartialPromoteSimulation(root: string, seed: number, options: HqPartialPromoteOptions = {}): HqPartialPromoteResult {
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const random = rng(seed);
@@ -109,7 +118,11 @@ export function runHqPartialPromoteSimulation(root: string, seed: number, option
     writeFileSync(join(mirror, '.mirror-applied'), `${Number(spawnSync('date', ['+%s'], { encoding: 'utf8' }).stdout.trim()) - (options.mirrorAgeSeconds ?? 0)} ${tag}\n`);
   };
 
-  const cron = '*/2 * * * * elanous hq heartbeat\n* * * * * elanous hq fence --role cron -- echo ok\n';
+  const cron = options.crontab ?? '*/2 * * * * elanous hq heartbeat\n* * * * * elanous hq fence --role cron -- echo ok\n';
+  const phase = (name: HqPartialPromotePhase) => options.onPhase?.(name, (host) => {
+    const d = hqFenceDecision('cron', depsOf(host));
+    return { run: d.run, reason: d.reason, ...(d.holder !== undefined ? { holder: d.holder } : {}), ...(d.generation !== undefined ? { generation: d.generation } : {}) };
+  });
   const run: TransferDeps['run'] = (host, script) => {
     const h = host as HqHost;
     if (h !== 'hq-home' && h !== 'hq-standby') return { status: 255, stdout: '', stderr: `unknown host ${host}` };
@@ -159,18 +172,23 @@ export function runHqPartialPromoteSimulation(root: string, seed: number, option
   const phases = { rest: 0, promote: 0, standbyWork: 0, handback: 0, afterReturn: 0 };
   let t = clock();
   for (let i = 0; i < 3 + Math.floor(random() * 5); i++) tick('before');
+  phase('before');
   applyMirror(`sim-${seed}`); // A1 final sync (runbook: new work paused before it)
   phases.rest = clock() - t; t = clock();
   const promoted = transferHq('promote', true, transferDeps);
   phases.promote = clock() - t; t = clock();
+  phase('promoted');
   if (!promoted.ok) failures.push(`promote: ${promoted.steps.filter((s) => s.status === 'failed').map((s) => `${s.step} ${s.measurement}`).join(' · ')}`);
   for (let i = 0; i < 5 + Math.floor(random() * 10); i++) tick('standby');
   phases.standbyWork = clock() - t; t = clock();
+  phase('standby');
   const handback = transferHq('handback', true, transferDeps);
   phases.handback = clock() - t; t = clock();
+  phase('handback');
   if (!handback.ok) failures.push(`handback: ${handback.steps.filter((s) => s.status === 'failed').map((s) => `${s.step} ${s.measurement}`).join(' · ')}`);
   for (let i = 0; i < 2 + Math.floor(random() * 4); i++) tick('after');
   phases.afterReturn = clock() - t;
+  phase('after');
 
   // Every accepted write must be on the home HQ at the end (mail · cells · landings).
   const present = new Set<string>();

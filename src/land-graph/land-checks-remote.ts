@@ -47,11 +47,14 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * Pure. May one more `kind` check start on this host? cap = floor((MemTotal − reserve) / per-check GB) heavy checks at once
  * (tsc and isolation share the RAM: running = both counts, weighted by their GB) and MemAvailable must hold one more.
  * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
- * Unparseable probe (macOS has no /proc/meminfo) → ok with why «slots unmeasured» (the host's own heavy-slot gate still applies).
+ * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
 export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>): SlotVerdict {
-  const [total, avail, tscN, isoN] = probeOut.trim().split(/\s+/).map(Number);
-  if (![total, avail, tscN, isoN].every(n => Number.isFinite(n)) || !total) return { ok: true, why: 'slots unmeasured', cap: null, running: null };
+  const fields = probeOut.trim().split(/\s+/);
+  const [total, avail, tscN, isoN] = fields.map(Number);
+  if (fields.length !== 4 || fields.some(f => !/^\d+$/.test(f)) || !total || avail! > total || ![total, avail, tscN, isoN].every(Number.isSafeInteger)) {
+    return { ok: false, why: 'slots unmeasured', cap: null, running: null };
+  }
   const gb = (kb: number) => kb / 1048576;
   const usedGb = tscN! * slots.memGb.tsc + isoN! * slots.memGb.isolation;
   const capGb = gb(total!) - slots.memReserveGb;
@@ -117,7 +120,10 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
         if (base.status !== 0 || !base.stdout.trim()) return null;
         dir = mkdtempSync(join(tmpdir(), 'land-check-'));
         const bundle = join(dir, 'check.bundle');
-        if (git(['bundle', 'create', bundle, ...refs, `^${base.stdout.trim()}`]).status !== 0) return null;
+        // A land-train commit sits ON main (main is its first parent), so merge-base = main and `^main` would leave main itself out —
+        // a host whose origin mirror lags then has neither (main-missing / bundle-fetch-failed · 12-04 07:4x). Cut one commit lower.
+        const cut = base.stdout.trim() === main ? `${main}^` : base.stdout.trim();
+        if (git(['bundle', 'create', bundle, ...refs, `^${cut}`]).status !== 0) return null;
         success = true;
         return bundle;
       } catch { return null; }

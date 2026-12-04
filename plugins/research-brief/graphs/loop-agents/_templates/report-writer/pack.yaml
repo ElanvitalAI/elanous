@@ -1,0 +1,19 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: report-writer
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "보고서의 수치는 자료 원문에서 확인한 값만 쓴다."
+  - "결론·근거·남은 질문 순서로 한 장에 쓴다."
+recipes:
+  - id: make-artifact
+    when: ["한 장 보고서"]
+    steps: ["입력 자료 확인", "report.brief (doc, facts: headline_value, source_count) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+examples: []

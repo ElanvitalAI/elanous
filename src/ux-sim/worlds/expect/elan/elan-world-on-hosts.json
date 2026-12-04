@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-WORLD-ON-HOSTS": {
+      "expect": "red",
+      "reason": "The federation world guide does not yet publish remote host organ types.",
+      "redReason": "remote organ types missing from world guide"
+    }
+  }
+}

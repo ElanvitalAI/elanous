@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { GH_DOOR_ENV, governGhRun, governGhRunAsync, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
+import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
 import { planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
 import { writeCliStderr } from './cli-stderr.js';
+import { localGhAnswer, snapshotFileOpenPrs } from '../kit/gh-proxy/local-answer.js';
 
 const LF = 0x0a;
 const MAX_GH_RETRY_ATTEMPTS = 3;
@@ -173,6 +174,15 @@ function doorEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
 /** Executes gh through the governed retry gateway and returns its raw stdout with outcome metadata. */
 export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
   const governor = liveGhGovernor();
+  // GH-QUOTA-BURN-1204: a read git (or the shared open-PR snapshot) answers exactly never reaches GitHub (kit/gh-proxy/local-answer.ts).
+  if (!opts.bin) {
+    const local = localGhAnswer(args, opts.cwd ?? process.cwd(), governor
+      ? { openPrs: snapshotFileOpenPrs(governor.stateRoot, governor.now(), governor.policy.snapshot.staleMaxSec * 1000) } : {});
+    if (local) {
+      if (governor) { try { appendLedger(governor, { ...ledgerWho(governor), k: 'rest', w: 0, l: local.label, o: 'cache' }); } catch { /* bookkeeping */ } }
+      return ghResult(args, local.stdout, Buffer.alloc(0), local.status);
+    }
+  }
   const isPrCreate = args[0] === 'pr' && args[1] === 'create';
   const prAttribution = isPrCreate
     ? injectPrCreateAttribution(args, resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env: opts.env ?? process.env }))

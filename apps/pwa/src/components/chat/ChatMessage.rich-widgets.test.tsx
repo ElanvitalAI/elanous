@@ -1,0 +1,65 @@
+// DESKTOP-CHAT-RICH-WIDGETS scene — a chat turn that browsed a page shows the capture inline (one picture · several = a
+// grid); a turn that wrote quote.csv shows a sheet with the totals checked; a ```csv answer is a sheet, not code.
+import { describe, expect, it } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ChatMessageView } from './ChatMessage';
+import type { ChatMessage } from '@/lib/chat-runtime';
+
+const msg = (o: Partial<ChatMessage>): ChatMessage => ({ id: 'm-rich', role: 'assistant', text: '', timestamp: Date.parse('2026-12-04T08:00:00Z'), ...o });
+const QUOTE = 'Item,Qty,Amount\nDesk,2,2400\nChair,4,600\nTotal,6,3000\n';
+
+describe('rich widgets in the chat', () => {
+  it('a browsed page: the screenshot shows in the answer, click opens the viewer', () => {
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({
+      text: 'Here is the page.',
+      blocks: [
+        { kind: 'text', text: 'Here is the page.' },
+        { kind: 'image', src: 'https://cdn.example.com/shot.png', mediaType: 'image/png', alt: 'example.com' },
+      ],
+    })} />);
+    expect(html).toContain('data-elanous-image-gallery="" data-elanous-image-count="1"');
+    expect(html).toContain('src="https://cdn.example.com/shot.png"');
+    expect(html).toContain('data-elanous-block-kind="image"');
+    expect(html).toContain('aria-label="Open example.com"');
+  });
+
+  it('three pictures next to each other are one grid', () => {
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({
+      blocks: [1, 2, 3].map((n) => ({ kind: 'image' as const, src: `https://cdn.example.com/${n}.png`, mediaType: 'image/png' })),
+    })} />);
+    expect(html.match(/data-elanous-image-gallery=/g)?.length).toBe(1);
+    expect(html).toContain('data-elanous-image-count="3"');
+    expect(html.match(/data-elanous-block-kind="image"/g)?.length).toBe(3);
+  });
+
+  it('a tool that wrote quote.csv: a sheet with types, the totals row and «matches»', () => {
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({
+      blocks: [{ kind: 'sheet', name: 'quote.csv', source: 'csv', text: QUOTE }],
+    })} />);
+    expect(html).toContain('data-elanous-sheet-name="quote.csv"');
+    expect(html).toContain('2 rows · 3 columns');
+    expect(html).toContain('data-elanous-sheet-type="number"');
+    expect(html).toContain('data-elanous-sheet-totals=""');
+    expect(html).toContain('The totals row matches the rows.');
+    expect(html).toContain('download="quote.csv"');
+    expect(html).toContain('>Copy<');
+  });
+
+  it('a ```csv block in the answer is a sheet; a totals row that does not add up says so', () => {
+    const text = 'Your quote:\n\n```csv\nItem,Amount\nA,10\nB,20\nTotal,35\n```\n';
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({ text, blocks: [{ kind: 'text', text }] })} />);
+    expect(html).toContain('data-elanous-sheet-name="table.csv"');
+    expect(html).toContain('data-elanous-sheet-mismatch=""');
+    expect(html).toContain('The totals row does not match the rows.');
+    expect(html).not.toContain('language-csv');
+  });
+
+  it('other code stays code; a markdown picture uses the viewer', () => {
+    const text = '```ts\nconst a = 1;\n```\n\n![chart](https://cdn.example.com/chart.png)';
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({ text, blocks: [{ kind: 'text', text }] })} />);
+    expect(html).toContain('language-ts');
+    expect(html).not.toContain('data-elanous-sheet');
+    expect(html).toContain('data-elanous-image-gallery=""');
+    expect(html).toContain('alt="chart"');
+  });
+});

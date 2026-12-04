@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
-import type { LLMMessage, LLMProvider } from '../llm.js';
+import type { LLMMessage, LLMProvider } from '../llm/types.js';
 import { memoryRoot } from '../memory.js';
 import { busPost } from '../op-context-bus/bus.js';
 import { liveTopBlocker, readLatestSnapshot, runFedSnapshotCli, saveSnapshot, savedTopBlockerLines, snapshotDir } from '../fed-observe/fed-observe-cli.js';

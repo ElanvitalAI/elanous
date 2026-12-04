@@ -20,6 +20,8 @@ export interface FedKpi {
   aux: { workNext: number; claims: number; stewardWakes: number; reclaims: number; blocks: number; greens: number };
   /** FED-FACT-OP-ACTIONS — the OP seat's 성과 (state-changing actions it decided · graphs/policies/fed-rubric.yaml). Absent = policy unreadable. */
   opAchievement?: import('./actions.js').SeatAchievement;
+  /** OP-PURPOSE-ANCHOR-CONVENE — the readjust contract (kpi_drop_actioned_ratio · misses) from the kit/op-purpose ledger. Absent = unreadable. */
+  opReadjust?: import('../kit/op-purpose/index.js').ReadjustKpi;
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -147,6 +149,13 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
     const a = require('./actions.js') as typeof import('./actions.js');
     k.opAchievement = a.seatAchievement(facts, 'OP', start, end, a.loadRubricPolicy(opts.rubricPath));
   } catch { /* fail-open: no line */ }
+  // OP-PURPOSE-ANCHOR-CONVENE — a turn that ended a KPI drop without the owner action (or «조치 없음: 이유») is a miss; it surfaces here.
+  if (!opts.path) {
+    try {
+      const r = (require('../kit/op-purpose/live.js') as typeof import('../kit/op-purpose/live.js')).liveReadjustKpi(start, end);
+      if (r) k.opReadjust = r;
+    } catch { /* fail-open: no line */ }
+  }
   return k;
 }
 
@@ -161,7 +170,9 @@ export function liveHasWork(end: Date): ((seat: string) => boolean) | undefined 
 
 /** First-parent main merge commits in [start, end) as land facts. Fail-open (no repo → []), cached 60 s per window. */
 const gitLandCache = new Map<string, { at: number; facts: Fact[] }>();
-export function gitLandFacts(start: Date, end: Date, gitDir: string = process.env.ELANOUS_FED_GIT_DIR || join(homedir(), 'elanous-hq', 'repo.git')): Fact[] {
+/** The HQ checkout the land counts read (ELANOUS_FED_GIT_DIR overrides) — one place for both git readers below. */
+export const fedGitDir = (): string => process.env.ELANOUS_FED_GIT_DIR || join(homedir(), 'elanous-hq', 'repo.git');
+export function gitLandFacts(start: Date, end: Date, gitDir: string = fedGitDir()): Fact[] {
   const key = `${gitDir}|${Math.floor(start.getTime() / 60_000)}|${Math.floor(end.getTime() / 60_000)}`;
   const hit = gitLandCache.get(key);
   if (hit && Date.now() - hit.at < 60_000) return hit.facts;
@@ -174,6 +185,25 @@ export function gitLandFacts(start: Date, end: Date, gitDir: string = process.en
   if (gitLandCache.size > 64) gitLandCache.clear();
   gitLandCache.set(key, { at: Date.now(), facts });
   return facts;
+}
+
+/**
+ * KPI-MEASURE-GIT-FIRST (12-04 18:43 실측: git 13 lands/h · `eln fed kpi` light «landed/h 0» — the pulse throughput row it fell back on
+ * stopped at 08:06Z because op-pulse's measure node times out at 120 s on the loaded HQ, and the fact ledger holds no land facts by
+ * design). Lands per window straight from main's first-parent «(#N)» commits — the same reading `--advanced` uses — with an explicit
+ * «unmeasured» (null) when git cannot answer, so no reader ever turns a missing writer into 0. Distinct PR numbers.
+ */
+export function gitLandCount(start: Date, end: Date, run: (args: string[]) => { status: number | null; stdout: string } = (args) => {
+  const gitDir = fedGitDir();
+  if (!existsSync(gitDir)) return { status: null, stdout: '' };
+  const r = spawnSync('git', ['--git-dir', gitDir, ...args], { encoding: 'utf8', timeout: 20_000 }); // 출처: one local first-parent log · 20 s on a load-90 HQ
+  return { status: r.status, stdout: String(r.stdout ?? '') };
+}): number | null {
+  try {
+    const r = run(['log', 'origin/main', '--first-parent', `--since=${start.toISOString()}`, `--until=${end.toISOString()}`, '--format=%x1e%cI%x1f%s%x1f%b']);
+    if (r.status !== 0) return null;
+    return new Set(parseGitLandLog(r.stdout, start, end).map(f => f.ref ?? JSON.stringify(f))).size;
+  } catch { return null; }
 }
 
 /** Pure: `%cI\t%s` lines OR `%x1e%cI%x1f%s%x1f%b` records → land facts for commits whose subject ends «(#N)» in [start, end). */
@@ -220,6 +250,7 @@ export function formatFedKpi(k: FedKpi): string {
     `OP turns opened by mail: ${k.opTurnsByMailPct === null ? 'n/a' : `${k.opTurnsByMailPct}%`} (${k.opTurnsByMail}/${k.opTurns})`,
     `aux: work-next ${k.aux.workNext} · claims ${k.aux.claims} · steward wakes ${k.aux.stewardWakes} · reclaims ${k.aux.reclaims} · blocks ${k.aux.blocks} · greens ${k.aux.greens}`,
     ...(k.opAchievement ? [formatAchievementLine(k.opAchievement)] : []),
+    ...(k.opReadjust ? [(require('../kit/op-purpose/index.js') as typeof import('../kit/op-purpose/index.js')).readjustKpiLine(k.opReadjust)] : []),
   ].join('\n');
 }
 

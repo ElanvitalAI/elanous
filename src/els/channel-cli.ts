@@ -6,13 +6,13 @@ import type { Command } from 'commander';
 import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
 import { CHANNEL_WAIT_MAX_MS, type ChannelRequest } from './channel-log.js';
-import { elsSocketPath } from './server.js';
+import { elsSocketPath } from './protocol.js';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseChannelId } from './channel-log.js';
 import { runChannelView } from './channel-view.js';
 import { writeLoopVoiceDecl } from './loop-voice.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 export interface ChannelCliDeps {
   readonly emit: (result: ElsResult) => void;

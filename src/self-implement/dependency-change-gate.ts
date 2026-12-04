@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { gitAt, type GitRun } from '../git-fs/smart-run.js';
+import { withTscSlot } from '../kit/tsc-radius/live.js';
 import { pwaReachableSrcFiles } from './pwa-import-graph.js';
 
 export type DependencyChangeGateResult = {
@@ -172,7 +173,11 @@ export function runDependencyChangeGate({ cwd, changedFiles, run = defaultRun, c
     let result: CommandResult;
     ran = true;
     try {
-      result = run(command, args, { cwd, timeout: TIMEOUT_MS });
+      const execute = () => run(command, args, { cwd, timeout: TIMEOUT_MS });
+      const outcome = step === 'root-tsc' ? withTscSlot('land-full', 'dependency-change-gate', execute) : execute();
+      result = 'refused' in outcome
+        ? { status: null, error: new Error(`TSC slot refused: ${outcome.refused}`) }
+        : outcome;
     } catch (error) {
       result = { status: null, error: error instanceof Error ? error : new Error(String(error)) };
     }

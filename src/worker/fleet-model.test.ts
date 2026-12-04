@@ -39,10 +39,13 @@ for (const [model, family] of [['claude:claude-sonnet-5-5', 'acp:claude'], ['agy
   test(`hand tab on ${model}: argv carries --model, the row carries the brain, the profile reads family ${family}`, async () => {
     const store = memStore();
     const els: HandElsRequest[] = [];
-    const fleet = createWorkerFleet({ store, drivers: [fakeEls(els)] });
+    const policy = { ...loadWorkerFleetPolicy(), brief: { verifyHow: 'custom model verify' } };
+    const fleet = createWorkerFleet({ store, policy, drivers: [fakeEls(els)] });
     const s = await fleet.spawn({ target: 'hand', owner: 'DSP', cellId: 'C-ACP', goal: 'do it',
       params: { ws: 'w1', cwd: '/tmp', runtime: 'eln-model', model } });
     expect(s).toEqual({ ok: true, workerId: 'worker-p7', driver: 'hand', selection: null });
+    const queued = els.find((r) => r.op === 'do');
+    expect(queued && 'text' in queued && queued.text).toContain('custom model verify');
     const opened = els.find((r) => r.op === 'new');
     expect(opened && 'command' in opened ? opened.command : null).toEqual(['eln', '--provider', 'auto', '--model', model]);
     expect(caps(store, 'worker-p7').model).toBe(model);
@@ -68,7 +71,8 @@ test('child harness on claude: argv fills {model} and {goal}; the capsule row ca
   // ELAN-WORKDIR-CONTRACT: `eln` = the parent's own entry (bun + this tree's bin/elanous.mjs + --config-dir <test universe>)
   expect(started.length).toBe(1);
   expect(started[0]!.slice(1, 4)).toEqual([join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs'), '--config-dir', process.env.ELANOUS_STATE_DIR!]);
-  expect(started[0]!.slice(4)).toEqual(['--provider', 'auto', '--model', 'claude:claude-sonnet-5-5', 'agent', '--json', 'fix it']);
+  expect(started[0]!.slice(4, -1)).toEqual(['--provider', 'auto', '--model', 'claude:claude-sonnet-5-5', 'agent', '--json']);
+  expect(started[0]!.at(-1)).toBe(`fix it\n\n<!-- verify_how -->\n${loadWorkerFleetPolicy().brief!.verifyHow}\n<!-- /verify_how -->`);
   expect(s.ok && caps(store, s.workerId).model).toBe('claude:claude-sonnet-5-5');
 });
 

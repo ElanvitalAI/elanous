@@ -99,7 +99,14 @@ export function createReadModel(deps: ReadModelDeps): { run(q: HqQuery): HqAnswe
     return { kind: 'answered', code: r.code, stdout: r.stdout, stderr: r.stderr, ageMs: 0, source: 'ledger' };
   };
 
-  return { run: (q) => (q.query === 'work-next' ? workNext(q) : msgList(q)), stats: () => ({ ...stats }) };
+  return {
+    run: (q) => {
+      if (q.query === 'work-next') return workNext(q);
+      if (q.query === 'msg-list') return msgList(q);
+      throw new Error(`read model: ${q.query} is the door thread's (worker runDoorQuery)`);
+    },
+    stats: () => ({ ...stats }),
+  };
 }
 
 // ── live wiring ───────────────────────────────────────────────────────────────────────────────────────────────────────────

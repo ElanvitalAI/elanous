@@ -1,0 +1,5 @@
+# graphs/land/train.yaml: every step is an in-process handler (src/land-graph/train/body.ts) or a decision node — except the human
+# node, whose question lives here. The train never waits on a person mid-run: `ask` is reached only after verify, when a hub or
+# security car is still unresolved (its review gave no verdict · the brain held a red hub car).
+land-train-human:
+  approval: 'Land train: a hub or security car is still unresolved after review (see the run ledger train.human lines). Approve = board it in the next train · reject = keep it on HOLD.'

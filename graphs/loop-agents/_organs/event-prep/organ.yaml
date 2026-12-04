@@ -58,6 +58,8 @@ package:                        # aggregate@1 over artifact envelopes (kit/elan-
     - { id: budget-cap, label: "Budget within the RFP cap", left: admin.budget.total_krw, op: lte, right: mice.requirements.budget_cap_krw, owner: admin }
     - { id: schedule, label: "Schedule weeks", left: admin.budget.weeks, op: eq, right: mice.requirements.weeks, owner: admin }
   conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign }
+sign_off:                       # the owner's human node — the checked package goes to the owner as one real decision card before delivery
+  wait_min: $policies.sign_off_wait_min
 contract:
   kpis:
     - { name: organ_backlog, at_most: $policies.backlog_max }
@@ -78,3 +80,4 @@ policies:
   members_down_max: 0
   arg_max_edits: 1
   max_reassign: 2
+  sign_off_wait_min: 60   # the owner has one hour to answer a sign-off / ask-owner card (no answer = undelivered · human.timeout)

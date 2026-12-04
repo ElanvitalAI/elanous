@@ -197,6 +197,22 @@ export function parseMissionStreamWorkerEvents(
           if (prevState === 'needs-approval' || prevState === 'stalled') events.push({ kind: 'state', state: 'working' });
           return events;
         }
+        // Claude stream-json (`claude -p --output-format stream-json`) nests tool calls in the message content:
+        // {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write",…}]}} → tool start ·
+        // {"type":"user","message":{"content":[{"type":"tool_result",…}]}} → tool end. The raw line stays an output event.
+        if ((rawType === 'assistant' || rawType === 'user') && obj.message && typeof obj.message === 'object') {
+          const content = (obj.message as Record<string, unknown>).content;
+          const blocks = Array.isArray(content) ? content.filter((b): b is Record<string, unknown> => !!b && typeof b === 'object') : [];
+          const starts = rawType === 'assistant' ? blocks.filter((b) => b.type === 'tool_use' && typeof b.name === 'string') : [];
+          const ends = rawType === 'user' ? blocks.filter((b) => b.type === 'tool_result') : [];
+          if (starts.length > 0 || ends.length > 0) {
+            for (const b of starts) events.push({ kind: 'tool', name: b.name as string, phase: 'start' });
+            for (let i = 0; i < ends.length; i += 1) events.push({ kind: 'tool', name: 'tool', phase: 'end' });
+            events.push({ kind: 'output', stream, text: redacted });
+            if (prevState === 'needs-approval' || prevState === 'stalled') events.push({ kind: 'state', state: 'working' });
+            return events;
+          }
+        }
         // Any other structured JSON line still preserves stdout as a contract output event
         events.push({ kind: 'output', stream, text: redacted });
         const innerText = readOptionalString(obj, 'message', 'text', 'delta', 'result');

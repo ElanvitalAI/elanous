@@ -28,6 +28,7 @@ export interface HomeWork {
   body: string;
   since: string;
   needsYou: boolean;
+  sessionId?: string | null;
   /** DESKTOP-ORGAN-WATCH-VIEW — the Work view route for this row (organs). */
   watch?: string;
 }
@@ -119,7 +120,12 @@ export function subscriptionRows(usage: UsageRow[] | null): { name: string; perc
 }
 
 export interface RouteProject { id: string; name: string }
-export interface RouteSession { projectId?: string; updatedAt: string }
+export interface RouteSession { id?: string; projectId?: string; updatedAt: string }
+
+/** Only link an observed conversation, never a capsule or stale fanout identifier. */
+export function workSession(item: HomeWork, sessions: RouteSession[]): string | null {
+  return item.sessionId && sessions.some((session) => session.id === item.sessionId) ? item.sessionId : null;
+}
 export interface RouteHint { projectId: string | null; label: string; reason: string }
 
 /** Where a Home message goes when the person did not pick: the project of the newest conversation from the last
@@ -134,6 +140,7 @@ export function routeHint(
   const byId = new Map(projects.map((project) => [project.id, project]));
   if (picked === null) return { projectId: null, label: 'Chat', reason: 'you picked no project' };
   if (picked && byId.has(picked)) return { projectId: picked, label: byId.get(picked)!.name, reason: 'you picked this project' };
+  if (picked) return { projectId: null, label: 'Chat', reason: 'the selected project is unavailable — choose a destination' };
   const newest = [...sessions]
     .filter((session) => session.projectId && byId.has(session.projectId))
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];

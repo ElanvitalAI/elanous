@@ -1,0 +1,44 @@
+# REMOTE-CHILD-TEST-UNIVERSE (0.4.5 P0 · 대표 12-04 05:43 «시험 우주 원격 연결 가능하게 해 주세요.»).
+# Read by src/worker/remote-universe.ts. A child the overflow port (src/worker/subagent-overflow.ts) runs on a worker host —
+# an Agent-tool subagent past the local ceiling or a map-reduce@1 shard — carries its parent's universe in the envelope:
+#   prod parent → the worker's INSTALLED eln, its operational universe (unchanged).
+#   test / sim parent → the SAME tree on the worker (a cached checkout per commit under cache_dir, fetched from repo_url,
+#   the parent's unpushed commits ⊕ dirty files applied as one patch whose sha256 is checked) run as `bun bin/elanous.mjs` with
+#   an isolated per-run state root under state_root_dir (derived · config materialized by `config sync-test` · the host Codex
+#   mirror rule of #42373). The child asserts at boot that its root is not the host's operational root, and every guarded
+#   ledger write into the operational root is refused (ELANOUS_REMOTE_UNIVERSE is a test-process signal).
+version: 1
+# where the worker fetches a commit it does not have (by URL — the fleet checkout's remote name differs per host).
+repo_url: https://github.com/joosung80/elanous-agent.git
+# the worker's fleet checkout — its object store backs every cached tree (git worktree) · its node_modules are linked when the
+# cached tree's bun.lock is byte-identical, otherwise the tree gets its own `bun install --frozen-lockfile`.
+repo_dir: ~/fleet-repo
+cache_dir: ~/fleet-repo/.universe-cache
+# one directory per remote run, removed when the run ends (success, failure or signal).
+state_root_dir: ~/.elanous-remote-universes
+# a run whose launcher was killed before its exit trap leaves its state root — any older than this is swept by the next run.
+stale_state_min: 720
+# the parent re-reads its tree (HEAD · diff) at most this often — a fan-out of N children captures once.
+capture_cache_s: 30
+# the parent's ledger of test/sim remote children (<instance root>/subagents/remote-universe.jsonl) keeps its newest rows.
+ledger_max_lines: 2000
+# the worker mesh — when the census names no remote host (a non-HQ host · a test universe), the overflow port uses this account's
+# ssh aliases (~/.ssh/config `Host`, no patterns or dotted names) that answer a BatchMode probe and hold repo_dir.
+mesh:
+  probe_timeout_s: 8
+cache:
+  # least-recently-used trees past either bound are removed after a run (a tree in use by another run is never removed).
+  max_entries: 6
+  max_mb: 8000
+patch:
+  # the parent's diff (unpushed commits ⊕ tracked edits ⊕ untracked files) above this is refused at the parent — one line.
+  max_mb: 8
+timeouts:
+  fetch_s: 180
+  install_s: 600
+# exit codes the remote launcher uses for its own refusals (the child's own exit codes pass through unchanged).
+exit_codes:
+  fetch_failed: 83
+  patch_hash_mismatch: 84
+  patch_apply_failed: 85
+  prod_root_refused: 86

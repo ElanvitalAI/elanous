@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-PLUGIN-SCOUT": {
+      "expect": "red",
+      "reason": "The actual cycle has no wired installation handoff, separate secret/network check columns, slot recommendations, approval-policy or marketplace forwarding records, or interrupted-cycle ledger. The trigger names cmd:plugin-scout-tick but its implementation and a real-environment cycle command were not found.",
+      "redReason": "plugin-scout-tick has no real-environment single-cycle command in graphs/triggers/recipes.yaml"
+    }
+  }
+}

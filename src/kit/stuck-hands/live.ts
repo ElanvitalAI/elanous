@@ -100,7 +100,7 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
   const reprompts: HandReprompt[] = [];
   const repromptRules = { phrases: policy.repromptPhrases, scheduledExclusions: policy.repromptScheduledExclusions };
   try {
-    const cli = await import('../../cli/els-cli.js');
+    const cli = await import('../../els/federation-client.js');
     const { paneSeatOf } = await import('../../seat/hand-pool-live.js');
     const { parsePaneSeatStatus } = await import('../../els/seat-status.js');
     const { blockKindOf } = await import('../../els/seat-marks.js');

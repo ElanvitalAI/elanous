@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildAnthropicFamilyAddendum } from './anthropic-family-addendum.js';
 import { buildCodexFamilyAddendum } from './codex-family-addendum.js';
 import { buildGeminiFamilyAddendum } from './gemini-family-addendum.js';
 import { buildGpt6FamilyAddendum } from './gpt6-family-addendum.js';
@@ -64,7 +63,7 @@ describe('buildUniversalPreamble — Grok family addendum', () => {
     const expectedAddendum = {
       codex: buildCodexFamilyAddendum,
       gemini: buildGeminiFamilyAddendum,
-      claude: buildAnthropicFamilyAddendum,
+      claude: () => [],
       // 2026-09-13 — gpt 칸이 «빈 배열」이 아니게 됐다(`gpt6-family-addendum` 착지).
       //   🩸 `gpt-6-astra` 가 이 계열로 떨어지는데 규율이 «없었다» — 인계 §36·§37.
       gpt: buildGpt6FamilyAddendum,
@@ -88,7 +87,7 @@ describe('buildUniversalPreamble — Grok family addendum', () => {
     const contents = messages.map(message => String(message.content));
     const lifecycle = contents.findIndex(value => value.includes('# Coding Agent Pipelines'));
     const grok = contents.findIndex(value => value.includes('# Grok-family exploration discipline'));
-    const sessionGuidance = contents.findIndex(value => value.includes('# Session-specific guidance'));
+    const sessionGuidance = contents.findIndex(value => value.includes('# Notes on the tools in this session'));
 
     expect(lifecycle).toBeGreaterThanOrEqual(0);
     expect(grok).toBeGreaterThan(lifecycle);

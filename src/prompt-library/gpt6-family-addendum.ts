@@ -61,7 +61,7 @@
 //      node_repl_auto_review_required  astra·sol = true · luna·5.6 = false
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 /** ⛔ 이 규율이 ***원리상 못 하는*** 것. */
 export const GPT6_ADDENDUM_BLIND_SPOTS: readonly string[] = [

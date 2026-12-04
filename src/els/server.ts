@@ -16,6 +16,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { dirname, basename, join } from 'node:path';
 import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { elsHostName, elsSocketPath, elsSocketPathProblem, elsSocketTaken, elsToolSocketPath, type ElsRequest } from './protocol.js';
 import { stateDirSourceForChild } from '../instance/state-dir-source.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { declaredFederationSeats } from '../msg/seat-mail-trust.js';
@@ -113,99 +114,11 @@ function withServerBuild(message: string): string {
   return `${body.slice(0, -1)}${body.endsWith('{}') ? '' : ','}"serverBuild":${serverBuildJson}}`;
 }
 
-/** This host's name in addresses (`host:ws/tab/pane`): ELANOUS_ELS_HOST, else the short machine name. */
-export function elsHostName(): string {
-  return process.env.ELANOUS_ELS_HOST?.trim() || hostname().split('.')[0] || 'local';
-}
-
-export function elsSocketPath(stateRoot: string = elanousStateRoot()): string {
-  return join(stateRoot, 'els', 'els.sock');
-}
-
-/** Tool routing is a separate door, not a security boundary against processes with the same OS uid. */
-export function elsToolSocketPath(stateRoot: string = elanousStateRoot()): string {
-  return join(stateRoot, 'els', 'ctl.sock');
-}
-
-// 출처: sockaddr_un.sun_path is 104 bytes on macOS (108 on Linux) including the terminating NUL.
-const MAX_SOCKET_PATH_BYTES = 103;
-
-/** Why `socketPath` cannot be a Unix socket here, or undefined when it can. */
-export function elsSocketPathProblem(socketPath: string): string | undefined {
-  const bytes = Buffer.byteLength(socketPath);
-  return bytes > MAX_SOCKET_PATH_BYTES
-    ? `els: the state dir is too deep for a Unix socket (${socketPath} is ${bytes} bytes; at most ${MAX_SOCKET_PATH_BYTES})`
-    : undefined;
-}
-
-export type ElsRequest =
-  | { readonly op: 'baton'; readonly action: 'hand' | 'take' | 'return' | 'status' | 'auto-hand' | 'auto-return' | 'auto-skip'; readonly owner?: string; readonly acting?: string; readonly reason?: string; readonly ttlMs?: number; readonly handoff?: string; readonly exclude?: readonly number[] }
-  | { readonly op: 'ping' }
-  | { readonly op: 'event'; readonly pane?: string }
-  | { readonly op: 'auth'; readonly token?: string; readonly runtimeToken?: string; readonly pid?: number }
-  /** OP #128880: a holder verifies a credential-request nonce against this server process (kernel peer pid +
-   *  holder generation start + the memory-only generation nonce) before its pane token ever leaves the holder. */
-  | { readonly op: 'adopt-verify'; readonly pane: string; readonly holderPid: number; readonly holderStart?: string; readonly nonce: string; readonly challenge?: string }
-  | { readonly op: 'build'; readonly pane: string; readonly sha: string; readonly version?: string; readonly stamp?: string }
-  | { readonly op: 'ls' }
-  | { readonly op: 'subscribe' }
-  /** ELS-ZAXIS: the overlay registry (open · close · raise · lower · focus · update · list) — act-view tier (#40244 §2-3). */
-  | ({ readonly op: 'overlay' } & OverlayRequest)
-  /** ELS-ZAXIS: read-only push of the overlay stack on this connection (the attach app's z axis). */
-  | { readonly op: 'overlay-watch'; readonly viewerId?: string }
-  /** ELS-CHANNEL P0: the channel log (post · read · list · ack · wait · hold · resume · open). The sender is the server-authenticated caller. */
-  | ({ readonly op: 'channel' } & ChannelRequest)
-  | { readonly op: 'grep'; readonly pattern: string }
-  /** ELS-ATTACH: a file into an open agent pane's input line (@-mention / path · never Enter) — src/els/eln-attach.ts. */
-  | { readonly op: 'eln-attach'; readonly path: string; readonly source: string; readonly ws?: string; readonly pane?: string }
-  /** ELS-SIDE-SHELL-PTY-LOOP: the right panel's shell, driven by an eln tab (SideShell) or the person (ctrl+b y / Y) — src/els/side-shell.ts. */
-  | SideShellRequest
-  /** ELN-INPUT-API: a structured request to an eln tab's input line (attach · paste · draft · submit · state) — src/els/eln-input.ts. */
-  | ElnInputRequest
-  /** ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the els owner view answers an open side-shell
-   *  approval card (surface tui · by tui:els-owner) — the same card the desktop/PWA row and Telegram answer; first answer wins. */
-  | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
-  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string }
-  | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
-  | { readonly op: 'send'; readonly pane: string; readonly text: string }
-  | { readonly op: 'status'; readonly pane: string }
-  | { readonly op: 'send-verified'; readonly pane: string; readonly text: string; readonly requireEmpty?: boolean }
-  | { readonly op: 'attach'; readonly pane: string; readonly cols?: number; readonly rows?: number; readonly diff?: boolean; readonly focusEvents?: boolean; readonly frameAck?: boolean; readonly byteStream?: boolean; readonly byteAck?: boolean; readonly afterOffset?: number }
-  | { readonly op: 'seat-focus'; readonly pane: string }
-  | { readonly op: 'focus-empty'; readonly ws: string }
-  | { readonly op: 'focus-ack'; readonly id: string; readonly accepted: boolean }
-  | { readonly op: 'frame-ack'; readonly seq: number }
-  | { readonly op: 'byte-ack'; readonly seq: number }
-  // #38608 REVIEW must ② — `input` is the raw person path (attach keystrokes, `els pane run`/`send-keys`):
-  // control bytes stay raw by design. A top-level input names its pane; an attach stream supplies the attached pane.
-  | { readonly op: 'input'; readonly bytes: string; readonly pane?: string }
-  | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
-  /** Attach connection only: move this view `lines` up (positive) or down into the pane's scrollback; any typed input returns to the bottom; new pane output does not move a scrolled view (ELS-SCROLLUP-NO-SNAP). */
-  | { readonly op: 'scroll'; readonly lines: number }
-  | { readonly op: 'coordinator'; readonly ws: string; readonly seat?: string }
-  | { readonly op: 'hq-coordinator'; readonly seat: string }
-  | { readonly op: 'move-tab'; readonly tab: string; readonly ws: string }
-  | { readonly op: 'reorder'; readonly kind: string; readonly id: string; readonly before?: string }
-  | { readonly op: 'rename'; readonly kind: string; readonly id: string; readonly name: string }
-  /** `confirmed`: the person said yes (the view's y / button) — the control door refuses close without it (#39143). */
-  | { readonly op: 'close'; readonly pane: string; readonly confirmed?: boolean }
-  | { readonly op: 'close-workspace'; readonly ws: string; readonly confirmed?: boolean }
-  | { readonly op: 'close-tab'; readonly tab: string; readonly confirmed?: boolean; readonly proxyConfirmed?: boolean }
-  | { readonly op: 'do'; readonly pane: string; readonly text: string; readonly from: string; readonly at?: { readonly ws: string; readonly tab: string } }
-  | { readonly op: 'snapshot'; readonly pane: string }
-  /** ELS-TILE-MODE: the pane's current ANSI screen from memory — read-only, nothing persisted (the tile grid's refresh). */
-  | { readonly op: 'tile-frame'; readonly pane: string }
-  | { readonly op: 'record'; readonly pane: string }
-  | { readonly op: 'input-line'; readonly pane: string; readonly text: string; readonly from: string; readonly at?: { readonly ws: string; readonly tab: string } }
-  | { readonly op: 'interrupt'; readonly pane: string }
-  | { readonly op: 'seat-set'; readonly seat: string; readonly runtime?: RuntimeClaim }
-  | { readonly op: 'seat-bind'; readonly seat: string; readonly pane: string }
-  | { readonly op: 'child'; readonly action: 'start' | 'progress' | 'status' | 'end' | 'scene' | 'pin' | 'unpin' | 'dismiss' | 'tree' | 'summary';
-      readonly id?: string; readonly ws?: string; readonly cwd?: string; readonly source?: ChildSource; readonly label?: string;
-      readonly parent?: string; readonly immediateTab?: boolean; readonly line?: string; readonly state?: 'working' | 'blocked' | 'idle'; readonly ok?: boolean; readonly summary?: string;
-      readonly scene?: ChildScene }
-  | { readonly op: 'capsule'; readonly action: 'list' | 'open' | 'close' | 'steer' | 'promote' | 'read';
-      readonly workerId?: string; readonly pane?: string; readonly input?: string; readonly from?: string; readonly ws?: string };
+// The socket paths, host name and request protocol live in src/els/protocol.ts (CHAIN-CUT-10) — clients import that
+// leaf instead of this server module; re-exported here unchanged.
+export {
+  elsHostName, elsSocketPath, elsSocketPathProblem, elsSocketTaken, elsToolSocketPath, type ElsRequest,
+} from './protocol.js';
 
 // 출처: a request line is a small JSON object (a pane ref, a command line or a short text to type); anything larger is
 // not a client of this server.
@@ -213,20 +126,6 @@ const MAX_REQUEST_CHARS = 1 << 20;
 // Bound per-line object overhead while authentication or attach readiness is pending.
 const MAX_PENDING_LINES = 4096;
 
-/**
- * Is something listening on `socketPath`? Only a refused or missing socket counts as «nobody»: a connection that is
- * accepted is a live server, however long it takes to answer.
- */
-export function elsSocketTaken(socketPath: string): Promise<'live' | 'dead' | 'none'> {
-  return new Promise((resolve) => {
-    const socket = createConnection(socketPath);
-    socket.on('connect', () => { socket.destroy(); resolve('live'); });
-    socket.on('error', (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      resolve(error.code === 'ENOENT' ? 'none' : error.code === 'ECONNREFUSED' ? 'dead' : 'live');
-    });
-  });
-}
 
 const RESULTS_MAX_BYTES = 256 * 1024;
 const childTabsOf = new WeakMap<ElsCore, ChildTabs>();
@@ -2699,8 +2598,24 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   // 단일 소스다 — 첫 착석 1회 계산 후 메모리, 재계산은 원장 옆 사이드카 줄이 올 때만. main의 Worker
   // 스냅샷 캐시(mailBadgeCache — 스냅샷마다 원장 읽기 예약)는 이벤트 허브가 대체하므로 여기서 뺀다.
   // JUD #39484 ③ — every pane release/replacement revokes its actor binding at once.
+  // LOOP-VIEW-NO-GARBAGE: the boot-only orphan sweep (ELS-ORPHAN-SERVE-REAP) also runs a few seconds after any pane close —
+  // event-driven (no timer while nothing closes), debounced, and blind to residue younger than a minute (a pane being born).
+  let orphanSweepTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleOrphanSweep = (): void => {
+    if (orphanSweepTimer) return;
+    orphanSweepTimer = setTimeout(() => {
+      orphanSweepTimer = undefined;
+      try {
+        const claimedPanes = new Set(loadJournal(journalPath).panes.map((pane) => pane.id));
+        const reaped = sweepOrphanHolderResidue(stateRoot, (paneId) => claimedPanes.has(paneId), { minAgeMs: 60_000 });
+        if (reaped) process.stderr.write(`els holder: orphan sweep after close reaped ${reaped} holder(s) no journal row claims\n`);
+      } catch { /* fail-closed: an unreadable journal owns everything — nothing is reaped */ }
+    }, 5_000);
+    orphanSweepTimer.unref?.();
+  };
   const releaseHook = { onPaneRelease: (pane: string) => { actorBindings?.revoke(pane); batonOnPaneRelease(dirname(socketPath), journalPath, pane); } };
   const workerRegistry = options.workerRegistry ?? createUnifiedWorkerRegistry({
+    ...(options.workerLedger ? { store: options.workerLedger, autoRegisterHosts: true } : {}),
     ...(options.now ? { now: () => new Date(options.now!()) } : {}),
   });
   // ELS-WORKER-LEDGER-LIVE: pane spawn/state → the nexus worker registry (a failed write never blocks a pane · stderr once per pane·op).
@@ -2786,7 +2701,10 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     // OP #128343(승인 #128469): 닫힌 pane 의 발급 토큰은 회수한다 — 남은 자손도 그 자격을 다시 쓰지 못한다.
     // OP #128343(승인 #128469) + 보안 HOLD 수리(OP #129232): 닫힌 판의 입양 비밀도 원장(메모리)에서 회수한다.
     onTabMoved: (panes, workspace) => paneRegistry.movePanes(panes, workspace),
-    onPaneClosed: (paneId) => { paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); },
+    // LOOP-VIEW-NO-GARBAGE (대표 12-04 09:53): a close drops the journal row even when the holder never got the kill (its
+    // connection was already lost → pty.kill() is a no-op), so the holder and its child lived on for a day with no row —
+    // 22 loop views where 12 were wanted. Every close now schedules the orphan sweep the boot already runs (debounced).
+    onPaneClosed: (paneId) => { paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); scheduleOrphanSweep(); },
     // D1b: a reboot-ended pane shows its saved screen instead of clearing to idle.
     restoreScreen: (paneId) => restoreScreenFromSnapshot(stateRoot, paneId),
     consumeScreenSnapshot: (paneId) => consumeScreenSnapshot(stateRoot, paneId),

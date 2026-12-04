@@ -14,7 +14,7 @@ import {
   type SerializedMessage,
 } from '../../session/index.js';
 import { defaultSessionStore, SessionStore } from '../../session/session-store.js';
-import type { LLMMessage } from '../../llm.js';
+import type { LLMMessage } from '../../llm/types.js';
 import { debug } from '../../debug/log.js';
 
 /** ACP/데몬 민팅 세션 판별(신규 세션 origin 라벨용). */

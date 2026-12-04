@@ -30,6 +30,7 @@ import { hostsFor } from '../kit/resource-facts/index.js';
 import { liveLandSlots, liveThroughputTargets } from '../kit/stage-slots/live.js';
 import { headCommitTimes, livePrAgingPolicy, splitSupply } from '../kit/pr-aging/index.js';
 import { pregateLaneDir, scanRecentPregateReceipts } from '../kit/receipt/index.js';
+import { UNBOUNDED, type StepBudget } from './step-budget.js';
 
 const HOUR = HOUR_MS;
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/gu, ' ').slice(0, 80);
@@ -438,9 +439,26 @@ export async function throughputChecklistVersion(hqRoot: string, ledgerRoot: str
   return resolveCurrentVersion({ hqRoot, ledgerRoot }).version;
 }
 
+/** A probe skipped by the step budget (already listed in `unmeasured`). */
+class SkippedProbe extends Error {}
+
+/** OP-PULSE-MEASURE-WRITER — how one controller run reads: its soft budget and the hand pool it may share with the pulse. */
+export interface TpReadOptions {
+  /** Soft deadline (graph YAML `budget`): the core reads (lands · current board greens) always run; every later probe is
+   *  skipped once it passed and listed as «<probe>(over budget)». Absent = unbounded (`eln pulse throughput`). */
+  readonly budget?: StepBudget;
+  /** The pulse's own hand pool read (one federated pane list per pulse, not one per reader). */
+  readonly handPool?: () => Promise<import('../seat/hand-pool.js').HandPoolEntry[]>;
+  /** The federated els panes (one `federation().list()` in process — no `els ls` CLI child). */
+  readonly panes?: () => Promise<readonly Record<string, unknown>[] | null>;
+  /** The live doors (msg-store cards · dedupe ledger) — given by a scene; absent = liveThroughputActuators on the live stage. */
+  readonly actuators?: ThroughputActuators;
+}
+
 /** The controller snapshot from live state. */
-export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise<ThroughputSnapshot> {
+export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: TpReadOptions = {}): Promise<ThroughputSnapshot> {
   const nowMs = now.getTime(); const unmeasured: string[] = [];
+  const budget = opts.budget ?? UNBOUNDED;
   const repo = resolveDevRepoRoot();
   if (!repo) unmeasured.push('repo(no git repo with origin/main: ELANOUS_REPO · repo.path · ~/elanous-hq/repo.git)');
   const cwd = repo ?? '';
@@ -458,7 +476,8 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     const ledgerRoot = releaseLedgerRoot();
     version = await throughputChecklistVersion(join(roots.seatState, '..'), ledgerRoot);
     items = listChecklist(version, ledgerRoot).items;
-    try {
+    // Core read done (lands · this board's greens): the other boards only refine «lands without a cell».
+    if (!budget.skip('other-boards', unmeasured)) try {
       const { assignedVersions } = await import('../release-loop/feature-store.js');
       const curBase = version.trim().replace(/-.*$/u, '').toLowerCase();
       for (const otherVer of assignedVersions(ledgerRoot)) {
@@ -488,7 +507,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     sweepRows: sweep.rows,
     ...(sweep.error ? { sweepReadError: sweep.error } : {}),
     ...(landedData ? { localPrMeta: landedData.metaByPr } : {}),
-    ...(repo ? { readMergedPrs: (pending) => fetchMergedPrMetaViaGh(cwd, pending) } : {}),
+    ...(repo && budget.left() > 0 ? { readMergedPrs: (pending) => fetchMergedPrMetaViaGh(cwd, pending) } : {}),
   });
   const landsWithoutCell = cellLinkScope.currentBoardUnlinked;
   if (cellLinkScope.sourceReadFailed.length > 0) unmeasured.push(`cell-link-source-read-failed(${cellLinkScope.sourceReadFailed.length})`);
@@ -497,7 +516,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   let judgeReady: ThroughputSnapshot['judgeReady'] = null;
   let judgeVerdicts: JudgeVerdictLedgerState | undefined;
   try {
-    if (version && items) {
+    if (version && items && !budget.skip('judge-ready', unmeasured)) {
       const { createDiskReceiptProbe, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
       const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
       const baseProbe = createDiskReceiptProbe(PREGATE_GREEN_DIR);
@@ -552,18 +571,20 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   let openPrs: TpOpenPr[] | null = null;
   try {
     if (!repo) throw new Error('no repo');
+    if (budget.skip('open-prs', unmeasured)) throw new SkippedProbe();
     const gh = resolveCliBin('gh');
     if (!gh) throw new Error('gh not found');
-    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); // Source: one list per controller run.
+    // Source: one list per controller run · the cap is clamped to the step budget left (a slow gh never eats the hard kill).
+    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
     openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
       .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft,
         ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}) }));
-  } catch (e) { unmeasured.push(`open-prs(${short(e)})`); }
+  } catch (e) { if (!(e instanceof SkippedProbe)) unmeasured.push(`open-prs(${short(e)})`); }
   // PR-ZOMBIE-AGING: supply = fresh PRs only (11-28 «141 waiting» was mostly week-old #36xxx–#38xxx heads).
   const aging = livePrAgingPolicy();
   if (!aging) unmeasured.push('pr-aging policy(graphs/policies/pr-aging.yaml)');
-  const supply = openPrs ? splitSupply(openPrs, repo ? headCommitTimes(cwd, openPrs.map(p => p.head)) : new Map(), aging, nowMs) : null;
+  const supply = openPrs ? splitSupply(openPrs, repo ? headCommitTimes(cwd, openPrs.map(p => p.head), budget.timeout(30_000)) : new Map(), aging, nowMs) : null;
   const openHeads = supply ? supply.heads : null;
   const ledger = readLandLedger(roots.stateRoot, nowMs, openHeads);
   type LastTick = { at?: string; mode?: string; readyNotLanded?: number; phases?: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } };
@@ -584,22 +605,31 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
       });
   } catch (e) { unmeasured.push(`receipts(${short(e)})`); }
 
+  // One federated pane list in process serves the hand pool and the idle judges (was: a second list through an `els ls` child).
+  let panesOnce: Promise<readonly Record<string, unknown>[] | null> | null = null;
+  const panes = () => (panesOnce ??= (opts.panes ?? (async () => (await (await import('../els/federation-client.js')).federationPanesForPool()) as readonly Record<string, unknown>[] | null))());
   let hands: ThroughputSnapshot['hands'] = null;
   try {
-    const { liveHandPool } = await import('../seat/hand-pool-live.js');
-    const { isJudgeHand } = await import('../seat/hand-pool.js');
-    const pool = await liveHandPool({ now: nowMs });
-    hands = { free: pool.filter(h => h.state === 'idle' && !h.cell && !isJudgeHand(h.seat)).map(h => h.seat),
-      holdingIdle: pool.filter(h => h.state === 'idle' && !!h.cell).map(h => h.seat), working: pool.filter(h => h.state === 'working').length };
+    if (!budget.skip('hands', unmeasured)) {
+      const { isJudgeHand } = await import('../seat/hand-pool.js');
+      const pool = opts.handPool ? await opts.handPool()
+        : await (await import('../seat/hand-pool-live.js')).liveHandPool({ now: nowMs, ...(await (async () => { const p = await panes(); return p ? { panes: p } : {}; })()) });
+      hands = { free: pool.filter(h => h.state === 'idle' && !h.cell && !isJudgeHand(h.seat)).map(h => h.seat),
+        holdingIdle: pool.filter(h => h.state === 'idle' && !!h.cell).map(h => h.seat), working: pool.filter(h => h.state === 'working').length };
+    }
   } catch (e) { unmeasured.push(`hands(${short(e)})`); }
   let judgesIdle: ThroughputSnapshot['judgesIdle'] = null;
   try {
-    const [{ isJudgeHand }, { defaultConditionProbes }] = await Promise.all([import('../seat/hand-pool.js'), import('./trigger-conditions.js')]);
-    judgesIdle = (await defaultConditionProbes().idleSeats()).map(x => x.seat.toUpperCase()).filter(isJudgeHand).sort();
+    if (!budget.skip('judges-idle', unmeasured)) {
+      const [{ isJudgeHand }, { idleSeatsFromPanes }] = await Promise.all([import('../seat/hand-pool.js'), import('../kit/els-idle/index.js')]);
+      const p = await panes();
+      if (!p) throw new Error('els panes unreadable');
+      judgesIdle = idleSeatsFromPanes(p as Parameters<typeof idleSeatsFromPanes>[0]).map(x => x.seat.toUpperCase()).filter(isJudgeHand).sort();
+    }
   } catch (e) { unmeasured.push(`judges-idle(${short(e)})`); }
   let frozen: ThroughputSnapshot['frozen'] = null;
   let blockedHands: ThroughputSnapshot['blockedHands'] = null;
-  try {
+  if (!budget.skip('frozen', unmeasured)) try {
     const { openMsgStoreReadOnly } = await import('../msg/msg-store.js');
     const ladder = await import('../msg/hand-raise-ladder.js');
     const store = openMsgStoreReadOnly();
@@ -620,7 +650,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   let readyCells: number | null = null;
   let supplyVersion: { version: string; reason: string; line: string } | null = null;
   let supplyItems = items;
-  if (version) {
+  if (version && !budget.skip('supply-version', unmeasured)) {
     try {
       const { liveWorkingVersion } = await import('../release-loop/working-version.js');
       const { releaseLedgerRoot } = await import('../instance/resolve.js');
@@ -672,37 +702,66 @@ export function liveThroughputActuators(roots: TpRoots, nowMs = Date.now()): Thr
   };
 }
 
+/** OP-PULSE-MEASURE-WRITER — the row a run that could not measure leaves (verdict `unmeasured` · lands/greens null — never 0).
+ *  Readers skip null numbers (kpi-drop · stage-slots · fed-analyst) and the top-blocker shows the verdict, so a broken
+ *  measure is a visible blocker, not a silent stale row. */
+export function unmeasuredVerdictRow(at: string, reason: string): Record<string, unknown> {
+  return { at, verdict: 'unmeasured', lever: 'none', lands: null, greens: null, active: [], signal: `throughput controller unmeasured: ${reason}`.slice(0, 240),
+    actor: 'machine', owner: 'TC', sent: 0, inflight: 0, failed: 0, unmeasured: [reason.slice(0, 160)] };
+}
+
+export function appendVerdictRow(stateRoot: string, row: Record<string, unknown>): void {
+  const p = throughputLedgerPath(stateRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  appendFileSync(p, `${JSON.stringify(row)}\n`);
+}
+
 /**
- * One controller run: snapshot → verdict → (live: machine levers + safety cards) → board line → block.
+ * One controller run: snapshot → verdict → (live: machine levers + safety cards) → verdict row → board line → block.
  * `stage` = live (the pulse) | manual (`eln pulse next` / `eln pulse throughput` without --execute: read only).
+ * OP-PULSE-MEASURE-WRITER: the live verdict row is written right after the levers — before the fail-open follow-ups — and a
+ * snapshot that throws still leaves an UNMEASURED row. Follow-ups past the step budget are skipped and named in the block.
  */
-export async function runThroughputLive(roots: TpRoots, now: Date, stage: string): Promise<{ block: string; line: string; head: string }> {
-  const snap = await liveThroughputSnapshot(roots, now);
+export async function runThroughputLive(roots: TpRoots, now: Date, stage: string, opts: TpReadOptions = {}): Promise<{ block: string; line: string; head: string }> {
+  const budget = opts.budget ?? UNBOUNDED;
+  let snap: ThroughputSnapshot;
+  try { snap = await liveThroughputSnapshot(roots, now, opts); }
+  catch (e) {
+    const reason = `snapshot failed: ${short(e)}`;
+    if (stage === 'live') appendVerdictRow(roots.stateRoot, unmeasuredVerdictRow(now.toISOString(), reason));
+    const line = `처리량 측정 불가 — ${reason}`;
+    return { block: `## 처리량 제어 (throughput controller)\n${line}`, line, head: line };
+  }
   const verdict = decideThroughput(snap);
-  const actuators = stage === 'live' ? liveThroughputActuators(roots, now.getTime()) : null;
+  const actuators = stage === 'live' ? opts.actuators ?? liveThroughputActuators(roots, now.getTime()) : null;
   const did = await executeThroughput(verdict, actuators, stage);
   const line = boardLine(verdict);
-  // LIAISON-MAP (C): the one situation file every coordinator · loop · OP turn reads (same numbers, one source) — every run
-  let situation: Awaited<ReturnType<typeof import('../kit/liaison/live.js')['writeSituation']>> = null;
-  try { situation = (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, snap); } catch { /* fail-open: turns read the previous file */ }
   if (stage === 'live') {
-    // WIP-GUARD-AUTOPARK «손 전환 지연» — a hand still not switched past the DSP threshold = one incident per hand (owner DSP)
-    try { if (situation?.handSwitch) (await import('../kit/work-pull/hand-switch-live.js')).syncHandSwitchSlow(roots.stateRoot, situation.handSwitch, now); } catch { /* fail-open */ }
-    // LIAISON-MAP (B): land graph silent with PRs ready = the land-stall incident (owner + liaison-map subscribers hear it)
-    try { const dead = verdict.active.find(a => a.kind === 'land-dead'); (await import('../kit/liaison/live.js')).syncLandStall(roots.stateRoot, dead ? { signal: dead.signal } : null, now); } catch { /* fail-open */ }
     const p = throughputNowPath(roots.seatState); mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, `${line}\n\n${renderThroughputBlock(verdict, did)}\n`);
-    mkdirSync(dirname(throughputLedgerPath(roots.stateRoot)), { recursive: true });
     // OP-TURN-STATE-FIRST: the verdict row carries the signal, the actor and what the machine actions did — the top-blocker
     // rank (kit/top-blocker) reads AUTO only from cards actually sent or still in flight (never from «would»).
     const n = (st: string, ev?: string) => did.filter(d => d.status === st && (ev === undefined || d.evidence === ev)).length;
-    appendFileSync(throughputLedgerPath(roots.stateRoot), `${JSON.stringify({ at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
-      signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed') })}\n`);
-    // OP-TURN-KPI-FIRST ③ — the KPI-tree root below target × drop.below_ratio on drop.consecutive rows = ONE OP incident (fail-open)
-    try { (await import('../kit/kpi-drop/live.js')).syncKpiDrop(roots.stateRoot, { slots: snap.land?.slots ?? null, idleHands: situation?.idleHands ?? null }, now); } catch { /* fail-open */ }
-    // KPI-WHY «왜?» 카드 — the same tick asks the weakest stage's owner WHY (ask · answer · escalate · upstream · recover · fail-open)
-    try { (await import('../kit/kpi-drop/why-live.js')).syncKpiWhy(roots.stateRoot, now); } catch { /* fail-open */ }
+    appendVerdictRow(roots.stateRoot, { at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
+      signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed'),
+      ...(snap.unmeasured?.length ? { unmeasured: snap.unmeasured.slice(0, 20) } : {}) });
   }
+  // Fail-open follow-ups (each also runs next pulse): past the step budget they wait for it — named, not silent.
+  const skipped: string[] = [];
+  // LIAISON-MAP (C): the one situation file every coordinator · loop · OP turn reads (same numbers, one source) — every run
+  let situation: Awaited<ReturnType<typeof import('../kit/liaison/live.js')['writeSituation']>> = null;
+  if (!budget.skip('situation', skipped)) { try { situation = (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, snap); } catch { /* fail-open: turns read the previous file */ } }
+  if (stage === 'live') {
+    // WIP-GUARD-AUTOPARK «손 전환 지연» — a hand still not switched past the DSP threshold = one incident per hand (owner DSP)
+    if (!budget.skip('hand-switch', skipped)) { try { if (situation?.handSwitch) (await import('../kit/work-pull/hand-switch-live.js')).syncHandSwitchSlow(roots.stateRoot, situation.handSwitch, now); } catch { /* fail-open */ } }
+    // LIAISON-MAP (B): land graph silent with PRs ready = the land-stall incident (owner + liaison-map subscribers hear it)
+    if (!budget.skip('land-stall', skipped)) { try { const dead = verdict.active.find(a => a.kind === 'land-dead'); (await import('../kit/liaison/live.js')).syncLandStall(roots.stateRoot, dead ? { signal: dead.signal } : null, now); } catch { /* fail-open */ } }
+    // OP-TURN-KPI-FIRST ③ — the KPI-tree root below target × drop.below_ratio on drop.consecutive rows = ONE OP incident (fail-open)
+    if (!budget.skip('kpi-drop', skipped)) { try { (await import('../kit/kpi-drop/live.js')).syncKpiDrop(roots.stateRoot, { slots: snap.land?.slots ?? null, idleHands: situation?.idleHands ?? null }, now); } catch { /* fail-open */ } }
+    // KPI-WHY «왜?» 카드 — the same tick asks the weakest stage's owner WHY (ask · answer · escalate · upstream · recover · fail-open)
+    if (!budget.skip('kpi-why', skipped)) { try { (await import('../kit/kpi-drop/why-live.js')).syncKpiWhy(roots.stateRoot, now); } catch { /* fail-open */ } }
+  }
+  const tail = skipped.length ? `\n- 예산 초과로 다음 박동에: ${skipped.join(' · ')}` : '';
   // OP-TURN-KPI-FIRST ② (pulse) — the pulse turn's fixed first line(s): the same verdict, the lever's owner, a wake line for a machine lever
   let head = line;
   try {
@@ -711,5 +770,5 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
     head = kd.pulseHeadLines({ lands: verdict.measured.lands, greens: verdict.measured.greens, targets: verdict.measured.targets, binding: verdict.binding.kind,
       lever: verdict.lever.id, actor: verdict.lever.actor, owner: verdict.lever.owner, wake: LEVERS[verdict.binding.kind]?.wake ?? null }, open).join('\n');
   } catch { head = line; }
-  return { block: renderThroughputBlock(verdict, did), line, head };
+  return { block: `${renderThroughputBlock(verdict, did)}${tail}`, line, head };
 }

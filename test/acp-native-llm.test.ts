@@ -12,6 +12,8 @@ import { AcpLlmError, classifyAcpLlmError } from '../src/llm/acp-llm/errors';
 import { AcpLlmPool, defaultPoolPolicy, type AcpPoolPolicy } from '../src/llm/acp-llm/pool';
 import { acpLlmCapabilities, makeAcpLlmProvider, readAcpSubscriptionUsage, type AcpCallMetrics } from '../src/llm/acp-llm/provider';
 import { mapMessagesToAcpPrompt, parseContractReply } from '../src/llm/acp-llm/prompt';
+import { readPromptUsage } from '../src/llm/acp-llm/protocol';
+import { getSessionSummary, recordUsage, resetSessionMetrics } from '../src/prompt-cache/metrics';
 import { acpLlmProviderForModel } from '../src/llm/acp-llm/route';
 
 const FAKE: AcpBackendSpec = {
@@ -178,11 +180,26 @@ describe('scenes A1–A11 against the fake ACP server', () => {
     expect(pool.stats().workers).toBe(1);
   }, 15_000);
 
+  test('ACP-PARITY-CACHE-FIELD: v2 idle usage → cache read/write tokens tagged with the brain, as a native turn', () => {
+    // 12-03 claude-agent-acp 0.114.0 capture shape (`state_update idle usage`).
+    const read = readPromptUsage({ inputTokens: 2, outputTokens: 3, cachedReadTokens: 41000, cachedWriteTokens: 560, totalTokens: 41565 }, 'claude-sonnet-5-5', 'end_turn');
+    expect(read).toEqual({ model: 'claude-sonnet-5-5', inputTokens: 2, outputTokens: 3, cacheReadInputTokens: 41000, cacheCreationInputTokens: 560, stopReason: 'end_turn' });
+    const usage = { provider: 'acp:claude' as const, ...read };
+    expect(usage).toEqual({ provider: 'acp:claude', model: 'claude-sonnet-5-5', inputTokens: 2, outputTokens: 3, cacheReadInputTokens: 41000, cacheCreationInputTokens: 560, stopReason: 'end_turn' });
+    resetSessionMetrics();
+    recordUsage(usage);
+    const s = getSessionSummary();
+    expect(s.byProvider['acp:claude']).toEqual({ turns: 1, inputTokens: 2, outputTokens: 3, cacheReadInputTokens: 41000, cacheCreationInputTokens: 560 });
+    expect(s.hitRatePct).toBe(99);
+    expect(s.byProvider.unknown).toBeUndefined();
+    resetSessionMetrics();
+  });
+
   test('A1b plain text streams as deltas, then usage and finish', async () => {
     const { provider } = setup('agy');
     const events = await collect(provider.streamChat!([user('MARK:stream')], { model: 'agy:gemini-4-neon-high' }));
     expect(events.filter((e) => e.type === 'text').map((e) => (e as { delta: string }).delta)).toEqual(['one ', 'two ', 'three']);
-    expect(events.at(-2)).toEqual({ type: 'usage', usage: { model: 'gemini-4-neon-high', inputTokens: 21654, outputTokens: 29, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 27, stopReason: 'end_turn' } });
+    expect(events.at(-2)).toEqual({ type: 'usage', usage: { provider: 'acp:agy', model: 'gemini-4-neon-high', inputTokens: 21654, outputTokens: 29, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 27, stopReason: 'end_turn' } });
     expect(events.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
   }, 15_000);
 

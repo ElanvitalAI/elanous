@@ -13,7 +13,7 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   // warns when the removed ELANOUS_CONFIG_DIR env var disagrees with it.
   // Preserve that observable warning on hot routes without loading the
   // resolver for the common case where the ignored env var is absent.
-  if (['msg', 'pty', 'logs', 'tasks', 'tasks-read', 'tasks-advance'].includes(route) && process.env.ELANOUS_CONFIG_DIR !== undefined) {
+  if (['msg', 'pty', 'logs', 'tasks', 'tasks-read', 'tasks-advance', 'work'].includes(route) && process.env.ELANOUS_CONFIG_DIR !== undefined) {
     const { getElanousConfigDir } = await import('./elanous-config-dir.js');
     getElanousConfigDir();
   }
@@ -151,6 +151,16 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
             : redactDisplay(redactSecrets(selected));
           console.log(typeof display === 'string' ? display : JSON.stringify(display, null, 2));
         });
+      break;
+    }
+    case 'work': {
+      const { registerWorkCommands } = await import('./cli/work-cli.js');
+      registerWorkCommands(program);
+      break;
+    }
+    case 'gateway': {
+      const { registerGitGhCommands } = await import('./cli/git-gh-cli.js');
+      registerGitGhCommands(program);
       break;
     }
     case 'q': {

@@ -71,8 +71,24 @@ elanous loop activity
 
 ## Agent definitions and auditing
 
-Some loop agents are packaged as plugins. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` points to its `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. The example auditor tracks `watch_only_agents` and `audit_age_min`; these are measures of its configured fleet, not guarantees about an unrelated installation. Review its permissions and configuration before installing it. See [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](build-a-loop-agent.md#inspect-a-yaml-agent-definition).
+Some loop agents are packaged as plugins. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` uses its `loopAgent` pointer to name its `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. The example auditor tracks `watch_only_agents` and `audit_age_min`; these are measures of its configured fleet, not guarantees about an unrelated installation. Review its permissions and configuration before installing it. See [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](build-a-loop-agent.md#inspect-a-yaml-agent-definition).
 
 ## For developers — build your own
 
 See [Build a loop agent](build-a-loop-agent.md).
+
+### Audit your supervising agents as an owner
+
+0.3.39 includes a built-in auditor that checks supervising agents and flags agents that only watch instead of acting. Its intended role is to surface evidence and raise bounded follow-up—not to silently rewrite another agent's definition or take over the decision owner’s authority.
+
+Start with read-only inventory and status commands:
+
+```bash
+elanous loop index
+elanous loop list
+elanous loop status supervisor-auditor-agent
+```
+
+The index reports overlapping supervising units. The list is intended to show available loops and their schedule state, and status is intended to show the selected loop and recent runs. On the installed 0.4.3-dev.0 build checked on 2026-12-03, `loop index` exited 0, while both `loop list` and `loop status supervisor-auditor-agent` exited 1 with `invalid loop root for plugin-scout`. Treat that as a failed read, not as an empty fleet or a successful audit. Compare the definitions, triggers, and recorded outcomes before changing a supervisor. A report that a check ran is not by itself proof that every agent's work was effective: inspect the evidence and whether an agent produced an outcome rather than only observing.
+
+The 0.3.39 release notes describe an hourly fleet audit. The source definition also records a 15-minute tick and bounded actions; schedule details can differ from the summary cadence, so treat the installed status and current definition as authoritative for your build. The auditor may report or escalate, but does not independently change other loop-agent definitions. See [Elanous 0.3.39](0.3.39.md#what-you-get) for the release-level summary.

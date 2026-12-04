@@ -1,0 +1,141 @@
+# KD-PRACTICE-SIMPLE-TRACKS — the Copilot «Practice» preset: 10-minute goals by track (one or a few choices each), each with its own done-when, runnable
+# in any plain folder (no git) on Windows, macOS or Linux. Starting a practice goal writes its seed files into the folder the person
+# chose (a file that already exists is kept, never overwritten), then runs the conductor with these checks as done-when — the brain
+# does not rewrite them. Checks are `file` and `judge` only: no shell command, so nothing depends on python, grep or a POSIX shell.
+# Read by src/copilot/practice.ts · served by GET /v1/copilot/practice · scene KD-PRACTICE-10MIN.
+version: 1
+tracks:
+  - id: mice-rfp
+    track: MICE
+    label: RFP → scored outline
+    minutes: 10
+    goal: >-
+      Read rfp.md and write outline.md: a proposal outline as one Markdown table with the columns
+      Section | What we propose | RFP requirement | Score (1-5), one row for each numbered requirement in rfp.md (R1 to R6),
+      and a last row «Total» with the sum of the scores.
+    deliverable: outline.md — one scored table row per RFP requirement and a Total row
+    seed:
+      rfp.md: |
+        # RFP — Harbor City Home Living Fair 2027 (practice copy)
+
+        Organizer: Harbor City Exhibition Center · 3 days in May 2027 · about 12,000 visitors · 140 exhibitor booths.
+        We are looking for an event agency. Your proposal must answer each requirement below.
+
+        R1. Concept and theme for the fair that fits «living better in small homes».
+        R2. Floor plan for 140 booths with a clear visitor route and two rest areas.
+        R3. A seminar programme: at least six talks over three days, with speakers named by topic.
+        R4. Marketing plan to reach 12,000 visitors (online, outdoor and partner channels).
+        R5. Operations: staffing, safety and accessibility on site.
+        R6. Budget summary under 450,000,000 KRW, split by the areas above.
+
+        Proposals are scored 1 to 5 on each requirement. The highest total wins.
+    doneWhen:
+      - { id: c1, kind: file, path: outline.md, contains: Score }
+      - { id: c2, kind: file, path: outline.md, contains: Total }
+      - { id: c3, kind: judge, question: "Does outline.md hold one table row for each requirement R1 to R6 in rfp.md, each scored 1 to 5, and a Total row with their sum?", paths: [outline.md, rfp.md] }
+
+  - id: design-booth
+    track: Design
+    label: Booth photo → 3 variants
+    minutes: 10
+    goal: >-
+      Look at booth.svg (a picture of our exhibition booth) and make three design variants of it: variant-a.svg, variant-b.svg and
+      variant-c.svg. Keep the booth's size and layout; give each variant its own colour scheme and headline. Then write
+      variants.md with one line per variant file: its name, colours and who it is for.
+    deliverable: variant-a.svg, variant-b.svg, variant-c.svg and variants.md
+    seed:
+      booth.svg: |
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400">
+          <rect width="600" height="400" fill="#f4f4f4"/>
+          <rect x="60" y="80" width="480" height="260" fill="#ffffff" stroke="#333333" stroke-width="4"/>
+          <rect x="60" y="40" width="480" height="60" fill="#1d2751"/>
+          <text x="300" y="80" font-family="sans-serif" font-size="28" fill="#ffffff" text-anchor="middle">Living Better</text>
+          <rect x="100" y="250" width="160" height="70" fill="#c9c9c9"/>
+          <text x="180" y="292" font-family="sans-serif" font-size="16" text-anchor="middle">Counter</text>
+          <rect x="340" y="130" width="160" height="100" fill="#e0e0e0"/>
+          <text x="420" y="185" font-family="sans-serif" font-size="16" text-anchor="middle">Screen</text>
+        </svg>
+    doneWhen:
+      - { id: c1, kind: file, path: variant-a.svg, contains: "<svg" }
+      - { id: c2, kind: file, path: variant-b.svg, contains: "<svg" }
+      - { id: c3, kind: file, path: variant-c.svg, contains: "<svg" }
+      - { id: c4, kind: file, path: variants.md, contains: variant-c.svg }
+      - { id: c5, kind: judge, question: "Do variant-a.svg, variant-b.svg and variant-c.svg keep the booth layout of booth.svg while each uses a different colour scheme and headline?", paths: [variant-a.svg, variant-b.svg, variant-c.svg, booth.svg] }
+
+  # Management & site support — three choices (대표 12-04 Kyungdong practice: notice · quote/PO sheet · F&B plan)
+  - id: mgmt-notice
+    track: Management & site support
+    label: Move-in notice from the operating guideline
+    minutes: 10
+    goal: >-
+      Read guideline.md (the fair's operating guideline) and write notice.md: the move-in notice we send to exhibitors —
+      move-in date and hours, loading dock, vehicle and booth rules, move-out. Use only what the guideline says. For anything an
+      exhibitor needs that the guideline does not give (for example parking or the on-site contact), write the item and mark it
+      «확인 필요» instead of guessing.
+    deliverable: notice.md — the exhibitor move-in notice, with every missing item marked «확인 필요»
+    seed:
+      guideline.md: |
+        # Operating guideline — Harbor City Home Living Fair 2027 (practice copy)
+
+        - Show days: May 14–16, 2027, 10:00–18:00.
+        - Move-in: May 13, 08:00–20:00. Exhibitors enter through Loading Dock B (north side).
+        - Vehicles at the dock: 30 minutes each, unload only. Forklifts are run by the venue crew.
+        - Booth build: no drilling into the hall floor; height limit 4 m; fire-retardant materials only.
+        - Electricity is switched on at 14:00 on move-in day.
+        - Move-out: May 16, 18:30–23:00. Nothing may be removed before 18:00 on May 16.
+    doneWhen:
+      - { id: c1, kind: file, path: notice.md, contains: "확인 필요" }
+      - { id: c2, kind: file, path: notice.md, contains: Loading Dock B }
+      - { id: c3, kind: judge, question: "Does notice.md give exhibitors the move-in date and hours, Loading Dock B, the vehicle and booth rules and the move-out time from guideline.md, and mark parking and the on-site contact as «확인 필요» because the guideline does not give them?", paths: [notice.md, guideline.md] }
+
+  - id: mgmt-quote
+    track: Management & site support
+    label: Quote and order sheet with SUMIFS and XLOOKUP
+    minutes: 10
+    goal: >-
+      From items.csv (price list) and orders.csv (what each vendor supplies), build quote.csv: one row per order line with the
+      unit price looked up by code with XLOOKUP and the line amount, then one total row per vendor with SUMIFS. Then write
+      check.md: the value each formula gives on these sample rows (each line amount, each vendor total and the grand total), so the
+      sheet can be checked by hand before it is used.
+    deliverable: quote.csv with XLOOKUP and SUMIFS formulas, and check.md with the values they give on the sample rows
+    seed:
+      items.csv: |
+        code,item,unit_price
+        A-01,Table,45000
+        A-02,Chair,12000
+        A-03,Banner stand,30000
+        A-04,Extension cord,8000
+      orders.csv: |
+        vendor,code,qty
+        Rental Co,A-01,10
+        Rental Co,A-02,40
+        Print Co,A-03,6
+        Rental Co,A-04,15
+        Print Co,A-03,4
+    doneWhen:
+      - { id: c1, kind: file, path: quote.csv, contains: XLOOKUP }
+      - { id: c2, kind: file, path: quote.csv, contains: SUMIFS }
+      - { id: c3, kind: judge, question: "Does check.md give the vendor totals Rental Co 1,050,000 and Print Co 300,000 and the grand total 1,350,000, matching items.csv and orders.csv?", paths: [check.md, items.csv, orders.csv] }
+
+  - id: mgmt-fnb
+    track: Management & site support
+    label: F&B menu and quantity sheet
+    minutes: 10
+    goal: >-
+      Read brief.md (headcount, budget and meals for the opening day) and plan the food and drinks: write menu.md (the lunch and
+      the two coffee breaks) and quantities.csv with one row per item: item, per person, quantity, unit cost, total, and a last row
+      with the grand total. Plan for the full headcount, with vegetarian portions as the brief asks, and stay within the budget.
+    deliverable: menu.md and quantities.csv within the budget
+    seed:
+      brief.md: |
+        # F&B brief — opening day (practice copy)
+
+        - Headcount: 150 guests and 30 staff.
+        - Meals: one lunch (12:00) and two coffee breaks (10:30 and 15:30).
+        - 10% of the lunches must be vegetarian.
+        - Budget for the day: 5,400,000 KRW, everything included.
+        - Unit costs from the caterer: lunch box 18,000 · vegetarian lunch box 18,000 · coffee break set 6,000 per person per break.
+    doneWhen:
+      - { id: c1, kind: file, path: menu.md, contains: Lunch }
+      - { id: c2, kind: file, path: quantities.csv, contains: "180" }
+      - { id: c3, kind: judge, question: "Do menu.md and quantities.csv plan one lunch and two coffee breaks for 180 people with at least 18 vegetarian lunches, and is the grand total at most 5,400,000 KRW?", paths: [quantities.csv, menu.md, brief.md] }

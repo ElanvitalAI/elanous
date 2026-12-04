@@ -3,13 +3,16 @@
 // then calls the canonical turn-boundary stop door (`requestSeatStop`), avoiding queue-flood races
 // and raw SIGTERM workarounds.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { emitTurnLife } from '../../debug/turn-life.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { approvalCardDir, FileApprovalCardStore, isApprovalId } from '../../hitl/store.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import type { Message, MsgStore } from '../../msg/msg-store.js';
 import type { SeatControlMode } from '../../seat/seat-control.js';
+import { resolveSeatIdentity } from '../../seat/seat-identity.js';
 import { requestSeatStop, type SeatStopRequest, type SeatStopResult } from '../../tui/seat-stop-port.js';
 
 export const SEAT_SELF_EXIT_TOOL_NAME = 'SeatSelfExit';
@@ -20,15 +23,15 @@ export function buildSeatSelfExitTool(): LLMToolSpec {
   return {
     name: SEAT_SELF_EXIT_TOOL_NAME,
     description:
-      'Gracefully exit this seat TUI at the current turn boundary after verifying the HANDOFF closing line and authority '
-      + '(human approval or an OP/crown decision mail in the message ledger). Never aborts the active turn mid-flight: '
+      'Gracefully exit this seat TUI at the current turn boundary after verifying authority and recording the HANDOFF closing line '
+      + '(approved human card or human/OP decision mail addressed to this seat with ref seat-self-exit:approved:<SEAT>). Never aborts the active turn mid-flight: '
       + 'arms the canonical seat-stop door so no queued mail opens a new turn, checkpoints, and exits cleanly when this turn settles.',
     parameters: {
       type: 'object',
       properties: {
         handoffPath: {
           type: 'string',
-          description: 'Path to the seat HANDOFF file whose closing line must be present before exiting.',
+          description: 'Path to the existing seat HANDOFF file to close before exiting.',
         },
         closingMarker: {
           type: 'string',
@@ -41,7 +44,7 @@ export function buildSeatSelfExitTool(): LLMToolSpec {
         },
         approvalEvidence: {
           type: 'string',
-          description: 'Required when approvalType="human": concrete human approval note or decision card ID.',
+          description: 'Required when approvalType="human": human decision message ID or an approved card titled "SeatSelfExit: <SEAT>".',
         },
         opMailId: {
           type: 'integer',
@@ -121,11 +124,17 @@ export type SelfExitAuthorityVerification =
   | { readonly ok: false; readonly code: 'human-approval-missing' | 'op-mail-unverified'; readonly error: string };
 
 export interface SelfExitStoreLike {
-  getMessage(id: number): Pick<Message, 'id' | 'from' | 'to' | 'body' | 'crownDirective' | 'origin'> | null;
+  getMessage(id: number): Pick<Message, 'id' | 'from' | 'to' | 'body' | 'kind' | 'intent' | 'refs' | 'expiresAt' | 'crownDirective' | 'origin'> | null;
   close(): void;
 }
 
-/** Verify either explicit human approval evidence or a real OP/crown decision mail in the ledger. */
+function isExitApproval(msg: NonNullable<ReturnType<SelfExitStoreLike['getMessage']>>, seat: string | undefined): boolean {
+  return Boolean(seat && msg.to === seat && (msg.kind === 'decision' || msg.intent === 'decision')
+    && msg.refs?.includes(`seat-self-exit:approved:${seat}`)
+    && (!msg.expiresAt || (Number.isFinite(Date.parse(msg.expiresAt)) && Date.parse(msg.expiresAt) > Date.now())));
+}
+
+/** Verify either human approval evidence or an OP decision mail in the ledger. */
 export function verifySelfExitAuthority(
   input: {
     readonly approvalType: unknown;
@@ -133,14 +142,46 @@ export function verifySelfExitAuthority(
     readonly opMailId?: unknown;
     readonly seat?: string;
   },
-  deps: { readonly openStore?: () => SelfExitStoreLike } = {},
+  deps: { readonly openStore?: () => SelfExitStoreLike; readonly openCardStore?: () => Pick<FileApprovalCardStore, 'card' | 'answerOf'> } = {},
 ): SelfExitAuthorityVerification {
   if (input.approvalType === 'human') {
     const evidence = typeof input.approvalEvidence === 'string' ? input.approvalEvidence.trim() : '';
     if (!evidence) {
       return { ok: false, code: 'human-approval-missing', error: 'approvalType="human" requires non-empty approvalEvidence' };
     }
-    return { ok: true, kind: 'human', evidence };
+    if (isApprovalId(evidence)) {
+      try {
+        const cards = (deps.openCardStore ?? (() => new FileApprovalCardStore(approvalCardDir(elanousStateRoot()))))();
+        const card = cards.card(evidence);
+        const answer = cards.answerOf(evidence);
+        if (input.seat && card?.seat === input.seat && card.title === `SeatSelfExit: ${input.seat}`
+          && card.expiresAt > Date.now() && answer?.approved === true && answer.approvalId === evidence
+          && answer.at >= card.createdAt && answer.at < card.expiresAt && card.surfaces.includes(answer.surface as 'tui' | 'desktop' | 'telegram')) {
+          return { ok: true, kind: 'human', evidence: `card:${evidence}` };
+        }
+      } catch { /* an unreadable approval is not authority */ }
+      return { ok: false, code: 'human-approval-missing', error: 'human approval card could not be verified for this seat' };
+    }
+    const mailId = Number(evidence);
+    if (!Number.isSafeInteger(mailId) || mailId < 1 || !input.seat) {
+      return { ok: false, code: 'human-approval-missing', error: 'human approval requires a message ID and a seat' };
+    }
+    try {
+      const openStore = deps.openStore ?? (() => {
+        const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        return openMsgStore() as unknown as SelfExitStoreLike;
+      });
+      const store = openStore();
+      try {
+        const msg = store.getMessage(mailId);
+        if (!msg || msg.origin?.kind !== 'human' || !isExitApproval(msg, input.seat)) {
+          return { ok: false, code: 'human-approval-missing', error: 'human approval mail could not be verified for this seat' };
+        }
+        return { ok: true, kind: 'human', evidence: `mail:#${mailId}` };
+      } finally { store.close(); }
+    } catch {
+      return { ok: false, code: 'human-approval-missing', error: 'human approval mail could not be read' };
+    }
   }
   if (input.approvalType === 'op-mail') {
     const mailId = Number(input.opMailId);
@@ -151,18 +192,19 @@ export function verifySelfExitAuthority(
       const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
       return openMsgStore() as unknown as SelfExitStoreLike;
     });
-    const store = openStore();
     try {
+      const store = openStore();
+      try {
       const msg = store.getMessage(mailId);
       if (!msg) {
         return { ok: false, code: 'op-mail-unverified', error: `OP decision mail #${mailId} not found in message ledger` };
       }
-      const authorizedSender = msg.from === 'OP' || Boolean(msg.crownDirective || msg.origin?.delegatedByCrown);
+      const authorizedSender = msg.from === 'OP';
       if (!authorizedSender) {
         return {
           ok: false,
           code: 'op-mail-unverified',
-          error: `mail #${mailId} sender ${JSON.stringify(msg.from)} is not OP or a crown-delegated decision`,
+          error: `mail #${mailId} sender ${JSON.stringify(msg.from)} is not OP`,
         };
       }
       if (input.seat && msg.to !== input.seat && msg.to !== 'ALL') {
@@ -172,9 +214,15 @@ export function verifySelfExitAuthority(
           error: `mail #${mailId} recipient ${JSON.stringify(msg.to)} does not match seat ${JSON.stringify(input.seat)}`,
         };
       }
+      if (!isExitApproval(msg, input.seat)) {
+        return { ok: false, code: 'op-mail-unverified', error: `mail #${mailId} is not a current seat exit approval` };
+      }
       return { ok: true, kind: 'op-mail', opMailId: mailId, from: msg.from, to: msg.to };
-    } finally {
-      store.close();
+      } finally {
+        store.close();
+      }
+    } catch {
+      return { ok: false, code: 'op-mail-unverified', error: 'OP decision mail could not be read' };
     }
   }
   return { ok: false, code: 'human-approval-missing', error: 'approvalType must be "human" or "op-mail"' };
@@ -185,6 +233,7 @@ export interface SeatSelfExitDeps {
   readonly seat?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly openStore?: () => SelfExitStoreLike;
+  readonly openCardStore?: () => Pick<FileApprovalCardStore, 'card' | 'answerOf'>;
   readonly requestStop?: (request: SeatStopRequest) => Promise<SeatStopResult>;
   readonly id?: () => string;
   readonly turnLifeLog?: (event: string, data: Record<string, unknown>) => void;
@@ -212,8 +261,8 @@ export type SeatSelfExitResult =
 /**
  * Single formal entry point for seat self-exit:
  *   1) Refuse headless harness children (`ELANOUS_HARNESS_ROLE`).
- *   2) Verify HANDOFF closing line on disk (regular file, non-empty, closing marker).
- *   3) Verify authority (human approval or OP/crown decision mail in MsgStore).
+ *   2) Verify seat identity and human or OP authority.
+ *   3) Write and verify the HANDOFF closing line.
  *   4) Arm the canonical turn-boundary seat-stop door (`requestSeatStop`).
  */
 export async function dispatchSeatSelfExit(
@@ -239,18 +288,11 @@ export async function dispatchSeatSelfExit(
   }
   const mode: Exclude<SeatControlMode, 'force'> = rawMode;
 
-  const handoffPath = typeof args.handoffPath === 'string' ? args.handoffPath : '';
-  const closingMarker = typeof args.closingMarker === 'string' ? args.closingMarker : undefined;
-  const handoff = verifyHandoffClosingLine(handoffPath, {
-    ...(deps.cwd ? { cwd: deps.cwd } : {}),
-    ...(closingMarker ? { closingMarker } : {}),
-  });
-  if (!handoff.ok) {
-    try { debug.log('seat-self-exit', 'refused', { code: handoff.code, error: handoff.error }); } catch { /* fail-open */ }
-    return { ok: false, code: handoff.code, error: handoff.error, output: `SeatSelfExit refused (${handoff.code}): ${handoff.error}` };
+  const seat = deps.seat ?? resolveSeatIdentity({ cwd: deps.cwd ?? process.cwd(), env })?.seat;
+  if (!seat || (typeof args.seat === 'string' && args.seat.trim().toUpperCase() !== seat)) {
+    const error = 'SeatSelfExit requires the current seat identity to match the approval recipient';
+    return { ok: false, code: 'seat-unverified', error, output: `SeatSelfExit refused: ${error}` };
   }
-
-  const seat = deps.seat ?? (typeof args.seat === 'string' && args.seat.trim() ? args.seat.trim() : undefined);
   const authority = verifySelfExitAuthority(
     {
       approvalType: args.approvalType,
@@ -258,7 +300,7 @@ export async function dispatchSeatSelfExit(
       opMailId: args.opMailId,
       ...(seat ? { seat } : {}),
     },
-    { ...(deps.openStore ? { openStore: deps.openStore } : {}) },
+    { ...(deps.openStore ? { openStore: deps.openStore } : {}), ...(deps.openCardStore ? { openCardStore: deps.openCardStore } : {}) },
   );
   if (!authority.ok) {
     try { debug.log('seat-self-exit', 'refused', { code: authority.code, error: authority.error }); } catch { /* fail-open */ }
@@ -266,6 +308,48 @@ export async function dispatchSeatSelfExit(
   }
 
   const requestId = `self-exit-${(deps.id ?? randomUUID)()}`;
+  const handoffPath = typeof args.handoffPath === 'string' ? args.handoffPath.trim() : '';
+  if (!handoffPath) {
+    const error = 'handoffPath is required';
+    return { ok: false, code: 'handoff-closing-missing', error, output: `SeatSelfExit refused: ${error}` };
+  }
+  const resolvedPath = resolve(deps.cwd ?? process.cwd(), handoffPath);
+  const requestedMarker = typeof args.closingMarker === 'string' ? args.closingMarker.trim() : '';
+  if (requestedMarker) {
+    try {
+      const prior = verifyHandoffClosingLine(resolvedPath, { closingMarker: requestedMarker });
+      if (!prior.ok) return { ok: false, code: prior.code, error: prior.error, output: `SeatSelfExit refused (${prior.code}): ${prior.error}` };
+    } catch {
+      const error = 'HANDOFF closing marker could not be read';
+      return { ok: false, code: 'handoff-closing-missing', error, output: `SeatSelfExit refused: ${error}` };
+    }
+  }
+  const authorityRef = authority.kind === 'op-mail' ? `op-mail:#${authority.opMailId}` : `human:${authority.evidence}`;
+  try { life('turn-life:seat-self-exit-authority', { seat, requestId, authority: authorityRef }); } catch { /* observability is fail-open */ }
+  const closingLine = `## HANDOFF COMPLETE: seat=${seat} authority=${authorityRef} request=${requestId}`;
+  try {
+    const fd = openSync(resolvedPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('HANDOFF is not a regular file');
+      writeSync(fd, `\n${closingLine}\n`);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+  } catch (cause) {
+    const error = `HANDOFF closing write failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    try { debug.log('seat-self-exit', 'refused', { code: 'handoff-write-failed', error }); } catch { /* fail-open */ }
+    return { ok: false, code: 'handoff-write-failed', error, output: `SeatSelfExit refused: ${error}` };
+  }
+  let handoff: HandoffClosingVerification;
+  try {
+    handoff = verifyHandoffClosingLine(resolvedPath, { closingMarker: closingLine });
+  } catch (cause) {
+    const error = `HANDOFF closing read failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    return { ok: false, code: 'handoff-closing-missing', error, output: `SeatSelfExit refused: ${error}` };
+  }
+  if (!handoff.ok) {
+    return { ok: false, code: handoff.code, error: handoff.error, output: `SeatSelfExit refused (${handoff.code}): ${handoff.error}` };
+  }
+  try { life('turn-life:seat-self-exit-handoff', { seat, requestId, handoffPath: handoff.resolvedPath, closingLine: handoff.closingLine }); } catch { /* observability is fail-open */ }
   const requestStop = deps.requestStop ?? requestSeatStop;
   const stopResult = await requestStop({ requestId, mode });
 

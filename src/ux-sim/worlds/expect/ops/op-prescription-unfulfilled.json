@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-PRESCRIPTION-UNFULFILLED": {
+      "expect": "red",
+      "reason": "The message follow-up ledger does not record the prescription content.",
+      "redReason": "prescription commitment content is not recorded in the ledger"
+    }
+  }
+}

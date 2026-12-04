@@ -8,6 +8,7 @@
 // driver never picks an organ. The registry row is `elan:<instance id>`.
 import type { ElanHandle, ElanResult } from '../loop-agent/v5/elan-life.js';
 import type { FleetDriver, FleetSpawnInput } from './fleet.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 
 /** Starts one Elan for a spawn request (production: the template from graphs/loop-agents/_templates · the host's world guide). */
 export type ElanStarter = (input: FleetSpawnInput) => Promise<ElanHandle | { readonly refused: string }>;
@@ -30,9 +31,9 @@ export function createElanFleetDriver(start: ElanStarter, door: ElanNoteDoor | n
   return {
     id: 'elan',
 
-    async spawn(input, _policy, emit) {
+    async spawn(input, _policy, emit, fleetPolicy) {
       if (!input.goal) throw new Error('an Elan needs a goal');
-      const h = await start(input);
+      const h = await start({ ...input, goal: buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)) });
       if ('refused' in h) throw new Error(h.refused);
       const entry: { handle: ElanHandle; result: ElanResult | null; done: Promise<void> } = { handle: h, result: null, done: Promise.resolve() };
       entry.done = h.done.then((r) => { entry.result = r; emit({ kind: 'result', ok: r.verdict === 'done', summary: elanSummary(r) }); },

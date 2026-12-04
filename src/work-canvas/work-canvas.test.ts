@@ -66,7 +66,7 @@ const api = (s: ReturnType<typeof fresh>, authorized = true) => (path: string, i
   });
 
 test('WORK-POLICY — the shipped file parses; a column set that leaves a status out is refused', () => {
-  expect(POLICY.board.columns.map((c) => c.label)).toEqual(['To do', 'Doing', 'Review · Needs you', 'Done']);
+  expect(POLICY.board.columns.map((c) => c.label)).toEqual(['To do', 'Doing', 'Review', 'Needs you', 'Done']);
   expect(POLICY.store.waitMaxMs).toBe(25000);
   const broken = readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'policies', 'work-canvas.yaml'), 'utf8').replace('status: [done]', 'status: [running]');
   expect(() => parseWorkCanvasPolicy(broken)).toThrow('leave status done without a column');
@@ -82,7 +82,8 @@ test('WORK-BOARD — mid-run: To do · Doing · Needs you · Done with owners, k
   const publish = board.columns[0]!.cards.find((c) => c.id === 'publish')!;
   expect([publish.kind, publish.kindDerived]).toEqual(['code', false]);
   expect(col('doing')).toEqual([]);
-  expect(col('review')).toEqual(['booth-image']);
+  expect(col('review')).toEqual([]);
+  expect(col('needs')).toEqual(['booth-image']);
   expect(col('done')).toEqual(['rfp-analyze']);
   const done = board.columns.find((c) => c.id === 'done')!.cards[0]!;
   expect(done.owner).toEqual({ kind: 'elan', id: 'elan-mice', name: 'MICE Elan', dept: 'mice', deptLabel: 'MICE', color: '#5b5bd6' });
@@ -90,7 +91,8 @@ test('WORK-BOARD — mid-run: To do · Doing · Needs you · Done with owners, k
   expect(done.kindDerived).toBe(true);
   expect(done.elapsedMs).toBe(65000);
   expect(done.note).toBe('rfp-analyze → ok in 65s');
-  const booth = board.columns.find((c) => c.id === 'review')!.cards[0]!;
+  const booth = board.columns.find((c) => c.id === 'needs')!.cards[0]!;
+  expect([booth.node, booth.decision]).toEqual(['booth-image', null]);
   expect(booth.status).toBe('needs-you');
   expect(booth.ask).toBe('Which part should change?');
   expect(booth.owner.kind).toBe('human');
@@ -186,7 +188,7 @@ test('GRAPH-RUN-BOARD — a graph runner v2 run folds onto the same board', () =
   });
   const board = workBoard(lines as unknown as OrganEvent[], POLICY, new Date('2026-12-03T15:21:00.000Z'));
   expect(board.columns.map((c) => [c.id, c.cards.map((x) => `${x.id}:${x.status}`)])).toEqual([
-    ['todo', []], ['doing', []], ['review', ['c:needs-you', 'b:failed']], ['done', ['a:done']],
+    ['todo', []], ['doing', []], ['review', ['b:failed']], ['needs', ['c:needs-you']], ['done', ['a:done']],
   ]);
 });
 
@@ -194,4 +196,32 @@ test('REPLAY-LOG — JSONL, a JSON array and { events } all parse', () => {
   expect(parseOrganLog('{"type":"a"}\n{"type":"b"}\n').map((e) => e.type)).toEqual(['a', 'b']);
   expect(parseOrganLog('[{"type":"a"}]').map((e) => e.type)).toEqual(['a']);
   expect(parseOrganLog('{"events":[{"type":"c"}]}').map((e) => e.type)).toEqual(['c']);
+});
+
+test('STAGE-STALE-NEEDS-YOU-CARD — the organ kit\'s own ask/answer words close the card (no answered card left on Needs you)', () => {
+  const s = fresh();
+  const kit = [
+    { type: 'organ.formed', at: T(0), gen: 1, title: 'Event prep', nodes: [{ id: 'budget', label: 'Budget', dept: 'admin' }] },
+    { type: 'node.started', at: T(1), gen: 1, node: 'budget', dept: 'admin' },
+    { type: 'node.done', at: T(30), gen: 1, node: 'budget', dept: 'admin' },
+    { type: 'human.needed', at: T(31), gen: 1, node: 'ask-owner', ask: 'Schedule 9 weeks vs RFP 10 weeks', decision: 'D-20261203-02', choices: ['accept-with-note', 'rework-admin', 'stop'] },
+    { type: 'human.answered', at: T(40), gen: 1, node: 'ask-owner', decision: 'D-20261203-02', choice: 'accept-with-note', by: 'owner' },
+    { type: 'organ.dissolved', at: T(41), gen: 1, reason: 'goal met' },
+  ];
+  expect(s.store.append('kd-organ', kit)).toEqual({ appended: 6, lastSeq: 6 });
+  const lines = s.store.all('kd-organ')!;
+  expect(lines[3]!.decisionId).toBe('D-20261203-02');
+  expect([lines[4]!.type, lines[4]!.decisionId, lines[4]!.who, lines[4]!.text]).toEqual(['human.replied', 'D-20261203-02', 'owner', 'accept-with-note']);
+  const board = workBoard(lines, POLICY, new Date('2026-12-03T15:21:00.000Z'));
+  const col = (id: string) => board.columns.find((c) => c.id === id)!.cards.map((c) => c.id);
+  expect(col('needs')).toEqual([]);
+  expect(col('doing')).toEqual([]);
+  expect(col('done')).toEqual(['ask-owner', 'budget']);
+});
+
+test('STAGE-STALE-NEEDS-YOU-CARD — an Elan\'s own step that asked the person resumes (Doing), it is not marked done', () => {
+  const board = workBoard([...RUN, { ...LATER[0], v: 1, seq: 12, organ: 'kd-event-prep' }] as unknown as OrganEvent[], POLICY, new Date('2026-12-03T15:23:00.000Z'));
+  const col = (id: string) => board.columns.find((c) => c.id === id)!.cards.map((c) => c.id);
+  expect(col('needs')).toEqual([]);
+  expect(col('doing')).toEqual(['booth-image']);
 });

@@ -1,0 +1,566 @@
+// FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04) — the fleet conductor's pure verbs (no I/O). The graph
+// graphs/triggers/fleet-conductor.yaml runs them through its code nodes (./graph-nodes.ts); every number and every word they
+// match on is graphs/policies/fleet-conductor.yaml.
+//
+// S: a Claude subagent conducted the build fleet from scratch scripts — plannext.py (board → goals) · launch.sh / relaunch.sh
+//    (fleet batch on a host · retry on 0 slots) · parse.py / harvest.sh (envelopes → CHILD_RESULT → proof rows → pregate
+//    queue) · pgq.sh (light pregate) · onpass.sh / setproof.sh (LIGHT_PASS → ready at the same head → board evidence line).
+// C: it handed over every 30–60 min and the logic lived nowhere a reviewer or a sim could reach.
+// Q: which parts are pure decisions a scene can pin with literals?
+// A: these verbs — candidate pick · route · template fill · goal contract · batch-out parse · envelope harvest · failure class ·
+//    pregate verdict · next pregate host · evidence line. The graph nodes only move files and call ports around them.
+//
+// 세 얼굴: 관측 = each verb returns the reason with the value (route.why · verify errors · failure class) / 판단 근거 = the policy
+//          (no constant here) / 수복과 인계 = an unknown failure class or an unparseable batch output is `human`, never a guess.
+import { DEFAULT_HQ_REPO_SEGMENTS } from '../resource-facts/defaults.js';
+import { parse as parseYaml } from 'yaml';
+import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
+
+export type GoalKind = string;
+export type Route = 'goal' | 'decompose' | 'human';
+export type FailureAction = 'retry' | 'organ' | 'human' | 'next';
+
+export interface BoardItem {
+  readonly id: string;
+  readonly title?: string | null;
+  readonly status?: string | null;
+  readonly priority?: string | null;
+  readonly doneCriterion?: string | null;
+  /** the seat that owns the cell (a coordinator · a hand · `OP/claude`) */
+  readonly owner?: string | null;
+  /** the hand that holds the cell right now (a claim) */
+  readonly writer?: { readonly seat?: string; readonly at?: string } | null;
+  readonly dispatchKind?: string | null;
+  readonly disposition?: string | null;
+}
+
+export interface Candidate {
+  readonly id: string;
+  readonly version: string;
+  readonly priority: string;
+  readonly title: string;
+  readonly done: string;
+  readonly kind: GoalKind;
+  readonly world: string;
+}
+
+export interface RouteRule { readonly route: Route; readonly id?: RegExp; readonly text?: RegExp; readonly why: string }
+export interface FailureClassRule { readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null }
+
+export interface FleetConductorPolicy {
+  readonly board: {
+    /** future boards read after the working board (release line order · the same walk `eln work next` uses) */
+    readonly lookahead: number;
+    /** hard ceiling on goals one tick writes, whatever the deficit says */
+    readonly goalsPerTickMax: number;
+    /** the throughput controller's lands-per-hour row older than this = unmeasured (room decides alone) */
+    readonly throughputFreshMin: number;
+    /** cell fields that say «not for a fleet capsule» (owner · claim · dispatch kind · disposition) — never a cell id list */
+    readonly eligible: {
+      readonly dispatchKinds: readonly string[];
+      readonly unsetDispatchKind: boolean;
+      readonly skipOwner: RegExp | null;
+      readonly skipDispositions: readonly string[];
+      readonly claimFreshMin: number;
+    };
+    readonly setArgv: readonly string[];
+    readonly env: Readonly<Record<string, string>>;
+    readonly timeoutSec: number;
+    readonly priorities: readonly string[];
+    readonly statuses: readonly string[];
+    readonly evidenceMarker: string;
+    readonly skip: readonly string[];
+    /** `repairsPr` = the id ends with the number of the open PR this kind repairs (the capsule works on that PR's branch). */
+    readonly kinds: readonly { readonly prefix: string; readonly kind: GoalKind; readonly repairsPr: boolean }[];
+    readonly defaultKind: GoalKind;
+    readonly worlds: readonly (readonly [string, string])[];
+    readonly defaultWorld: string;
+  };
+  readonly route: { readonly rules: readonly RouteRule[]; readonly default: Route };
+  readonly cards: { readonly from: string; readonly to: string };
+  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string };
+  readonly verify: { readonly mustContain: readonly string[] };
+  readonly placement: {
+    readonly purpose: string;
+    readonly batchGoalsMax: number;
+    readonly retryMax: number;
+    readonly account: {
+      readonly env: string; readonly use: string; readonly provider: string;
+      /** SPOT-IMPLEMENT-ROLE: a preemptible host (resource fact `preemptible`) never gets the codex pin — the same llm-accounts route
+       *  is asked for `provider` there and the capsule's brain rides `providerEnv` ⊕ `modelEnv` (the key arrives by `eln secret lease`). */
+      readonly preemptible: { readonly provider: string; readonly providerEnv: string; readonly modelEnv: string };
+    };
+    /** the host's fleet checkout (`~/…` = under the remote $HOME) — made on first launch when missing */
+    readonly remoteRepo: string;
+    /** cloned when the host has no HQ bare repository (resource-facts DEFAULT_HQ_REPO_SEGMENTS) to take a worktree of */
+    readonly repoUrl: string;
+    /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
+    readonly placeBudgetSec: number;
+    readonly remoteWork: string;
+    readonly sshArgv: readonly string[];
+    readonly scpArgv: readonly string[];
+    readonly launchTimeoutSec: number;
+    readonly readTimeoutSec: number;
+    readonly spawnMaxBufferBytes: number;
+  };
+  /** SPOT-SHIP-VIA-HQ: a preemptible host's capsule never pushes or opens a PR — HQ fetches its branch, pushes it, opens the draft PR */
+  readonly ship: {
+    readonly env: Readonly<Record<string, string>>;
+    /** group 1 = the branch to ship (first match on the envelope summary) */
+    readonly branchLines: readonly RegExp[];
+    readonly goalRewrite: readonly { readonly match: RegExp; readonly replace: string }[];
+    readonly cwd: string;
+    readonly gitSsh: string;
+    readonly fetchRefPrefix: string;
+    readonly remote: string;
+    readonly base: string;
+    readonly labels: readonly string[];
+    readonly titlePrefix: string;
+    readonly retryMax: number;
+    readonly timeoutSec: number;
+  };
+  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction };
+  readonly pregate: {
+    readonly purpose: string;
+    readonly script: string;
+    readonly cwd: string;
+    readonly perHost: number;
+    readonly timeoutSec: number;
+    readonly timeoutExit: number;
+    readonly requeueExits: readonly number[];
+    readonly requeueMax: number;
+    readonly passStatus: string;
+    readonly redStatus: string;
+    /** FLEET-PREGATE-MERGED-IS-DONE: the pregate's «PR not open» line (group 1 = the PR state) and the states that mean done */
+    readonly notOpen: RegExp;
+    readonly doneStates: readonly string[];
+  };
+  /** FLEET-YIELD-CAPACITY: free hand hosts 0 while goals wait under the land target → one capacity ask on the spot path */
+  readonly capacity: { readonly ask: { readonly maxExtra: number; readonly ttlMin: number } };
+  /** FLEET-YIELD-MIX: under the land target this share of each batch (and of the waiting queue) is new board cells, never all repairs */
+  readonly mix: { readonly featureShare: number };
+  readonly pass: { readonly evidenceLine: string };
+  readonly notify: { readonly from: string; readonly to: string };
+  readonly lock: { readonly staleMin: number };
+  readonly templates: Readonly<Record<string, string>>;
+}
+
+// ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => !!v && typeof v === 'object' && !Array.isArray(v);
+function rec(v: unknown, at: string): Rec { if (!isRec(v)) throw new Error(`fleet-conductor policy: ${at} must be a mapping`); return v; }
+function str(d: Rec, k: string, at: string): string {
+  const v = d[k]; if (typeof v !== 'string' || !v) throw new Error(`fleet-conductor policy: ${at}.${k} must be a non-empty string`); return v;
+}
+function num(d: Rec, k: string, at: string, positive = true): number {
+  const v = d[k];
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (positive && v === 0)) throw new Error(`fleet-conductor policy: ${at}.${k} must be a ${positive ? 'positive' : 'non-negative'} number`);
+  return v;
+}
+function strs(d: Rec, k: string, at: string, allowEmpty = false): string[] {
+  const v = d[k];
+  if (!Array.isArray(v) || (!allowEmpty && v.length === 0) || v.some(x => typeof x !== 'string' || !x)) throw new Error(`fleet-conductor policy: ${at}.${k} must be a ${allowEmpty ? '' : 'non-empty '}string list`);
+  return v as string[];
+}
+function re(v: unknown, at: string): RegExp {
+  if (typeof v !== 'string' || !v) throw new Error(`fleet-conductor policy: ${at} must be a regex string`);
+  // a leading (?i) is the YAML way to say «case-insensitive» (JS has no inline flag)
+  const ci = v.startsWith('(?i)');
+  try { return new RegExp(ci ? v.slice(4) : v, ci ? 'iu' : 'u'); } catch (e) { throw new Error(`fleet-conductor policy: ${at}: ${(e as Error).message}`); }
+}
+const ROUTES: readonly Route[] = ['goal', 'decompose', 'human'];
+function eligibleOf(e: Rec): FleetConductorPolicy['board']['eligible'] {
+  if (typeof e.unset_dispatch_kind !== 'boolean') throw new Error('fleet-conductor policy: board.eligible.unset_dispatch_kind must be true or false');
+  return {
+    dispatchKinds: strs(e, 'dispatch_kinds', 'board.eligible'), unsetDispatchKind: e.unset_dispatch_kind,
+    skipOwner: e.skip_owner === undefined || e.skip_owner === null ? null : re(e.skip_owner, 'board.eligible.skip_owner'),
+    skipDispositions: strs(e, 'skip_dispositions', 'board.eligible', true), claimFreshMin: num(e, 'claim_fresh_min', 'board.eligible'),
+  };
+}
+const ACTIONS: readonly FailureAction[] = ['retry', 'organ', 'human', 'next'];
+
+export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
+  const d = rec(doc, 'root');
+  if (d.schema !== 1) throw new Error('fleet-conductor policy: schema must be 1');
+  const b = rec(d.board, 'board');
+  const kinds = (Array.isArray(b.kinds) ? b.kinds : []).map((k, i) => {
+    const r = rec(k, `board.kinds[${i}]`);
+    if (r.repairs_pr !== undefined && typeof r.repairs_pr !== 'boolean') throw new Error(`fleet-conductor policy: board.kinds[${i}].repairs_pr must be true or false`);
+    return { prefix: str(r, 'prefix', `board.kinds[${i}]`), kind: str(r, 'kind', `board.kinds[${i}]`), repairsPr: r.repairs_pr === true };
+  });
+  const worlds = (Array.isArray(b.worlds) ? b.worlds : []).map((w, i) => {
+    if (!Array.isArray(w) || w.length !== 2 || w.some(x => typeof x !== 'string' || !x)) throw new Error(`fleet-conductor policy: board.worlds[${i}] must be [substring, world]`);
+    return [w[0], w[1]] as const;
+  });
+  const envRaw = isRec(b.env) ? b.env : {};
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(envRaw)) { if (typeof v !== 'string') throw new Error(`fleet-conductor policy: board.env.${k} must be a string`); env[k] = v; }
+  const r = rec(d.route, 'route');
+  const rules = (Array.isArray(r.rules) ? r.rules : []).map((x, i): RouteRule => {
+    const at = `route.rules[${i}]`; const o = rec(x, at);
+    const route = o.route as Route;
+    if (!ROUTES.includes(route)) throw new Error(`fleet-conductor policy: ${at}.route must be one of ${ROUTES.join('|')}`);
+    if (o.id === undefined && o.text === undefined) throw new Error(`fleet-conductor policy: ${at} needs id or text`);
+    return { route, ...(o.id !== undefined ? { id: re(o.id, `${at}.id`) } : {}), ...(o.text !== undefined ? { text: re(o.text, `${at}.text`) } : {}), why: str(o, 'why', at) };
+  });
+  const routeDefault = r.default as Route;
+  if (!ROUTES.includes(routeDefault)) throw new Error('fleet-conductor policy: route.default must be a route');
+  const c = rec(d.cards, 'cards');
+  const w = rec(d.write, 'write');
+  const v = rec(d.verify, 'verify');
+  const p = rec(d.placement, 'placement');
+  const acc = rec(p.account, 'placement.account');
+  const sh = rec(d.ship, 'ship');
+  const shipEnv = rec(sh.env, 'ship.env');
+  for (const [k, x] of Object.entries(shipEnv)) if (typeof x !== 'string' || !/^[A-Za-z0-9_]+$/.test(k) || !/^[A-Za-z0-9._:/-]+$/.test(x)) throw new Error(`fleet-conductor policy: ship.env.${k} must be a plain value`);
+  const ship: FleetConductorPolicy['ship'] = {
+    env: shipEnv as Record<string, string>,
+    branchLines: strs(sh, 'branch_lines', 'ship').map((x, i) => re(x, `ship.branch_lines[${i}]`)),
+    goalRewrite: (Array.isArray(sh.goal_rewrite) ? sh.goal_rewrite : []).map((x, i) => { const o = rec(x, `ship.goal_rewrite[${i}]`); return { match: re(o.match, `ship.goal_rewrite[${i}].match`), replace: str(o, 'replace', `ship.goal_rewrite[${i}]`) }; }),
+    cwd: str(sh, 'cwd', 'ship'), gitSsh: str(sh, 'git_ssh', 'ship'), fetchRefPrefix: str(sh, 'fetch_ref_prefix', 'ship'), remote: str(sh, 'remote', 'ship'),
+    base: str(sh, 'base', 'ship'), labels: strs(sh, 'labels', 'ship', true), titlePrefix: str(sh, 'title_prefix', 'ship'),
+    retryMax: num(sh, 'retry_max', 'ship'), timeoutSec: num(sh, 'timeout_sec', 'ship'),
+  };
+  if (!/^refs\/[A-Za-z0-9._/-]+\/$/.test(ship.fetchRefPrefix)) throw new Error('fleet-conductor policy: ship.fetch_ref_prefix must be refs/…/');
+  const a = rec(d.autopsy, 'autopsy');
+  const classes = (Array.isArray(a.classes) ? a.classes : []).map((x, i): FailureClassRule => {
+    const at = `autopsy.classes[${i}]`; const o = rec(x, at);
+    const action = o.action as FailureAction;
+    if (!ACTIONS.includes(action)) throw new Error(`fleet-conductor policy: ${at}.action must be one of ${ACTIONS.join('|')}`);
+    return { cls: str(o, 'class', at), match: re(o.match, `${at}.match`), action, organ: typeof o.organ === 'string' && o.organ ? o.organ : null };
+  });
+  const defaultAction = a.default_action as FailureAction;
+  if (!ACTIONS.includes(defaultAction)) throw new Error('fleet-conductor policy: autopsy.default_action must be an action');
+  const g = rec(d.pregate, 'pregate');
+  const requeueExits = Array.isArray(g.requeue_exits) && g.requeue_exits.every(x => Number.isInteger(x)) ? g.requeue_exits as number[] : null;
+  if (!requeueExits) throw new Error('fleet-conductor policy: pregate.requeue_exits must be a list of exit codes');
+  const ps = rec(d.pass, 'pass');
+  const capAsk = rec(rec(d.capacity, 'capacity').ask, 'capacity.ask');
+  const share = num(rec(d.mix, 'mix'), 'feature_share', 'mix', false);
+  if (share > 1) throw new Error('fleet-conductor policy: mix.feature_share must be between 0 and 1');
+  const n = rec(d.notify, 'notify');
+  const l = rec(d.lock, 'lock');
+  const t = rec(d.templates, 'templates');
+  const templates: Record<string, string> = {};
+  for (const [k, x] of Object.entries(t)) { if (typeof x !== 'string' || !x) throw new Error(`fleet-conductor policy: templates.${k} must be text`); templates[k] = x; }
+  const defaultKind = str(b, 'default_kind', 'board');
+  for (const k of [defaultKind, ...kinds.map(x => x.kind)]) if (!templates[k]) throw new Error(`fleet-conductor policy: templates.${k} missing`);
+  return {
+    board: {
+      lookahead: num(b, 'lookahead', 'board', false), goalsPerTickMax: num(b, 'goals_per_tick_max', 'board'), throughputFreshMin: num(b, 'throughput_fresh_min', 'board'), eligible: eligibleOf(rec(b.eligible, 'board.eligible')),
+      setArgv: strs(b, 'set_argv', 'board'), env,
+      timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'),
+      evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true),
+      kinds, defaultKind, worlds, defaultWorld: str(b, 'default_world', 'board'),
+    },
+    route: { rules, default: routeDefault },
+    cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
+    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write') },
+    verify: { mustContain: strs(v, 'must_contain', 'verify') },
+    placement: {
+      purpose: str(p, 'purpose', 'placement'), batchGoalsMax: num(p, 'batch_goals_max', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
+      account: { env: str(acc, 'env', 'placement.account'), use: str(acc, 'use', 'placement.account'), provider: str(acc, 'provider', 'placement.account'),
+        preemptible: ((pe) => ({ provider: str(pe, 'provider', 'placement.account.preemptible'), providerEnv: str(pe, 'provider_env', 'placement.account.preemptible'),
+          modelEnv: str(pe, 'model_env', 'placement.account.preemptible') }))(rec(acc.preemptible, 'placement.account.preemptible')) },
+      remoteRepo: str(p, 'remote_repo', 'placement'), repoUrl: str(p, 'repo_url', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), remoteWork: str(p, 'remote_work', 'placement'),
+      sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
+      launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
+      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'),
+    },
+    ship,
+    autopsy: { classes, defaultAction },
+    pregate: {
+      purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'), perHost: num(g, 'per_host', 'pregate'),
+      timeoutSec: num(g, 'timeout_sec', 'pregate'), timeoutExit: num(g, 'timeout_exit', 'pregate'), requeueExits,
+      requeueMax: num(g, 'requeue_max', 'pregate', false), passStatus: str(g, 'pass_status', 'pregate'), redStatus: str(g, 'red_status', 'pregate'),
+      notOpen: re(g.not_open, 'pregate.not_open'), doneStates: strs(g, 'done_states', 'pregate'),
+    },
+    capacity: { ask: { maxExtra: num(capAsk, 'max_extra', 'capacity.ask'), ttlMin: num(capAsk, 'ttl_min', 'capacity.ask') } },
+    mix: { featureShare: share },
+    pass: { evidenceLine: str(ps, 'evidence_line', 'pass') },
+    notify: { from: str(n, 'from', 'notify'), to: str(n, 'to', 'notify') },
+    lock: { staleMin: num(l, 'stale_min', 'lock') },
+    templates,
+  };
+}
+
+/** RELEASE-LINE-SINGLE-SOURCE: board tokens (`{board.working}` · `{board.next:N}` …) resolve at load against the one release line
+ *  (src/release-loop/release-line.ts) — a version bump never edits this policy. `resolveBoard` injects the line (tests · sims). */
+export const parseFleetConductorPolicyText = (text: string, resolveBoard: (doc: unknown) => unknown = resolveBoardTokensLive): FleetConductorPolicy =>
+  parseFleetConductorPolicy(resolveBoard(parseYaml(text)));
+
+// ── read: board → candidates (plannext.py) ──────────────────────────────────────────────────────────────────────────
+export function kindOf(id: string, p: FleetConductorPolicy): GoalKind {
+  return p.board.kinds.find(k => id.startsWith(k.prefix))?.kind ?? p.board.defaultKind;
+}
+/** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the open PR a cell's goal repairs — its kind rule says `repairs_pr` and the id ends with the
+ *  number (`LAND-REPAIR-40568` → 40568) · null = not a repair goal. */
+export function repairPrOf(id: string, p: FleetConductorPolicy): number | null {
+  const k = p.board.kinds.find(x => id.startsWith(x.prefix));
+  if (!k?.repairsPr) return null;
+  const m = /^(\d+)$/.exec(id.slice(k.prefix.length));
+  return m ? Number(m[1]) : null;
+}
+export function worldOf(id: string, p: FleetConductorPolicy): string {
+  return p.board.worlds.find(([sub]) => id.includes(sub))?.[1] ?? p.board.defaultWorld;
+}
+
+/** Why a cell is not for a fleet capsule, from its own fields · null = eligible. A hand's fresh claim (writer) · an owner the
+ *  policy keeps away (a hand seat · `OP/claude`) · a dispatch kind that is not code work · a blocked / moved disposition. */
+export function ineligibleWhy(x: BoardItem, p: FleetConductorPolicy, nowMs: number): string | null {
+  const e = p.board.eligible;
+  if (x.writer?.seat) {
+    const at = x.writer.at ? Date.parse(x.writer.at) : Number.NaN;
+    if (!Number.isFinite(at) || nowMs - at < e.claimFreshMin * 60_000) return `claimed by ${x.writer.seat}`;
+  }
+  if (x.owner && e.skipOwner?.test(x.owner)) return `owner ${x.owner}`;
+  if (x.dispatchKind ? !e.dispatchKinds.includes(x.dispatchKind) : !e.unsetDispatchKind) return `dispatch kind ${x.dispatchKind ?? 'unset'}`;
+  if (x.disposition && e.skipDispositions.includes(x.disposition)) return `disposition ${x.disposition}`;
+  return null;
+}
+
+/** Board cells the conductor may turn into goals: wanted priority and status · no evidence command yet · not skipped · eligible
+ *  by its own fields · not already taken (`taken` = ids the ledger holds) · P-order (policy order) then board order · ≤ limit. */
+export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now()): Candidate[] {
+  const prio = (x: BoardItem): number => p.board.priorities.indexOf(x.priority ?? '');
+  const kindRank = (x: BoardItem): number => { const k = p.board.kinds.findIndex(k => x.id.startsWith(k.prefix)); return k < 0 ? p.board.kinds.length : k; };
+  return items
+    .filter(x => prio(x) >= 0 && p.board.statuses.includes(x.status ?? '')
+      && !(x.doneCriterion ?? '').includes(p.board.evidenceMarker)
+      && !taken.has(x.id) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null)
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
+    .slice(0, Math.max(0, limit))
+    .map(({ x }) => ({ id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+      kind: kindOf(x.id, p), world: worldOf(x.id, p) }));
+}
+
+/** Candidates from several boards (working board first, then the future boards in release order) → one list: priority first
+ *  across every board (all P0 before any P1), then board order, then each board's own order · ≤ limit. Each keeps its board. */
+export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: FleetConductorPolicy, limit: number): Candidate[] {
+  const prio = (c: Candidate): number => p.board.priorities.indexOf(c.priority);
+  const seen = new Set<string>();
+  return perBoard.flatMap((cs, b) => cs.map((c, i) => ({ c, b, i })))
+    .sort((x, y) => prio(x.c) - prio(y.c) || x.b - y.b || x.i - y.i)
+    .filter(({ c }) => (seen.has(c.id) ? false : (seen.add(c.id), true)))
+    .slice(0, Math.max(0, limit)).map(({ c }) => c);
+}
+
+/** How many new goals one tick writes. Room = free hand hosts × batch size − goals already waiting to be placed. Under the
+ *  hourly land target → the deficit (up to the room); at or over target, or unmeasured → still one batch's worth (never idle
+ *  while there are cells) · never past goals_per_tick_max. */
+export function goalsWanted(input: { freeHosts: number; queued: number; landsLastHour: number | null; landTarget: number | null }, p: FleetConductorPolicy): { want: number; room: number; deficit: number | null } {
+  const room = Math.max(0, input.freeHosts * p.placement.batchGoalsMax - input.queued);
+  const deficit = input.landsLastHour === null || input.landTarget === null ? null : Math.max(0, input.landTarget - input.landsLastHour);
+  const wanted = deficit === null ? room : deficit > 0 ? deficit : p.placement.batchGoalsMax;
+  return { want: Math.min(room, wanted, p.board.goalsPerTickMax), room, deficit };
+}
+
+/** A repair goal (its kind rule says `repairs_pr`) — the rest are new board work (implement · sim-scene · main-red). */
+export const isRepairKind = (kind: GoalKind, p: FleetConductorPolicy): boolean => p.board.kinds.some(k => k.kind === kind && k.repairsPr);
+
+/** FLEET-YIELD-MIX (12-04 22:0x: 37 of 44 waiting goals were LAND-REPAIR · every batch since 619 was repairs · 1 fleet PR landed
+ *  today). Under the land target the queue keeps `mix.feature_share` × one batch per hand host of new board cells: the new cells
+ *  this tick reads on top of the room (0 when the queue is already full of repairs) · 0 at or over target or unmeasured. */
+export function featureWant(input: { deficit: number | null; hostsTotal: number; queuedFeatures: number }, p: FleetConductorPolicy): number {
+  if (input.deficit === null || input.deficit <= 0) return 0;
+  const floor = Math.ceil(p.mix.featureShare * p.placement.batchGoalsMax * Math.max(1, input.hostsTotal));
+  return Math.min(p.board.goalsPerTickMax, Math.max(0, floor - input.queuedFeatures));
+}
+
+/** One batch from the waiting queue (already in placement order): the first ⌈feature_share × size⌉ new-work goals, then the rest in
+ *  queue order — a queue of repairs never starves the features behind it. Returns the batch in queue order. */
+export function mixBatch<T>(queue: readonly T[], size: number, isFeature: (x: T) => boolean, p: FleetConductorPolicy): T[] {
+  const nFeat = Math.ceil(p.mix.featureShare * size);
+  const pick = new Set<T>(queue.filter(isFeature).slice(0, nFeat));
+  for (const x of queue) { if (pick.size >= size) break; pick.add(x); }
+  return queue.filter(x => pick.has(x)).slice(0, size);
+}
+
+/** Why the room is what it is: the hand hosts the resource facts route `placement.purpose` to, the busy ones (the batch each holds
+ *  and its age) and the goals waiting — written next to the numbers so «room 0» is never a bare zero. */
+export function roomWhy(input: { hosts: readonly string[]; busy: ReadonlyArray<{ host: string; batch: string; at: string }>; queued: number; room: number }, p: FleetConductorPolicy, now: Date): string {
+  const busyOn = input.busy.filter(b => input.hosts.includes(b.host));
+  const free = input.hosts.filter(h => !busyOn.some(b => b.host === h));
+  const head = input.hosts.length === 0 ? `no host for ${p.placement.purpose} in the resource facts`
+    : `${p.placement.purpose} hosts ${input.hosts.join(',')} · free ${free.length ? free.join(',') : 'none'}`;
+  const busy = busyOn.map(b => `${b.host} batch ${b.batch} ${Math.round((now.getTime() - Date.parse(b.at)) / 60_000)}m`).join(' · ');
+  return `${head}${busy ? ` · busy ${busy}` : ''} · waiting ${input.queued} goals${input.room === 0 && input.queued > 0 && free.length ? ` (≥ free × ${p.placement.batchGoalsMax})` : ''}`;
+}
+
+/** FLEET-YIELD-CAPACITY: no free hand host, goals waiting and the federation under its land target → ask for hosts on the existing
+ *  spot path (kpi-capacity spot-ask · guardian-spot-workers keeps every budget guard) · null = no ask (with nothing silent: the
+ *  read node logs the room line either way). */
+export function capacityAskOf(input: { deficit: number | null; freeHosts: number; waiting: number }, p: FleetConductorPolicy, now: Date): { extra: number; why: string; until: string } | null {
+  if (input.deficit === null || input.deficit <= 0 || input.freeHosts > 0 || input.waiting <= 0) return null;
+  const extra = Math.min(p.capacity.ask.maxExtra, Math.ceil(input.waiting / p.placement.batchGoalsMax));
+  return { extra, why: `fleet-conductor ${p.placement.purpose} 0 free · ${input.waiting} goals waiting · lands deficit ${input.deficit}/h`, until: new Date(now.getTime() + p.capacity.ask.ttlMin * 60_000).toISOString() };
+}
+/** The spot ask file holds one ask: ours is written only when no fresh ask already wants at least as many (the KPI capacity
+ *  controller's own ask is never lowered) · null = keep the file as is. */
+export function mergeCapacityAsk(existing: { extra: number } | null, mine: { extra: number; why: string; until: string }): { extra: number; why: string; until: string } | null {
+  return existing && existing.extra >= mine.extra ? null : mine;
+}
+
+// ── route (decision) ────────────────────────────────────────────────────────────────────────────────────────────────
+export function routeCandidate(c: Pick<Candidate, 'id' | 'title' | 'done'>, p: FleetConductorPolicy): { route: Route; why: string } {
+  const text = `${c.title}\n${c.done}`;
+  for (const r of p.route.rules) {
+    if (r.id && !r.id.test(c.id)) continue;
+    if (r.text && !r.text.test(text)) continue;
+    return { route: r.route, why: r.why };
+  }
+  return { route: p.route.default, why: 'small cell — one capsule' };
+}
+
+// ── write ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+export const branchOf = (c: Pick<Candidate, 'id' | 'kind'>): string => `fleet/${c.kind}-${c.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+
+/** `{{name}}` → vars[name] (an unknown name stays visible — the verify node refuses a goal that still has one). */
+export function fillTemplate(template: string, vars: Readonly<Record<string, string>>): string {
+  return template.replace(/\{\{([a-z][a-z0-9_]*)\}\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? vars[k]! : m));
+}
+
+/** The brain's brief, cut to the policy's line budget · empty/absent → the cell's own title (never an empty Task line). */
+export function briefOf(brain: string | null, c: Pick<Candidate, 'title' | 'done'>, p: FleetConductorPolicy): string {
+  const lines = (brain ?? '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, p.write.briefLinesMax);
+  return lines.length ? lines.join(' ') : (c.title || c.done || '(no title)');
+}
+
+export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy): string {
+  const vars: Record<string, string> = {
+    id: c.id, version: c.version, priority: c.priority, title: c.title || '(none)', done: c.done || '(none written — derive 2–4 observable done-when lines from the title)',
+    world: c.world, branch: branchOf(c), brief, rules: p.templates.rules ?? '',
+  };
+  return fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
+}
+
+// ── verify (goal contract) ──────────────────────────────────────────────────────────────────────────────────────────
+export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): string[] {
+  const errors: string[] = [];
+  for (const need of p.verify.mustContain) {
+    const want = fillTemplate(need, { id });
+    if (!goal.includes(want)) errors.push(`missing «${want}»`);
+  }
+  const left = goal.match(/\{\{[a-z][a-z0-9_]*\}\}/g);
+  if (left) errors.push(`unfilled ${[...new Set(left)].join(' ')}`);
+  return errors;
+}
+
+// ── harvest (parse.py · harvest.sh) ─────────────────────────────────────────────────────────────────────────────────
+export interface BatchEnvelopeLite { readonly id: string; readonly state: string; readonly summary: string }
+export interface BatchOut { readonly slots: number | null; readonly envelopes: readonly BatchEnvelopeLite[] }
+
+/** `eln fleet batch --json` output (noise before the first `{` allowed) → slots ⊕ envelopes · null = not a batch result. */
+export function parseBatchOut(text: string): BatchOut | null {
+  const i = text.indexOf('{');
+  if (i < 0) return null;
+  let d: unknown;
+  try { d = JSON.parse(text.slice(i)); } catch { return null; }
+  if (!isRec(d) || !Array.isArray(d.envelopes)) return null;
+  const plan = isRec(d.plan) ? d.plan : {};
+  const slotsRec = isRec(plan.slots) ? plan.slots : {};
+  const slots = typeof slotsRec.slots === 'number' ? slotsRec.slots : null;
+  const envelopes = d.envelopes.filter(isRec).map(e => ({ id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
+  return { slots, envelopes };
+}
+
+export interface ChildResult { readonly id: string; readonly pr: number | null; readonly head: string | null; readonly world: string | null; readonly cell: string | null }
+
+/** The `CHILD_RESULT <id> pr=<n> head=<sha> … [evidence=eln sim run <world>/<cell>]` line of an envelope summary · null = none. */
+export function childResultOf(summary: string): ChildResult | null {
+  const m = /CHILD_RESULT (\S+) pr=(\d+|none)(?: head=(\S+))?/.exec(summary);
+  if (!m) return null;
+  const ev = /evidence=eln sim run ([a-z0-9-]+)\/(\S+?)(?:\s|$)/.exec(summary.slice(m.index));
+  return { id: m[1]!, pr: m[2] === 'none' ? null : Number(m[2]), head: m[3] ?? null, world: ev?.[1] ?? null, cell: ev?.[2] ?? null };
+}
+
+/** FLEET-HARVEST-GRAPH-PR (12-04 live: the fleet's first PR #42746 came back `done` as «graph pr-opened … pr <url>» — the graph
+ *  engine's own summary, no CHILD_RESULT line — and was carded «unclassified» instead of queued for pregate). A done envelope whose
+ *  graph opened its PR answers the same result; the goal row supplies the board cell (repair goals carry no cell). */
+export function graphOpenedPrOf(summary: string, goal: { readonly id: string; readonly world: string }, isCell: boolean): ChildResult | null {
+  if (!/\bgraph pr-opened\b/.test(summary)) return null;
+  const m = /\bpr https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\b/.exec(summary);
+  if (!m) return null;
+  return { id: goal.id, pr: Number(m[1]), head: null, world: isCell && goal.world ? goal.world : null, cell: isCell ? goal.id : null };
+}
+
+// ── ship (SPOT-SHIP-VIA-HQ) ─────────────────────────────────────────────────────────────────────────────────────────
+/** The branch a preemptible capsule left for HQ to ship (first `ship.branch_lines` match) · null = nothing to ship. Ref-safe only. */
+export function shipBranchOf(summary: string, p: FleetConductorPolicy): string | null {
+  for (const r of p.ship.branchLines) {
+    const b = r.exec(summary)?.[1];
+    if (b && /^[A-Za-z0-9._/-]+$/.test(b) && !b.includes('..') && !b.startsWith('/') && !b.endsWith('/') && !b.endsWith('.lock')) return b;
+  }
+  return null;
+}
+
+/** A goal placed on a preemptible host: the push / `gh pr create` step becomes «commit only — HQ ships it» (`ship.goal_rewrite`). */
+export function shipGoalText(goal: string, p: FleetConductorPolicy): string {
+  return p.ship.goalRewrite.reduce((g, r) => g.replace(r.match, r.replace), goal);
+}
+
+// ── autopsy ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null } {
+  for (const c of p.autopsy.classes) if (c.match.test(summary)) return { cls: c.cls, action: c.action, organ: c.organ };
+  return { cls: 'unclassified', action: p.autopsy.defaultAction, organ: null };
+}
+
+// ── pregate (pgq.sh · onpass.sh) ────────────────────────────────────────────────────────────────────────────────────
+export type PregateVerdict = 'pass' | 'red' | 'timeout' | 'requeue' | 'error' | 'merged' | 'closed';
+
+/** One finished light pregate: its exit code ⊕ its last output line → verdict ⊕ the head it judged. */
+export function pregateVerdict(rc: number, lastLine: string, p: FleetConductorPolicy): { verdict: PregateVerdict; head: string | null; why: string } {
+  let status = ''; let head: string | null = null;
+  const i = lastLine.indexOf('{');
+  if (i >= 0) {
+    try { const j = JSON.parse(lastLine.slice(i)) as Rec; status = typeof j.status === 'string' ? j.status : ''; head = typeof j.head === 'string' ? j.head : null; } catch { /* not JSON */ }
+  }
+  const why = lastLine.trim().slice(0, 160);
+  // FLEET-PREGATE-MERGED-IS-DONE (12-04 #42746: «PREGATE_PR_NOT_OPEN pr=42746 state=MERGED» exit 3 was requeued on 4 gate hosts):
+  // a PR that is no longer open is never pregated again — merged = done, closed = closed.
+  const notOpen = p.pregate.notOpen.exec(lastLine)?.[1];
+  if (notOpen) return { verdict: p.pregate.doneStates.includes(notOpen) ? 'merged' : 'closed', head, why };
+  if (rc === p.pregate.timeoutExit) return { verdict: 'timeout', head, why: `exit ${rc} (timeout)` };
+  if (rc === 0 && status === p.pregate.passStatus && head) return { verdict: 'pass', head, why: status };
+  if (status === p.pregate.redStatus) return { verdict: 'red', head, why: status };
+  if (p.pregate.requeueExits.includes(rc)) return { verdict: 'requeue', head, why };
+  return { verdict: 'error', head, why: why || `exit ${rc}` };
+}
+
+/** The next gate host for a pregate: eligible (route purpose order) · not tried for this PR · under per_host running. */
+export function nextPregateHost(eligible: readonly string[], tried: readonly string[], running: Readonly<Record<string, number>>, p: FleetConductorPolicy): string | null {
+  return eligible.find(h => !tried.includes(h) && (running[h] ?? 0) < p.pregate.perHost) ?? null;
+}
+
+/** setproof.sh: the board done-criterion with the evidence command appended · null = it already names it. */
+export function evidenceDone(current: string, cell: string, world: string, pr: number, p: FleetConductorPolicy): string | null {
+  if (current.includes(`eln sim run ${world}/${cell}`)) return null;
+  const line = fillTemplate(p.pass.evidenceLine, { world, cell, pr: String(pr) });
+  return current.trim() ? `${current.trim()} · ${line}` : line;
+}
+
+// ── place (launch.sh) ───────────────────────────────────────────────────────────────────────────────────────────────
+/** One shell word, single-quoted. */
+export const shellQuote = (v: string): string => `'${v.replaceAll("'", "'\\''")}'`;
+/** `~/x` → "$HOME"/'x' (the remote home, never this host's) · anything else quoted as is. */
+export const remoteHomePath = (v: string): string => (v === '~' ? '"$HOME"' : v.startsWith('~/') ? `"$HOME"/${shellQuote(v.slice(2))}` : shellQuote(v));
+
+/** The remote shell that makes sure the host's fleet checkout exists and sits on origin/main — a worktree of the host's HQ bare
+ *  repository when it has one (no second object store), otherwise a fresh clone — then cds into it. Idempotent: an existing
+ *  checkout is only fetched and detached. Every failing step names itself on stderr. */
+export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`): string {
+  const repo = remoteHomePath(p.placement.remoteRepo); const src = remoteHomePath(hqRepo);
+  const main = `'+refs/heads/main:refs/remotes/origin/main'`;
+  return [
+    `if [ ! -e ${repo}/.git ]; then`,
+    `  if [ -d ${src} ]; then`,
+    `    { git --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; exit 81; }`,
+    `  else`,
+    `    git clone -q ${shellQuote(p.placement.repoUrl)} ${repo} || { echo "fleet checkout: clone into ${p.placement.remoteRepo} failed" >&2; exit 81; }`,
+    `  fi`,
+    `fi`,
+    `cd ${repo} && git fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; exit 82; }`,
+  ].join('\n');
+}

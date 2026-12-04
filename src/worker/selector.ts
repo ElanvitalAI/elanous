@@ -155,6 +155,7 @@ const SOURCE_TO_NEXUS_KIND: Readonly<Record<WorkerSourceKind, NexusWorkerKind>> 
   shell: 'shell',
   script: 'script',
   pod: 'cli',
+  cli: 'cli',
   mission: 'inline-agent',
   browser: 'browser',
 };

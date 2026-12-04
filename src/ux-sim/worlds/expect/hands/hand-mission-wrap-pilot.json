@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-MISSION-WRAP-PILOT": {
+      "expect": "red",
+      "reason": "The wrapper accepts the same sequence for two distinct mail items.",
+      "redReason": "duplicate acceptance sequence must not be delivered: expected [{\"mailId\":1,\"sequence\":1}], got [{\"mailId\":1,\"sequence\":1},{\"mailId\":2,\"sequence\":1}]"
+    }
+  }
+}

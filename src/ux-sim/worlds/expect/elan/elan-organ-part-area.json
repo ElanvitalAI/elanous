@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ORGAN-PART-AREA": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Organ parts of one repo with an isolated body run together in their own lanes; a lane-less Elan on that area is still locked."
+    }
+  }
+}

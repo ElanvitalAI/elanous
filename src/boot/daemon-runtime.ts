@@ -57,7 +57,9 @@ import { createToolCwdResolver, type ToolCwdResolver } from './tool-cwd.js';
 import { bindSessionProject, requestedProjectFromPromptMeta, resolveSessionProjectContext, resolveSessionProjectKnowledge } from '../project/session-context.js';
 import { buildUniversalPreamble, loadProjectAnchorWithMeta } from '../prompt-library/universal-preamble.js';
 import { debug } from '../debug/log.js';
-import { resolvePersonaAddress } from '../intake-plane/persona-answer.js';
+import type { PersonaSource } from '../persona/mention-parser.js';
+import type { DaemonToolCwdOptions, DaemonSessionOrigin, DaemonSessionSummary } from './daemon-runtime-contract.js';
+export type { DaemonSessionOrigin, DaemonSessionSummary } from './daemon-runtime-contract.js';
 import { awaitGlobalPersonaLoad, getGlobalPersonaRegistry } from '../persona/global-registry.js';
 
 const turnPersonaPrompt = new AsyncLocalStorage<string | undefined>();
@@ -76,12 +78,13 @@ export function prependChatPersonaOnLaterTurn(
 
 export async function personaPromptForChat(
   id: unknown,
-  deps: { load: () => Promise<unknown>; registry: () => Parameters<typeof resolvePersonaAddress>[1] } = {
+  deps: { load: () => Promise<unknown>; registry: () => PersonaSource } = {
     load: awaitGlobalPersonaLoad, registry: getGlobalPersonaRegistry,
   },
 ): Promise<string | undefined> {
   if (typeof id !== 'string' || !id.trim()) return undefined;
   await deps.load();
+  const { resolvePersonaAddress } = await import('../intake-plane/persona-answer.js');
   return resolvePersonaAddress(id, deps.registry())?.systemPrompt;
 }
 
@@ -174,24 +177,6 @@ export function composeDaemonSystemPrompt(
  *  meaningful pills. Free-form string is rejected at the wire boundary
  *  (REST + register) — only the four canonical values + undefined are
  *  allowed. Adding a new surface = bumping this union. */
-export type DaemonSessionOrigin = 'cli' | 'pwa' | 'tg' | 'dc' | 'native';
-
-/** Per-session summary surfaced via REST + status. */
-export interface DaemonSessionSummary {
-  id: string;
-  msgCount: number;
-  lastTurnAt: string;
-  /** PWA picker preview — last user/assistant text trimmed to 60 chars
-   *  with `…` suffix when truncated. Undefined when the session has no
-   *  messages yet or the last message has no extractable text (pure
-   *  multimodal / tool-only). */
-  lastMsgPreview?: string;
-  /** Surface that initially registered this session. Undefined when the
-   *  session was created before the origin field landed (legacy jsonl
-   *  on disk) or by a path that didn't pass an origin (e.g. anonymous
-   *  ACP attach without external register). */
-  origin?: DaemonSessionOrigin;
-}
 
 /** Wire-side guard — accepts canonical origin string, rejects anything
  *  else. Used by register() opts and REST body parsing so an external
@@ -555,7 +540,7 @@ export class DaemonSessionHistory {
   }
 }
 
-export function createDaemonBootToolCwdResolver(opts: DaemonRuntimeOpts, tools: string): ToolCwdResolver {
+export function createDaemonBootToolCwdResolver(opts: DaemonToolCwdOptions, tools: string): ToolCwdResolver {
   if (opts.acpSessionCwd && tools !== 'none') {
     const defaultCwd = opts.toolCwd?.trim() || process.env.ELANOUS_TOOL_CWD?.trim();
     if (!defaultCwd) {

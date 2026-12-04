@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/USER-FOLDER-NO-GIT": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A plain folder: the chat writes in it, an organ delivers from plain bodies, the Work shelf lists both artifacts with files, the Elan lessons stay in memory; git is never called."
+    }
+  }
+}

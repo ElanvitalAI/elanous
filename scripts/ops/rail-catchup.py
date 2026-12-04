@@ -27,13 +27,40 @@ eln_bin = os.environ.get('ELANOUS_BIN', str(home / '.local/share/elanous/bin/eln
 ssh_bin = os.environ.get('RAIL_SSH_BIN', 'ssh')
 adm = own / 'rail-admission'
 adm.mkdir(parents=True, exist_ok=True)
-choices = ('aws1', 'aws2', 'aws3', 'gcp1', 'gcp2', 'gcp3', 'msb1', 'minim5', 'minih', 'mbp', 'elanainuc-wsl', 'elangram-wsl')
+facts_cli = os.environ.get('RAIL_FACTS_CLI', eln_bin)
+
+
+def worker_hosts():
+    """GUARDIAN-SPOT-WORKERS (CEO 12-04): the hosts a catch-up may target = the world registry's worker hosts
+    (`eln world facts get workers --json` · kit/resource-facts workerHosts) — a guardian spot host is admitted like a
+    permanent one, no host list here. An installed eln without the `workers` key answers through the routing keys
+    (pregate · test-run · hand-placement · review) it already knows. Empty when the registry cannot be read."""
+    def get(key):
+        try:
+            r = subprocess.run([facts_cli, 'world', 'facts', 'get', key, '--json'], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0 or not r.stdout.strip():
+                return None
+            v = json.loads(r.stdout.strip().splitlines()[-1])
+            return [h for h in v if isinstance(h, str) and h] if isinstance(v, list) else None
+        except Exception:
+            return None
+    hosts = get('workers')
+    if hosts is None:
+        hosts = []
+        for key in ('hosts.pregate', 'hosts.test-run', 'hosts.hand-placement', 'hosts.review'):
+            hosts += [h for h in (get(key) or []) if h not in hosts]
+    return tuple(hosts)
+
+
+choices = worker_hosts()
 
 p = argparse.ArgumentParser()
-p.add_argument('--host', required=True, choices=choices)
+p.add_argument('--host', required=True, help='a worker host the world registry knows (eln world facts get workers)')
 p.add_argument('--ssh-wait', type=int, default=300)
 a = p.parse_args()
 host = a.host
+if host not in choices:
+    p.error(f'--host {host!r} is not a worker host in the world registry (known: {" ".join(choices) or "none — registry unreadable"})')
 
 log = own / 'evidence' / f'catchup-{host}.log'
 log.parent.mkdir(parents=True, exist_ok=True)

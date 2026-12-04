@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-CONDUCTOR-BOARD-LAUNCH
+    module: src/ux-sim/sim-world/fleet/fleet-conductor-board-launch.ts

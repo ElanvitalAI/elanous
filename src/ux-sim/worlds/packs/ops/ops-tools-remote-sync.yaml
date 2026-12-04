@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-TOOLS-REMOTE-SYNC
+    module: src/ux-sim/sim-world/ops/ops-tools-remote-sync.ts

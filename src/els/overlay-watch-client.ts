@@ -3,7 +3,7 @@
 
 import { createConnection } from 'node:net';
 import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV } from './server-auth.js';
-import { elsSocketPathProblem } from './server.js';
+import { elsSocketPathProblem } from './protocol.js';
 import { parseStack, type OverlayStack } from './overlay-stack.js';
 import { createLineDecoder } from './wire.js';
 

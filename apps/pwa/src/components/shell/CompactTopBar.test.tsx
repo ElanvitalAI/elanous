@@ -77,15 +77,15 @@ describe('CompactTopBar', () => {
     const header = renderer!.root.findByType('header');
     expect(header.props.className).toContain('h-10');
     expect(header.props.className).toContain('max-h-11');
-    expect(header.findAllByType('button').map((button) => button.props['aria-label'])).toEqual(['open menu', '더 보기']);
-    expect(header.findAllByType('span').some((span) => span.children.includes('터미널'))).toBe(true);
+    expect(header.findAllByType('button').map((button) => button.props['aria-label'])).toEqual(['open menu', 'More']);
+    expect(header.findAllByType('span').some((span) => span.children.includes('Terminal'))).toBe(true);
     act(() => header.findAllByType('button')[1]!.props.onClick());
     const sheet = renderer!.root.findByProps({ role: 'dialog' });
     expect(sheet.findAllByType('button')).toHaveLength(15);
     expect(sheet.findAllByType('a')).toHaveLength(2);
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
     expect(sheet.findAllByType('button').filter((button) => THEMES.some((name) => button.findAllByType('span').some((span) => span.children.includes(name))))).toHaveLength(THEMES.length);
-    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === '시트 닫기')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Close sheet')).toHaveLength(1);
     expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === '공유용 캡처')).toHaveLength(1);
     expect(sheet.findAllByType('a').filter((link) => link.props['aria-label'] === 'voice')).toHaveLength(1);
     const settings = sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'settings');
@@ -109,8 +109,8 @@ describe('CompactTopBar', () => {
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(0);
     act(() => settings[0]!.props.onClick());
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
-    expect(sheet.findAllByType('button').some((button) => button.children.includes('넓게 보기'))).toBe(true);
-    const wideButton = sheet.findAllByType('button').find((button) => button.children.includes('넓게 보기'))!;
+    expect(sheet.findAllByType('button').some((button) => button.children.includes('Wide view'))).toBe(true);
+    const wideButton = sheet.findAllByType('button').find((button) => button.children.includes('Wide view'))!;
     act(() => wideButton.props.onClick());
     expect(wide).toBe(true);
     expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
@@ -155,10 +155,10 @@ describe('CompactTopBar', () => {
     try {
       act(() => { renderer = create(createElement(DaemonContext.Provider, { value: daemon },
         createElement(ThemeProvider, null, createElement(CompactTopBar, { onToggleSidebar() {}, sidebarOpen: false, setWide() {} }))), {
-        createNodeMock: ({ type, props }) => (props as { role?: string; 'aria-label'?: string }).role === 'dialog' ? sheet : type === 'button' && (props as { 'aria-label'?: string })['aria-label'] === '더 보기' ? trigger : null,
+        createNodeMock: ({ type, props }) => (props as { role?: string; 'aria-label'?: string }).role === 'dialog' ? sheet : type === 'button' && (props as { 'aria-label'?: string })['aria-label'] === 'More' ? trigger : null,
       }); });
       active = trigger;
-      act(() => renderer!.root.findByProps({ 'aria-label': '더 보기' }).props.onClick());
+      act(() => renderer!.root.findByProps({ 'aria-label': 'More' }).props.onClick());
       expect(active).toBe(sheet);
       expect(key('Tab', true)).toBe(true);
       expect(active).toBe(items[1]);
@@ -185,12 +185,12 @@ describe('CompactTopBar', () => {
       expect(active).toBe(trigger);
       expect(handlers.size).toBe(0);
       expect(focusHandlers.size).toBe(0);
-      act(() => renderer!.root.findByProps({ 'aria-label': '더 보기' }).props.onClick());
-      act(() => renderer!.root.findByProps({ 'aria-label': '시트 닫기', className: 'rounded p-2' }).props.onClick());
+      act(() => renderer!.root.findByProps({ 'aria-label': 'More' }).props.onClick());
+      act(() => renderer!.root.findByProps({ 'aria-label': 'Close sheet', className: 'rounded p-2' }).props.onClick());
       expect(active).toBe(trigger);
       active = new FocusTarget();
-      act(() => renderer!.root.findByProps({ 'aria-label': '더 보기' }).props.onClick());
-      act(() => renderer!.root.findByProps({ 'aria-label': '시트 닫기', className: 'rounded p-2' }).props.onClick());
+      act(() => renderer!.root.findByProps({ 'aria-label': 'More' }).props.onClick());
+      act(() => renderer!.root.findByProps({ 'aria-label': 'Close sheet', className: 'rounded p-2' }).props.onClick());
       expect(active).toBe(trigger);
     } finally {
       if (previousElement) Object.defineProperty(globalThis, 'HTMLElement', previousElement);
@@ -214,11 +214,11 @@ describe('CompactTopBar', () => {
     openSheet();
     await act(async () => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props.title === '화면 깨움 유지')!.props.onClick());
     expect(requests).toBe(1);
-    act(() => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props['aria-label'] === '시트 닫기')!.props.onClick());
+    act(() => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props['aria-label'] === 'Close sheet')!.props.onClick());
     expect(releases).toBe(0);
     openSheet();
     expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(true);
-    const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.children.includes('넓게 보기'))!;
+    const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.children.includes('Wide view'))!;
     act(() => wide.props.onClick());
     expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(false);
     const settings = renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.props['aria-label'] === 'settings')!;
@@ -253,7 +253,7 @@ describe('CompactTopBar', () => {
         createElement(AppRouterContext.Provider, { value: { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never },
           createElement(AppShell, { activity: { kind: 'quiet' }, children: createElement('p', null, 'room') })))))); });
     const topBar = renderer!.root.findByType(CompactTopBar);
-    expect(topBar.findByType('header').findAllByType('span').some((span) => span.children.includes('터미널'))).toBe(true);
+    expect(topBar.findByType('header').findAllByType('span').some((span) => span.children.includes('Terminal'))).toBe(true);
     expect(topBar.findByType('header').findAllByType('button')).toHaveLength(2);
   });
 
@@ -268,7 +268,7 @@ describe('CompactTopBar', () => {
     expect(toggles).toBe(1);
     act(() => header.findAllByType('button')[1]!.props.onClick());
     expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(1);
-    act(() => renderer!.root.findByProps({ 'aria-label': '시트 닫기', className: 'rounded p-2' }).props.onClick());
+    act(() => renderer!.root.findByProps({ 'aria-label': 'Close sheet', className: 'rounded p-2' }).props.onClick());
     expect(renderer!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
     expect(renderer!.root.findByType('header').props.className).toContain('h-10');
   });
@@ -290,7 +290,7 @@ describe('CompactTopBar', () => {
     expect(renderer!.root.findAllByType(CompactTopBar)).toHaveLength(1);
     const more = renderer!.root.findByType('header').findAllByType('button')[1]!;
     act(() => more.props.onClick());
-    const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((button) => button.children.includes('넓게 보기'))!;
+    const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((button) => button.children.includes('Wide view'))!;
     act(() => wide.props.onClick());
     expect(renderer!.root.findAllByType(CompactTopBar)).toHaveLength(0);
     expect(renderer!.root.findAllByType(TopBar)).toHaveLength(1);

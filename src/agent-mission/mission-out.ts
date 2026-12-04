@@ -525,8 +525,9 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
 export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn): MissionAgentRunner {
   return async (record, prompt) => {
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt);
+    // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
-      ? { command: 'codex', args: ['exec', '--approve-for-me', '--output-last-message', record.outputPath, '-'], scrub: ['OPENAI_API_KEY'] }
+      ? { command: 'codex', args: ['exec', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'], scrub: ['OPENAI_API_KEY'] }
       : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'], scrub: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] };
     const env = missionChildEnv(root, record.missionId);
     for (const key of backend.scrub) delete env[key];
@@ -534,7 +535,17 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     const child = spawnProcess(backend.command, backend.args, { cwd: record.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let liveState: WorkerState = 'working';
     appendMissionWorkerEvent(root, record.missionId, { kind: 'state', state: 'working' });
+    // claude -p ends its turn with a {"type":"result"} line but stays alive while a background shell it started still runs
+    // (live 12-04: a filesystem-wide browser search held a finished mission «running» for minutes) — the result line ends
+    // the turn; a child still alive after the grace is stopped.
+    let resultReaper: ReturnType<typeof setTimeout> | undefined;
+    const reapAfterResult = (line: string): void => {
+      if (record.agent !== 'claude' || resultReaper || !line.startsWith('{"type":"result"')) return;
+      resultReaper = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* already exited */ } }, 10_000); // not-policy: turn-end grace
+      resultReaper.unref?.();
+    };
     const emitStreamLine = (stream: 'stdout' | 'stderr', line: string): void => {
+      if (stream === 'stdout') reapAfterResult(line.trim());
       for (const event of parseMissionStreamWorkerEvents(line, stream, liveState)) {
         appendMissionWorkerEvent(root, record.missionId, event);
         if (event.kind === 'state') liveState = event.state;
@@ -571,7 +582,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     }
     const processOutcome = new Promise<{ code?: number | null; error?: Error }>((resolveExit) => {
       child.once('error', (error: Error) => { flushStreams(); spawnFailure = error; resolveExit({ error }); });
-      child.once('close', (code) => { flushStreams(); resolveExit({ code }); });
+      child.once('close', (code) => { flushStreams(); if (resultReaper) clearTimeout(resultReaper); resolveExit({ code: resultReaper && code === null ? 0 : code }); });
     });
     if (child.pid) await createMissionOutStore(root).setPids(record.missionId, { agentPid: child.pid });
     if (spawnFailure) throw spawnFailure;

@@ -66,21 +66,21 @@ export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide,
           {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
         </button>
         <span className="min-w-0 flex-1 truncate font-medium">{screen}</span>
-        <button ref={moreRef} type="button" onClick={() => setOpen(true)} aria-label="더 보기" aria-expanded={open} aria-controls="compact-topbar-sheet" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
+        <button ref={moreRef} type="button" onClick={() => setOpen(true)} aria-label="More" aria-expanded={open} aria-controls="compact-topbar-sheet" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
           <MoreHorizontal className="h-4 w-4" />
         </button>
       </header>
       {open && (
         <div className="fixed inset-0 z-50">
-          <button type="button" aria-label="시트 닫기" className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
-          <div ref={sheetRef} id="compact-topbar-sheet" role="dialog" aria-modal="true" aria-label="더 보기" tabIndex={-1} className="absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-xl border border-border bg-background p-4 shadow-lg">
+          <button type="button" aria-label="Close sheet" className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
+          <div ref={sheetRef} id="compact-topbar-sheet" role="dialog" aria-modal="true" aria-label="More" tabIndex={-1} className="absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-xl border border-border bg-background p-4 shadow-lg">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium">더 보기</span>
-              <button type="button" aria-label="시트 닫기" onClick={() => setOpen(false)} className="rounded p-2"><X className="h-4 w-4" /></button>
+              <span className="font-medium">More</span>
+              <button type="button" aria-label="Close sheet" onClick={() => setOpen(false)} className="rounded p-2"><X className="h-4 w-4" /></button>
             </div>
             <TopBar sheetMode onToggleSidebar={onToggleSidebar} sidebarOpen={sidebarOpen} activity={activity} wakeControl={wakeControl ?? localWakeControl} />
             <button type="button" className="mt-3 w-full rounded-md border border-border px-3 py-2 text-left text-sm hover:bg-accent" onClick={() => { setOpen(false); setWide(true); }}>
-              넓게 보기
+              Wide view
             </button>
           </div>
         </div>

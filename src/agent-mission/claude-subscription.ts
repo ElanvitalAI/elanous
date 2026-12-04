@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { claudeBackend, resolveBackendSpawn } from './driver.js';
+import { claudeBackend, resolveBackendSpawn } from './backends.js';
 
 const AUTH_STATUS_TIMEOUT_MS = 5_000;
 

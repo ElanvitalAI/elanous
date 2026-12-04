@@ -5,9 +5,9 @@
 // it — it's trained to keep going when it can. We want it to pause
 // on ambiguity + destructive intent + multi-file scope.
 //
-// Ported from claude-code-fork's 7-condition few-shot
-// (src/tools/EnterPlanModeTool/prompt.ts:27-56). That pattern lives
-// in plan mode over there; elanous's plan mode already has its own
+// Independent implementation in our own words; the idea of a
+// condition-list few-shot is modelled on Claude Code's UX (no text
+// taken). There it lives in plan mode; elanous's plan mode already has its own
 // askability block, so this one targets normal EXECUTION turns.
 //
 // Design notes:

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DO-NOT-LAND-MARK
+    module: src/ux-sim/sim-world/land/land-do-not-land-mark.ts

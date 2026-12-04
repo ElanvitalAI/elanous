@@ -29,37 +29,9 @@ export function accountNames(rows: readonly LogRow[]): string[] {
   return names;
 }
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function makePublicMasker(names: readonly string[]): (text: string, accountScope: boolean) => string {
-  const alias = new Map(names.map((n, i) => [n, `account-${i + 1}`]));
-  const accountRe = names.length ? new RegExp(`(^|[^\\w-])(${names.map(escapeRe).sort((a, b) => b.length - a.length).join('|')})(?![\\w-])`, 'g') : null;
-  // 호스트 이름(Pod 풀 기계 이름 · tailnet 주소 `*.ts.net`)도 공개 사진에 싣지 않는다 — 처음 본 순서로 `remote-N`.
-  const hosts = new Map<string, string>();
-  const hostAlias = (name: string) => {
-    const key = name.toLowerCase();
-    if (!hosts.has(key)) hosts.set(key, `remote-${hosts.size + 1}`);
-    const alias = hosts.get(key)!;
-    return name === name.toUpperCase() ? alias.toUpperCase() : alias;
-  };
-  return (text, accountScope) => {
-    let out = text
-      .replace(/\b[a-z0-9-]+\.tail[0-9a-f]+\.ts\.net\b/gi, 'tailnet-host')
-      .replace(/\bmsb\d+\b/gi, (m) => hostAlias(m))
-      // 이 기계(맥북) 약칭 — 카드·이슈 제목에 «mbp» 로 적힌다.
-      .replace(/\bmbp\b/gi, (m) => (m === m.toUpperCase() ? 'LOCAL' : 'local'))
-      .replace(/\/Users\/[^/\s"']+/g, '~')
-      .replace(/(크레딧|credits?|💳)(\s*[:=]?\s*)[\d][\d,.]*/gi, '$1$2•••')
-      .replace(/[\d][\d,.]*(\s*)(크레딧|credits?)/gi, '•••$1$2')
-      .replace(/\$\s?[\d][\d,.]*/g, '$•••')
-      // 잔량(«잔: default 7%» · «remaining 12%») — 계정 한도는 공개 사진에 싣지 않는다.
-      .replace(/(잔량?|remaining|left)(\s*[:=]?\s*)(?:[A-Za-z0-9][\w.-]*\s+)?\d+(?:\.\d+)?\s?%/gi, '$1$2•••');
-    if (accountScope && accountRe) out = out.replace(accountRe, (_m, pre: string, name: string) => `${pre}${alias.get(name) ?? 'account'}`);
-    return out;
-  };
-}
+// 마스커 코어는 만드는 쪽(src/share/public-mask.ts) — PWA 와 루트 프로그램(ux-sim) 이 같은 규칙을 쓴다(OP #125405).
+export { makePublicMasker } from '../../../../src/share/public-mask';
+import { makePublicMasker } from '../../../../src/share/public-mask';
 
 function walk(value: unknown, mask: (s: string) => string): unknown {
   if (typeof value === 'string') return mask(value);

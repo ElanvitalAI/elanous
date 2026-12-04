@@ -42,16 +42,14 @@ describe('FileIndex.search — scoring', () => {
       'deep/dir/xxx-chat-yyy.ts',
     ]);
     const res = idx.search('chat', 5);
-    // src/chat.ts starts the matched segment at a path boundary so it
-    // collects BONUS_BOUNDARY for every char + BONUS_CONSECUTIVE. The
-    // deep path has 'chat' mid-name → far fewer bonuses.
+    // src/chat.ts starts the match right after a path separator and is a
+    // shorter, tighter hit; the deep path has 'chat' mid-name.
     expect(res[0]!.path).toBe('src/chat.ts');
   });
 
   test('path-segment aware: query spans multiple dirs', () => {
-    // The classic "comp/btn" → "components/button" example. nucleo's
-    // consecutive + boundary bonuses should prefer the split-across
-    // match even though the chars aren't contiguous in either path.
+    // "comp/btn" spans a directory and a file name; both candidates
+    // match in order, the tighter one should rank first.
     const idx = new FileIndex();
     idx.loadFromFileList([
       'src/components/button.tsx',
@@ -122,7 +120,7 @@ describe('FileIndex.search — scoring', () => {
       'bca.ts',
     ]);
     const res = idx.search('a', 5);
-    // Descending on fuzzScore → ascending on position-normalized score.
+    // Best match first → position-normalized score starts at 0 and grows.
     expect(res[0]!.score).toBe(0);
     expect(res[res.length - 1]!.score).toBeGreaterThan(0);
   });
@@ -255,7 +253,7 @@ describe('FileIndexCache', () => {
     expect(cache.status().lastLoadedAt).toBeGreaterThan(firstLoadedAt);
   });
 
-  test('search returns nucleo-ranked results over loaded repo', () => {
+  test('search returns fuzzy-ranked results over loaded repo', () => {
     const cache = new FileIndexCache({ cwd: tmpRoot });
     cache.maybeRefresh();
     const res = cache.search('chat', 5);

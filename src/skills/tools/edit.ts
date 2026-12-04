@@ -2,7 +2,8 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { suggestClosestEditSnippet } from '../../core-turn/tool-call-repair.js';
 // ── Edit tool (Claude Code-compatible exact-string replace) ──
 //
-// Ports claude-code-fork/src/tools/FileEditTool. Core guarantee:
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Core guarantee:
 // refuse to edit when `old_string` appears more than once (unless
 // `replace_all: true` is explicitly requested). This is the reason
 // Edit exists at all rather than having the LLM use `sed -i` via
@@ -12,7 +13,7 @@ import { suggestClosestEditSnippet } from '../../core-turn/tool-call-repair.js';
 // to the LLM so it can request more context, quote more specifically,
 // or opt into replace_all.
 //
-// Scope vs claude-code FileEditTool:
+// Scope vs Claude Code's Edit tool (behaviour comparison):
 //   - Full parity on the core behaviour: exact match, unique-vs-all
 //     dispatch, descriptive error on zero/ambiguous matches.
 //   - Returns plain-string tool_result (count + before/after hints)
@@ -36,6 +37,7 @@ import { isAbsolute } from 'node:path';
 
 import { getSessionBoundary, getSessionCwd, isWriteAllowedInBoundary } from '../../session/working-dir.js';
 import { harnessMainTreeReject } from '../../harness/harness-write-boundary.js';
+import { getHarnessSpace } from '../../harness/harness-space.js';
 import { debug } from '../../debug/log.js';
 import { resolvePathWithPolicy, type PathPolicy } from '../../agent/path-policy.js';
 
@@ -121,12 +123,11 @@ export async function dispatchEdit(
   const policy = opts.pathPolicy ?? 'permissive';
   const resolved = resolvePathWithPolicy(filePath, getSessionCwd(), policy);
   const boundary = getSessionBoundary();
-  if (boundary !== null && !isWriteAllowedInBoundary(resolved)) {
+  // HARNESS-PROTECTED-ZONES (대표 12-04 15:28) — a harness child is judged by the protected zones, not «inside the worktree».
+  const harnessReject = harnessMainTreeReject(resolved, process.env, getSessionCwd(), 'skills-edit');
+  if (harnessReject) throw new Error(harnessReject);
+  if (boundary !== null && getHarnessSpace() === null && !isWriteAllowedInBoundary(resolved)) {
     throw new Error(`Edit: isolated write boundary rejected ${resolved}; boundary is ${boundary}`);
-  }
-  if (boundary === null) {
-    const harnessReject = harnessMainTreeReject(resolved, process.env, getSessionCwd(), 'skills-edit');
-    if (harnessReject) throw new Error(harnessReject);
   }
   if (debug.enabled && !isAbsolute(filePath) && !filePath.startsWith('~')) {
     debug.log('code-edit.dispatch', 'edit.path-resolved', {

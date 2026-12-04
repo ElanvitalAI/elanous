@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-MCP-OS-GUARD": {
+      "expect": "red",
+      "reason": "Linux MCP registration does not skip macOS-only clients before constructing them.",
+      "redReason": "Linux skips macOS-only MCP with one warning"
+    }
+  }
+}

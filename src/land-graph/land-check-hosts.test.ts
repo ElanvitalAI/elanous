@@ -73,7 +73,7 @@ describe('capacityOrder (the land command LAND_TSC_HOSTS)', () => {
 describe('policy', () => {
   test('the repo file loads · a missing key throws naming it', () => {
     // 출처: #42361 — graphs/policies/land-checks-remote.yaml capacity (literal copy, independent of the loader)
-    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15 });
+    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15, minMemAvailGb: 12 });
     expect(() => parseCapacityPolicy('schema: 1\ncapacity:\n  min_free_cores: 4\n  max_load_per_cpu: 0.85\n')).toThrow('capacity.max_fact_age_min');
     expect(() => parseCapacityPolicy('schema: 1\n')).toThrow('capacity must be a mapping');
   });

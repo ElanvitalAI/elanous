@@ -18,9 +18,11 @@ import { loopsMapFromCache } from '../../ops/loops-map.js';
 import { parseSince } from '../../ops/overview-collect.js';
 import { handleResourceLedgerApi, handleResourceObservationsPost, handleWorldApi } from './resource-ledger.js';
 import { handleWorldGuideApi } from '../world/guide/api.js';
+import { handleSeatModelGet, handleSeatModelPost } from './seat-model-api.js';
 import { handleResourceGuardianApi } from './resource-guardian.js';
 import { buildTrainThroughput, collectTrainSummaryEvents, isValidTrainDate, parseTrainThroughputLogs, trainIdentityFromBatchDirectory, trainKeysFromManifest, trainRejectionsFromSummary } from './train-throughput.js';
-import { checkAuth, ownerCredentialAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth, ownerCredentialAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 const VERSION = /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/;
 const IDENTIFIER = /^[A-Za-z0-9-]+$/;
@@ -384,6 +386,18 @@ export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Re
     }
     return handleResourceObservationsPost(req);
   }
+  // SEAT-MODEL-DESIRED — the owner (CEO · PWA · desktop) sets a seat's brain model in the world ledger; owner credential only.
+  if (pathname === '/v1/ops/world/seat-model' && req.method === 'POST') {
+    if (!metaApi || !checkAuth(req, metaApi)) {
+      debug.log('ops.api', 'refused', { path: pathname, source: 'owner-auth' });
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    }
+    if (!ownerCredentialAuth(req)) {
+      debug.log('ops.api', 'refused', { path: pathname, source: 'not-owner' });
+      return jsonResponse({ error: 'forbidden' }, 403);
+    }
+    return handleSeatModelPost(req);
+  }
   if (req.method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
 
   const signal = metaApi ? operatorSignal(req, metaApi) : { operator: false, operatorSource: null };
@@ -428,6 +442,8 @@ export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Re
   if (pathname === '/v1/ops/resources/world') return served(handleWorldApi(url));
   // WORLD-GUIDE-VIA-NEXUS — the world model an Elan reads at wake (guardian writes · read-only here).
   if (pathname === '/v1/ops/world/guide') return served(handleWorldGuideApi(url));
+  // SEAT-MODEL-DESIRED — a seat's desired vs observed brain model.
+  if (pathname === '/v1/ops/world/seat-model') return served(handleSeatModelGet(url));
   if (pathname === '/v1/ops/resources/guardian') return served(handleResourceGuardianApi());
   if (pathname === '/v1/ops/train-throughput') {
     const date = url.searchParams.get('date') ?? todayKst();

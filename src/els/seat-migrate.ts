@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 export type SeatMigrateRuntime = 'eln' | 'codex' | 'claude';
 

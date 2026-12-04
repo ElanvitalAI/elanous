@@ -314,16 +314,18 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--dry-run', 'Walk the success path without executing commands')
     .option('--json', 'Print run state as JSON')
     .option('--resume <run_id>', 'Resume a persisted run awaiting approval or restart a failed path with --from')
+    .option('--correction <text>', 'Correction text injected on --resume and recorded in corrections.jsonl')
     .option('--from <node_id>', 'Restart a failed run at a node on its saved path (requires --resume)')
     .option('--from-visit <execution_id>', 'Restart a failed run at one exact saved node visit')
     .option('--use-current-graph', 'Use the installed graph rather than the run snapshot')
     .option('--input <json>', 'JSON object passed to the graph run')
     .option('--budget-usd <amount>', 'Run-level USD budget: stop (paused, resumable) before the next node once measured node costUsd reaches it')
     .option('--launch-key <key>', 'Idempotent launch: the same key returns the same run instead of starting another')
-    .action(async (file: string, opts: { dryRun?: boolean; json?: boolean; resume?: string; from?: string; fromVisit?: string; input?: string; useCurrentGraph?: boolean; budgetUsd?: string; launchKey?: string }) => {
+    .action(async (file: string, opts: { dryRun?: boolean; json?: boolean; resume?: string; correction?: string; from?: string; fromVisit?: string; input?: string; useCurrentGraph?: boolean; budgetUsd?: string; launchKey?: string }) => {
       try {
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
         if (opts.resume && opts.dryRun) throw new Error('--resume cannot be combined with --dry-run');
+        if (opts.correction !== undefined && !opts.resume) throw new Error('--correction requires --resume');
         if (opts.from && !opts.resume) throw new Error('--from requires --resume');
         if (opts.fromVisit && !opts.resume) throw new Error('--from-visit requires --resume');
         if (opts.from && opts.fromVisit) throw new Error('--from and --from-visit cannot be combined');
@@ -389,6 +391,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           ...(opts.resume ? { resumeRunId: opts.resume } : {}),
         });
         const state = await runGraph(file, { ...(opts.resume ? { resumeRunId: opts.resume } : { dryRun: opts.dryRun }),
+          ...(opts.correction !== undefined ? { resumeCorrection: opts.correction } : {}),
           ...(budgetUsd === undefined ? {} : { budgetUsd }), ...(opts.launchKey === undefined ? {} : { launchKey: opts.launchKey }), ...(opts.from && !pendingResume ? { fromNodeId: opts.from } : {}), ...(pendingResume ? { fromVisitId: pendingResume.executionId } : opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}), useCurrentGraph: opts.useCurrentGraph, ...(input === undefined ? {} : { input }),
           ...(verifiedOwnerId ? { verifiedOwnerId } : {}),
           ...(approvalSignal ? { signal: approvalSignal } : {}),

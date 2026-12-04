@@ -1,0 +1,20 @@
+# GRAPH-SUPERVISOR-BIND (0.4.12 P1 · src/graph-runner/supervisor-bind.ts)
+# Declarative G4 default supervisors and conflict-resolution precedence.
+version: 1
+role_precedence:
+  - primary
+  - healer
+  - observer
+default_supervisors:
+  - ref: "loop:heal-loop@1"
+    role: healer
+    scope: run
+    authority: [repair, reroute]
+  - ref: "loop:run-doctor@1"
+    role: observer
+    scope: run
+    authority: [repair]
+  - ref: "loop:silence-watch@1"
+    role: observer
+    scope: run
+    authority: [hitl]

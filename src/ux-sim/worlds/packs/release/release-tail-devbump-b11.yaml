@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-TAIL-DEVBUMP-B11
+    module: src/ux-sim/sim-world/release/release-tail-devbump-b11.ts

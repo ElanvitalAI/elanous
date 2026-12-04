@@ -67,6 +67,17 @@ export function renderCurrentBoard(r: CurrentBoardReport): string {
 }
 
 export function registerReleaseCurrentCommands(release: Command): void {
+  // RELEASE-LINE-SINGLE-SOURCE (대표 12-04 17:46): the whole line every consumer derives from — current · working · next N ·
+  // cut · last released. YAML policies read it through `{board.*}` tokens; a bump moves only the board record.
+  release.command('line').description('판 줄 하나 — 현재·작업·다음 N·컷·마지막 발행 (RELEASE-LINE-SINGLE-SOURCE · YAML {board.*} 토큰의 출처)')
+    .option('--json', 'JSON').option('--next <n>', '다음 판 몇 개', '3')
+    .action(async (opts: { json?: boolean; next?: string }) => {
+      const n = Number(opts.next ?? '3');
+      if (!Number.isInteger(n) || n < 0) { console.error('release line: --next must be a whole number ≥ 0'); process.exitCode = 1; return; }
+      const { releaseLine } = await import('../release-loop/release-line.js');
+      const r = releaseLine(n);
+      console.log(opts.json ? JSON.stringify(r) : r.line);
+    });
   const current = release.command('current').description('현재 판(current board) 하나 — 기록 · 출처 · 어긋난 설정/상태 (CURRENT-RELEASE-ONE-SOURCE)');
   current.command('show', { isDefault: true }).description('현재 판 기록과 어긋남을 보인다(읽기 전용)').option('--json', 'JSON')
     .action((opts: { json?: boolean }) => {

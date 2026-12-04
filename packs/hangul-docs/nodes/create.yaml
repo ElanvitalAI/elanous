@@ -1,0 +1,17 @@
+kind: create
+graph: workflow
+title: Markdown → HWPX/HWP
+description: Create a Korean official-style HWPX (or binary HWP) document from Markdown.
+inputs:
+  type: object
+  required: [markdown, output, preset]
+  properties:
+    markdown: { type: string, title: Markdown body, x-multiline: true }
+    output: { type: string, title: Output path ending in .hwpx or .hwp }
+    preset: { type: string, title: Layout, enum: [report, official, plan, notice, minutes, gaejosik, ministry, bangchim, press] }
+outputs:
+  type: object
+  properties:
+    output: { type: string }
+run:
+  skill: { name: hangul-docs, prompt: "command=create\noutput={{inputs.output}}\npreset={{inputs.preset}}\n---markdown---\n{{inputs.markdown}}" }

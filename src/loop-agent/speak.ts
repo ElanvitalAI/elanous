@@ -64,7 +64,7 @@ export function channelSpeaker(id: string, channels?: readonly string[]): (line:
   const root = (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
   const ask: ElsAsk = async (request) => {
     const { requestEls } = require('../els/client.js') as typeof import('../els/client.js');
-    const { elsSocketPath } = require('../els/server.js') as typeof import('../els/server.js');
+    const { elsSocketPath } = require('../els/protocol.js') as typeof import('../els/protocol.js');
     return requestEls(elsSocketPath(), request as unknown as Parameters<typeof requestEls>[1], 3_000);
   };
   return channels ? elsSpeaker(root, id, ask, channels) : elsSpeaker(root, id, ask);

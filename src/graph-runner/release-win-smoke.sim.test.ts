@@ -15,9 +15,9 @@ test('RELEASE-WIN-SMOKE declares the Windows install, version and one capture pa
     .toEqual(['install', 'version', 'capture']);
   expect(graph?.template.edges.filter(edge => edge.on === 'outcome').map(edge => edge.map))
     .toEqual([
-      { done: 'version', failed: 'failed' },
-      { done: 'capture', failed: 'failed' },
-      { done: 'done', failed: 'failed' },
+      { done: 'version', rework: 'failed', 'needs-human': 'failed', failed: 'failed' },
+      { done: 'capture', rework: 'failed', 'needs-human': 'failed', failed: 'failed' },
+      { done: 'done', rework: 'failed', 'needs-human': 'failed', failed: 'failed' },
     ]);
 });
 

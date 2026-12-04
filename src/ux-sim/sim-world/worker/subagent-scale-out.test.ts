@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { simWorldScenarios } from './subagent-scale-out.js';
 
-const IDS = ['SUBAGENT-FANOUT-30', 'SUBAGENT-HOST-OFFLINE', 'SUBAGENT-CHILD-CRASH', 'SUBAGENT-TURN-ENDED', 'SUBAGENT-NESTED', 'SUBAGENT-BUDGET-CAP', 'SUBAGENT-DUPLICATE'];
+const IDS = ['SUBAGENT-FANOUT-30', 'SUBAGENT-HOST-OFFLINE', 'SUBAGENT-CHILD-CRASH', 'SUBAGENT-TURN-ENDED', 'SUBAGENT-NESTED', 'SUBAGENT-NO-COUNT-CAP', 'SUBAGENT-DUPLICATE'];
 
 function seeded(seed: number): () => number {
   let x = seed * 2654435761 >>> 0;

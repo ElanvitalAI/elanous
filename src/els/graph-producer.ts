@@ -5,7 +5,7 @@
 // Only structured fields are read (phase, outcome, visit, round, result counts, target). Fail-soft: no els server,
 // a refused request or a throw never reaches the run. Requests go out in event order, one after another.
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 import type { GraphNodeLifecycleEvent } from '../graph-runner/runner-types.js';
 import type { GraphNodeProgressNotice, GraphRunIdleWake } from '../graph-runner/runner.js';
 import type { GraphNodeProgressData } from '../graph-runner/node-progress.js';

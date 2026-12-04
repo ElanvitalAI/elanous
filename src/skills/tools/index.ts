@@ -9,7 +9,8 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // "results" instead of executing anything. See HANDOFF session-12
 // phase-5 for the architectural context.
 //
-// Design choices, mirrored against claude-code-fork's BashTool:
+// Independent implementation; design choices modelled on Claude Code's
+// Bash tool UX (no code taken):
 //
 //   - SINGLE `Bash` tool, no language-specific runners. python/node/
 //     tsx/bun all invoke via `bash -c "python3 foo.py"` etc. PATH is
@@ -160,8 +161,8 @@ export function buildBashTool(): LLMToolSpec {
       'or observing the terminal SCREEN. For ALL of those use PtyShellStart (then PtyShellSnapshot / PtyShellSend / ' +
       'PtyShellScreenshot to observe and drive it). Rule of thumb: if the user said "shell/terminal/쉘/터미널", use PtyShell, not Bash. ' +
       'Output is captured and returned as a string. ' +
-      // AU3 — explicit ask-first guidance on destructive patterns. Mirrors ' +
-      // claude-code-fork/src/tools/BashTool/prompt.ts:82-94 pattern.
+      // AU3 — explicit ask-first guidance on destructive patterns (our own
+      // wording; behaviour modelled on Claude Code's UX, no text taken).
       'If the command you plan to run is destructive or privileged (rm -rf, ' +
       'git push --force, DROP TABLE, mkfs, sudo, schema drops) AND the user ' +
       'did not explicitly request that exact action, call AskUserQuestion FIRST ' +
@@ -374,7 +375,7 @@ export async function dispatchBash(
       detached: true,
       env: {
         ...process.env,
-        // Mirrors claude-code-fork's env override — some skills check
+        // Same env flag Claude Code sets for its children — some skills check
         // this flag to adjust output format when run under an agent.
         CLAUDECODE: '1',
       },

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-DOCUMENT-BODY-GITHUB-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A document department body delivers its elan-artifact@1 envelope with GitHub down; no PR, PR lookup or salvage push is asked."
+    },
+    "elan/ELAN-BODY-CRASH": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A body killed mid-work is not a delivery and leaves no envelope; the next body for the department delivers."
+    }
+  }
+}

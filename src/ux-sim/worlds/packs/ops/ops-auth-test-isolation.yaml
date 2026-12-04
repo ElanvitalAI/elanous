@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-AUTH-TEST-ISOLATION
+    module: src/ux-sim/sim-world/ops/ops-auth-test-isolation.ts

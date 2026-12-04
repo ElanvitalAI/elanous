@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-BRAIN-VIA-ACP-ONLY": {
+      "expect": "red",
+      "reason": "The invest demo worker still generates direct Claude and Codex prompt CLI commands.",
+      "redReason": "Elan and demo raw CLI calls must be zero"
+    }
+  }
+}

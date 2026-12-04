@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: STATUS-BOARD-STALL-VISIBLE
+    module: src/ux-sim/sim-world/ops/status-board-stall-visible.ts

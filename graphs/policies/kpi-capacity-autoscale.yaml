@@ -1,0 +1,63 @@
+# KPI-TARGET-CAPACITY-AUTOSCALE (0.4.5 P0 · 대표 12-04 17:25 crown D-20261204-1725 «착지 20/h · 초록 10/h 기준을 OP 가 내리면 수호자·COS 가
+# 알아서 전체 용량을 올려야 한다» · 18:01 «랜딩 20, 초록 10 을 향해서 계속 달려가 주세요»).
+# S: the targets live in graphs/policies/throughput-targets.yaml and many partial controllers exist (stage-slots allocator · FAST window /
+#    phase ACCEL · guardian-vm-autoscale · guardian-spot-workers · the hourly throughput pulse that only writes cards).
+# C: 12-04 17:27 → 18:00 the crown mail reached GUARDIAN and COS; nobody raised anything — landed/h 10 · land slots 1 · impl at its
+#    ceiling 16 with 417 waiting · review 20 waiting. No loop owned «target → capacity → result next hour».
+# Q: one hourly loop that reads the target, measures, picks the binding stage, pulls a capacity lever inside the budget policy, and
+#    checks the result the next hour — with «no action» always carrying its reason?
+# A: graphs/triggers/kpi-capacity-autoscale.yaml (owner GUARDIAN · COS = the coordinator on owner bottlenecks) · node bodies
+#    src/res-graphs/kpi-capacity.ts · every number here. Live by default (no shadow) — safety = the budget guard ⊕ the decision card ⊕
+#    a one-line revert PR.
+# 세 얼굴: 관측 = {RES graph-state}/kpi-capacity/{facts,decision,last}.json ⊕ ledger.jsonl (one row per hour: target · measured · deficit ·
+#          binding stage · actions · no-action reason · previous hour's result) ⊕ guardian kpi-capacity.json (KPI lands_per_hour_deficit) /
+#          판단 근거 = this file ⊕ throughput-targets.yaml ⊕ the guardian's stage-slots snapshot ⊕ Jev (site guardian.kpi-capacity) /
+#          수복과 인계 = levers (FAST/ACCEL · spot ask · owner incident) · beyond policy → decision card · no gain twice → autopsy incident.
+version: 1
+
+measure:
+  # The hourly throughput row (eln pulse throughput · kit/stage-slots measuredThroughput) must be at most this old. Source: that
+  # function's default 90 min (one missed pulse allowed).
+  max_age_min: 90
+  # Land refusal classes are counted over this window (the autopsy and the owner call name the top ones). Source: one run period.
+  refusal_window_min: 60
+  refusal_top: 3
+
+# A stage binds when its queue per slot is above this (the guardian's stage-slots snapshot kpi.waitPerSlot). Source: stage-slots.yaml
+# behind_target.wait_per_slot_up 1 (the bar when far behind the target).
+wait_per_slot_target: 1
+# Which stages serve which target (the binding stage is picked among the stages of the targets in deficit · list order breaks ties).
+serves:
+  lands_per_hour: [land, test, review]
+  greens_per_hour: [impl]
+
+levers:
+  # ① FAST window = phase ACCEL (`eln pulse fast` · throughput-targets.yaml fast · free — no money). Opened/renewed whenever behind
+  # target and the open window has less than renew_left_min left. Source: window = fast.default_window_min 120 · renew 70 = one hourly
+  # run plus ten minutes, so the window never lapses between runs while behind.
+  accelerate: { window_min: 120, renew_left_min: 70 }
+  # ② spot ask: a stage blocked by host room → ask the guardian-spot-workers graph for `extra` more workers (it keeps every budget guard:
+  # max_workers · budget pace · idle rule · offers' max $/h). The ask expires after ttl_min. Source: one worker per hourly run.
+  spot: { extra: 1, ttl_min: 70 }
+  # ③ owner call: land refusals at least this share of land attempts in the window → one incident to the stage owner (stage-slots.yaml
+  # stages.<stage>.silence.owner) with COS as coordinator — the same key merges (no mail flood). Source: 0.5 = refusals outnumber lands.
+  owner_call: { refusal_share_min: 0.5, coordinator: COS, severity: P1 }
+
+# Beyond policy (a stage at a policy ceiling the ACCEL phase does not lift · spot at max_workers · spot budget pace over the month cap)
+# → one decision card (eln decisions raise · category money) instead of an action · once per key per card_every_h.
+card: { to: OP, every_h: 6 }
+
+verify:
+  # The previous hour's actions «gained» when the measured value of the target they served rose by at least this much.
+  gain_min: 1
+  # A previous row younger than this is not judged yet (a manual run inside the hour).
+  min_age_min: 45
+
+autopsy:
+  # This many acted hours in a row without a gain → the autopsy node: cause (binding stage · block · top land refusals) → one incident
+  # to the stage owner (coordinator COS). Source: CEO 12-04 «다음 시간 결과 대조» — two hours is the first repeat.
+  no_gain_runs: 2
+
+decide:
+  jev_site: guardian.kpi-capacity   # threshold lives in graphs/policies/jev-sites.yaml
+  rule_fallback: true

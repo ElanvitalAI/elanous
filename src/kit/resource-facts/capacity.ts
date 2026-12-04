@@ -1,0 +1,104 @@
+// HOST-CAPACITY-ORDER (대표 12-04 07:13 «pregate/preflight host = current load, not list position») — the one capacity ranking.
+//
+// S: hosts.pregate came out in ledger priority order and the ratchet/tsc preflight took the first host — mbp (load spikes to
+//    40–55 → 5 s timeouts) produced false culprits on 12-04. The land lane already ranked its tsc hosts by room
+//    (land-graph/land-check-hosts) but every other heavy caller read the list in priority order.
+// C: the guardian pulse writes each host's 1-min load, cores and (now) free RAM into its world row every pulse; the ranking was
+//    only reachable from the land lane.
+// Q: how does every heavy route (pregate · tsc · full-gate · test-run · review · burst) pick by room, from one fact set?
+// A: this pure ranking, over the guardian's facts (load1/ncpu · memAvailGb · factsAt), with its numbers in the `capacity:` block of
+//    graphs/policies/land-checks-remote.yaml. hostsFor(heavy purpose) returns hosts in this order — busy hosts are routed away
+//    (moved last, never dropped) and unmeasured ones keep their priority order after the measured ones.
+// 세 얼굴: 관측 = `eln world facts get hosts.pregate` (the order) ⊕ `LAND_CHECK_HOSTS ordered=… skipped=…` · 판단 근거 = the
+//          guardian's host facts ⊕ the policy · 수복과 인계 = a stale or unmeasured fact falls back to priority order; a busy host is
+//          last, never the reason a route is empty.
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+export interface CapacityPolicy {
+  readonly minFreeCores: number; readonly maxLoadPerCpu: number; readonly maxFactAgeMin: number;
+  /** free RAM (GB) below this = busy · 0 = not checked */
+  readonly minMemAvailGb?: number;
+}
+export const capacityPolicyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'land-checks-remote.yaml');
+
+/** Strict: the `capacity:` block (throws naming the bad key). `min_mem_avail_gb` is optional (0 = not checked). */
+export function parseCapacityPolicy(text: string): CapacityPolicy {
+  const doc = parseYaml(text) as { capacity?: Record<string, unknown> } | null;
+  const c = doc?.capacity;
+  if (!c || typeof c !== 'object') throw new Error('land-checks-remote policy: capacity must be a mapping');
+  const n = (k: string, optional = false): number => {
+    const v = c[k];
+    if (optional && v === undefined) return 0;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`land-checks-remote policy: capacity.${k} must be a non-negative number`);
+    return v;
+  };
+  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true) };
+}
+export function loadCapacityPolicy(path = capacityPolicyPath()): CapacityPolicy { return parseCapacityPolicy(readFileSync(path, 'utf8')); }
+
+export interface CapacityFact {
+  readonly host: string; readonly ncpu?: number | null; readonly load1?: number | null; readonly loadAt?: string | null;
+  readonly memAvailGb?: number | null; readonly health?: string; readonly hq?: boolean;
+}
+export interface CapacityRanking { readonly ordered: string[]; readonly skipped: { host: string; why: string }[] }
+
+/** Pure: why a measured, fresh host is busy (null = has room). */
+export function busyWhy(f: CapacityFact, pol: CapacityPolicy): string | null {
+  const free = (f.ncpu as number) - (f.load1 as number); const lpc = (f.load1 as number) / (f.ncpu as number);
+  if (free < pol.minFreeCores) return `free cores ${free.toFixed(1)} < ${pol.minFreeCores}`;
+  if (lpc > pol.maxLoadPerCpu) return `load/cpu ${lpc.toFixed(2)} > ${pol.maxLoadPerCpu}`;
+  if ((pol.minMemAvailGb ?? 0) > 0 && typeof f.memAvailGb === 'number' && f.memAvailGb < (pol.minMemAvailGb ?? 0)) return `free RAM ${f.memAvailGb.toFixed(0)} GB < ${pol.minMemAvailGb} GB`;
+  return null;
+}
+const measuredFresh = (f: CapacityFact, pol: CapacityPolicy, nowMs: number): boolean => {
+  const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
+  return typeof f.load1 === 'number' && typeof f.ncpu === 'number' && f.ncpu > 0 && Number.isFinite(at) && (nowMs - at) / 60_000 <= pol.maxFactAgeMin;
+};
+
+/**
+ * Pure. `facts` = the candidate hosts in ledger order. Skip HQ · unhealthy/reserved · measured-and-busy (free cores below the line,
+ * load per core above it, or free RAM below it). Measured hosts first by free cores ↓, load per core ↑, name; unmeasured / stale
+ * facts after them in ledger order. Nothing left → the non-HQ candidates in ledger order (a land never stops for want of a ranking).
+ */
+export function rankHostsByCapacity(facts: readonly CapacityFact[], pol: CapacityPolicy, nowMs: number): CapacityRanking {
+  const skipped: { host: string; why: string }[] = [];
+  const measured: { host: string; free: number; lpc: number }[] = [];
+  const unmeasured: string[] = [];
+  const nonHq = facts.filter(f => !f.hq);
+  for (const f of facts) {
+    if (f.hq) { skipped.push({ host: f.host, why: 'hq' }); continue; }
+    if (f.health && f.health !== 'healthy') { skipped.push({ host: f.host, why: f.health }); continue; }
+    if (!measuredFresh(f, pol, nowMs)) { unmeasured.push(f.host); continue; }
+    const why = busyWhy(f, pol);
+    if (why) { skipped.push({ host: f.host, why }); continue; }
+    measured.push({ host: f.host, free: (f.ncpu as number) - (f.load1 as number), lpc: (f.load1 as number) / (f.ncpu as number) });
+  }
+  measured.sort((a, b) => b.free - a.free || a.lpc - b.lpc || a.host.localeCompare(b.host));
+  const ordered = [...measured.map(m => m.host), ...unmeasured];
+  if (ordered.length === 0 && nonHq.length > 0) return { ordered: nonHq.map(f => f.host), skipped: [...skipped, { host: '*', why: 'all-busy: ledger order' }] };
+  return { ordered, skipped };
+}
+
+/** Pure: a routable list (already eligible) in capacity order — hosts with room by room, then unmeasured in the given order, then
+ *  the busy ones (routed away, kept last so a route is never empty). Health/HQ are the caller's eligibility, not filtered here. */
+export function capacityRouteOrder(facts: readonly CapacityFact[], pol: CapacityPolicy, nowMs: number): string[] {
+  const room: { host: string; free: number; lpc: number }[] = []; const unmeasured: string[] = []; const busy: { host: string; lpc: number }[] = [];
+  for (const f of facts) {
+    if (!measuredFresh(f, pol, nowMs)) { unmeasured.push(f.host); continue; }
+    const free = (f.ncpu as number) - (f.load1 as number); const lpc = (f.load1 as number) / (f.ncpu as number);
+    if (busyWhy(f, pol)) busy.push({ host: f.host, lpc }); else room.push({ host: f.host, free, lpc });
+  }
+  room.sort((a, b) => b.free - a.free || a.lpc - b.lpc || a.host.localeCompare(b.host));
+  busy.sort((a, b) => a.lpc - b.lpc || a.host.localeCompare(b.host));
+  return [...room.map(r => r.host), ...unmeasured, ...busy.map(b => b.host)];
+}
+
+/** One shell line → free RAM in KB (Linux MemAvailable · macOS (free + inactive + speculative) × page size) · empty = unread. */
+export const MEM_AVAIL_KB = `awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || vm_stat 2>/dev/null | awk '/page size of/{ps=$8} /Pages free|Pages inactive|Pages speculative/{gsub(/\\./,"",$NF); n+=$NF} END{if(n) printf "%d\\n", n*ps/1024}'`;
+/** Pure: the KB line → GB (rounded) · null = unread. */
+export function memGb(line: string | undefined): number | null {
+  const kb = Number((line ?? '').trim());
+  return Number.isFinite(kb) && kb > 0 ? Math.round(kb / 2 ** 20) : null;
+}

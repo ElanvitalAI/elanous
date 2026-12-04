@@ -494,11 +494,26 @@ Commands:
   up                                                       Review and apply a workspace declaration after terminal confirmation
   ls [options]                                             List workspaces, tabs and panes as JSON: this host and the hosts in els/hosts.json (a host that does not answer is listed as down)
   status-board [options]                                   One table of seats: seat, state, reason, since, model (a space coordinator sees its own spaces; OP every space)
+  update-seat [options] <seat>                              Move one seat to the current install in place (same pane, same session) at its next turn boundary
   update-all [options]                                     Catch up registered ELS hosts to desiredSha, migrate seat tabs at their turn boundary, and print one result row per tab
   new [options] [command...]                               Open a pane: the server spawns a PTY and records ws/tab/pane + cwd in the journal. No command → $SHELL, no --cwd → this folder, no --ws → the folder name. Options go BEFORE --
+  fanout [options] <command...>                             Open one tab per item in a workspace («<prefix>·<i>»), each running the command with {item} (shell-quoted) and {i}; --max K queues the rest until earlier tabs exit. Prints the run record (runId) for \`els gather\`
+  gather [options] <runId>                                  Fold a fanout run into JSON per tab: item · status (queued/running/exited/failed) · exit code · duration · last N screen lines (or a per-item --file)
+  channel                                                  Typed messages between agents in different tiles: ls · read · post · ack · wait · hold · resume · open (ws:<id> · run:<id> · pair:<a>+<b>)
+  open <board> [version]                                   Open a board in a new pane: release-board
+  loop                                                     Loop agents in els: open <agent> [--ws W] (its live view tab in its space · restored after a restart) · close <agent> · ls (the kind=loop rows)
+  overlay                                                  Floating elements over the els screen: open <element> · close <element|id> · ls
+  term [command...]                                        Popup terminal over the els screen: your shell, or a command (ctrl+b \` toggles · ctrl+b Esc hides · ctrl+b x closes)
+  element                                                  Elements as popup · tile · tab: open <kind> [--as] · frame <kind|id> <frame> · workbench · host
+  obsidian [options]                                       Read-only Obsidian viewer in this pane: note list + markdown (vault = config obsidian.vault) · j/k Enter ⌫ · n new note · q quit
+  files [dir]                                              Read-only file browser in this pane: list + preview · j/k Enter ⌫ . / · Enter = $PAGER · q quit
+  widget                                                   Read-only board widgets as tabs: add <name> [--ws W] · ls
   read <pane>                                              Read a pane: a local pane id, ws/tab/pane, or host:ws/tab/pane on a registered host
+  peek [options] <pane>                                    Snapshot of a seat or pane: state, the last turns of the eln session it runs, the screen tail and recent mail (read-only)
+  watch [options] <pane>                                   Live stream of a seat or pane: new screen lines with a time, ✉ mail lines, session messages (read-only; Ctrl-C ends)
   status [options] <pane>                                  What a pane is doing, from the PTY the server owns: working/idle/exited/unknown (+ why) · input empty · last output ago · running tool
   grep <pattern>                                           Search the last screen of every pane — this host, the registered hosts and the herdr rows — for a literal pattern (hits as JSON: address · line · text)
+  dump [options]                                           Dump every pane (this host + els/hosts.json hosts): activity table (index.md · index.json) and each screen as .ans (colours) · .svg · .txt, one screens.html per space, under ~/.elanous/els/dumps/<YYYYMMDD-HHMMSS>/
   send [options] <pane> <text>                             Type text into a live pane and press Enter (--no-enter: text only)
   do [options] <pane> <text>                               Type a line into a pane (local, ws/tab/pane or host:ws/tab/pane): marked «⇢ from · text», queued while the pane's turn is running. A local pane walks the control door first (default deny).
   snapshot <pane>                                          Save a pane's screen as an svg artifact (classic capture engine): prints {path}
@@ -507,7 +522,8 @@ Commands:
   workspace|ws                                             Workspaces: list · create · rename · close · move · coordinator
   rename <kind> <id> <name>                                Rename a tab by id or unique name
   tab                                                      Tabs (herdr words): list · close · move
-  attach <pane>                                            Show a local pane or registered host:ws/tab/pane live (ctrl+b q detaches)
+  tile [options]                                           Show every pane of a workspace at once as a live grid (arrows/hjkl focus · Enter zoom · ctrl+b t back · ctrl+b q quit)
+  attach [options] [pane]                                  Show a local pane or registered host:ws/tab/pane live (ctrl+b q detaches) · --tile shows a workspace as a live grid
   attach-stdio <pane> <cols> <rows> [base-url] [ws] [tab]  SSH bridge (ELS-SSH-ATTACH-ANYWHERE): carry the attach wire on stdio, so a pane of this host can be attached from anywhere
   pane                                                     Panes (herdr words): list · read · send-text · send-keys · run · close
   import                                                   Bring another layout into els
@@ -546,6 +562,7 @@ Commands:
   bench                                        벤치 팔(같은 골 · 모델만 다른 발사) 원장 — harness ask/say --bench 가 쓴다
   shadow                                       git 아닌 폴더의 이력을 인스턴스 밖 그림자 저장소에 남긴다
   llm [options] [text...]                      Ask a model without Elanous context, tools, or a session; use \`detect\` to inspect providers
+  orchestrate                                  Goal-driven orchestration: plan a goal into an orchestration/v1 spec, run it across eln/codex/claude workers in els tiles
   storage                                      저장소 공급자
   leader                                       은퇴한 리더 트리 명령
   pod                                          Pod 명령 Job — 하니스 없이 명령 하나를 돌리고 산출을 돌려받는다
@@ -579,7 +596,9 @@ Commands:
   grounding                                    그라운딩 출처 레지스트리
   graph                                        Run a declared command graph or inspect its latest run
   loop                                         Inspect and control graph-backed loop agents
-  resource                                     자리별 루프 자원 관측 (읽기 전용)
+  def                                          Inspect supported YAML definitions
+  land                                         Land graph — judge → land under judge-kingdom autonomy (shadow by default)
+  resource                                     자리별 루프 자원 관측 · 매시 자원 최적화 표(RESOURCE-OPT-HOURLY)
   card                                         Inspect task cards
   launch-head                                  발사 앞 머리 — 골이 Pod 로 가도 되는지 판정
   a2a                                          A2A 에이전트 서버와 공개 카드
@@ -593,10 +612,23 @@ Commands:
   persona                                      Persona presets — AI coworkers you pick and customise (list · add · edit · show)
   market                                       Signed plugin marketplace
   steward                                      Steward loop controls
+  work                                         PULL work: claim your next READY cell
+  pulse                                        OP structural pulse — phase · rhythm · gaps · burst (replaces the pinned standing goal)
+  recipe                                       Recipe book — signal → check → device → manual fix (graphs/recipes · read only)
+  coach                                        Coach action ledger — what the coach did outside eln OP (rides the OP WORLD block)
+  op                                           OP world model
+  world                                        World registry — every actor (seats · loops · supervisors · launchd · cron · hosts · processes · fuel · credentials) on the lease ledger
+  route                                        Route work to resources from the world registry (no fixed lists)
+  policy                                       Policy packs (graphs/policies/*.yaml ⊕ live overlay) — llm-accounts: credits · caps · route order · levels · phases · overrides
+  alloc                                        ALLOCATION-BUDGET — LLM·머신 할당(신원·목적·기간·실사용) ⊕ 예산 — 임대 장부 위
+  hold                                         HOLD ledger — a HOLD is an object {id · owner · cells · reason · expiry · unlock}; unregistered HOLDs surface to OP after 30 min
+  qa                                           Question ⊕ answer ledger (✋ · blocks · mail · judge · land — read-only view) and its retro
+  fed                                          Federation state ledger (fed-state) — state answers without mail
   directive                                    Turn instructions into Linear issues
   connector                                    External task connectors
   storyboard                                   스토리보드 정본 검사 · MD 생성
   python                                       elanous 가 쓰는 파이썬(해석 · 점검 · elanous venv 셋업) — RFC-doctor-fix-build-toolchain-and-python-by-distro
+  rail                                         rail stage ledger — every install · rollback · self-update · update-all as one request row (actor · why · host) and one result row
   self-update|update [options]                 설치본은 릴리스로, 체크아웃은 깨끗한 체크아웃으로 갱신 · --auto 는 캐너리 자동 판단, --auto on|off|status 는 기존 자동 갱신 서비스 관리
   measure-fabric-arc-ab                        Fabric 분해 아크의 축소/전체 그라운딩 A/B를 관측하고 표와 JSON 결과를 낸다
   mcp                                          MCP (Model Context Protocol) server / client integration
@@ -632,6 +664,9 @@ Commands:
   status-bar [options]                         Print the status pills (working dir + git + model) — pipe into shell prompt or preview
   schedule                                     스케줄/크론 CRUD (registry·crontab·기억 정합). --json 으로 프로그래매틱 소비.
   guardian                                     크론 수호자 그림자 관측(기존 크론·알림 무변경)
+  review <pr> [extra...]                       Review a PR on the reviewer graphs/policies/review-mix.yaml picks (terra | claude-acp by PR number · the other half when one is blocked · grok when both are and <70% · never GLM), then the guardian's route for that engine. Prints every skip/refusal reason. Extra args go to \`self review\`.
+  res                                          RES 왕국 — 정책(단일 원본) · 수호자 순찰 · 그림자 비교 · 판단 캡슐
+  watch                                        Watch the watchers: heartbeats, DEAD/BLIND/BROKEN verdicts, deduped OP cards
   intake                                       바깥 사실·문서를 elanous 현재와 대조하거나 태스크로 받는다
   logs [options]                               전 서피스 로그 조회/실시간 tail (adb logcat 동형) — level/surface/category/grep 필터
   credentials                                  Encrypted host credential backup and restore preflight.
@@ -643,11 +678,16 @@ Commands:
   decisions                                    대표 결정 로컬 원장
   claims                                       소구점 실측 근거 로컬 원장
   lesson                                       교훈 · 재발 로컬 원장
-  directives                                   대표 지시 로컬 색인·검색
+  directives                                   사람 발화 로컬 색인·검색·내보내기
   fleet                                        멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. \`logs instances\` 일반화(kubectl get nodes 등가). 연합 조회는 \`session list --all-instances\` 등.
   ops                                          운영 관측·수복 — 미션·태스크·계약 루프·오케스트레이터 상태와 카드 기반 heal. --json 프로그래매틱.
   catalog                                      서명된 LLM 모델 카탈로그 관리
   hosts                                        원격 호스트 설치본(installedSha) 원장
+  org                                          Declarative organization: seats · roles · spaces · duties (federation.yaml org:)
+  rnr                                          R&R map (책임 지도) — A·R·D·C·I per domain, from graphs/policies/liaison-map.yaml rnr
+  federation                                   federation.yaml — the one declaration of hosts · spaces · seats · loops · services: export · up · lint
+  bus                                          OP context bus — one typed append-only stream Claude OP and eln OP both read and write (ceo-request · decision · commitment · status · handoff · opinion · consult)
+  proxy                                        CEO proxy principal (CLAUDE-OP): grant once from your own terminal · status · revoke
   app                                          Validate and build local app sources
   outputs                                      산출물 원장 조회 (읽기 전용)
   publish                                      external-markdown 게시 라이프사이클 — 만료 게시물 GC(S3 콜드 백업·삭제 아님)
@@ -660,8 +700,13 @@ Commands:
   mission [options]                            Run a stateless Codex/Claude mission and exchange replies by missionId
   tasks|task                                   TOX 태스크 조회 및 승인 · TASK-AGENT 과제 넘기기(hand)
   brief                                        대표 브리핑 항목 원장과 슬롯 발송
+  burst-board [options]                        Burst Board — calm ↔ burst resource board (live · --replay demo · prewarm)
+  demo                                         Demo scenes
   labels                                       PR 라벨 등록표 조회·GitHub 동기화
   msg                                          Durable seat-addressed messages
+  autopilot                                    Session autopilot (seat goal)
+  announce                                     Federation announces — how far each seat took one in (uptake levels)
+  commitment                                   Commitment ledger (beta) — list commitments and close them done or blocked with evidence
   statusline                                   Check and preview your status-line definition (statusline.yaml)
   shell-init <shell>                           Print optional shell integration for command-line suggestions
   q [options] <request...>                     Print one shell command for a natural-language request; never runs it
@@ -698,6 +743,7 @@ ACP server (Agent Client Protocol)
   --no-auth                               Disable websocket token authentication
 
   Zed setup and connection check: docs/manual/MANUAL-zed-acp.md
+
 
 `;
   expect(words(sideHelpScreen)).toContain(confirmed);
@@ -803,7 +849,9 @@ test('status-board always displays M7 weekly judge-load comparison (empty, injec
   // 1) Empty state: unknown verdict, never fabricated as 0
   const emptyJsonRes = await side(state, state, ['status-board', '--json']);
   expect(emptyJsonRes.exitCode, emptyJsonRes.stderr).toBe(0);
-  const emptyPayload = JSON.parse(emptyJsonRes.stdout) as { judgeWeekly: { verdict: string; currentWeek: { judgeWaitMedianMin: number | null; holdCloseMedianHours: number | null; judgeRounds: number | null; landingsPerHour: number | null } } };
+  const emptyPayload = JSON.parse(emptyJsonRes.stdout) as { stalledHands: { counts: { total: number }; summaryLine: string }; judgeWeekly: { verdict: string; currentWeek: { judgeWaitMedianMin: number | null; holdCloseMedianHours: number | null; judgeRounds: number | null; landingsPerHour: number | null } } };
+  expect(emptyPayload.stalledHands.counts.total).toBe(0);
+  expect(emptyPayload.stalledHands.summaryLine).toBe('멈춘 손 0');
   expect(emptyPayload.judgeWeekly.verdict).toBe('unknown');
   expect(emptyPayload.judgeWeekly.currentWeek.judgeWaitMedianMin).toBeNull();
   expect(emptyPayload.judgeWeekly.currentWeek.holdCloseMedianHours).toBeNull();
@@ -812,6 +860,7 @@ test('status-board always displays M7 weekly judge-load comparison (empty, injec
 
   const emptyTextRes = await side(state, state, ['status-board']);
   expect(emptyTextRes.exitCode, emptyTextRes.stderr).toBe(0);
+  expect(emptyTextRes.stdout).toContain('멈춘 손 0');
   expect(emptyTextRes.stdout).toContain('판정국 주간 효과(M7) [미확보]');
 
   // 2) Inject this-week and previous-week ledgers → PASS with weekly comparison deltas

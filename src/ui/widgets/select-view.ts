@@ -3,11 +3,11 @@
 // The single choice-UI primitive that all the downstream wrappers
 // (Dialog, PermissionPrompt, FileDialog, SlashMenu, ComboBox, the
 // legacy modals) sit on top of. Synthesizes the common intersection
-// of claude-code-fork's `Select<T>` and codex's `ListSelectionView`
+// of Claude Code's select UX and codex's `ListSelectionView`
 // plus the high-value differentiators each one has alone:
 //   - codex: live search filter, side-by-side preview, item-level
 //     action closures, disabled-with-reason
-//   - claude-code-fork: item-level input option, feedback prompt
+//   - Claude Code (UX only, no code taken): item-level input option, feedback prompt
 //     (accept/deny + reason), shortcut letters
 //
 // The schema comes from `내부 문서 `ANALYSIS-choice-ui`` §4. Wrapper

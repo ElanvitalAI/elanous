@@ -1,0 +1,41 @@
+schema: 1
+world: land
+scenarios:
+  - id: SMART-MERGE-CLEAN
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-TEXT-CONFLICT
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-UNRESOLVABLE-CARD
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-STALE-BASE-REVERT
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-MOVED-LINES
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-LOCKFILE
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-REGISTRY-UNION
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-MARKERS-IN-HEAD
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-MAIN-MOVES
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-BRAIN-FALLBACK
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-LLM-RETRY
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-HOT-FILE-SERIALIZE
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-INTENT-ASYNC
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-SUPERVISOR-SILENT
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-OWNER-MAIN-WINS
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-OWNER-SILENT-CARD
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-FIXUP
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-ARG-SKIP-OWNER
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts
+  - id: SMART-MERGE-MAIN-MOVES-DISJOINT
+    module: src/ux-sim/sim-world/land/smart-merge-graph.ts

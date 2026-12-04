@@ -21,6 +21,11 @@ import { catalogRouteModelId } from '../../kit/resource-facts/llm-catalog.js';
 
 export type AcpLlmBackendId = 'agy' | 'claude';
 
+/** CHAIN-CUT-USER-CONFIG — acp-hand-runner reaches acp/client → agent-mission/backends → user-config, and user-config reads this
+ *  file for ACP tier refs. The agy spec loads lazily (as before) through a non-literal specifier so that read does not close the
+ *  cycle; acp-llm-seams.test.ts checks the path still resolves to the runner's AGY_ACP_HAND_SPEC. */
+export const ACP_HAND_RUNNER_MODULE: string = '../../acp/acp-hand-runner.js';
+
 export interface AcpLlmBackendProfile {
   id: AcpLlmBackendId;
   /** Human name used in error text (English, user-facing). */
@@ -52,6 +57,10 @@ export interface AcpLlmBackendProfile {
     toolLabel: { from: 'title' | 'claudeToolName'; template: string };
     /** Extra `_meta` merged into `session/new` when our tools are served (claude: pre-allow them so no permission round trip). */
     sessionMeta: Record<string, unknown>;
+    /** ACP-MCP-TOOL-LOSS — the backend connects to our server and reads `tools/list` before it answers session/new·resume·fork.
+     *  Then a session whose open ends with the list unread has no tools of ours, and the provider re-attaches instead of
+     *  prompting it. false = the backend connects later (or it is not known): nothing is checked before the prompt. */
+    listsOnSessionOpen: boolean;
   };
   /** ACP-LLM-PR2-SESSION — what continuing a conversation needs. */
   session: {
@@ -150,14 +159,15 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
     product: 'Antigravity',
     loginHint: 'run `agy` once in a terminal and sign in with Google',
     bin: { command: 'agy', extra: ['/opt/homebrew/bin/agy', '/usr/local/bin/agy'] },
-    spec: async () => (await import('../../acp/acp-hand-runner.js')).AGY_ACP_HAND_SPEC,
+    spec: async () => ((await import(ACP_HAND_RUNNER_MODULE)) as { AGY_ACP_HAND_SPEC: AcpBackendSpec }).AGY_ACP_HAND_SPEC,
     systemPrompt: { path: ['antigravity', 'systemPrompt', 'append'], mode: 'append' },
     sessionMeta: {},
     toolsOff: 'deny',
     reaskAfterEmptyDeny: true,
     effortSuffixes: ['low', 'medium', 'high', 'xhigh'],
     // agy 1.5.20 advertises no mcpCapabilities.http; a stdio server works and asks permission as «Run mcp_<server>_<tool>».
-    mcp: { transports: ['http', 'stdio'], toolLabel: { from: 'title', template: 'Run mcp_{server}_{tool}' }, sessionMeta: {} },
+    // listsOnSessionOpen: agy 1.5.20 was not captured connecting at session open (its relay is spawned on demand) — not checked.
+    mcp: { transports: ['http', 'stdio'], toolLabel: { from: 'title', template: 'Run mcp_{server}_{tool}' }, sessionMeta: {}, listsOnSessionOpen: false },
     session: { forkNeedsResume: false },
     usage: { command: 'agy', args: ['-p', '/usage'], parse: (text) => parseAgyUsage(text) },
   },
@@ -183,6 +193,10 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
       transports: ['http', 'stdio'],
       toolLabel: { from: 'claudeToolName', template: 'mcp__{server}__{tool}' },
       sessionMeta: { claudeCode: { options: { allowedTools: ['mcp__{server}'] } } },
+      // Captured 12-04 (claude-agent-acp 0.114.0 · Claude Code 2.1.333): server/discover → initialize → tools/list all reach the
+      // bridge before session/new answers. A bridge that does not answer in time (12 s in the capture) → Claude Code starts the
+      // session without the server, silently: every tool call is «No such tool available» (eln OP 12-04 05:57 · 06:01 · 06:08Z).
+      listsOnSessionOpen: true,
     },
     session: { forkNeedsResume: true },
     usage: { command: 'claude', args: ['-p', '/usage'], parse: parseClaudeUsage },

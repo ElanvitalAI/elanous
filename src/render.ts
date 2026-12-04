@@ -1,76 +1,48 @@
-// ── Claude Code-style rendering engine ──
-// Ported from claude-code-fork: spinner, figures, theme, markdown, task status
-// Adapted for raw ANSI TUI (no React/Ink dependency)
+// Terminal rendering helpers for the raw-ANSI TUI (no React/Ink):
+// status glyphs, spinner, theme colors, markdown/table rendering, tool lines.
 
 import chalk from 'chalk';
 import { FILE_REF_RE } from './file-ref.js';
 
 // ═══════════════════════════════════════════════════════════
-// 1. FIGURES — Unicode status indicators (from constants/figures.ts)
+// 1. FIGURES — status glyphs
 // ═══════════════════════════════════════════════════════════
 
+// Fixed keys — screen parsers and fixtures read these exact code points, so they stay put:
+// BLACK_CIRCLE (tool-call line head, platform-dependent), RESULT_BRACKET (result gutter),
+// ELLIPSIS (U+2026), TICK / CROSS (done / failed tail lines).
+// The remaining keys are free picks: one code point, one terminal cell, same on every platform.
 export const FIGURES = {
-  // Primary status circle (macOS ⏺, fallback ●)
-  BLACK_CIRCLE:    process.platform === 'darwin' ? '\u23FA' : '\u25CF', // ⏺ / ●
-  BULLET_OPERATOR: '\u2219', // ∙
-  TEARDROP:        '\u273B', // ✻
-
-  // Arrows
-  UP_ARROW:        '\u2191', // ↑
-  DOWN_ARROW:      '\u2193', // ↓
-  LIGHTNING:       '\u21AF', // ↯
-
-  // Effort levels
-  EFFORT_LOW:      '\u25CB', // ○
-  EFFORT_MEDIUM:   '\u25D0', // ◐
-  EFFORT_HIGH:     '\u25CF', // ●
-  EFFORT_MAX:      '\u25C9', // ◉
-
-  // Media/control
-  PLAY:            '\u25B6', // ▶
-  PAUSE:           '\u23F8', // ⏸
-
-  // Diamonds (task states)
-  DIAMOND_OPEN:    '\u25C7', // ◇ — running
-  DIAMOND_FILLED:  '\u25C6', // ◆ — completed/failed
-
-  // Separators & borders
-  BLOCKQUOTE_BAR:  '\u258E', // ▎
-  HEAVY_H:         '\u2501', // ━
-
-  // Standard figures (cross-platform)
-  TICK:            '\u2714', // ✔
-  CROSS:           '\u2718', // ✘
-  WARNING:         '\u26A0', // ⚠
-  ELLIPSIS:        '\u2026', // …
-  BULLET:          '\u2022', // •
-  QUESTION:        '\u003F', // ?
-
-  // Result bracket (tool result gutter)
-  RESULT_BRACKET:  '\u23BF', // ⎿
-
-  // Bridge spinner
-  BRIDGE_FRAMES: ['\u00B7|\u00B7', '\u00B7/\u00B7', '\u00B7\u2014\u00B7', '\u00B7\\\u00B7'],
+  BLACK_CIRCLE:   process.platform === 'darwin' ? '\u23FA' : '\u25CF',
+  RESULT_BRACKET: '\u23BF',
+  ELLIPSIS:       '\u2026',
+  TICK:           '\u2714',
+  CROSS:          '\u2718',
+  WARNING:        '\u26A0', // ⚠ warning sign
+  PLAY:           '\u25B8', // ▸ small right-pointing triangle
+  TEARDROP:       '\u2727', // ✧ open four-pointed star (progress / idle)
+  HEAVY_H:        '\u2501', // ━ heavy horizontal box line
+  BLOCKQUOTE_BAR: '\u258E', // ▎ left quarter block
 } as const;
 
 // ═══════════════════════════════════════════════════════════
-// 2. SPINNER — Claude Code animated spinner (from Spinner/)
+// 2. SPINNER
 // ═══════════════════════════════════════════════════════════
 
-function getDefaultSpinnerChars(): string[] {
-  if (process.env.TERM === 'xterm-ghostty') {
-    return ['\u00B7', '\u2722', '\u2733', '\u2736', '\u273B', '*'];
-  }
-  return process.platform === 'darwin'
-    ? ['\u00B7', '\u2722', '\u2733', '\u2736', '\u273B', '\u273D']
-    // ·  ✢  ✳  ✶  ✻  ✽
-    : ['\u00B7', '\u2722', '*', '\u2736', '\u273B', '\u273D'];
-}
-
-const SPINNER_CHARS = getDefaultSpinnerChars();
-// Forward + reverse for ping-pong animation
-const SPINNER_FRAMES = [...SPINNER_CHARS, ...[...SPINNER_CHARS].reverse()];
-const REDUCED_MOTION_DOT = '\u25CF'; // ●
+// A dot that swells into a target ring and shrinks back again (ping-pong order), so
+// the loop has no visible seam. Kept clear of BLACK_CIRCLE so a spinner row is never
+// mistaken for a tool-call line by the screen parsers. Frames are bare glyphs — callers
+// that tint the spinner wrap char() in their own colour.
+const SPINNER_FRAMES: readonly string[] = [
+  '\u00B7', // ·
+  '\u2218', // ∘
+  '\u25CB', // ○
+  '\u25CE', // ◎
+  '\u25C9', // ◉
+  '\u25CE', // ◎
+  '\u25CB', // ○
+  '\u2218', // ∘
+];
 
 export interface SpinnerState {
   frame: number;
@@ -79,7 +51,7 @@ export interface SpinnerState {
 }
 
 /**
- * Create a new spinner that animates Claude Code-style glyphs.
+ * Create a new single-glyph spinner (frame advances every `intervalMs`).
  * Call spinner.start() to begin, spinner.stop() to end.
  * spinner.render() returns the current frame character.
  */
@@ -119,7 +91,7 @@ export function createSpinner(intervalMs = 120) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 3. THEME — Color system (from utils/theme.ts)
+// 3. THEME — Color system
 // ═══════════════════════════════════════════════════════════
 
 export type StatusColor =
@@ -187,63 +159,6 @@ export function rgbColor(text: string, rgb: RGB): string {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 4. TASK STATUS — Icons & colors (from tasks/taskStatusUtils.tsx)
-// ═══════════════════════════════════════════════════════════
-
-export type TaskStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'killed';
-
-export interface TaskStatusOptions {
-  isIdle?: boolean;
-  awaitingApproval?: boolean;
-  hasError?: boolean;
-  shutdownRequested?: boolean;
-}
-
-/** Get status icon for a task (ported from taskStatusUtils) */
-export function getTaskIcon(status: TaskStatus, opts?: TaskStatusOptions): string {
-  const { isIdle, awaitingApproval, hasError, shutdownRequested } = opts ?? {};
-  if (hasError)            return FIGURES.CROSS;
-  if (awaitingApproval)    return FIGURES.QUESTION;
-  if (shutdownRequested)   return FIGURES.WARNING;
-  if (status === 'running') {
-    if (isIdle) return FIGURES.ELLIPSIS;
-    return FIGURES.PLAY;
-  }
-  if (status === 'completed')               return FIGURES.TICK;
-  if (status === 'failed' || status === 'killed') return FIGURES.CROSS;
-  return FIGURES.BULLET;
-}
-
-/** Get semantic color for a task status */
-export function getTaskColor(status: TaskStatus, opts?: TaskStatusOptions): StatusColor {
-  const { isIdle, awaitingApproval, hasError, shutdownRequested } = opts ?? {};
-  if (hasError)          return 'error';
-  if (awaitingApproval)  return 'warning';
-  if (shutdownRequested) return 'warning';
-  if (isIdle)            return 'inactive';
-  if (status === 'completed') return 'success';
-  if (status === 'failed')    return 'error';
-  if (status === 'killed')    return 'warning';
-  return 'inactive';
-}
-
-/** Render a task status line: "⏺ Task Name" with appropriate color */
-export function renderTaskStatus(
-  label: string,
-  status: TaskStatus,
-  opts?: TaskStatusOptions & { animate?: boolean },
-): string {
-  const icon = getTaskIcon(status, opts);
-  const color = getTaskColor(status, opts);
-  return `${applyColor(icon, color)} ${applyColor(label, status === 'running' ? 'claude' : color)}`;
-}
-
-// ═══════════════════════════════════════════════════════════
 // 5. TOOL USE LOADER — Blinking circle indicator
 // ═══════════════════════════════════════════════════════════
 
@@ -286,7 +201,7 @@ export function createToolLoader(blinkIntervalMs = 500) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 6. MARKDOWN RENDERER — Terminal markdown (from utils/markdown.ts)
+// 6. MARKDOWN RENDERER — Terminal markdown
 // ═══════════════════════════════════════════════════════════
 
 /** Visible width — the same cell count the TUI log view wraps by (Bun.stringWidth: CJK, emoji, VS16, ANSI).
@@ -651,39 +566,6 @@ export function toolBlock(
     toolHeader(toolName, description, status),
     toolResult(resultContent),
   ].join('\n');
-}
-
-// ═══════════════════════════════════════════════════════════
-// 8. SPINNER VERBS — Creative loading messages
-// ═══════════════════════════════════════════════════════════
-
-export const SPINNER_VERBS = [
-  'Accomplishing', 'Architecting', 'Baking', 'Boogieing',
-  'Calculating', 'Clauding', 'Cogitating', 'Composing',
-  'Computing', 'Concocting', 'Cooking', 'Crafting',
-  'Creating', 'Crunching', 'Crystallizing', 'Deciphering',
-  'Deliberating', 'Doing', 'Enchanting', 'Fermenting',
-  'Forging', 'Generating', 'Harmonizing', 'Hashing',
-  'Hatching', 'Ideating', 'Imagining', 'Inferring',
-  'Manifesting', 'Mulling', 'Musing', 'Noodling',
-  'Orchestrating', 'Percolating', 'Pondering', 'Processing',
-  'Puzzling', 'Ruminating', 'Simmering', 'Sketching',
-  'Spinning', 'Synthesizing', 'Thinking', 'Tinkering',
-  'Transmuting', 'Vibing', 'Working', 'Wrangling',
-];
-
-/** Pick a random spinner verb */
-export function randomVerb(): string {
-  return SPINNER_VERBS[Math.floor(Math.random() * SPINNER_VERBS.length)]!;
-}
-
-/**
- * Render animated loading line: "✢ Thinking…"
- * Returns a function that produces the current frame string.
- */
-export function loadingMessage(verb?: string): string {
-  const v = verb ?? randomVerb();
-  return `${chalk.bold(v)}${chalk.dim('\u2026')}`; // verb…
 }
 
 // ═══════════════════════════════════════════════════════════

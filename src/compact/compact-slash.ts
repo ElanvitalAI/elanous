@@ -8,7 +8,7 @@
 // Wave 4 will extend this with `--llm` (or auto-fallback) to chain
 // Layer 3 summarization. Wave 5 wires the auto trigger.
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { estimateMessagesTokens } from '../tokens.js';
 import { runCompactPipeline, type RunCompactOpts } from './pipeline.js';
 import { type CompactPipelineResult } from './types.js';

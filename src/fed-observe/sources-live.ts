@@ -251,7 +251,7 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
   let panes: LivePane[] | null = null; let rawPanes: Record<string, unknown>[] | null = null;
   let rawListing: { panes: Record<string, unknown>[]; workspaces: Record<string, unknown>[] } | null = null;
   try {
-    const listing = await req<typeof import('../cli/els-cli.js')>('../cli/els-cli.js').federationListing();
+    const listing = await req<typeof import('../els/federation-client.js')>('../els/federation-client.js').federationListing();
     if (listing) { rawListing = listing; rawPanes = listing.panes; panes = panesFromListing(listing, sessionResolver()); } else unmeasured.push('panes(els ls)');
   } catch (e) { unmeasured.push(`panes(${short(e)})`); }
 
@@ -259,7 +259,7 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
   // oldest unread past the cursor ⊕ the latest action (journal case · last tick). An empty listing still lists every agent.
   let loopAgents: FedSources['loopAgents'] = null;
   try {
-    const r = await req<typeof import('../cli/els-cli.js')>('../cli/els-cli.js').loopRowsForListing(rawListing ?? { panes: [], workspaces: [] });
+    const r = await req<typeof import('../els/federation-client.js')>('../els/federation-client.js').loopRowsForListing(rawListing ?? { panes: [], workspaces: [] });
     if ('loopsError' in r) unmeasured.push(`loopAgents(${short(r.loopsError)})`);
     else loopAgents = liveLoopAgents(r.loops as readonly import('../loop-agent/v3/loop-view.js').LoopElsRow[], stateRoot);
   } catch (e) { unmeasured.push(`loopAgents(${short(e)})`); }
@@ -571,7 +571,7 @@ export function readTranscriptSince(sessionId: string, sinceMs: number, startByt
 /** The chatlog's inputs: each live eln pane's transcript tail and the mails of the window. */
 export async function collectChatSources(input: { now: Date; sinceMs: number; maxBytes: number }): Promise<{ sessions: SeatSession[]; mails: MailRow[]; facts: OutcomeFacts; unmeasured: string[] }> {
   const unmeasured: string[] = [];
-  const listing = await req<typeof import('../cli/els-cli.js')>('../cli/els-cli.js').federationListing().catch(() => null);
+  const listing = await req<typeof import('../els/federation-client.js')>('../els/federation-client.js').federationListing().catch(() => null);
   const panes = listing ? panesFromListing(listing, sessionResolver()) : [];
   if (!listing) unmeasured.push('panes(els ls)');
   const { sessions, unmeasured: unread } = seatTranscripts(panes, input.maxBytes, (id, max) => readTranscriptSince(id, input.sinceMs, max));

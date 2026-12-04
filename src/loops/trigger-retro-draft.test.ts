@@ -292,3 +292,29 @@ describe('TUI feed opens the retro turn through the internal-turn door, never th
     writeFileSync(join(dir, 'unused'), '');
   });
 });
+
+
+test('hourly graph expands the seat path inside both shell measures', () => {
+  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  const ran: string[][] = [];
+  const c = ctx('live', graph.nodes[0].input.measures);
+  retroDraft(c, { now: fixed, run: (cmd) => { ran.push(cmd); return { status: 0, stdout: '1', stderr: '' }; }, enqueueTurn: () => {} });
+  expect(ran[1]![2]).toContain(`git -C '${join(dir, 'seat')}/../repo.git'`);
+  expect(ran[2]![2]).toContain(`cd '${join(dir, 'seat')}/../repo.git'`);
+});
+
+test('hourly graph is independent and writes a per-window receipt even when pulse already drafted', () => {
+  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  expect(graph.loop.trigger.cron).toBe('0 * * * *');
+  expect(graph.nodes[0].input.skip_night).toBeUndefined();
+  const c = ctx('live');
+  const queued: DivertedEntry[] = [];
+  const deps = { now: fixed, run: () => ({ status: 0, stdout: '1', stderr: '' }), enqueueTurn: (e: DivertedEntry) => queued.push(e) };
+  const hourly = { ...c, nodeInput: { ...c.nodeInput, every: 'hour' } };
+  expect(retroDraft(hourly, deps)).toMatchObject({ outcome: 'ok', drafted: true });
+  const next = { ...hourly, input: { ...c.input, window: '2026-11-25T10:17:00.000Z' }, nodeInput: { ...hourly.nodeInput, receipt: '{stateRoot}/loops/op-hourly-retro.jsonl' } };
+  expect(graph.nodes[0].input.every).toBe('hour');
+  expect(retroDraft(next, deps)).toMatchObject({ outcome: 'ok', drafted: false });
+  expect(queued).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, 'state/loops/op-hourly-retro.jsonl'), 'utf8').trim())).toMatchObject({ window: '2026-11-25T10:17:00.000Z', outcome: 'ok' });
+});

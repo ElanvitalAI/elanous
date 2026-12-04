@@ -1,0 +1,169 @@
+// FLEET-GOAL-AUTO-DECOMPOSE — the live ports of graphs/work/goal-decompose.yaml (no shadow: every port acts).
+//   radius      the repo's import graph (git ls-files under size.root_prefixes · ts.preProcessFile · src/kit/tsc-radius/graph.ts
+//               reverseLayers) — built once per repo per process
+//   brain       src/loop-agent/role-llm.ts roleLlm(plan.llm_role) — the Elanous brain layer (usage rows · spend gate · fallback)
+//   (board · card · block go to the HQ lease holder over ssh when this host's ledger CLI is fenced)
+//   board       `eln release checklist add <SUB> … --predecessor <depends_on> --source parent:<PARENT>`
+//   sub-cell    `eln fleet batch --goals-file <one goal with parent> --json` — the same door, the same capsules; the nested batch's
+//               own decompose walk sees `parent` and launches as is
+//   card        `eln decisions raise` (a 대표 decision card with the cell's open questions)
+//   block       `eln release checklist set <PARENT> --disposition block` ⊕ `skip-note` (the autopsy, appended — never overwrites evidence)
+// The eln argv is the batch's own (workdir contract eln.argv) so a tree universe never calls the installed eln.
+import { execFile } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, normalize } from 'node:path';
+import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
+import {
+  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subcellGoalText,
+  type DecomposeGoal, type DecomposePlan, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
+} from './fleet-decompose.js';
+
+const graphs = new Map<string, import('../kit/tsc-radius/graph.js').ImportGraph>();
+
+/** A stopped batch (SIGINT → abort) stops its nested sub-cell batches the same way (SIGINT: their capsules are stopped and cleaned). */
+function run(argv: readonly string[], cwd: string, timeoutMs = 0, signal?: AbortSignal): Promise<{ ok: boolean; out: string }> {
+  return new Promise((resolve) => {
+    execFile(argv[0]!, argv.slice(1), { cwd, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
+      resolve({ ok: !err, out: `${String(stdout)}${stderr ? `\n${String(stderr)}` : ''}`.trim() });
+    });
+  });
+}
+
+/** The repo's import graph (relative specifiers · .ts/.tsx · tests excluded) — the tsc-radius land-program shape. */
+export async function repoImportGraph(repo: string, prefixes: readonly string[]): Promise<import('../kit/tsc-radius/graph.js').ImportGraph> {
+  const key = `${repo}\0${prefixes.join(',')}`;
+  const hit = graphs.get(key);
+  if (hit) return hit;
+  const { buildGraph } = await import('../kit/tsc-radius/graph.js');
+  const ts = (await import('typescript')).default;
+  const ls = await run(['git', 'ls-files', '--', ...prefixes], repo);
+  const files = ls.ok ? ls.out.split('\n').filter((f) => /\.tsx?$/.test(f) && !f.endsWith('.d.ts') && !/\.test\.tsx?$/.test(f)) : [];
+  const known = new Set(files);
+  const g = buildGraph(files, (file) => {
+    const out: string[] = [];
+    let text = '';
+    try { text = readFileSync(join(repo, file), 'utf8'); } catch { return out; }
+    for (const ref of ts.preProcessFile(text, true, true).importedFiles) {
+      if (!ref.fileName.startsWith('.')) continue;
+      const base = normalize(join(dirname(file), ref.fileName)).replace(/\.(?:js|mjs|cjs|jsx)$/, '');
+      const t = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, base].find((c) => known.has(c));
+      if (t) out.push(t);
+    }
+    return out;
+  });
+  graphs.set(key, g);
+  return g;
+}
+
+export function readOutcomeRows(policy: Pick<FleetDecomposePolicy, 'outcomesLedger'>): GoalOutcomeRow[] {
+  const path = expandHomePath(policy.outcomesLedger);
+  try { return existsSync(path) ? parseOutcomeRows(readFileSync(path, 'utf8')) : []; } catch { return []; }
+}
+
+/** One row per finished batch envelope that names a cell (`eln fleet batch` calls this after every run). */
+export function appendOutcomeRows(policy: Pick<FleetDecomposePolicy, 'outcomesLedger'>, rows: readonly { cell: string; state: string; summary: string; parent?: string }[], now = new Date()): void {
+  if (rows.length === 0) return;
+  const path = expandHomePath(policy.outcomesLedger);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, rows.map((r) => JSON.stringify({ cell: r.cell, state: outcomeState(r.state, r.summary, r.cell), pr: childResultPr(r.summary, r.cell),
+      summary: r.summary.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 400) ?? '', at: now.toISOString(), ...(r.parent ? { parent: r.parent } : {}) })).join('\n') + '\n');
+  } catch { /* the ledger is observation — a write failure never fails the batch */ }
+}
+
+export interface LiveDecomposeOptions {
+  readonly policy: FleetDecomposePolicy;
+  readonly repo: string;
+  /** argv prefix for «eln …» (the batch's workdir contract eln.argv). */
+  readonly eln: readonly string[];
+  /** Extra args for the nested sub-cell batch (e.g. --repo). */
+  readonly batchArgs?: readonly string[];
+  /** The batch's stop signal — nested sub-cell batches get SIGINT. */
+  readonly signal?: AbortSignal;
+}
+
+export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<FleetDecomposePorts> {
+  const { policy, repo } = o;
+  const g = await repoImportGraph(repo, policy.size.rootPrefixes);
+  const { reverseLayers } = await import('../kit/tsc-radius/graph.js');
+  const eln = (args: readonly string[], timeoutMs = 0) => run([...o.eln, ...args], repo, timeoutMs, o.signal);
+  // board · decision writes belong to the HQ (a worker host's ledger CLI is fenced, exit 4): when this host may not write, the same
+  // command runs on the lease holder over ssh with its installed eln (12-04 live: 6/6 «원장 쓰기는 지금 본부로 보내라» on gcp4).
+  const ledger = async (args: readonly string[]): Promise<{ ok: boolean; out: string }> => {
+    let holder: string | null = null;
+    try {
+      const { hqFenceDecision } = await import('../hq/hq.js');
+      const d = hqFenceDecision('ledger-cli');
+      holder = !d.run && d.reason !== 'no-lease' && d.holder ? d.holder : null;
+    } catch { holder = null; }
+    if (!holder) return eln(args);
+    const q = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
+    return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal);
+  };
+  const ls = await run(['git', 'ls-files', '--', ...policy.scout.roots], repo);
+  const scoutFiles = ls.ok ? ls.out.split('\n').filter((f) => f.trim()) : [];
+  return {
+    policy,
+    fileExists: (p) => existsSync(join(repo, p)),
+    pathState: (p) => { try { return statSync(join(repo, p)).isDirectory() ? 'dir' : 'file'; } catch { return 'missing'; } },
+    listFiles: () => scoutFiles,
+    radiusOf: (files) => [...reverseLayers(g, files, policy.size.radiusDepth).keys()].filter((f) => !files.includes(f)),
+    pastFailures: (cell) => countPastFailures(readOutcomeRows(policy), cell, policy),
+    llm: async (system, user) => {
+      const { roleLlm } = await import('../loop-agent/role-llm.js');
+      const llm = roleLlm(policy.plan.llmRole, { maxTokens: policy.plan.maxTokens, site: 'fleet-decompose', timeoutMs: policy.plan.timeoutMs });
+      if (!llm) throw new Error(`no brain for role ${policy.plan.llmRole} (user-config roles)`);
+      return (await llm.complete(system, user)).text;
+    },
+    register: async (sub: SubCell, parent: DecomposeGoal) => {
+      const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
+        '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
+        '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${sub.files.join(', ')} · sim: ${sub.sim}`,
+        ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : [])]);
+      // a rerun finds its row already on the board — that row is registered
+      return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
+    },
+    runSubCell: async (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => {
+      const dir = mkdtempSync(join(tmpdir(), 'decompose-sub-'));
+      try {
+        const file = join(dir, 'goals.json');
+        writeFileSync(file, JSON.stringify([{ id: `${sub.id}#${attempt}`, goal: subcellGoalText(parent, sub, plan), files: sub.files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
+        const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
+        let r: { ok: boolean; out: string };
+        let env: { state?: string; summary?: string } | undefined;
+        for (;;) {
+          r = await eln(['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])]);
+          try { env = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { envelopes?: { state?: string; summary?: string }[] }).envelopes?.[0]; } catch { env = undefined; }
+          // no free slot is capacity, not a try: wait and ask again (bounded)
+          if (env?.state !== 'refused' || !/^no slot on /.test(env.summary ?? '') || Date.now() > until || o.signal?.aborted) break;
+          await new Promise<void>((res) => setTimeout(res, policy.fanOut.noSlotWaitSec * 1000)); // not-policy: s → ms
+        }
+        const summary = env?.summary ?? r.out.slice(-600);
+        const pr = childResultPr(summary, sub.id);
+        return { ok: env?.state === 'done' && pr !== null, pr, summary };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
+    verifyParent: async () => ({ verdict: 'unverified', detail: 'the parent done-when is judged after the sub-cell PRs land (draft PRs are not on main)' }),
+    raiseCard: async (card: DecomposeCard) => {
+      const q = card.questions.map((x, i) => `${i + 1}) ${x}`).join(' ');
+      const r = await ledger(['decisions', 'raise', '--json', '--title', `${card.parent}: decide before launch — ${card.title}`.slice(0, 200), '--category', policy.decisionCard.category,
+        '--s', `${card.parent} reached the fleet launch door`, '--c', card.why, '--q', q.slice(0, 1500),
+        '--a', 'answer in the cell text (or split it) → the next fleet batch launches it',
+        '--option', 'answer=Answer the questions:the cell is relaunched with the answers',
+        '--option', 'defer=Defer the cell:no child starts; the cell waits',
+        '--recommend', 'answer', '--why', 'a child cannot answer design questions — 12-04 night 2–4 failed tries each',
+        '--pending-question', `근거: ${card.why}\n무엇이 바뀌나: 답이 칸에 들어가면 자식이 한 번에 끝낼 수 있다\n기본값 시 결과: 칸은 발사되지 않고 기다린다`,
+        '--no-xcheck', 'goal-decompose graph card', '--due', `+${policy.decisionCard.dueHours}h`]);
+      let id: string | null = null;
+      try { id = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { id?: string }).id ?? null; } catch { id = null; }
+      return { ok: r.ok, id, detail: r.out.split('\n').at(-1) ?? '' };
+    },
+    markBlocked: async (parent: DecomposeGoal, autopsy: string) => {
+      const id = parent.cellId ?? parent.id;
+      const a = await ledger(['release', 'checklist', 'set', id, '--disposition', 'block']);
+      const b = await ledger(['release', 'checklist', 'skip-note', id, `[decompose blocked] ${autopsy}`.slice(0, 1500)]);
+      return { ok: a.ok && b.ok, detail: `${a.out.split('\n').at(-1) ?? ''} · ${b.out.split('\n').at(-1) ?? ''}` };
+    },
+  };
+}

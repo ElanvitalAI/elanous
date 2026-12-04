@@ -10,6 +10,7 @@ import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../.
 import { readSchedules } from '../../src/release-loop/feature-store.js';
 import { landingFreezeMessage, readLandingFreeze, type LandingFreeze } from '../../src/release-loop/landing-freeze.js';
 import { policyNextReleaseVersion, releaseLineTransitions } from '../../src/release-loop/release-line-policy.js';
+import { nextReleaseAfter } from '../../src/release-loop/release-next.js';
 import { baseVersion, isReleaseVersion, isStableVersion, prereleaseKind } from './release-version.js';
 import { cutReleaseBranch } from './cut-branch.js';
 import { runCutGateImagePrebuild, prebuildFailureLine, type CutGateImagePrebuildOutcome } from './gate-image-pin.js';
@@ -35,13 +36,8 @@ type Output = { outcome: 'ok' | 'error'; kind: Kind | null; version: string | nu
  * release schedule versions (any order).
  */
 export function devBumpTarget(version: string, scheduled: readonly string[]): string {
-  const base = baseVersion(version);
-  const policyNext = policyNextReleaseVersion(base);
-  if (policyNext) return `${policyNext}-dev.0`;
-  const parts = (v: string) => v.split('.').map(BigInt);
-  const cmp = (a: string, b: string) => { const x = parts(a); const y = parts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1; return 0; };
-  const later = scheduled.filter((v) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) && cmp(v, base) > 0).sort(cmp);
-  return later[0] ? `${later[0]}-dev.0` : nextDevVersion(version);
+  // RELEASE-LINE-SINGLE-SOURCE: the same answer the board flip and the cut rollover use (policy → schedule → +1).
+  return `${nextReleaseAfter(baseVersion(version), { schedules: scheduled.map((v) => ({ version: v })) }).version}-dev.0`;
 }
 
 /** The live release schedule versions (release ledger root) — [] when unreadable or in the script's test harness. */

@@ -116,7 +116,7 @@ export async function runHandModelEnforceTick(
   if (opts.rows !== undefined) {
     rows = [...opts.rows];
   } else {
-    const panes = opts.panes ?? (await (await import('../cli/els-cli.js')).federationListing())?.panes ?? [];
+    const panes = opts.panes ?? (await (await import('../els/federation-client.js')).federationListing())?.panes ?? [];
     rows = panes
       .map(pane => handModelTabRowFromPane(pane, root, { nowMs: now.getTime() }))
       .filter((row): row is HandModelTabRow => row !== null);

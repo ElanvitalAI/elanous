@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-EXTERNAL-SENSE-ADAPT": {
+      "expect": "red",
+      "reason": "Research does not apply the world's external source allowlist.",
+      "redReason": "research source calls violate the allowlist"
+    }
+  }
+}

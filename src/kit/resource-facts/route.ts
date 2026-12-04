@@ -10,6 +10,7 @@ import {
   type HostSpreadCandidate, type SpreadPolicy,
 } from './host-spread.js';
 import type { HostFact, HostRole, ResourceFacts } from './types.js';
+import { capacityRouteOrder, loadCapacityPolicy, type CapacityPolicy } from './capacity.js';
 
 export const ROUTE_PURPOSES = ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
 export type RoutePurpose = typeof ROUTE_PURPOSES[number];
@@ -53,11 +54,38 @@ export function eligibility(f: HostFact, purpose: RoutePurpose): Eligibility {
   return { host: f.host, ok: true, why: `role ${role} · ${f.health} · ${f.source}`, fact: f };
 }
 
-/** Pure over facts: the routable hosts for a purpose, in priority order. Sync — for callers that only need the list. */
-export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: ResourceFacts } = {}): string[] {
+/** Pure over facts: the routable hosts for a purpose. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
+ *  대표 12-04 07:13) in capacity order over the guardian's facts — room first, unmeasured in priority order, busy last (routed away,
+ *  never dropped). `capacity: null` = priority order (no policy readable). Sync — for callers that only need the list. */
+export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: ResourceFacts; capacity?: CapacityPolicy | null; nowMs?: number } = {}): string[] {
   const facts = opts.facts ?? resourceFacts();
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
-  return facts.hosts.filter(f => !ex.has(f.host.toLowerCase()) && eligibility(f, purpose).ok).map(f => f.host);
+  const ok = facts.hosts.filter(f => !ex.has(f.host.toLowerCase()) && eligibility(f, purpose).ok);
+  if (!HEAVY.has(purpose)) return ok.map(f => f.host);
+  const pol = opts.capacity !== undefined ? opts.capacity : liveCapacityPolicy();
+  return pol ? capacityRouteOrder(ok, pol, opts.nowMs ?? Date.now()) : ok.map(f => f.host);
+}
+let capCache: { at: number; pol: CapacityPolicy | null } | null = null;
+/** The capacity policy (graphs/policies/land-checks-remote.yaml) · read at most once a minute · null = unreadable. */
+function liveCapacityPolicy(): CapacityPolicy | null {
+  const now = Date.now();
+  if (capCache && now - capCache.at < 60_000) return capCache.pol;
+  let pol: CapacityPolicy | null = null;
+  try { pol = loadCapacityPolicy(); } catch { pol = null; }
+  capCache = { at: now, pol };
+  return pol;
+}
+
+/** Roles that make a host a worker (a place a mirror lease, a rail catch-up or a gate run may target). */
+export const WORKER_ROLES: readonly HostRole[] = ['gate', 'test', 'hand', 'review'];
+
+/** Pure over facts: every worker host the world registry knows — any worker role ⊕ health `healthy` ⊕ never the HQ ⊕
+ *  a paid VM only once approved. GUARDIAN-SPOT-WORKERS (CEO 12-04 06:39): a disposable spot host the guardian registers
+ *  (`spot-aws-*` · `spot-gcp-*`) is usable wherever a permanent worker is — no caller keeps its own host list. */
+export function workerHosts(opts: { facts?: ResourceFacts } = {}): string[] {
+  const facts = opts.facts ?? resourceFacts();
+  return facts.hosts.filter(f => !f.hq && f.health === 'healthy' && (!f.paid || f.paidApproved)
+    && f.roles.some(r => WORKER_ROLES.includes(r))).map(f => f.host);
 }
 
 /** Pure: may this host be used for the purpose (e.g. a `--host` the caller was given)? */

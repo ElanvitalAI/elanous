@@ -1,0 +1,277 @@
+// LAND-TRAIN v2 (0.4.5 P0 · 대표 12-04 06:43 «열차 그래프 v2 도 바로 시작») — the real graphs/land/train.yaml (v2) run by the graph
+// runner over a fake world: commits are named by the set of PRs in their tree, so «main moved to exactly train k» is checkable.
+// Done when: a timeout red is retried by the brain and lands · a red that names the car's own type error is the culprit · with
+//            no brain the v1 heuristic decides (deterministic fallback).
+// Done when: a culprit goes through autopsy@1, one lesson line is written and a later car on the same path rides with a lower p.
+// Done when: security review PASS boards · FAIL without a security-4 defect boards · a real security-4 defect is a stacked-fix
+//            HOLD · a security car with no review door reaches the human node (the run ends awaiting approval) · a review with no
+//            verdict (reviewer down) is transport: the car parks with a backoff, no card (LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP).
+// Done when: the train manager shrinks trains after main-red in the run ledger and moves shards off a failing host.
+// Done when: train k+1's check starts on «main ⊕ k»; it is reused when k lands exactly, rebuilt when k is red (seeds 1..3).
+// Edge: a shard preempted on a spot host is unmeasured — cars go back, no culprit.
+// Done when: a 30-PR queue (2 bad · 2 flaky) lands as many, sooner, than the v1 path of the same graph (no brain · no speculation).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseTrainSituations } from '../../../land-graph/train/adapt.js';
+import { runLandTrain, type CheckResult, type PoolHost, type ReviewResult, type ShardResult, type TrainPorts, type TrainRunResult } from '../../../land-graph/train/body.js';
+import { parseLandTrainPolicy, type Car, type ShardKind } from '../../../land-graph/train/plan.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
+
+const repoRoot = join(import.meta.dir, '../../../..');
+const policy = () => parseLandTrainPolicy(readFileSync(join(repoRoot, 'graphs/policies/land-train.yaml'), 'utf8'));
+const situations = () => parseTrainSituations(readFileSync(join(repoRoot, 'graphs/land/train-situations.yaml'), 'utf8'));
+
+function car(pr: number, files: string[], extra: Partial<Car> = {}): Car {
+  const head = pr.toString(16).padStart(40, '0');
+  return { pr, head, files, changedLines: 40, priorRefusals: 0, receipt: `PREGATE-GREEN/${pr}-${head.slice(0, 12)}-sim`, ...extra };
+}
+
+interface WorldOpts {
+  bad?: ReadonlySet<number>;
+  /** first check carrying this car fails with a timeout naming the car's own first file */ flakyOnce?: ReadonlySet<number>;
+  /** v2 ports (shards · speculation · brain · history · situations) — false = the v1 path of the same graph */ v2?: boolean;
+  brain?: boolean;
+  pool?: PoolHost[];
+  /** shards on these hosts always fail red (a broken host) */ brokenHosts?: ReadonlySet<string>;
+  /** shards on spot hosts are preempted */ preemptSpot?: boolean;
+  history?: Record<string, unknown>[];
+  security?: Record<number, ReviewResult>;
+  /** security cars but no review door at all (the human node's one case: nothing can decide) */
+  noReviewDoor?: boolean;
+}
+
+/** commit / main id = the sorted PRs in its tree ("t:" = plain main of the run). */
+const treeOf = (id: string): number[] => id.slice(2).split('.').filter(Boolean).map(Number);
+const idOf = (prs: Iterable<number>) => 't:' + [...new Set(prs)].sort((a, b) => a - b).join('.');
+
+function world(o: WorldOpts = {}) {
+  const landed: number[] = []; let clock = 0;
+  const checks: { prs: number[]; base: string }[] = []; const builds: { base: string; cars: number[] }[] = [];
+  const ledger: Record<string, unknown>[] = []; const lessons: string[] = []; const fixes: number[] = []; const flaked = new Set<number>();
+  const byPr = new Map<number, Car>();
+  // a flake hits only the train's own cars (not its base) · a bad car anywhere in the tree breaks the check
+  const judge = (commit: string, cars: readonly Car[], kind: ShardKind | 'all'): CheckResult => {
+    const prs = treeOf(commit);
+    const flaky = cars.map((c) => c.pr).find((p) => o.flakyOnce?.has(p) && !flaked.has(p));
+    if (flaky !== undefined && (kind === 'all' || kind === 'ratchet')) {
+      flaked.add(flaky);
+      return { verdict: 'red', detail: '(fail) l8 merge-queue test timed out after 5000ms', signature: 'ratchet:timeout', failingFiles: [byPr.get(flaky)!.files![0]!] };
+    }
+    const bad = prs.find((p) => o.bad?.has(p));
+    if (bad !== undefined && (kind === 'all' || kind === 'tsc'))
+      return { verdict: 'red', detail: `TSC_ERR ${byPr.get(bad)!.files![0]} TS2322 introduced by #${bad}`, signature: `tsc:${bad}`, failingFiles: [...byPr.get(bad)!.files!] };
+    return { verdict: 'green', detail: 'sim green', signature: '' };
+  };
+  const timed = async <T>(f: () => T): Promise<T> => { const start = clock; await Promise.resolve(); clock = Math.max(clock, start + 300_000); return f(); };
+  const ports: TrainPorts = {
+    async main() { return idOf(landed); },
+    async build(base, cars) { for (const c of cars) byPr.set(c.pr, c); builds.push({ base, cars: cars.map((c) => c.pr) }); return { commit: idOf([...treeOf(base), ...cars.map((c) => c.pr)]), merged: [...cars], conflicts: [] }; },
+    async check(commit, main, cars) { checks.push({ prs: treeOf(commit), base: main }); return timed(() => judge(commit, cars, 'all')); },
+    async land(c) { landed.push(c.pr); clock += 60_000; return { landed: true, detail: 'sim land', mergeSha: idOf(landed) }; },
+    now: () => clock,
+    ledger: (e) => { ledger.push(e); },
+    lesson: (l) => { lessons.push(l); },
+  };
+  if (o.v2 !== false) {
+    ports.shards = {
+      async pool() { return o.pool ?? [{ host: 'wk-a', spot: false }, { host: 'wk-b', spot: false }]; },
+      async run(kind, host, commit, main, cars): Promise<ShardResult> {
+        if (kind === 'ratchet') checks.push({ prs: treeOf(commit), base: main });
+        return timed((): ShardResult => {
+          if (o.preemptSpot && host.spot) return { verdict: 'preempted', detail: `${kind} host ${host.host} preempted` };
+          if (o.brokenHosts?.has(host.host)) return { verdict: 'red', detail: `${kind} host ${host.host} broken`, signature: `host:${host.host}` };
+          return judge(commit, cars, kind);
+        });
+      },
+    };
+    ports.sameTree = async (a, b) => a === b;
+    ports.history = () => o.history ?? [];
+    ports.situations = () => situations();
+    if (o.brain) {
+      ports.brain = async (prompt) => {
+        // reads red-evidence as the decision input carries it: the signature token of a timeout · whether it was re-checked
+        const timeout = prompt.includes('ratchet:timeout');
+        const rechecked = /rechecked\\?"\s*:\s*true/.test(prompt);
+        const choice = timeout && !rechecked ? 'retry' : timeout ? 'hold' : 'culprit';
+        return JSON.stringify({ choice, rationale: timeout ? 'a timeout under load, not the car' : 'the failure names a type error the car introduced', confidence: 0.9 });
+      };
+    }
+  }
+  if (o.security) {
+    const sec = o.security;
+    ports.securityRequired = (c) => Object.hasOwn(sec, c.pr);
+    if (!o.noReviewDoor) ports.review = async (c) => sec[c.pr]!;
+    ports.requestFix = (c) => { fixes.push(c.pr); };
+  }
+  return { ports, landed, checks, builds, ledger, lessons, fixes, clock: () => clock };
+}
+
+const run = (ctx: SimWorldScenarioContext, queue: Car[], o: WorldOpts = {}, tag = 'r') => {
+  const w = world(o);
+  return runLandTrain(queue, w.ports, policy(), { root: join(ctx.universeRoot, `graph-state-${tag}`) }).then((res) => ({ res, ...w }));
+};
+const prs = (xs: { pr: number }[]) => xs.map((x) => x.pr).sort((a, b) => a - b).join(',');
+const fail = (reason: string, expected: string, observed: unknown) => ({ ok: false as const, reason, diff: `expected ${expected}; observed ${JSON.stringify(observed)}` });
+const brief = (r: TrainRunResult) => ({ status: r.status, landed: prs(r.landed), culprits: prs(r.culprits), sentBack: prs(r.sentBack), human: prs(r.human), path: r.path.slice(-12) });
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'LAND-TRAIN-V2-FLAKY-VS-REAL',
+    title: 'the brain retries a timeout red (lands) and blames a type error (culprit); without a brain the v1 heuristic decides',
+    async run(ctx) {
+      // #1001 times out once in its own file · #1002 introduces a type error · they share a file → two trains.
+      const queue = () => [car(1001, ['src/fv/a.ts', 'src/fv/shared.ts']), car(1002, ['src/fv/shared.ts', 'src/fv/b.ts'])];
+      const withBrain = await run(ctx, queue(), { bad: new Set([1002]), flakyOnce: new Set([1001]), brain: true }, 'brain');
+      const noBrain = await run(ctx, queue(), { bad: new Set([1002]), flakyOnce: new Set([1001]) }, 'nobrain');
+      ctx.recorder.event('flaky-vs-real', { brain: brief(withBrain.res), noBrain: brief(noBrain.res) });
+      const b = withBrain.res; const n = noBrain.res;
+      if (b.status !== 'done' || prs(b.landed) !== '1001' || prs(b.culprits) !== '1002' || !b.path.includes('classify-red') || b.path.includes('heuristic'))
+        return fail('brain path wrong', 'with brain: 1001 landed after retry, 1002 culprit, classify-red without heuristic', brief(b));
+      // the heuristic sees a failure naming the car's own file → culprit (the brain's retry is what saves #1001)
+      if (n.status !== 'done' || !n.path.includes('heuristic') || prs(n.culprits) !== '1001,1002' || n.landed.length !== 0)
+        return fail('fallback path wrong', 'without brain: heuristic node runs, 1001 and 1002 culprits, nothing landed', brief(n));
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-AUTOPSY-LESSON',
+    title: 'a culprit goes through autopsy@1, writes one lesson line, and a later car on the same path rides with a lower p',
+    async run(ctx) {
+      const queue = [car(1101, ['src/al/a.ts']), car(1102, ['src/al/a.ts', 'src/al/b.ts'])];
+      const { res, lessons, ledger } = await run(ctx, queue, { bad: new Set([1101]) });
+      const p1102 = ledger.filter((e) => e.event === 'train.compose').flatMap((e) => (e.p as { pr: number; p: number }[])).filter((x) => x.pr === 1102).map((x) => x.p);
+      ctx.recorder.event('autopsy-lesson', { ...brief(res), lessons, p1102 });
+      // .98 base − .04 per refusal on its most-refused path (src/al/a.ts) after the autopsy of #1101
+      if (res.status !== 'done' || prs(res.culprits) !== '1101' || prs(res.landed) !== '1102' || !res.path.includes('autopsy') || !res.path.includes('lesson')
+        || lessons.length !== 1 || !lessons[0]!.includes('#1101') || p1102.at(-1) !== 0.94)
+        return fail('autopsy did not teach the predictor', '1101 culprit via autopsy → 1 lesson naming #1101 · 1102 lands with p 0.94', { ...brief(res), lessons, p1102 });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-SECURITY-REVIEW',
+    title: 'security review: PASS boards · FAIL without a security-4 defect boards · a real security-4 defect is a stacked-fix HOLD',
+    async run(ctx) {
+      const queue = [car(1201, ['src/auth/a.ts']), car(1202, ['src/auth/b.ts']), car(1203, ['src/auth/c.ts']), car(1204, ['src/plain/d.ts'])];
+      const security: Record<number, ReviewResult> = {
+        1201: { verdict: 'PASS', securityFindings: [], findings: [] },
+        1202: { verdict: 'FAIL', securityFindings: [], findings: ['rename this variable', 'add an edge test'] },
+        1203: { verdict: 'FAIL', securityFindings: ['secret: token written to the log'], findings: [] },
+      };
+      const { res, fixes } = await run(ctx, queue, { security });
+      ctx.recorder.event('security-review', { ...brief(res), fixes });
+      if (res.status !== 'done' || prs(res.landed) !== '1201,1202,1204' || fixes.join(',') !== '1203' || prs(res.sentBack) !== '1203' || res.human.length)
+        return fail('review routing wrong', 'lands 1201,1202,1204 · 1203 stacked-fix HOLD · nobody for a person', { ...brief(res), fixes });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED',
+    title: 'a security car nothing can review (no review door) reaches the human node after the rest has landed',
+    async run(ctx) {
+      const queue = [car(1301, ['src/auth/x.ts']), car(1302, ['src/plain/y.ts'])];
+      const { res } = await run(ctx, queue, { security: { 1301: { verdict: 'none', securityFindings: [], findings: [] } }, noReviewDoor: true });
+      ctx.recorder.event('human', brief(res));
+      if (res.status !== 'awaiting-approval' || prs(res.landed) !== '1302' || prs(res.human) !== '1301' || res.path.at(-1) !== 'ask')
+        return fail('human node misused', 'run pauses at ask with 1301 for a person after 1302 landed', brief(res));
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-ARG-SHRINK',
+    title: 'after main-red in the run ledger the train manager halves the train size and logs why',
+    async run(ctx) {
+      // 10 recent checks, 3 of them main-red (0.3 ≥ 0.15) → train.max_cars 8 → 4
+      const history = [...Array.from({ length: 10 }, () => ({ event: 'train.check', verdict: 'red' })), ...Array.from({ length: 3 }, () => ({ event: 'train.main-red' }))];
+      const queue = Array.from({ length: 8 }, (_, i) => car(1400 + i, [`src/as-${i}/a.ts`]));
+      const { res, ledger } = await run(ctx, queue, { history });
+      const firstTrain = res.trains[0]?.cars.length;
+      const adj = res.adjustments.find((a) => a.knob === 'train.max_cars');
+      ctx.recorder.event('arg-shrink', { adjustments: res.adjustments, firstTrain, logged: ledger.filter((e) => e.event === 'train.adapt').length });
+      if (res.status !== 'done' || !adj || adj.from !== 8 || adj.to !== 4 || adj.situation !== 'main-red-spike' || !adj.reason || firstTrain !== 4 || res.landed.length !== 8
+        || !ledger.some((e) => e.event === 'train.adapt' && e.knob === 'train.max_cars'))
+        return fail('no adaptation', 'train.max_cars 8→4 by main-red-spike (logged with a reason), first train 4 cars, 8 lands', { adjustments: res.adjustments, firstTrain, ...brief(res) });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-ARG-HOST',
+    title: 'a host failing most shards in the run ledger is moved out of placement; flaky spike adds an eject',
+    async run(ctx) {
+      const history = [
+        ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-a', verdict: 'red' })),
+        ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-b', verdict: 'green' })),
+        ...Array.from({ length: 5 }, () => ({ event: 'train.check', verdict: 'green' })), { event: 'train.flaky' }, { event: 'train.flaky' },
+      ];
+      const queue = [car(1501, ['src/ah/a.ts']), car(1502, ['src/ah/b.ts'])];
+      const { res, ledger } = await run(ctx, queue, { history, brokenHosts: new Set(['wk-a']) });
+      const hosts = [...new Set(ledger.filter((e) => e.event === 'train.shard').map((e) => e.host))];
+      ctx.recorder.event('arg-host', { adjustments: res.adjustments, hosts, ...brief(res) });
+      if (res.status !== 'done' || hosts.join(',') !== 'wk-b' || !res.adjustments.some((a) => a.knob === 'check.avoid_host' && a.to === 'avoid wk-a')
+        || !res.adjustments.some((a) => a.knob === 'isolate.max_ejects' && a.from === 2 && a.to === 3) || prs(res.landed) !== '1501,1502')
+        return fail('placement not adapted', 'shards only on wk-b · avoid wk-a · max_ejects 2→3 · both land', { adjustments: res.adjustments, hosts, ...brief(res) });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-SPECULATIVE-KEPT',
+    title: 'train k+1 is checked on «main ⊕ k» while k lands and is reused when main moved to exactly k',
+    async run(ctx) {
+      const queue = Array.from({ length: 12 }, (_, i) => car(1600 + i, [`src/sk-${i}/a.ts`]));
+      const { res, builds } = await run(ctx, queue, {});
+      ctx.recorder.event('spec-kept', { trains: res.trains, speculation: res.speculation, builds });
+      const t2 = res.trains[1];
+      // build 1 = train 1 on the empty main · build 2 = train 2 on main ⊕ train 1 (1600..1607)
+      if (res.status !== 'done' || res.landed.length !== 12 || res.trains.length !== 2 || res.speculation.kept !== 1 || res.speculation.discarded !== 0 || !t2?.speculative
+        || builds.length !== 2 || builds[1]!.base !== 't:1600.1601.1602.1603.1604.1605.1606.1607' || builds[1]!.cars.join(',') !== '1608,1609,1610,1611')
+        return fail('speculation not reused', '2 checks · train 2 speculative on main ⊕ train 1 · kept 1 · 12 lands', { trains: res.trains, speculation: res.speculation, builds });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-SPECULATIVE-INVALIDATED',
+    title: 'train k is red → the speculated k+1 is discarded and rebuilt on the real main (seeded bad car)',
+    async run(ctx) {
+      const queue = Array.from({ length: 12 }, (_, i) => car(1700 + i, [`src/si-${i}/a.ts`]));
+      // the bad car is one of train 1's eight cars, chosen by the seed
+      const bad = 1700 + (Math.abs(ctx.seed * 3) % 8);
+      const { res, builds } = await run(ctx, queue, { bad: new Set([bad]) });
+      const t2cars = '1708,1709,1710,1711';
+      const rebuilt = builds.filter((b) => b.cars.join(',') === t2cars);
+      ctx.recorder.event('spec-invalidated', { bad, speculation: res.speculation, trains: res.trains, rebuiltBases: rebuilt.map((b) => b.base) });
+      const last = rebuilt.at(-1);
+      if (res.status !== 'done' || res.speculation.discarded < 1 || res.speculation.kept !== 0 || prs(res.culprits) !== String(bad) || res.landed.length !== 11
+        || rebuilt.length < 2 || !rebuilt[0]!.base.includes(String(bad)) || !last || last.base.includes(String(bad)) || res.trains.at(-1)?.speculative)
+        return fail('speculation not invalidated', `k+1 (${t2cars}) first built on train 1 (with ${bad}), discarded, rebuilt on the real main without ${bad}; 11 lands, culprit ${bad}`,
+          { speculation: res.speculation, rebuiltBases: rebuilt.map((b) => b.base), ...brief(res) });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-PREEMPTED-SHARD',
+    title: 'a shard preempted on a spot host is unmeasured: the cars go back, nobody is blamed',
+    async run(ctx) {
+      const queue = [car(1801, ['src/ps/a.ts']), car(1802, ['src/ps/b.ts'])];
+      const { res, ledger } = await run(ctx, queue, { pool: [{ host: 'wk-s', spot: true }], preemptSpot: true });
+      ctx.recorder.event('preempt', { ...brief(res), shards: ledger.filter((e) => e.event === 'train.shard').map((e) => e.verdict) });
+      if (res.status !== 'done' || res.culprits.length || res.refused.length || res.landed.length || prs(res.sentBack) !== '1801,1802' || res.trains[0]?.verdict !== 'unmeasured')
+        return fail('preemption treated as red', 'unmeasured · 1801,1802 sent back · no culprit', brief(res));
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-V2-QUEUE-VS-V1',
+    title: '30 PRs (2 bad · 2 flaky): v2 lands as many, sooner, than the v1 path of the same graph',
+    async run(ctx) {
+      const queue = () => Array.from({ length: 30 }, (_, i) => car(1900 + i, [`src/qv-${i}/a.ts`]));
+      const o = { bad: new Set([1907, 1922]), flakyOnce: new Set([1903, 1915]) };
+      const v1 = await run(ctx, queue(), { ...o, v2: false }, 'v1');
+      const v2 = await run(ctx, queue(), { ...o, brain: true }, 'v2');
+      const m = (r: typeof v1) => ({ lands: r.res.landed.length, checks: r.res.kpis.checks, checksPerLanding: r.res.kpis.checksPerLanding, wasted: r.res.kpis.wastedChecks, elapsedMin: r.clock() / 60_000 });
+      ctx.recorder.event('queue-vs-v1', { v1: m(v1), v2: m(v2) });
+      if (v1.res.status !== 'done' || v2.res.status !== 'done' || m(v2).lands !== 28 || m(v2).lands < m(v1).lands || m(v2).elapsedMin >= m(v1).elapsedMin)
+        return fail('v2 not better', 'v2 lands 28 (≥ v1) in less sim time', { v1: m(v1), v2: m(v2) });
+      return { ok: true };
+    },
+  },
+];

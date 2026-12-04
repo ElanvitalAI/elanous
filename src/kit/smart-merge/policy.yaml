@@ -26,6 +26,9 @@ incident:
 # or touched it with content that is not any recent main version of the file (a stale copy restores an old blob).
 deletion_lines:
   history_depth: 30       # main versions of the file a stale copy is compared against
+  # SMART-MERGE-GRAPH (12-04 · #42412): a stale-base hit whose deleted lines the PR's own change (merge-base..head) re-adds
+  # somewhere — at least this share of them — is a MOVE, not a revert (src/land-guard/stale-base-revert.ts).
+  moved_ratio: 0.8
 
 # Registry files (LAND-SMART-MERGE-NOT-REFUSE ② · 대표 12-01 05:4x «핫파일 · 거절까지 하면서 해야 할까요»): a JSON object/array ·
 # YAML list · index that PRs only ADD entries to. Merged by key (registry-merge.ts): different keys = union, every untouched
@@ -41,6 +44,12 @@ registry_files:
   # not a whole-list clash (12-01: #41243 renamed SUP-HAND-STEWARD → SUP-DSP on main → 7 PRs refused on `.scenarios`).
   # The same id with two different bodies stays a clash (the author's rework case). Missing → lists merge as sets.
   list_keys: [id]
+  # SMART-MERGE-GRAPH (12-04 07:1x · #42529 ejected: two PRs added sim entries at the same spot of sim-world-worker.yaml ⊕
+  # expect/worker.json and the train merge left markers): every keyed scenario registry merges by id — a union of both sides'
+  # entries, parse-checked, no LLM. Globs (`**` any depth · `*` one segment); matched files are not hot by themselves.
+  patterns:
+    - src/ux-sim/worlds/sim-world-*.yaml
+    - src/ux-sim/worlds/packs/**/*.yaml
   auto_candidates:
     window_days: 7
     top: 20

@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { parseChecklistTargetPaths } from '../../release-loop/checklist.js';
+import { parseChecklistTargetPaths } from '../../release-loop/checklist-target-path-hint.js';
 
 export type SeatKind = 'coordinator' | 'hand' | 'judge';
 const KINDS: readonly SeatKind[] = ['coordinator', 'hand', 'judge'];
@@ -313,4 +313,14 @@ export function pickByArea<T>(candidates: readonly T[], seatOf: (c: T) => string
     if (general < 0) general = i;
   }
   return general;
+}
+
+/** HAND-TAB-ONE-CONTRACT ⓐ — the contract's ladder declarations (msg/hand-raise-ladder.ts buildFederationLadder `declared`):
+ *  a seat-roles row of kind coordinator, or one whose scope is itself (JUD under JUD*), is a coordinator; a declared scope
+ *  naming another seat is the hand's coordinator. A `default` rule declares nothing. */
+export function declaredSeatsOf(policy: SeatRolesPolicy): { coordinator(seat: string): boolean; scopeOf(seat: string): string | undefined } {
+  return {
+    coordinator: (raw) => { const seat = raw.trim().toUpperCase(); const { key, rule } = seatRuleOf(seat, policy); return key !== 'default' && (rule.kind === 'coordinator' || rule.scope === seat); },
+    scopeOf: (raw) => { const seat = raw.trim().toUpperCase(); const { key, rule } = seatRuleOf(seat, policy); return key !== 'default' && rule.scope && rule.scope !== seat ? rule.scope : undefined; },
+  };
 }

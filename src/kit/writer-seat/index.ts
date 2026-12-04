@@ -16,6 +16,8 @@
 //   판단 근거 = structured fields only (a PR body line · a branch name · board writer / owner fields) / 수복과 인계 = nothing named →
 //   the fallback seat (DSP) assigns a writer; a bad rule in the YAML is skipped, never a crash.
 
+import { evidencePrRefs } from '../../release-loop/green-triage.js';
+
 export interface BranchRule { readonly re: RegExp; readonly seat: string }
 export interface WriterRules {
   /** PR body line naming the writer seat; capture group 1 = the seat. */
@@ -95,4 +97,38 @@ export function resolveWriterSeat(input: WriterInput, rules: WriterRules): Write
   if (owner) return done(owner, 'cell-owner', owner);
   if (cell) path.push('cell-owner ✗');
   return done(rules.fallback, 'fallback', rules.fallback);
+}
+
+/** QA-UP-JUDGE-SIGN-REFUSED-B5545E: the cell-shaped minimum the picker reads (structural — judge-butler's CellIn satisfies it). */
+export interface RefusalOwnerCellIn { readonly evidence?: string; readonly owner?: string | null; readonly writerSeat?: string | null }
+/** QA-UP-JUDGE-SIGN-REFUSED-B5545E: the PR-fact minimum the picker reads (structural — judge-butler's PrFacts satisfies it). */
+export interface RefusalOwnerPrIn { readonly body?: string | null; readonly headRef?: string | null }
+
+/** QA-UP-JUDGE-SIGN-REFUSED-B5545E: pick the owner of a judge refusal without bypassing coordinators straight to L0 (OP).
+ *  Order: cited PR body «작성:» / branch rule (newest PR first, skipping L0) → cell writer → non-L0 cell owner → fallback (DSP).
+ *  Lives in the kit (not judge-butler) so the supervisor roots grow no new export (PLUGIN-FIRST-RATCHET). */
+export function resolveJudgeRefusalOwner(
+  cell: RefusalOwnerCellIn | null | undefined,
+  prFacts: ReadonlyMap<number, RefusalOwnerPrIn>,
+  rules: WriterRules,
+  l0 = 'OP',
+): WriterPick {
+  const l0Seat = seatOf(l0) ?? 'OP';
+  const prs = evidencePrRefs(cell?.evidence ?? '').slice().reverse();
+  const prSkips: string[] = [];
+  for (const pr of prs) {
+    const f = prFacts.get(pr);
+    if (!f || (f.body == null && !f.headRef)) continue;
+    const pick = resolveWriterSeat({ pr: { body: f.body, headRef: f.headRef }, cell: null }, rules);
+    if ((pick.basis === 'pr-body' || pick.basis === 'branch') && pick.seat !== l0Seat) return pick;
+    prSkips.push(`pr#${pr}:${pick.basis === 'pr-body' || pick.basis === 'branch' ? `${pick.seat}(L0-skip)` : '✗'}`);
+  }
+  const ownerSeat = seatOf(cell?.owner);
+  const skipL0Owner = ownerSeat === l0Seat;
+  const pick = resolveWriterSeat(
+    { cell: cell ? { writer: cell.writerSeat ?? null, owner: skipL0Owner ? null : (cell.owner ?? null) } : null },
+    rules,
+  );
+  const prefix = [...prSkips, ...(skipL0Owner && pick.basis === 'fallback' ? [`cell-owner ${l0Seat} (L0→${rules.fallback}) ✗`] : [])];
+  return prefix.length ? { ...pick, path: `${prefix.join(' · ')} · ${pick.path}` } : pick;
 }

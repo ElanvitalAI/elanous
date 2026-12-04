@@ -19,7 +19,8 @@ import {
   type PinValue,
 } from '../../workflow-runtime/pin-data.js';
 
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 
 export function handleWorkflowPinsList(

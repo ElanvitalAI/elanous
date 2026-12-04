@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DO-NOT-LAND-MARK": {
+      "expect": "red",
+      "reason": "Marked verification PRs must not be auto-readied or landed.",
+      "redReason": "pregate auto-readies label-marked PR"
+    }
+  }
+}

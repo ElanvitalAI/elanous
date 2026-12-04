@@ -1,75 +1,178 @@
-import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runGraph } from './runner.js';
+import { describe, expect, test } from 'bun:test';
+import {
+  classifyInProcessHandlerError,
+  evaluateSiPilotGate,
+  InProcessHandlerEngineError,
+  invokeInProcessHandler,
+  isEngineFault,
+  requireInProcessHandler,
+  type InProcessHandlerContext,
+} from './in-process-registry.js';
 
-const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+const BASE_CTX: InProcessHandlerContext = {
+  graphId: 'si-pipeline',
+  runId: 'si-run-1',
+  nodeId: 'gate',
+  input: {},
+  outputs: {},
+};
 
-function graphFixture(secondRecipe = 'none'): { root: string; graph: string } {
-  const root = mkdtempSync(join(tmpdir(), 'graph-handler-registry-'));
-  roots.push(root);
-  const graph = join(root, 'graph.yaml');
-  writeFileSync(join(root, 'recipes.yaml'), '{}\n');
-  writeFileSync(graph, `graph_id: handler-registry\nversion: 1\nentry_node: readiness\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: readiness, kind: agent, recipe: 'handler:readiness', max_visits: 1 }\n  - { node_id: later, kind: agent, recipe: '${secondRecipe}', max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: readiness, on: outcome, map: { full: done, fail: failed } }\n  - { from: later, on: outcome, map: { ok: done, fail: failed } }\n`);
-  return { root, graph };
-}
+describe('SI-HANDLER-ERROR-CLASSIFY (G2 handler error taxonomy & pilot gate)', () => {
+  test('requireInProcessHandler throws InProcessHandlerEngineError with unregistered-handler code', () => {
+    let caught: unknown;
+    try {
+      requireInProcessHandler('handler:si-gate', 'gate', {});
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InProcessHandlerEngineError);
+    expect((caught as Error).message).toBe('unknown in-process handler for gate: si-gate');
 
-test('runGraph dispatches a registered in-process recipe and persists its named outcome', async () => {
-  const { root, graph } = graphFixture();
-  const called: string[] = [];
-  const state = await runGraph(graph, { input: { substrate: 'local' }, deps: {
-    root,
-    runBash: async () => { throw new Error('handler escaped to shell'); },
-    inProcessHandlers: { readiness: async (context) => {
-      called.push(`${context.graphId}/${context.nodeId}/${context.runId}`);
-      expect(context.input).toEqual({ substrate: 'local' });
-      return { ok: true, outcome: 'full', evidence: { reason: 'observed' } };
-    } },
-  } });
-  expect(called).toHaveLength(1);
-  expect(state.status).toBe('done');
-  expect(state.path).toEqual(['readiness', 'done']);
-  expect(state.nodes[0]).toMatchObject({ nodeId: 'readiness', ok: true, executed: true });
-  expect(JSON.parse(state.nodes[0]!.output as string)).toMatchObject({ outcome: 'full', evidence: { reason: 'observed' } });
+    const classified = classifyInProcessHandlerError({ error: caught });
+    expect(classified).toEqual({
+      fault: 'engine',
+      code: 'unregistered-handler',
+      reason: 'unknown in-process handler for gate: si-gate',
+      nodeId: 'gate',
+      handler: 'si-gate',
+    });
+    expect(isEngineFault(classified)).toBe(true);
+  });
+
+  test('classifies engine faults: throw, unregistered, max_visits, and ledger write failure', () => {
+    const threw = classifyInProcessHandlerError({
+      error: new TypeError('cannot read properties of undefined'),
+      nodeId: 'implement',
+      handler: 'si-implement',
+    });
+    expect(threw?.fault).toBe('engine');
+    expect(threw?.code).toBe('handler-throw');
+
+    const threwOutcome = classifyInProcessHandlerError({
+      result: { ok: false, outcome: '__threw__', error: 'boom' },
+      nodeId: 'implement',
+      handler: 'si-implement',
+    });
+    expect(threwOutcome?.fault).toBe('engine');
+    expect(threwOutcome?.code).toBe('handler-throw');
+
+    const unregistered = classifyInProcessHandlerError({
+      error: new Error('unknown in-process handler for review: si-review'),
+    });
+    expect(unregistered?.fault).toBe('engine');
+    expect(unregistered?.code).toBe('unregistered-handler');
+
+    const maxVisitsByStatus = classifyInProcessHandlerError({
+      graphStatus: 'budget-exceeded',
+      nodeId: 'rework',
+    });
+    expect(maxVisitsByStatus?.fault).toBe('engine');
+    expect(maxVisitsByStatus?.code).toBe('max-visits-exceeded');
+
+    const maxVisitsByError = classifyInProcessHandlerError({
+      error: new Error('subscriber node visit limit reached'),
+    });
+    expect(maxVisitsByError?.fault).toBe('engine');
+    expect(maxVisitsByError?.code).toBe('max-visits-exceeded');
+
+    const lockError = classifyInProcessHandlerError({
+      error: new Error('graph run write lock is held: /tmp/graph-runs/si/run-1.json'),
+    });
+    expect(lockError?.fault).toBe('engine');
+    expect(lockError?.code).toBe('ledger-write-failed');
+
+    const enospc = Object.assign(new Error('ENOSPC: no space left on device, open /tmp/graph-runs/si/run-1.json.1.tmp'), {
+      code: 'ENOSPC',
+    });
+    const diskError = classifyInProcessHandlerError({ error: enospc });
+    expect(diskError?.fault).toBe('engine');
+    expect(diskError?.code).toBe('ledger-write-failed');
+  });
+
+  test('classifies structured non-ok handler outcomes as task faults and ok results as undefined', async () => {
+    const taskOutcome = await invokeInProcessHandler(
+      async () => ({ ok: false, outcome: 'gate-failed', error: '2 unit tests failed' }),
+      BASE_CTX,
+      'si-gate',
+    );
+    expect(taskOutcome.result.outcome).toBe('gate-failed');
+    expect(taskOutcome.classification).toEqual({
+      fault: 'task',
+      code: 'handler-failed',
+      reason: '2 unit tests failed',
+      nodeId: 'gate',
+      handler: 'si-gate',
+    });
+    expect(isEngineFault(taskOutcome.classification)).toBe(false);
+
+    const okOutcome = await invokeInProcessHandler(
+      async () => ({ ok: true, outcome: 'review' }),
+      BASE_CTX,
+      'si-gate',
+    );
+    expect(okOutcome.classification).toBeUndefined();
+
+    const thrownOutcome = await invokeInProcessHandler(
+      async () => { throw new Error('unexpected null deref'); },
+      BASE_CTX,
+      'si-gate',
+    );
+    expect(thrownOutcome.result.outcome).toBe('__threw__');
+    expect(thrownOutcome.classification?.fault).toBe('engine');
+    expect(thrownOutcome.classification?.code).toBe('handler-throw');
+  });
+
+  test('evaluateSiPilotGate requires >=10 pilot runs with 0 engine faults while tolerating task faults', () => {
+    const pilotRuns = Array.from({ length: 10 }, (_, idx) => ({
+      runId: `pilot-${idx + 1}`,
+      ok: idx !== 3,
+      ...(idx === 3
+        ? {
+            classification: {
+              fault: 'task' as const,
+              code: 'handler-failed' as const,
+              reason: 'test suite failed',
+            },
+          }
+        : {}),
+    }));
+
+    const passing = evaluateSiPilotGate(pilotRuns);
+    expect(passing.ready).toBe(true);
+    expect(passing.engineFaults).toBe(0);
+    expect(passing.taskFaults).toBe(1);
+
+    const tooFew = evaluateSiPilotGate(pilotRuns.slice(0, 9));
+    expect(tooFew.ready).toBe(false);
+    expect(tooFew.reason).toContain('needs 10 runs');
+
+    const withEngineFault = evaluateSiPilotGate([
+      ...pilotRuns.slice(0, 9),
+      {
+        runId: 'pilot-10',
+        ok: false,
+        classification: {
+          fault: 'engine',
+          code: 'ledger-write-failed',
+          reason: 'graph run write lock is held',
+        },
+      },
+    ]);
+    expect(withEngineFault.ready).toBe(false);
+    expect(withEngineFault.engineFaults).toBe(1);
+    expect(withEngineFault.engineFaultRunIds).toEqual(['pilot-10']);
+  });
 });
 
-test('unknown in-process recipe rejects before any handler executes', async () => {
-  const { root, graph } = graphFixture('handler:missing');
-  let calls = 0;
-  await expect(runGraph(graph, { deps: { root, inProcessHandlers: { readiness: async () => {
-    calls++;
-    return { ok: true, outcome: 'full' };
-  } } } })).rejects.toThrow('unknown in-process handler for later: missing');
-  expect(calls).toBe(0);
-});
-
-test('malformed handler recipe is rejected before execution', async () => {
-  const { root, graph } = graphFixture('handler:Bad_Name');
-  await expect(runGraph(graph, { deps: { root, inProcessHandlers: { readiness: async () =>
-    ({ ok: true, outcome: 'full' }) } } })).rejects.toThrow('invalid in-process handler recipe');
-});
-
-test('an explicit failed handler result persists the failure and follows its named edge', async () => {
-  const { root, graph } = graphFixture();
-  const state = await runGraph(graph, { deps: { root, inProcessHandlers: {
-    readiness: async () => ({ ok: false, outcome: 'fail', error: 'not-ready' }),
-  } } });
-  expect(state.status).toBe('failed');
-  expect(state.path).toEqual(['readiness', 'failed']);
-  expect(state.nodes[0]).toMatchObject({ nodeId: 'readiness', ok: false, exit: 1,
-    error: 'not-ready', failure: { errorCode: 'GRAPH_NODE_FAILED' } });
-});
-
-test('a throwing handler records a failed node and follows the declared failure edge', async () => {
-  const { root, graph } = graphFixture();
-  const state = await runGraph(graph, { deps: { root, inProcessHandlers: {
-    readiness: async () => { throw new Error('probe unavailable'); },
-  } } });
-  expect(state.status).toBe('failed');
-  expect(state.path).toEqual(['readiness', 'failed']);
-  expect(state.nodes[0]).toMatchObject({ nodeId: 'readiness', ok: false, executed: true,
-    error: 'probe unavailable', failure: { errorCode: 'GRAPH_NODE_FAILED' } });
-  expect(JSON.parse(state.nodes[0]!.output as string)).toMatchObject({ outcome: 'fail' });
+describe('registry merge fallback behavior', () => {
+  test('production handlers default only without an explicit registry', () => {
+    expect(requireInProcessHandler('handler:ta-execute', 'node', undefined)).toBeFunction();
+    expect(() => requireInProcessHandler('handler:ta-execute', 'node', {})).toThrow(InProcessHandlerEngineError);
+  });
+  test('builtin fallback and explicit override retain precedence', () => {
+    const override = () => ({ ok: true, outcome: 'ok' });
+    expect(requireInProcessHandler('handler:kit-host-pick', 'node', {})).toBeFunction();
+    expect(requireInProcessHandler('handler:kit-host-pick', 'node', { 'kit-host-pick': override })).toBe(override);
+    expect(() => requireInProcessHandler('handler:Bad', 'node', {})).toThrow(InProcessHandlerEngineError);
+  });
 });

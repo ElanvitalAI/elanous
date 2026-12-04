@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import type { ToolRuntime } from '../../tool-runtime/types.js';
 import { ALL_OPS_LEDGER_RUNTIMES } from '../../tool-runtime/ops-ledger-runtimes.js';
 import { openMsgStore } from '../../msg/msg-store.js';
-import { callHqTool, formatHqDoorAnswer, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
+import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
 import { hqChecklistCells } from '../../tui/seat-work-pull.js';
 import { runHqToolDoor } from './hq-tool-door.js';
 import { remoteHandCliForward } from './cli-forward.js';
@@ -277,4 +277,13 @@ describe('real processes (HQ test universe)', () => {
     expect(readFileSync(argsFile, 'utf8')).toBe('msg\nlist\n--to\nOP\n--json\n');
     expect(existsSync(join(home, '.elanous', 'msg'))).toBe(false);
   }, 180_000);
+});
+
+test('HQ account pace uses framed remote response and rejects failures', () => {
+  const pace = { team: { pace: 21.9, state: 'hot', why: 'pace exceeds budget' } };
+  expect(hqAccountPaceSync('/hq/eln', (argv) => {
+    expect(argv).toEqual(hqToolArgv('/hq/eln', 'account-pace', {}));
+    return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: pace }), stderr: '' };
+  })).toEqual(pace);
+  expect(() => hqAccountPaceSync('/hq/eln', () => ({ status: 1, stdout: '', stderr: 'unreachable' }))).toThrow('HQ account pace unavailable');
 });

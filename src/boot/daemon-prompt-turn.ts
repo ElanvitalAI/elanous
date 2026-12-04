@@ -13,7 +13,8 @@ import {
   appendUserPromptBlocksAndBuildMessages,
 } from './daemon-history-helper.js';
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk';
-import { personaPromptForChat, type DaemonSessionHistory } from './daemon-runtime.js';
+import { personaPromptForChat } from './daemon-runtime.js';
+import type { DaemonHistoryMessages } from './daemon-runtime-contract.js';
 import type { DaemonPromptRequest } from './daemon-prompt-request.js';
 import type { DaemonToolSurface } from './daemon-tools/types.js';
 import type { ConfirmChannel } from '../hitl/confirm.js';
@@ -120,7 +121,7 @@ export function summarizeToolResult(result: unknown): string | undefined {
 }
 
 export async function runDaemonPromptTurn(opts: {
-  history: DaemonSessionHistory;
+  history: DaemonHistoryMessages;
   /** B1 빠른 경로 스위치 — 없으면 config `chat.fastPath`(기본 true). 시험·호출부가 못 박을 때만 준다. */
   fastPathEnabled?: boolean;
   request: DaemonPromptRequest;

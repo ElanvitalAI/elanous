@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-LOOKAHEAD-BOARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "The fleet conductor reads the release line (working board and the next boards), takes P0 across boards first, writes implement goals by default, skips cells by their own claim/owner/kind/disposition fields, and sizes each tick to the hourly land deficit up to free host capacity."
+    }
+  }
+}

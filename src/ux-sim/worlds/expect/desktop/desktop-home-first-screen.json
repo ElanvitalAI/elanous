@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-HOME-FIRST-SCREEN": {
+      "expect": "green",
+      "reason": "Home renders the summary, composer, decision and work sections, Noticed and health from a synthetic daemon.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

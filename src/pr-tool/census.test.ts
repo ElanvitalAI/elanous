@@ -1,12 +1,26 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
 import { debug } from '../debug/log.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { withFakeBins } from '../ux-sim/fake-bin.js';
 import { CensusDiffCache, DEFAULT_FILE_CENSUS_CONCURRENCY, PR_FILE_PROJECTION_LIMIT, resetCensusDiffCache, sharedCensusDiffCache, cardIdFromBody, censusOpenPrs, guardNewPr, parseDiffHunks, readOpenPrs, recordGuardUnmeasured, sliceMarkerFromBody, spawnParallelCommands,
-  observePrLineage, type PrToolCall, type PrToolCommand, type PrToolCommandResult, type PrToolParallelCommand } from './census.js';
+  maxDiffFallbacks, observePrLineage, type PrToolCall, type PrToolCommand, type PrToolCommandResult, type PrToolParallelCommand } from './census.js';
+
+test('census fallback policy fails closed for missing or invalid limits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'census-policy-'));
+  const path = join(dir, 'policy.yaml');
+  try {
+    expect(() => maxDiffFallbacks(path)).toThrow();
+    for (const limit of ['-1', '1.5', 'nope']) {
+      writeFileSync(path, `apiVersion: elanous.ai/pr-census-policy-v1\nmaxDiffFallbacks: ${limit}\n`);
+      expect(() => maxDiffFallbacks(path)).toThrow();
+    }
+    writeFileSync(path, 'apiVersion: elanous.ai/pr-census-policy-v1\nmaxDiffFallbacks: 0\n');
+    expect(maxDiffFallbacks(path)).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 const pr = (number: number, files: string[], extra: Record<string, unknown> = {}) => ({
   number, title: `PR ${number}`, state: 'open', draft: false, updated_at: '2026-10-16T00:00:00Z',
@@ -308,6 +322,23 @@ test('same-seat unmeasured reads allow three in one hour, then block; another se
 });
 
 // ── PR-CENSUS-PARALLEL: bounded parallel diff fetch ⊕ headSha cache ─────────────────────────────────
+
+test('patch fallback cap fails closed before any remote patch fetch; local patches reduce the count', () => {
+  const rows = overlapping(33);
+  const capped = diffFixture(rows);
+  const result = readOpenPrs(capped.run, { candidateFiles: ['src/shared.ts'], localPatch: () => null });
+  expect(result).toEqual({ status: 'unknown', reason: expect.stringContaining('한도 32건') });
+  expect(capped.diffs).toHaveLength(0);
+  expect(guardNewPr({ files: ['src/shared.ts'] }, result).status).toBe('unknown');
+
+  const bounded = diffFixture(rows);
+  const measured = readOpenPrs(bounded.run, {
+    candidateFiles: ['src/shared.ts'], localPatch: ({ number }) => number === 1 ? patchFor(number) : null,
+  });
+  expect(measured.status).toBe('checked');
+  expect(bounded.diffs).toHaveLength(32);
+  expect(bounded.diffs).not.toContain(1);
+});
 
 const patchFor = (number: number) => `diff --git a/src/shared.ts b/src/shared.ts\n--- a/src/shared.ts\n+++ b/src/shared.ts\n@@ -${number * 10},2 +${number * 10},3 @@\n`;
 

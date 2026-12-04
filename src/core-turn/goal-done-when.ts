@@ -5,7 +5,7 @@
  * 같은 도구를 다시 불러도 결과 내용이 달라졌거나(새 근거·새 산출) 새 파일 경로에 썼으면(새 파일)
  * 무진척이 아니다 — 루프는 이어 돈다(doneWhen 판정식 또는 탐색 사다리 ⑥ 까지).
  */
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 
 /** 한 턴이 남긴 관측 가능한 산물 토큰 — 새 파일 경로 · 결과 내용 해시 · 도구 이름. */
 export interface ProgressTokens {

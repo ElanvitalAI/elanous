@@ -1,3 +1,4 @@
+import { hostsFor } from '../kit/resource-facts/route.js';
 /**
  * Release graph executor — the rocket-launch countdown (내부 문서 `release-loop-agent` §A7 · RELEASE-ROCKET L-0…L-9)
  * as a DAG that REPLAYS the manual quick-pass REL actually walked (0.3.30/0.3.31 QP-01…QP-09 · 0.3.35 critpath + rail).
@@ -34,7 +35,7 @@ export type Mode = 'shadow' | 'live';
 export type Phase = 'L-0' | 'L-1' | 'L-2' | 'L-3' | 'L-4' | 'L-5' | 'L-6' | 'L-7' | 'L-8' | 'L-9';
 export type Host = 'mshq' | 'minim5' | 'remote' | 'none';
 /** Capped hosts from the golden ledger (QUICKPASS-GOLDEN «host caps»); `none` = uncapped. */
-export type GoldenHost = Exclude<Host, 'remote'> | 'msb1' | 'publish';
+export type GoldenHost = string;
 export type Anchor = 'rehearsal' | 'hard-rehearsal' | 'cut' | 'publish' | 'demo';
 export type StepStatus = 'pending' | 'would-run' | 'running' | 'done' | 'failed' | 'skipped';
 
@@ -151,6 +152,12 @@ export const SECURITY4_ENV = 'ELANOUS_RELEASE_GRAPH_SECURITY4';
 
 function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 
+/** Build the cut's version rewrite; tolerate a stale main dev version but fail loudly when no dev version exists. */
+export function releaseCutVersionBumpCommand(version: string, files: readonly string[]): string {
+  const perl = String.raw`$n += s/\d+\.\d+\.\d+-dev\.\d+/$ENV{ELANOUS_RELEASE_VERSION}/g; END { die "RELEASE_CUT_ZERO_MATCH: no X.Y.Z-dev.N version found in cut manifests\n" unless $n }`;
+  return `ELANOUS_RELEASE_VERSION=${q(version)} perl -pi -e ${q(perl)} ${files.map(q).join(' ')}`;
+}
+
 /**
  * RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 «0.4.4 = 클라우드 본부 gcp1»): the hosts the tail steps reach are config values
  * (`release.graph.pregateHost` · `release.graph.pagesHost` · `release.graph.railHosts`), never literals — an office host
@@ -158,15 +165,17 @@ function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.rep
  */
 export interface PlanOptions {
   cli?: string; seatState?: string; uid?: number; publicRepo?: string; cadence?: ReleaseCadencePolicy;
-  /** Light pregate host for the cut (default minim5). */
+  /** Optional preferred host; it must be in the world fact hosts.pregate. */
   pregateHost?: string;
+  /** Inject the world fact for isolated plans/tests; live plans resolve it through resource facts. */
+  pregateHosts?: readonly string[];
   /** docs build host (`deploy-pages --remote <h>`; default minim5 · `local` = no `--remote`). */
   pagesHost?: string;
   /** rail-now.sh host list (RAIL_HOSTS · default `local mbp msb1 minim5`). */
   railHosts?: string;
 }
 /** Release tail defaults (kept = the Mac HQ shape; a Linux HQ sets the config keys). */
-export const RELEASE_TAIL_DEFAULTS = { pregateHost: 'minim5', pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
+export const RELEASE_TAIL_DEFAULTS = { pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
 export const RELEASE_RAIL_ACTOR = 'REL';
 /** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
@@ -193,7 +202,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const NT = q((opts as { npmTokenFile?: string }).npmTokenFile ?? join(getElanousConfigDir(), 'secrets', 'npm-token'));
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
-  const pregateHost = opts.pregateHost ?? RELEASE_TAIL_DEFAULTS.pregateHost;
+  const pregateHosts = opts.pregateHosts ?? hostsFor('pregate');
+  const pregateHost = opts.pregateHost ?? pregateHosts[0];
+  if (!pregateHost) throw new Error('release graph pregate: hosts.pregate has no available hosts');
+  if (!pregateHosts.includes(pregateHost)) throw new Error(`release graph pregate: host ${pregateHost} is absent from world fact hosts.pregate (unavailable or not admitted)`);
   const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
   const railHosts = opts.railHosts ?? RELEASE_TAIL_DEFAULTS.railHosts;
   // docs: deploy-pages refuses a HEAD that is not on origin/main (the cut commit never is) — build from origin/main itself.
@@ -219,10 +231,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
       checks: [{ id: 'rehearsal-receipt', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
-      cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && perl -pi -e 's/${v.replace(/\./g, '\\.')}-dev\\.0/${v}/g' package.json server.json integrations/acp-registry/elanous/agent.json && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
+      cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
-    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: 'minim5', expectMin: 20,
+    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost, expectMin: 20,
       cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
@@ -989,7 +1001,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         log({ kind: 'would-run', step: step.id, phase: step.phase, host: step.host, cmd: step.cmd });
         continue;
       }
-      if (running(step.host) >= GOLDEN_HOST_CAP[step.host]) { log({ kind: 'host-cap-wait', step: step.id, host: step.host }); continue; }
+      if (running(step.host) >= (GOLDEN_HOST_CAP[step.host] ?? 1)) { log({ kind: 'host-cap-wait', step: step.id, host: step.host }); continue; }
       mkdirSync(logs, { recursive: true });
       const logPath = join(logs, `${step.id}.log`); const rcPath = join(logs, `${step.id}.rc`);
       rmSync(rcPath, { force: true });

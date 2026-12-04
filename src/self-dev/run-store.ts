@@ -15,9 +15,8 @@
  *
  * Cf. PLAN-parallel-self-dev-orchestrator-2026-07-21 §5 (S3).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dlopen, FFIType } from 'bun:ffi';
-import { randomUUID } from 'node:crypto';
 import { debug, redactSecretText } from '../debug/log.js';
 import { loadRunLedger, queryInterruptedRunLedgers, runLedgerDir, type RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { join } from 'node:path';
@@ -25,6 +24,9 @@ import { isPidAlive } from '../git-fs/worktree.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { loadSelfDevRun, loadSelfDevRunFromPath, runPath, selfDevRunsDir } from './run-store-checkpoint.js';
 import { mirrorRunRecord } from './run-record-mirror.js';
+// writeSelfDevRun · mergeParticipants live in the leaf run-participants.ts so pty-shell/registry.ts registers a participant
+// without this store's run-ledger graph (CHAIN-CUT-PTY-REGISTRY).
+import { mergeParticipants, writeSelfDevRun } from './run-participants.js';
 import type { SelfDevRunParticipant, SelfDevRunResolution, SelfDevRunState } from './run-store-contract.js';
 import type { SelfDevGoal, SupervisorNext, SupervisorStopReason } from './run-types.js';
 export type { SelfDevRunParticipant, SelfDevRunResolution, SelfDevRunState } from './run-store-contract.js';
@@ -80,27 +82,6 @@ export function processBirthId(pid: number, platform: NodeJS.Platform = process.
   return undefined;
 }
 
-function writeSelfDevRun(state: SelfDevRunState, dir: string): void {
-  const path = runPath(state.runId, dir);
-  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tempPath, JSON.stringify(state, null, 2), 'utf-8');
-    renameSync(tempPath, path);
-  } catch (error) {
-    try { unlinkSync(tempPath); } catch { /* write may have failed before creating it */ }
-    throw error;
-  }
-}
-
-function mergeParticipants(
-  existing: readonly SelfDevRunParticipant[] | undefined,
-  incoming: readonly SelfDevRunParticipant[] | undefined,
-): SelfDevRunParticipant[] | undefined {
-  if (existing === undefined && incoming === undefined) return undefined;
-  const byId = new Map<string, SelfDevRunParticipant>();
-  for (const participant of [...(existing ?? []), ...(incoming ?? [])]) byId.set(participant.id, participant);
-  return [...byId.values()];
-}
 
 const SUMMARY_LINE_LIMIT = 120;
 const FINISHED_RESULT_STATUSES = new Set(['done', 'failed', 'cancelled', 'superseded']);
@@ -157,25 +138,8 @@ export function saveSelfDevRun(state: SelfDevRunState, dir = selfDevRunsDir()): 
   } catch { /* fail-soft — a lost checkpoint just means no resume, not a crash */ }
 }
 
-/** Add one participant without losing registrations made by another caller for this run. */
-export function addSelfDevRunParticipant(
-  runId: string,
-  participant: SelfDevRunParticipant,
-  dir = selfDevRunsDir(),
-): void {
-  try {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    withFileLockSync(join(dir, `${runId}.lock`), () => {
-      const state = loadSelfDevRunFromPath(runPath(runId, dir));
-      if (!state) return;
-      writeSelfDevRun({
-        ...state,
-        updatedAt: Date.now(),
-        participants: mergeParticipants(state.participants, [participant])!,
-      }, dir);
-    });
-  } catch { /* fail-soft — participant observation must not crash a run */ }
-}
+// addSelfDevRunParticipant lives in run-participants.ts (re-exported) — CHAIN-CUT-PTY-REGISTRY.
+export { addSelfDevRunParticipant } from './run-participants.js';
 
 /** Close one participant without overwriting the first terminal declaration. */
 export function closeSelfDevRunParticipant(

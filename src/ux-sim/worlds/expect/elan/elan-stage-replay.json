@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/DESKTOP-ELAN-STAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "KD real4 organ run replayed through the work-canvas daemon handler: the organs list long-poll wakes on the first append, 5 tiles bloom, two check sweeps of 20, a red send-back to the Design Elan, beams from 4 members, collapse with 20 artifacts on the shelf."
+    }
+  }
+}

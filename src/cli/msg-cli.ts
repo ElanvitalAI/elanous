@@ -277,13 +277,12 @@ function checkCrownDirective(crownDirective: string | undefined, warn: (line: st
     }
   }
 
-  // MSG-FILTERS-RELAX: an unresolved integer directive id is a warning — quarantined/automated/tampered rows still fail closed.
-  if (!existsSync(dbPath)) { warn(`msg post 경고: --crown-directive: 지시 원장을 찾을 수 없습니다 (${dbPath}) — 링크는 그대로 저장`); return []; }
   const id = Number(ref);
   if (!/^[1-9]\d*$/.test(ref) || !Number.isSafeInteger(id) || id < 1) {
-    warn(`msg post 경고: --crown-directive: 올바른 지시 ID가 아닙니다: ${crownDirective} — 링크는 그대로 저장`);
-    return [];
+    throw new Error(`--crown-directive 거부: 올바른 지시 ID가 아닙니다: ${crownDirective}`);
   }
+  // MSG-FILTERS-RELAX: an unresolved integer directive id is a warning — quarantined/automated/tampered rows still fail closed.
+  if (!existsSync(dbPath)) { warn(`msg post 경고: --crown-directive: 지시 원장을 찾을 수 없습니다 (${dbPath}) — 링크는 그대로 저장`); return []; }
   const db = new Database(dbPath, { readonly: true });
   try {
     db.run('PRAGMA busy_timeout = 5000');

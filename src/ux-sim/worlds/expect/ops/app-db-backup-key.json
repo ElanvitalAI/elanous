@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-DB-BACKUP-KEY": {
+      "expect": "red",
+      "reason": "Approved provisioning and custody ledger receipts are not implemented in this scene.",
+      "redReason": "approved key provisioning and three-location custody ledger receipts are missing"
+    }
+  }
+}

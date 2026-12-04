@@ -141,6 +141,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 HARNESS-AS-WORKER (this PR)",
       "reason": "HARNESS-AS-WORKER (WORKER-UNIFY §6-7): fake-LLM goal-loop child and run-detached HITL child register as pane-agent workers in WorkerRegistryStore + UnifiedWorkerRegistry, observe working->needs-approval->working->done across HITLREQ/HITLRES relay, deliver the exact same CapsuleDoneEvent to TUI and Telegram, stop via the one stop door, and verify 2026-12-10 expiry of IdleEventWake & PROGRESS_FRAME (5 seeds · legacy+graph)."
+    },
+    "capsule-events/SHELL-ISOLATION-SK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SHELL-ISOLATION-TRIAGE (this PR)",
+      "reason": "SHELL-ISOLATION-TRIAGE (§6-4 · §S-K): RunShell and els shell tab share the same 3-branch isolation + allowlist decider (inline/inline-isolated/pane + unlisted env blocked + unknown isolation refused), and a secret-bearing command runs in inline-isolated with single-command vault lease and 0 leaked secret values in stdout/stderr/output (5 seeds · legacy+graph)."
     }
   }
 }

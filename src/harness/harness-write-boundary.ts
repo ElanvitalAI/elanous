@@ -34,7 +34,7 @@
 //   힐링 : boot 경계 자동 활성(b) + boundary 해제 회귀에도 정본 write 거부(c·방어심화).
 
 import { resolve, dirname, basename, join, isAbsolute, relative } from 'node:path';
-import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { getHarnessSpace, getHarnessBoundaryPath, HARNESS_BOUNDARY_REQUESTS_ENV, HARNESS_BOUNDARY_RESPONSES_ENV, HARNESS_RUN_ID_ENV } from './harness-space.js';
 import { getSessionCwd, getSessionWorkingDir, setSessionCwd } from '../session/working-dir.js';
@@ -42,6 +42,7 @@ import { findGitDir } from '../git-fs/locate.js';
 import { debug } from '../debug/log.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { observeRawShellMetacharacters } from '../self-implement/auto-intervene.js';
+import { destructiveCommandHit, opaqueWriteTargets, protectedZoneFor, type ZoneHit } from './protected-zones.js';
 
 export { HARNESS_BOUNDARY_REQUESTS_ENV } from './harness-space.js';
 
@@ -80,6 +81,10 @@ interface HarnessBoundaryRequest extends Partial<BoundaryRequestCommandTelemetry
   readonly requestType?: 'command-start' | 'command-start-cap-reached';
   /** `none` means the child cwd itself is outside the spawn-owned boundary. */
   readonly childResponsibility?: 'child' | 'none';
+  /** HARNESS-PROTECTED-ZONES: the zone id a refused write target fell in. */
+  readonly zone?: string;
+  /** HARNESS-PROTECTED-ZONES: the destructive rule id a refused command matched. */
+  readonly destructive?: string;
 }
 
 const HARNESS_COMMAND_START_LIMIT = 200;
@@ -262,9 +267,11 @@ export function isWithinBoundary(target: string, boundary: string): boolean {
 
 /** The child cannot repair a rejection when its spawn cwd is itself outside the boundary.
  * Any path-resolution failure remains child-repairable so this observation never changes denial. */
-function childResponsibilityForBoundaryReject(cwd: string, boundary: string): 'child' | 'none' {
+function childResponsibilityForBoundaryReject(cwd: string, boundary: string, env: NodeJS.ProcessEnv): 'child' | 'none' {
   try {
-    return isWithinBoundary(cwd, boundary) ? 'child' : 'none';
+    // HARNESS-PROTECTED-ZONES: a cwd outside the own tree is normal now (대표 12-04 15:28) — only a cwd that itself sits in a
+    // protected zone makes every relative write land in that zone.
+    return protectedZoneFor(canonicalizeForBoundary(cwd), boundary, env) === null ? 'child' : 'none';
   } catch {
     return 'child';
   }
@@ -311,23 +318,27 @@ export function harnessMainTreeReject(
   const boundary = resolveHarnessBoundary(env, cwd);
   if (!boundary) return null; // 경계 미상(정본/standalone 에서 부팅) — 개입 안 함(무회귀·이상은 (b)가 관측)
   const target = canonicalizeForBoundary(absPath);
-  if (classifyHarnessWrite(target, boundary) === 'allow') return null;
-  const childResponsibility = childResponsibilityForBoundaryReject(cwd, boundary);
+  // ⭐ HARNESS-PROTECTED-ZONES (대표 12-04 15:27·15:28) — the axis is no longer «inside the worktree». Anywhere is writable
+  //   except a protected zone (graphs/policies/harness-protected-zones.yaml): other live checkouts of this repo ·
+  //   credentials · system paths · operating stores. ~/Documents, seat-state, /tmp, a non-git project folder: allowed.
+  const zone: ZoneHit | null = protectedZoneFor(target, boundary, env);
+  if (!zone) return null;
+  const childResponsibility = childResponsibilityForBoundaryReject(cwd, boundary, env);
   const request = {
-    path: absPath, target, boundary, cwd, kind: space.kind, via, targetKnown: true, childResponsibility,
+    path: absPath, target, boundary, cwd, kind: space.kind, via, targetKnown: true, childResponsibility, zone: zone.id,
     ...boundaryRejectRunIdentity(env, space),
   };
   try {
     // ⭐ 이쪽은 `target` 이 «실제» 쓰기 대상이다 — 위 미지-셸 분기와 «다른 사실»이므로 값으로 가른다.
     debug.log('harness.boundary', 'main-tree-reject', request);
-    emitDecision({ kind: 'VERIFY', what: `격리 경계 밖 쓰기 거절 · ${basename(absPath)}`, reason: `정본 트리(${space.kind}) 보호 — 격리 worktree 밖`, purpose: '사람 트리를 자식이 오염하지 않게', target: '자식에게 되돌림(격리 안 경로로)', phase: 'implement' });
+    emitDecision({ kind: 'VERIFY', what: `보호 구역 쓰기 거절 · ${basename(absPath)}`, reason: `보호 구역 ${zone.id}(${space.kind})`, purpose: '다른 세션·자격 증명·시스템·운영 저장소를 자식이 건드리지 않게', target: '자식에게 되돌림(보호 구역 밖 경로로)', phase: 'implement' });
   } catch { /* fail-soft */ }
   const requestRecorded = appendHarnessBoundaryRequest(env, request);
   observeHarnessBoundaryResponseMailbox(env);
-  const refusal = `격리 경계 밖 쓰기 거부(하니스 격리·${space.kind}): ${absPath}. 격리 worktree(${boundary}) 내부 경로로 쓰라(정본 트리 오염 금지).`;
+  const refusal = `보호 구역 쓰기 거부(${zone.id}·${space.kind}): ${absPath}. ${zone.hint}. 보호 구역(다른 라이브 체크아웃·자격 증명·시스템 경로·운영 저장소) 밖이면 어디든 쓸 수 있다 — 자기 worktree(${boundary}) · /tmp · ~/Documents · 다른 폴더.`;
   if (childResponsibility !== 'none') return refusal;
   const parentRecordStatus = requestRecorded ? '이 요청은 부모에게 기록됐다.' : '이 요청은 부모에게 기록되지 않았다.';
-  return `${refusal} 현재 작업 위치 자체가 격리 경계 밖이라 다른 경로를 시도해도 바뀌지 않으며, ${parentRecordStatus}`;
+  return `${refusal} 현재 작업 위치 자체가 보호 구역 안이라 상대 경로는 계속 거부된다 — 다른 폴더로 cd 하라. ${parentRecordStatus}`;
 }
 
 /** Shell strings cannot be soundly statically interpreted. These commands are
@@ -506,63 +517,8 @@ export type UnknownCommandTargets = {
 };
 export type HarnessCommandWriteTargets = KnownCommandTargets | UnknownCommandTargets;
 
-/** 거부문에 실을 허용 명령 표본 — ⛔ 전부 싣지 않는다(60개가 넘어 거부문이 화면을 덮는다).
- *  ⭐ 자식이 «실제로 자주 쓰는» 것부터 이름을 대고, 전체는 세어서 알린다. */
-const REJECT_HINT_COMMANDS = ['cat', 'grep', 'rg', 'ls', 'head', 'tail', 'wc', 'diff', 'jq', 'printf'] as const;
-
-/** Returns the repository-specific verification hint only when this child worktree provides its entrypoint. */
-function elanousTypecheckHint(boundary: string): string | null {
-  try {
-    return existsSync(join(boundary, 'bin', 'elanous.mjs')) ? 'bun bin/elanous.mjs self typecheck' : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Renders an indeterminate-command rejection from its closed reason kind, never its display text.
- *
- * ⛔⭐⭐⭐ **금지는 «길»을 같이 준다**([[FINDING-prohibition-without-a-path]] · 대표 2026-08-07).
- *   📏 실측 근거: 7일 창에 이 거부가 **1,818건**인데(전 우주 · `harness.boundary`/`main-tree-reject`),
- *     종전 문면은 *"허용된 명령 하나만 그대로 실행하라"* 라고만 했다 — ***그 「허용된 명령」이
- *     무엇인지 자식에게 «보이지 않는다».*** 목록은 이 파일 안에만 있었다.
- *   ⇒ ⭐ 이름을 대고(표본 ⊕ 전체 수), 합성이면 **어떻게 고쳐 쓰는지**를 보인다.
- *   ⛔ **행위는 한 글자도 안 바뀐다** — 여전히 거부한다. 바뀌는 것은 «자식이 다음에 무엇을 할 수 있나»뿐이다.
- */
-export function formatUnknownCommandWriteReject(
-  boundary: string,
-  unknown: UnknownCommandTargets,
-  command?: readonly string[] | string,
-): string {
-  const allowed = `허용된 읽기 명령 예: ${REJECT_HINT_COMMANDS.join(' · ')} (총 ${READ_ONLY_SHELL_COMMANDS.size}개)`;
-  const git = `git 조회 하위 명령도 허용: ${['status', 'diff', 'log', 'show', 'ls-files'].join(' · ')} (총 ${READ_ONLY_GIT_SUBCOMMANDS.size}개)`;
-  const runtimeExamples = ['bun test <파일>', 'bun run <스크립트>', elanousTypecheckHint(boundary)].filter((hint): hint is string => hint !== null);
-  const runtime = `검증은 ${[...RUNTIME_INTERPRETERS].join('·')} 로 직접 실행하라 — 예: ${runtimeExamples.join(' · ')}`;
-  // ⛔⭐ 경계 «경로»는 어느 갈래에서도 빠지면 안 된다 — 자식이 *"그럼 어디에는 쓸 수 있나"* 를 잃는다.
-  //   (초판 수리에서 이걸 떨어뜨렸고 회귀가 잡았다 — `길을 준다` 를 하다 길의 «주소»를 지운 셈이다.)
-  const where = `쓸 수 있는 곳은 격리 worktree(${boundary}) 내부다.`;
-  const runnableForm = unknown.reasonKind === 'shell-syntax'
-    // ⭐ 합성이 막힌 것이므로 «쪼개는 법»을 보인다 — 이것이 이 부류의 유일한 길이다.
-    ? [
-      ...(command && commandRejectTelemetry(command).commandFirstToken === 'cd'
-        ? ['작업 디렉터리가 이미 격리 경계이므로 `cd <경로> &&` 앞머리를 빼고 그 뒤의 명령 하나만 그대로 실행하라.']
-        : []),
-      '작업 디렉터리가 이미 격리 경계다. 판정 못 한 합성을 빼고 **한 번에 한 명령**을 실행하라.',
-      // ⭐ 읽기 명령끼리의 `|`·`&&`·`2>&1`·`cd X &&` 는 이제 통과한다(#20303) — 거부된 것은 그 안의 «모르는» 조각이다.
-      '읽기 명령끼리의 `A | B`·`A && B`·`A; B`·`2>&1`·`cd <경로> && …` 는 허용된다 — 막힌 것은 그 안의 명령 치환 `$(…)`·백틱·배경 `&`·서브셸·`;` 사슬 안의 `cd` 또는 판정 못 한 명령이다. 고쳐 쓰는 법: 그 조각을 빼거나 따로 실행하라.',
-      where, allowed, runtime,
-    ].join(' ')
-    : unknown.reasonKind === 'unknown-command'
-      ? [
-        '작업 디렉터리가 이미 격리 경계다. 디렉터리를 옮기는 앞머리를 빼고 허용된 명령 하나만 그대로 실행하라.',
-        where, allowed, git, runtime,
-      ].join(' ')
-      : unknown.reason.startsWith('런타임 해석기의')
-        // ⭐ 24h 경계 거부 중 가장 큰 칸(`bun -e` 등 · 2026-09-24 실측 39/223)인데 «길»이 없었다 — 파일로 쓰면 판정된다.
-        ? `격리 worktree(${boundary}) 내부의 판정 가능한 경로만 쓰라. 인라인 코드(\`-e\`·\`--eval\` 등)는 판정할 수 없다 — 그 코드를 worktree 안의 파일로 쓰고(elanous 저장소면 git 이 무시하는 \`.elanous-test/scratch/<이름>.ts\`) \`bun <그 파일>\` 로 실행하라.`
-        : `격리 worktree(${boundary}) 내부의 판정 가능한 경로만 쓰라.`;
-  return `격리 경계 쓰기 판정 거부: ${unknown.reason}. ${runnableForm}`;
-}
+// HARNESS-PROTECTED-ZONES (대표 12-04 15:27): the «undecided command» refusal (and its allowed-command hint text) is gone —
+// an undecided command runs and leaves an `opaque-allow` observation; only protected zones and destructive ops refuse.
 
 /** Records an allowed command start for parent observation without changing execution. */
 export function notifyHarnessCommandStart(
@@ -772,40 +728,6 @@ function rejectedCommandSegments(command: readonly string[] | string, cwd: strin
   return result;
 }
 
-function rejectUnknownShellWrite(
-  command: readonly string[] | string,
-  cwd: string,
-  boundary: string,
-  via: string,
-  unknown: UnknownCommandTargets,
-  env: NodeJS.ProcessEnv,
-): string {
-  const space = getHarnessSpace(env);
-  const request = {
-    path: cwd,
-    target: canonicalizeForBoundary(cwd),
-    boundary,
-    cwd,
-    kind: space?.kind ?? '',
-    via,
-    targetKnown: false,
-    ...boundaryRejectRunIdentity(env, space),
-    ...commandRejectTelemetry(command),
-    ...rejectedCommandSegments(command, cwd, unknown),
-    decidingToken: unknown.decidingToken,
-  };
-  try {
-    debug.log('harness.boundary', 'main-tree-reject', {
-      ...request,
-      detail: unknown.reason,
-      reasonKind: unknown.reasonKind,
-    });
-  } catch { /* fail-soft */ }
-  appendHarnessBoundaryRequest(env, request);
-  observeHarnessBoundaryResponseMailbox(env);
-  return formatUnknownCommandWriteReject(boundary, unknown, command);
-}
-
 type CommandTargets = HarnessCommandWriteTargets;
 
 function unknownTargets(
@@ -904,6 +826,76 @@ function gitTargets(argv: readonly string[], cwd: string): CommandTargets {
   return { targets: refTargets(gitDir, workTree, repository), known: true };
 }
 
+/** CHILD-HARNESS-GH-IN-CAPSULE (0.4.5 P0 · 12-04 fleet: 10/10 land-repair capsules died «인식하지 못한 명령 gh» before they could
+ *  read why their PR was refused). `gh` writes nothing to the file system — its writes land on GitHub — so the question here is
+ *  not «which path» but «which GitHub action». Read-only actions pass, and so do the two writes a land repair needs (`pr comment`
+ *  to leave evidence · `pr ready`). Everything else stays undecided (fail-closed): merge · close · reopen · edit · create ·
+ *  review · checkout · any `gh api` call that is not a plain GET. Not a blanket allow — a closed table, like the git one. */
+const GH_READ_ONLY_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['pr', new Set(['view', 'diff', 'checks', 'list', 'status'])],
+  ['issue', new Set(['view', 'list', 'status'])],
+  ['run', new Set(['view', 'list'])],
+  ['workflow', new Set(['view', 'list'])],
+  ['repo', new Set(['view'])],
+  ['release', new Set(['view', 'list'])],
+  ['label', new Set(['list'])],
+  ['auth', new Set(['status'])],
+]);
+/** The writes a land-repair capsule needs — evidence comment and draft → ready. ⛔ never merge/close/edit/review. */
+const GH_REPAIR_WRITE_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['pr', new Set(['comment', 'ready'])],
+]);
+/** Flags that turn an allowed write into a destructive one (`pr comment --delete-last` deletes a comment). */
+const GH_DESTRUCTIVE_FLAGS = new Set(['--delete-last']);
+/** `gh api` flags that send a request body — gh then defaults the method to POST. */
+const GH_API_BODY_FLAGS = new Set(['-f', '--raw-field', '-F', '--field', '--input']);
+/** `gh api` flags whose next token is their value (never the endpoint). */
+const GH_API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview']);
+
+function ghTargets(argv: readonly string[]): CommandTargets {
+  const group = argv[1];
+  if (group === undefined) return unknownTargets('gh 하위 명령 토큰이 없음');
+  if (group.startsWith('-')) {
+    return argv.length === 2 && (group === '--version' || group === '--help')
+      ? { targets: [], known: true }
+      : unknownTargets(`gh 의 첫 인자 ${group}`);
+  }
+  if (group === 'search' || group === 'version' || group === 'help' || group === 'status') return { targets: [], known: true };
+  if (group === 'api') return ghApiTargets(argv);
+  const action = argv[2];
+  if (action === undefined || action.startsWith('-')) return unknownTargets(`gh ${group} 동작 토큰이 없음`);
+  const destructive = argv.find((arg) => GH_DESTRUCTIVE_FLAGS.has(arg.split('=')[0]!));
+  if (destructive) return unknownTargets(`gh ${group} ${action} ${destructive} 는 허용되지 않음`);
+  if (GH_READ_ONLY_ACTIONS.get(group)?.has(action) || GH_REPAIR_WRITE_ACTIONS.get(group)?.has(action)) return { targets: [], known: true };
+  return unknownTargets(`gh ${group} ${action} 는 격리 자식에서 허용되지 않음 (읽기 전용 gh ⊕ pr comment · pr ready 만)`);
+}
+
+/** `gh api` = a plain GET only: no request body (`-f`·`-F`·`--input` make gh POST) · no method but GET · never graphql
+ *  (a mutation and a query share one POST endpoint). */
+function ghApiTargets(argv: readonly string[]): CommandTargets {
+  let method: string | null = null;
+  let endpoint: string | null = null;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const eq = arg.indexOf('=');
+    const flag = arg.startsWith('--') && eq > 0 ? arg.slice(0, eq) : arg;
+    if (GH_API_BODY_FLAGS.has(flag) || /^-[fF]./.test(arg)) return unknownTargets(`gh api 요청 본문 플래그 ${flag} (GET 만 허용)`);
+    if (flag === '-X' || flag === '--method') {
+      const value = flag === arg ? argv[++i] : arg.slice(eq + 1);
+      if (!value) return unknownTargets('gh api --method 뒤에 값이 없음');
+      method = value.toUpperCase();
+      continue;
+    }
+    if (/^-X./.test(arg)) { method = arg.slice(2).toUpperCase(); continue; }
+    if (GH_API_VALUE_FLAGS.has(arg)) { i++; continue; }   // its value is not the endpoint
+    if (!arg.startsWith('-') && endpoint === null) endpoint = arg;
+  }
+  if (endpoint === null) return unknownTargets('gh api 엔드포인트 토큰이 없음');
+  if (endpoint === 'graphql') return unknownTargets('gh api graphql 는 판정할 수 없음 (GET 만 허용)');
+  if (method !== null && method !== 'GET') return unknownTargets(`gh api --method ${method} (GET 만 허용)`);
+  return { targets: [], known: true };
+}
+
 /** 뮤테이션이 실제로 닿는 곳 — refs 는 `--git-dir`, 파일은 `--work-tree`, 둘 다 없으면 저장소.
  *  ⛔ `--git-dir` 을 빼면 refs 쓰기가 판정에서 사라진다(must-fix 의 근본). */
 function refTargets(gitDir: string | null, workTree: string | null, repository: string): string[] {
@@ -935,6 +927,12 @@ function argvWriteTargets(argv: readonly string[], cwd: string, depth = 0): Comm
     return git.known
       ? { targets: [...git.targets, ...outputs], known: true }
       : unknownTargets(git.reason, git.reasonKind, [...git.targets, ...outputs], git.decidingToken);
+  }
+  if (command === 'gh') {
+    const gh = ghTargets(argv);
+    return gh.known
+      ? { targets: [...gh.targets, ...outputs], known: true }
+      : unknownTargets(gh.reason, gh.reasonKind, [...gh.targets, ...outputs], gh.decidingToken);
   }
   if (command === 'find') {
     const execOption = argv.find((arg) => FIND_EXEC_OPTIONS.has(arg));
@@ -1286,13 +1284,58 @@ export function harnessCommandWriteReject(
   if (!space) return null;
   const boundary = resolveHarnessBoundary(env, cwd);
   if (!boundary) return null;
+  // ⭐ HARNESS-PROTECTED-ZONES (대표 12-04 15:27) — deny-list. ① destructive ops anywhere in the line are refused.
+  const destructive = destructiveCommandHit(command, cwd, env);
+  if (destructive) return rejectDestructiveCommand(command, cwd, boundary, via, destructive, env);
+  // ② every write target we can name is judged against the protected zones (own tree · elsewhere = allowed).
   const parsed = inspectHarnessCommandWriteTargets(command, cwd);
-  for (const target of parsed.targets) {
+  const targets = parsed.known
+    ? parsed.targets
+    : [...new Set([...parsed.targets, ...opaqueWriteTargets(command, cwd, READ_ONLY_SHELL_COMMANDS, env).map(canonicalizeForBoundary)])];
+  for (const target of targets) {
     const reject = harnessMainTreeReject(target, env, cwd, via);
     if (reject) return reject;
   }
+  // ③ a command the parser could not decide is no longer refused (that was the fail-closed gate that blocked the 7 verbs) —
+  //    it runs, and it is observable.
   if (!parsed.known) {
-    return rejectUnknownShellWrite(command, cwd, boundary, via, parsed, env);
+    try {
+      debug.log('harness.boundary', 'opaque-allow', {
+        via, cwd, boundary, reasonKind: parsed.reasonKind, decidingToken: parsed.decidingToken, targetCount: targets.length,
+        ...commandRejectTelemetry(command),
+        ...rejectedCommandSegments(command, cwd, parsed),
+      });
+    } catch { /* fail-soft */ }
   }
   return null;
 }
+
+function rejectDestructiveCommand(
+  command: readonly string[] | string,
+  cwd: string,
+  boundary: string,
+  via: string,
+  hit: { id: string; hint: string },
+  env: NodeJS.ProcessEnv,
+): string {
+  const space = getHarnessSpace(env);
+  const request = {
+    path: cwd,
+    target: canonicalizeForBoundary(cwd),
+    boundary,
+    cwd,
+    kind: space?.kind ?? '',
+    via,
+    targetKnown: false,
+    destructive: hit.id,
+    ...boundaryRejectRunIdentity(env, space),
+    ...commandRejectTelemetry(command),
+  };
+  try { debug.log('harness.boundary', 'destructive-reject', request); } catch { /* fail-soft */ }
+  appendHarnessBoundaryRequest(env, request);
+  observeHarnessBoundaryResponseMailbox(env);
+  return `파괴적 작업 거부(${hit.id}): ${hit.hint}. 그 밖의 명령·도구는 허용된다(보호 구역 쓰기만 거부).`;
+}
+
+/** Exposed for the 7-verb scene: the set of commands whose cwd is not a write target. */
+export const HARNESS_READ_ONLY_SHELL_COMMANDS: ReadonlySet<string> = READ_ONLY_SHELL_COMMANDS;

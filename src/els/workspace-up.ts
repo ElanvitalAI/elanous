@@ -1,7 +1,7 @@
 import type { WorkspaceConfig } from './workspace-config.js';
 import { computeReorderSteps, workspacePlan, type WorkspaceSnapshot } from './workspace-plan.js';
 import type { ElsResult } from './core.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 
 type Snapshot = WorkspaceSnapshot;
 type Deps = {

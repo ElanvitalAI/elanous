@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { buildReplTools } from '../repl/index.js';
 import { buildCliAgentTools } from '../cli/agent-cli.js';
+import { childPluginRuntimeBinding } from '../cli/child-plugin-runtime.js';
 import { applyDeferredTools } from '../session-runtime/tier-flip.js';
 import { takeHydratedTools } from '../skills/tools/tool-search-spec.js';
 
@@ -39,14 +40,14 @@ test('next TUI REPL exposes declared plugin graph routes through ToolSearch and 
 
 test('next TUI child CLI hydrates and dispatches an approved plugin graph route from the same catalog', async () => {
   const calls: string[] = [];
-  const child = buildCliAgentTools(undefined, undefined, process.cwd(), {
+  const child = buildCliAgentTools(undefined, undefined, process.cwd(), childPluginRuntimeBinding({
     verifiedOwner: { id: 'member-next' },
     requestConfirmation: async () => true,
     dispatchGraph: async (pluginId, graphId, _graphFile, _args, context) => {
       calls.push(`${pluginId}:${graphId}:${context?.verifiedOwner?.id}`);
       return { status: 'done' };
     },
-  });
+  }));
   const turn = applyDeferredTools([{ role: 'user', content: '제안 적용해줘' }], child.specs, {
     userText: '제안 적용해줘',
   });

@@ -1077,6 +1077,16 @@ export function reattachHolder(stateRoot: string, paneId: string, renewAdoptionS
 // ① 이 프로세스가 띄운 홀더가 이벤트로 죽는 순간(spawnHolderDetached 의 exited 훅 — 폴링 아님),
 // ② serve 기동 스윕(저널이 주장하지 않는 pane 의 잔재만 — 재결속이 판단할 pane 은 건드리지 않는다).
 
+/** Linux only: the live process `pid` runs exactly `command` (argv from /proc/<pid>/cmdline) · anything else → false. */
+export function linuxSameCommand(pid: number, command: readonly string[], procRoot = '/proc', platform: string = process.platform): boolean {
+  if (platform !== 'linux' || !Number.isSafeInteger(pid) || pid < 1 || !command.length) return false;
+  try {
+    const argv = readFileSync(join(procRoot, String(pid), 'cmdline'), 'utf8').split('\0');
+    if (argv[argv.length - 1] === '') argv.pop();
+    return argv.length === command.length && argv.every((part, k) => part === command[k]);
+  } catch { return false; }
+}
+
 /** 하나의 pane 잔재 회수: meta 소각 → (실재하는 고아 PTY 자식이면)종료 → 소켓·스냅샷 제거.
  *  meta 를 «먼저» 지우는 것은 계약이다 — 살아 있는 홀더의 D1b 종료 flush 가 meta 부재를 보고 쓰기를
  *  그만두므로, 회수로 지운 스냅샷이 홀더의 마지막 flush 로 되살아나지 않는다. killPtyIfReal 은
@@ -1093,7 +1103,10 @@ export function reapHolderResidue(stateRoot: string, paneId: string, options: { 
   if (options.killPtyIfReal && meta && holderLooksReal(stateRoot, meta)) {
     // 같은 프로세스 검증(OP #132417): meta.processStart 와 현재 pid 의 시작시각이 일치할 때만 신호.
     const now = processIdentity(meta.pid);
-    const sameProcess = !!meta.processStart && !!now && now.start === meta.processStart;
+    // LOOP-VIEW-NO-GARBAGE: processIdentity is darwin-only, so on Linux (the cloud HQ) no live orphan was ever signalled —
+    // the sweep only unlinked its files and the holder ran on unseen. Linux proves «same process» by the exact argv the
+    // holder recorded (/proc/<pid>/cmdline) — a reused pid running a different command is never signalled.
+    const sameProcess = (!!meta.processStart && !!now && now.start === meta.processStart) || linuxSameCommand(meta.pid, meta.command);
     if (sameProcess) {
       try { process.kill(meta.pid, 'SIGTERM'); } catch { /* already gone */ }
     } else {
@@ -1108,26 +1121,35 @@ export function reapHolderResidue(stateRoot: string, paneId: string, options: { 
  *  (meta·소켓·스냅샷)는 지워지고, SIGKILL 된 serve 가 남긴 살아 있는 고아 홀더는 PTY 자식이 종료되어
  *  홀더의 자기 종료 경로로 사라진 뒤 잔재가 정리된다. meta 없는 소켓·스냅샷(아무도 입양할 수 없다)도
  *  잔재다. 저널이 주장하는 pane 의 파일은 재결속·D1b 복구 경로의 소유다 — 스윕은 절대 건드리지 않는다. */
-export function sweepOrphanHolderResidue(stateRoot: string, claimed: (paneId: string) => boolean): void {
+export function sweepOrphanHolderResidue(stateRoot: string, claimed: (paneId: string) => boolean, options: { readonly minAgeMs?: number; readonly now?: number } = {}): number {
   let entries: readonly string[];
-  try { entries = readdirSync(holdersDir(stateRoot)); } catch { return; }
+  try { entries = readdirSync(holdersDir(stateRoot)); } catch { return 0; }
   const names = new Set(entries);
+  // LOOP-VIEW-NO-GARBAGE: a sweep while serve runs (after a close) must not race a pane being born — its holder writes the
+  // meta before the journal commit lands. minAgeMs skips residue younger than that (the boot sweep passes none).
+  const young = (path: string): boolean => {
+    if (!options.minAgeMs) return false;
+    try { return (options.now ?? Date.now()) - statSync(path).mtimeMs < options.minAgeMs; } catch { return true; }
+  };
+  let reaped = 0;
   for (const name of entries) {
     if (!name.endsWith('.json') || name.endsWith('.snap.json')) continue;
     const paneId = name.slice(0, -'.json'.length);
-    if (claimed(paneId)) continue;
+    if (claimed(paneId) || young(holderMetaPath(stateRoot, paneId))) continue;
     reapHolderResidue(stateRoot, paneId, { keepSnapshot: false, killPtyIfReal: true });
+    reaped++;
   }
   for (const name of entries) {
     if (!name.endsWith('.sock')) continue;
     const paneId = name.slice(0, -'.sock'.length);
-    if (claimed(paneId) || names.has(`${paneId}.json`)) continue;
+    if (claimed(paneId) || names.has(`${paneId}.json`) || young(holderSocketPath(stateRoot, paneId))) continue;
     try { unlinkSync(holderSocketPath(stateRoot, paneId)); } catch { /* absent */ }
   }
   for (const name of entries) {
     if (!name.endsWith('.snap.json')) continue;
     const paneId = name.slice(0, -'.snap.json'.length);
-    if (claimed(paneId) || names.has(`${paneId}.json`)) continue;
+    if (claimed(paneId) || names.has(`${paneId}.json`) || young(holderSnapshotPath(stateRoot, paneId))) continue;
     try { unlinkSync(holderSnapshotPath(stateRoot, paneId)); } catch { /* absent */ }
   }
+  return reaped;
 }

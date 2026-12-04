@@ -116,6 +116,8 @@ export interface GraphNodeSpec {
   readonly ext?: GraphExtensionMap;
   readonly postconditions?: readonly string[];
   readonly context?: { readonly ext: Readonly<Record<string, GraphExtensionMap>> };
+  /** Node-scoped supervisor bindings (GRAPH-SUPERVISOR-BIND). */
+  readonly supervisors?: readonly GraphSupervisorSpec[];
 }
 
 export interface GraphEdgeSpec {
@@ -145,6 +147,10 @@ export interface GraphSupervisorSpec {
   readonly authority: readonly ('reroute' | 'rewire-edge' | 'add-node' | 'repair' | 'hitl' | 'cleanup'
     | 'skip-node' | 'gate-waiver' | 'regression-response' | 'emergency-release')[];
   readonly requires: readonly string[];
+  /** Optional declarative supervisor parameters bound at run start (GRAPH-SUPERVISOR-BIND). */
+  readonly params?: Readonly<Record<string, unknown>>;
+  /** Optional guard condition (key op literal) controlling when this binding is active. */
+  readonly when?: string;
 }
 
 export interface GraphLoopRelationsSpec {
@@ -267,53 +273,76 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
 
   const graphId = typeof doc.graph_id === 'string' ? doc.graph_id : undefined;
   if (graphId === undefined) errors.push({ path: `${label}/graph_id`, message: 'graph_id 가 없거나 문자열이 아니다' });
-  const supervisors: GraphSupervisorSpec[] = [];
-  if (doc.supervisors !== undefined) {
-    if (!Array.isArray(doc.supervisors) || doc.supervisors.length === 0) {
-      errors.push({ path: `${label}/supervisors`, message: 'supervisors 는 비어 있지 않은 목록이어야 한다' });
-    } else {
-      const refs = new Set<string>();
-      let primaryCount = 0;
-      for (const [index, value] of doc.supervisors.entries()) {
-        const at = `${label}/supervisors/${index}`;
-        if (!isRecord(value) || Object.keys(value).some(key => !['ref', 'role', 'scope', 'authority', 'requires'].includes(key))) {
-          errors.push({ path: at, message: '감독자는 ref·role·scope·authority·requires 만 가진 맵이어야 한다' });
-          continue;
-        }
-        if (typeof value.ref !== 'string' || !/^loop:[a-z][a-z0-9-]*@[1-9]\d*$/.test(value.ref))
-          errors.push({ path: `${at}/ref`, message: 'ref 는 loop:<id>@<positive version> 이어야 한다' });
-        if (value.role !== 'primary' && value.role !== 'observer' && value.role !== 'healer')
-          errors.push({ path: `${at}/role`, message: 'role 은 primary|observer|healer 이어야 한다' });
-        if (value.scope !== undefined && value.scope !== 'run' && value.scope !== 'template')
-          errors.push({ path: `${at}/scope`, message: 'scope 는 run|template 이어야 한다' });
-        const authorities = ['reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'cleanup',
-          'skip-node', 'gate-waiver', 'regression-response', 'emergency-release'];
-        if (!Array.isArray(value.authority) || value.authority.length === 0 ||
-            value.authority.some(item => typeof item !== 'string' || !authorities.includes(item)) ||
-            new Set(value.authority).size !== value.authority.length)
-          errors.push({ path: `${at}/authority`, message: 'authority 는 중복 없는 허용 동사 목록이어야 한다' });
-        if (value.requires !== undefined && (!Array.isArray(value.requires) ||
-            value.requires.some(item => typeof item !== 'string' || !/^[a-z][a-z0-9.-]*\/[a-z][a-z0-9-]*$/.test(item)) ||
-            new Set(value.requires).size !== value.requires.length))
-          errors.push({ path: `${at}/requires`, message: 'requires 는 중복 없는 이름공간 확장 목록이어야 한다' });
-        if (typeof value.ref === 'string') {
-          if (refs.has(value.ref)) errors.push({ path: `${at}/ref`, message: '감독자 ref 는 중복될 수 없다' });
-          refs.add(value.ref);
-        }
-        if (value.role === 'primary') primaryCount++;
-        if (typeof value.ref === 'string' && /^loop:[a-z][a-z0-9-]*@[1-9]\d*$/.test(value.ref) &&
-            (value.role === 'primary' || value.role === 'observer' || value.role === 'healer') &&
-            (value.scope === undefined || value.scope === 'run' || value.scope === 'template') &&
-            Array.isArray(value.authority) && value.authority.length > 0 &&
-            value.authority.every(item => authorities.includes(item)) &&
-            (value.requires === undefined || Array.isArray(value.requires)))
-          supervisors.push({ ref: value.ref as GraphSupervisorSpec['ref'], role: value.role,
-            scope: (value.scope ?? 'run') as GraphSupervisorSpec['scope'],
-            authority: value.authority as GraphSupervisorSpec['authority'], requires: (value.requires ?? []) as string[] });
-      }
-      if (primaryCount !== 1) errors.push({ path: `${label}/supervisors`, message: '감독자 목록에는 primary 가 정확히 하나여야 한다' });
+  const parseSupervisorsBlock = (
+    rawList: unknown,
+    blockPath: string,
+    requireSinglePrimary: boolean,
+  ): GraphSupervisorSpec[] => {
+    const out: GraphSupervisorSpec[] = [];
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      errors.push({ path: blockPath, message: 'supervisors 는 비어 있지 않은 목록이어야 한다' });
+      return out;
     }
-  }
+    const refs = new Set<string>();
+    let primaryCount = 0;
+    const allowedKeys = ['ref', 'role', 'scope', 'authority', 'requires', 'params', 'when'];
+    const authorities = ['reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'cleanup',
+      'skip-node', 'gate-waiver', 'regression-response', 'emergency-release'];
+    for (const [index, value] of rawList.entries()) {
+      const at = `${blockPath}/${index}`;
+      if (!isRecord(value) || Object.keys(value).some(key => !allowedKeys.includes(key))) {
+        errors.push({ path: at, message: '감독자는 ref·role·scope·authority·requires·params·when 만 가진 맵이어야 한다' });
+        continue;
+      }
+      if (typeof value.ref !== 'string' || !/^loop:[a-z][a-z0-9-]*@[1-9]\d*$/.test(value.ref))
+        errors.push({ path: `${at}/ref`, message: 'ref 는 loop:<id>@<positive version> 이어야 한다' });
+      if (value.role !== 'primary' && value.role !== 'observer' && value.role !== 'healer')
+        errors.push({ path: `${at}/role`, message: 'role 은 primary|observer|healer 이어야 한다' });
+      if (value.scope !== undefined && value.scope !== 'run' && value.scope !== 'template')
+        errors.push({ path: `${at}/scope`, message: 'scope 는 run|template 이어야 한다' });
+      if (!Array.isArray(value.authority) || value.authority.length === 0 ||
+          value.authority.some(item => typeof item !== 'string' || !authorities.includes(item)) ||
+          new Set(value.authority).size !== value.authority.length)
+        errors.push({ path: `${at}/authority`, message: 'authority 는 중복 없는 허용 동사 목록이어야 한다' });
+      if (value.requires !== undefined && (!Array.isArray(value.requires) ||
+          value.requires.some(item => typeof item !== 'string' || !/^[a-z][a-z0-9.-]*\/[a-z][a-z0-9-]*$/.test(item)) ||
+          new Set(value.requires).size !== value.requires.length))
+        errors.push({ path: `${at}/requires`, message: 'requires 는 중복 없는 이름공간 확장 목록이어야 한다' });
+      if (value.params !== undefined && !isRecord(value.params))
+        errors.push({ path: `${at}/params`, message: 'params 는 맵이어야 한다' });
+      if (value.when !== undefined && (typeof value.when !== 'string' || !parseOverlayCondition(value.when).ok))
+        errors.push({ path: `${at}/when`, message: 'when 은 유효한 조건식(key op literal)이어야 한다' });
+      if (typeof value.ref === 'string') {
+        if (refs.has(value.ref)) errors.push({ path: `${at}/ref`, message: '감독자 ref 는 중복될 수 없다' });
+        refs.add(value.ref);
+      }
+      if (value.role === 'primary') primaryCount++;
+      if (typeof value.ref === 'string' && /^loop:[a-z][a-z0-9-]*@[1-9]\d*$/.test(value.ref) &&
+          (value.role === 'primary' || value.role === 'observer' || value.role === 'healer') &&
+          (value.scope === undefined || value.scope === 'run' || value.scope === 'template') &&
+          Array.isArray(value.authority) && value.authority.length > 0 &&
+          value.authority.every(item => authorities.includes(item)) &&
+          (value.requires === undefined || Array.isArray(value.requires)) &&
+          (value.params === undefined || isRecord(value.params)) &&
+          (value.when === undefined || (typeof value.when === 'string' && parseOverlayCondition(value.when).ok))) {
+        out.push({
+          ref: value.ref as GraphSupervisorSpec['ref'],
+          role: value.role,
+          scope: (value.scope ?? 'run') as GraphSupervisorSpec['scope'],
+          authority: value.authority as GraphSupervisorSpec['authority'],
+          requires: (value.requires ?? []) as string[],
+          ...(isRecord(value.params) ? { params: value.params } : {}),
+          ...(typeof value.when === 'string' ? { when: value.when } : {}),
+        });
+      }
+    }
+    if (requireSinglePrimary && primaryCount !== 1)
+      errors.push({ path: blockPath, message: '감독자 목록에는 primary 가 정확히 하나여야 한다' });
+    return out;
+  };
+  const supervisors: GraphSupervisorSpec[] = doc.supervisors !== undefined
+    ? parseSupervisorsBlock(doc.supervisors, `${label}/supervisors`, true)
+    : [];
   const policy = graphId === 'land' ? parseLandUnitTrainPolicy(doc.policy, `${label}/policy`, errors) : undefined;
   if (graphId === 'land' && doc.policy === undefined) errors.push({ path: `${label}/policy`, message: 'land 유닛에는 착지 열차 policy 가 필요하다' });
   const version = typeof doc.version === 'number' && Number.isInteger(doc.version) ? doc.version : undefined;
@@ -371,6 +400,8 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       continue;
     }
     if (YAML_TRAP_WORDS.has(nodeId.toLowerCase())) warnings.push({ path: `${at}/node_id`, message: `'${nodeId}' 는 YAML 이 다른 값으로 읽을 수 있는 낱말이다` });
+    if (n.cap !== undefined && !['L0', 'L1', 'L2', 'L3'].includes(String(n.cap)))
+      errors.push({ path: `${at}/cap`, message: 'cap 은 L0·L1·L2·L3 중 하나여야 한다' });
     const kind = n.kind;
     if (typeof kind !== 'string' || !hasNodeKind('harness', kind)) {
       errors.push({ path: `${at}/kind`, message: `kind 는 ${HARNESS_CORE_KINDS.join('|')} 또는 등록된 플러그인 종류여야 한다 (받은 값: ${JSON.stringify(kind)})` });
@@ -610,6 +641,9 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
     if (contract === undefined) warnings.push({ path: `${at}/contract`, message: '계약(inputs·tools·outputs)이 없다 — 권한을 코드에서만 알 수 있다' });
     else if (contract.tools === '') warnings.push({ path: `${at}/contract/tools`, message: 'tools 가 비었다' });
 
+    const nodeSupervisors = n.supervisors !== undefined
+      ? parseSupervisorsBlock(n.supervisors, `${at}/supervisors`, false)
+      : undefined;
     let decision: GraphDecisionNodeSpec | undefined;
     if (n.decision !== undefined) {
       if (kind !== 'decision') {
@@ -621,6 +655,7 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
 
     nodes.push({
       nodeId, kind, recipe, maxVisits,
+      ...(typeof n.cap === 'string' ? { cap: n.cap } : {}),
       ...(typeof n.requires === 'string' ? { requires: n.requires as `${string}.${string}@${number}` } : {}),
       ...(needs === undefined ? {} : { needs }),
       ...(resourceLocks === undefined ? {} : { resourceLocks }),
@@ -633,6 +668,7 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       ...(contract ? { contract } : {}),
       ...(hitl ? { hitl } : {}),
       ...(memory ? { memory } : {}),
+      ...(nodeSupervisors && nodeSupervisors.length > 0 ? { supervisors: nodeSupervisors } : {}),
       ...(decision ? { decision } : {}),
       ...(Object.hasOwn(n, 'input') ? { input: n.input } : {}),
       ...(emits === undefined ? {} : { emits }),

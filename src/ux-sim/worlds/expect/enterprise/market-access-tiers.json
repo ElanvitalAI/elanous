@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/MARKET-ACCESS-TIERS": {
+      "expect": "red",
+      "reason": "The desktop ladder rejects a fee figure but repeats it in the rejection response, contrary to the unpublished-figures requirement.",
+      "redReason": "fee rejection echoes unapproved figures in its response"
+    }
+  }
+}

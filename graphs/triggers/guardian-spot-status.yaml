@@ -1,0 +1,39 @@
+graph_id: guardian-spot-status
+version: 1
+# GUARDIAN-SPOT-WORKERS standing duty — the 30-min status line (대표 12-04 06:41 «30분마다: 스팟 수 · $/h 전후 · 시간당 착지 전후»).
+# Reads the spot ledger ⊕ the facts the workers graph wrote (on-demand run rate · month pace) ⊕ git log of main; writes status.json and
+# posts one info line GUARDIAN → OP. Over the budget pace it names the on-demand stop candidates (a stop is 대표's call).
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = status · gate = done/failed.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian spot status — spot count · $/h vs on-demand · month pace · landed/h vs before
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 30 minutes: the spot fleet (live · ready · draining), spot $/h against the on-demand run rate, the month-end VM spend at
+    today's pace against the monthly budget, and PRs landed in the last hour against the hourly mean of the baseline window — one
+    status file and one mail line to the coordinator. Every number lives in graphs/policies/guardian-spot-workers.yaml.
+  owner: GUARDIAN
+  trigger:
+    cron: '13,43 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/status.json'
+  failure:
+    goal_deadline_min: 40
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-status'
+  cutover_after: 0
+entry_node: status
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: status, kind: agent, recipe: 'cmd:res-spot-status', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: status, on: outcome, map: { ok: done, error: failed } }

@@ -9,7 +9,10 @@ import {
   capsuleSelfHost, loadCapsulePregatePolicy, parseCapsulePregatePolicy, planCapsulePregate, pregateStatus, runCapsulePregate,
   type CapsulePregatePolicy, type CapsulePregatePorts,
 } from './capsule-pregate.js';
-import { createChildHarnessFleetDriver } from './fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
+
+// CHILD-HARNESS-DONE-NEEDS-ARTIFACT (#42367): a «done» names its PR and the PR exists — this host answers «exists» (no gh in a test)
+const HOST = { ...realChildHarnessHost, prExists: () => true };
 import type { FleetDriverPolicy } from './fleet.js';
 
 const POLICY: CapsulePregatePolicy = {
@@ -119,10 +122,10 @@ test('driver: a done capsule with a commit past its base runs afterDone with its
       cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const seen: { worktree: string; head: string }[] = [];
-    const d = createChildHarnessFleetDriver(undefined, {
+    const d = createChildHarnessFleetDriver(HOST, {
       afterDone: async (worktree, head) => { seen.push({ worktree, head }); return { state: 'ready', host: 'gcp4', status: 'LIGHT_PASS_NOT_FULL_GATE', line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · #1 ready' }; },
     });
-    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit', owner: 'test', params: { repo } }, policy, () => {});
+    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit https://github.com/o/r/pull/42001', owner: 'test', params: { repo } }, policy, () => {});
     const c = await d.cleanup!(s.ref, policy);   // awaits the end — afterDone ran before the worktree was removed
     expect(d.end(s.ref)?.state).toBe('done');
     expect(c.removed).toEqual([join(repo, '.worktrees', 'capsule', s.ref)]);
@@ -145,8 +148,8 @@ test('driver: a done capsule with NO commit past its base is never gated', async
       cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const seen: string[] = [];
-    const d = createChildHarnessFleetDriver(undefined, { afterDone: async (_w, head) => { seen.push(head); return { state: 'skipped', line: 'x' }; } });
-    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done nothing', owner: 'test', params: { repo } }, policy, () => {});
+    const d = createChildHarnessFleetDriver(HOST, { afterDone: async (_w, head) => { seen.push(head); return { state: 'skipped', line: 'x' }; } });
+    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done nothing https://github.com/o/r/pull/42002', owner: 'test', params: { repo } }, policy, () => {});
     await d.cleanup!(s.ref, policy);
     expect(d.end(s.ref)?.state).toBe('done');
     expect(seen).toEqual([]);

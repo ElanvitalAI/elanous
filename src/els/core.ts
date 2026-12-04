@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { osc7CwdParser } from './osc7-cwd.js';
 import { createProcCwdReader } from './proc-cwd.js';
 import { dirname, isAbsolute, join } from 'node:path';
+import { triageElsShellTab } from '../shell-runner/isolation-triage.js';
 import { addPane, addTab, findPane, findWorkspace, journalIds, patchPane, upsertWorkspace } from './journal.js';
 import { createSeatStatusClock, seatStatusOf, type ReportedSeat } from './seat-status.js';
 import { boundTileScreen, loadTileFpsConfig } from './tile-fps.js';
@@ -172,6 +173,14 @@ export interface ElsNewInput {
   readonly seatIdentity?: string;
   /** DEMO-FANOUT-LIVE-OP-SEAT: the verified caller pane that opened this one through the tool door — a worker child. */
   readonly parentPane?: string;
+  /** SHELL-ISOLATION-TRIAGE (§6-4): optional isolation/mode/sandbox/network/env forwarded to the shared decider. */
+  readonly isolation?: unknown;
+  readonly mode?: 'inline' | 'bg';
+  readonly sandbox?: 'off' | 'auto' | 'strict';
+  readonly network?: 'inherit' | 'off';
+  readonly env?: Record<string, string>;
+  readonly parentEnv?: NodeJS.ProcessEnv;
+  readonly requiresSecret?: boolean;
 }
 
 // 출처: ids carry 8 random hex digits (32 bits); retrying this many times on a collision is enough for any journal
@@ -913,6 +922,22 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (!input.ws.trim()) return { exitCode: 2, message: 'els new: --ws is required' };
       if (!input.cwd.trim()) return { exitCode: 2, message: 'els new: --cwd is required' };
       if (!input.command[0]) return { exitCode: 2, message: 'els new: command after -- is required' };
+      // §6-4 SHELL-ISOLATION-TRIAGE: els shell tabs share the exact same isolation + env allowlist decider as RunShell.
+      const triage = triageElsShellTab({
+        command: input.command,
+        mode: input.mode ?? 'bg',
+        sandbox: input.sandbox,
+        network: input.network,
+        isolation: input.isolation,
+        ...(input.env ? { env: input.env } : {}),
+        ...(input.requiresSecret !== undefined ? { requiresSecret: input.requiresSecret } : {}),
+      }, input.parentEnv ?? process.env);
+      if (!triage.allowed) {
+        return { exitCode: 2, message: `els new: rejected: ${triage.reason}` };
+      }
+      if (triage.slot !== 'pane') {
+        return { exitCode: 2, message: `els new: rejected: ${triage.isolation} (slot=${triage.slot}) cannot run in a persistent pane` };
+      }
       const label = input.title?.trim() || input.command[0];
       // Decide the workspace and ids first: the PTY's env names its workspace, and the PTY must exist before the journal changes.
       let ws: Workspace; let existing: Workspace | undefined; let tabId: string; let paneId: string;
@@ -939,7 +964,13 @@ export function createElsCore(deps: ElsCoreDeps) {
       const spawnCwd = workRoots ? workRoots.effectiveCwd : input.cwd;
       const workerEnv = input.parentPane ? { ELANOUS_ELS_PARENT_PANE: input.parentPane, ELANOUS_ELS_WORKER_ID: `${parentSeat ?? 'WORKER'}-${paneId.toUpperCase()}`,
         ...(parentSeat ? { ELANOUS_ELS_PARENT_SEAT: parentSeat } : {}) } : {};
-      try { pty = deps.spawn(input.command, spawnCwd, label, { ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...(workRoots ? workRoots.env : {}), ...workerEnv }, input.parent); }
+      const safeInputEnv: Record<string, string> = {};
+      if (input.env) {
+        for (const key of Object.keys(input.env)) {
+          if (Object.hasOwn(triage.env, key)) safeInputEnv[key] = triage.env[key]!;
+        }
+      }
+      try { pty = deps.spawn(input.command, spawnCwd, label, { ...safeInputEnv, ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...(workRoots ? workRoots.env : {}), ...workerEnv }, input.parent); }
       catch (error) { return { exitCode: 1, message: `els new: failed to spawn: ${message(error)}` }; }
       let address = '';
       try {

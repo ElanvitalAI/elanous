@@ -1,0 +1,182 @@
+// DESKTOP-OVERVIEW-GRID · DESKTOP-NEEDS-YOU-STRIP (0.4.5 P0 · 내부 문서 `DESKTOP-SHELL-REDESIGN` §4c) — the desktop's
+// first screen in three calls:
+//   GET  /v1/desktop/overview        every desktop terminal pane (state · source · reason · last lines · children) ⊕ the
+//                                    Elans (shown after the projects). Read-only; the page groups panes with its chats.
+//   POST /v1/desktop/overview/input  answer a pane from the strip: a typed reply (text + Enter) · approve / deny (Elanous
+//                                    panes only — eln's own approval keys). A person's input, written as `human`.
+//   POST /v1/desktop/overview/pane   open a new pane in a project folder running one chooser launcher (policy ids only —
+//                                    the command comes from graphs/policies/desktop-overview.yaml, never from the request).
+// No daemon timer, no polling loop: each GET reads the panes once. A plain folder is fine — nothing here reads git.
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import { HandLoopDetector } from '../../acp/hand-loop-detect.js';
+import { paneStatus } from '../../els/pane-status.js';
+import {
+  classifyPane,
+  DESKTOP_PANE_ID,
+  paneInputBytes,
+  parseDesktopOverviewPolicy,
+  type DesktopOverviewPolicy,
+  type OverviewChild,
+  type OverviewPane,
+  type PaneEventFacts,
+  type PaneInput,
+} from '../../maturity/desktop-overview.js';
+
+export const DESKTOP_OVERVIEW_POLICY = fileURLToPath(new URL('../../../graphs/policies/desktop-overview.yaml', import.meta.url));
+
+export function loadDesktopOverviewPolicy(path = DESKTOP_OVERVIEW_POLICY): DesktopOverviewPolicy {
+  return parseDesktopOverviewPolicy(parseYaml(readFileSync(path, 'utf8')));
+}
+
+/** One desktop pane as the daemon holds it (preview-tap-registry · src/preview/terminal.ts). */
+export interface DesktopPaneSource {
+  readonly terminalId: string;
+  readonly cwd: string | null;
+  readonly alive: boolean;
+  readonly lastOutputAt: number;
+  /** The pane's buffer as plain text lines (the newest last); undefined = it could not be read. */
+  readonly lines: readonly string[] | undefined;
+}
+
+export interface DesktopOverviewElan {
+  readonly id: string;
+  readonly template: string;
+  readonly state: string;
+  readonly goal: string;
+  readonly lastTickAt: string;
+  readonly steps: number;
+}
+
+export interface DesktopOverviewDeps {
+  readonly authorize: (req: Request) => boolean;
+  readonly policy: () => DesktopOverviewPolicy;
+  readonly listPanes: () => readonly DesktopPaneSource[];
+  /** The last Elanous event of a pane and its children (pane-events-host.ts). */
+  readonly paneEvents: (terminalId: string) => { event: PaneEventFacts | null; children: OverviewChild[] };
+  readonly listElans?: () => readonly DesktopOverviewElan[];
+  readonly now?: () => number;
+}
+
+export interface DesktopOverviewElanItem { readonly id: string; readonly title: string; readonly steps: number; readonly lastTickAt: string }
+
+export interface DesktopOverviewBody {
+  readonly panes: OverviewPane[];
+  readonly elans: { readonly ok: boolean; readonly items: DesktopOverviewElanItem[]; readonly error?: string };
+}
+
+const json = (body: unknown, status = 200): Response => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+
+/** One pane → its overview row (pure given its source and events). */
+export function overviewPane(source: DesktopPaneSource, events: { event: PaneEventFacts | null; children: OverviewChild[] }, policy: DesktopOverviewPolicy, now: number): OverviewPane {
+  const lines = source.lines ?? [];
+  const read = lines.slice(-policy.panes.readLines);
+  const screen = paneStatus({
+    pane: source.terminalId, alive: source.alive, exited: !source.alive, screen: source.lines === undefined ? undefined : read.join('\n'),
+    lastOutputAt: source.lastOutputAt, now,
+  });
+  const visible = read.filter((line) => line.trim() !== '');
+  const repeatedBlock = new HandLoopDetector().text(`${visible.join('\n')}\n`) === 'text';
+  const verdict = classifyPane({ alive: source.alive, event: events.event, screen, repeatedBlock, now }, policy);
+  return {
+    terminalId: source.terminalId,
+    cwd: source.cwd,
+    alive: source.alive,
+    lastOutputAt: source.lastOutputAt,
+    tail: visible.slice(-policy.panes.tailLines).map((line) => line.slice(0, 240)),
+    state: verdict.state,
+    source: verdict.source,
+    reason: verdict.reason.slice(0, 200),
+    runtime: events.event ? 'eln' : null,
+    children: events.children,
+  };
+}
+
+export async function handleDesktopOverview(req: Request, deps: DesktopOverviewDeps): Promise<Response> {
+  if (!deps.authorize(req)) return json({ error: 'unauthorized' }, 401);
+  if (req.method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
+  let policy: DesktopOverviewPolicy;
+  try { policy = deps.policy(); } catch (error) { return json({ error: 'policy-unreadable', reason: error instanceof Error ? error.message : String(error) }, 500); }
+  const now = (deps.now ?? Date.now)();
+  const seen = new Set<string>();
+  const panes: OverviewPane[] = [];
+  for (const source of deps.listPanes()) {
+    if (!DESKTOP_PANE_ID.test(source.terminalId) || seen.has(source.terminalId)) continue;
+    seen.add(source.terminalId);
+    panes.push(overviewPane(source, deps.paneEvents(source.terminalId), policy, now));
+  }
+  let elans: DesktopOverviewBody['elans'];
+  if (!deps.listElans) elans = { ok: false, items: [], error: 'elan ledger is not wired' };
+  else {
+    try {
+      elans = { ok: true, items: deps.listElans().filter((row) => row.state === 'active').map((row) => ({
+        id: row.id, title: row.goal.trim().split(/\r?\n/, 1)[0] || row.template, steps: row.steps, lastTickAt: row.lastTickAt,
+      })) };
+    } catch (error) { elans = { ok: false, items: [], error: error instanceof Error ? error.message : String(error) }; }
+  }
+  const needs = panes.filter((p) => p.state === 'needs-approval' || p.state === 'needs-reply' || p.state === 'error-loop').length;
+  console.log(`[desktop] overview tiles=${panes.length} needs=${needs} events=${panes.filter((p) => p.source === 'events').length}`);
+  const body: DesktopOverviewBody = { panes, elans };
+  return json(body);
+}
+
+export interface DesktopOverviewInputDeps {
+  readonly authorize: (req: Request) => boolean;
+  /** Write a person's bytes to the pane; false = no live pane with that id. */
+  readonly writePane: (terminalId: string, bytes: string) => boolean | Promise<boolean>;
+  readonly paneEvents: (terminalId: string) => { event: PaneEventFacts | null };
+}
+
+const readJson = async (req: Request): Promise<Record<string, unknown> | null> => {
+  try { const body = await req.json(); return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null; } catch { return null; }
+};
+
+export async function handleDesktopOverviewInput(req: Request, deps: DesktopOverviewInputDeps): Promise<Response> {
+  if (!deps.authorize(req)) return json({ error: 'unauthorized' }, 401);
+  if (req.method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+  const body = await readJson(req);
+  const terminalId = typeof body?.terminalId === 'string' ? body.terminalId : '';
+  if (!DESKTOP_PANE_ID.test(terminalId)) return json({ error: 'invalid-terminal' }, 400);
+  const kind = body?.kind;
+  const input: PaneInput | null = kind === 'reply' && typeof body?.text === 'string' ? { kind: 'reply', text: body.text.slice(0, 4000) }
+    : kind === 'approve' ? { kind: 'approve' } : kind === 'deny' ? { kind: 'deny' } : null;
+  if (!input) return json({ error: 'invalid-input' }, 400);
+  const bytes = paneInputBytes(input, deps.paneEvents(terminalId).event ? 'eln' : null);
+  if (bytes === null) return json({ error: input.kind === 'reply' ? 'empty-reply' : 'approval-keys-need-an-elanous-pane' }, 400);
+  const delivered = await deps.writePane(terminalId, bytes);
+  console.log(`[desktop] overview input pane=${terminalId} kind=${input.kind} delivered=${delivered}`);
+  return delivered ? json({ delivered: true }) : json({ delivered: false, error: 'pane-not-found' }, 404);
+}
+
+export interface DesktopOverviewPaneDeps {
+  readonly authorize: (req: Request) => boolean;
+  readonly policy: () => DesktopOverviewPolicy;
+  /** The project's folder (a plain folder is fine), or null for an unknown project. */
+  readonly projectFolder: (projectId: string) => Promise<string | null>;
+  /** The folder a pane without a project starts in. */
+  readonly defaultFolder: () => string;
+  /** Start a desktop pane shell in `cwd` and type `command` + Enter into it (empty = a plain shell). Returns its id. */
+  readonly spawnPane: (opts: { cwd: string; command: string }) => Promise<string>;
+}
+
+export async function handleDesktopOverviewPane(req: Request, deps: DesktopOverviewPaneDeps): Promise<Response> {
+  if (!deps.authorize(req)) return json({ error: 'unauthorized' }, 401);
+  if (req.method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+  const body = await readJson(req);
+  let policy: DesktopOverviewPolicy;
+  try { policy = deps.policy(); } catch (error) { return json({ error: 'policy-unreadable', reason: error instanceof Error ? error.message : String(error) }, 500); }
+  const launcher = policy.picker.launchers.find((l) => l.id === body?.launcher);
+  if (!launcher) return json({ error: 'unknown-launcher' }, 400);
+  const projectId = typeof body?.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null;
+  const cwd = projectId ? await deps.projectFolder(projectId) : deps.defaultFolder();
+  if (!cwd) return json({ error: 'unknown-project' }, 404);
+  try {
+    const terminalId = await deps.spawnPane({ cwd, command: launcher.command });
+    console.log(`[desktop] split agent=${launcher.id} pane=${terminalId} project=${projectId ?? 'none'}`);
+    return json({ terminalId, launcher: launcher.id, cwd });
+  } catch (error) {
+    return json({ error: 'spawn-failed', reason: error instanceof Error ? error.message : String(error) }, 500);
+  }
+}

@@ -8,7 +8,7 @@ import type { AttachHandlers, Attached } from '../../../els/attach-client.js';
 import { createAttachApp } from '../../../els/attach-app.js';
 import type { ElsResult } from '../../../els/core.js';
 import { loadElsReopenFailClosedPolicy } from '../../../els/reopen-fail-closed-policy.js';
-import type { ElsRequest } from '../../../els/server.js';
+import type { ElsRequest } from '../../../els/protocol.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 async function runReopenFailClosedSim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {

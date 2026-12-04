@@ -7,7 +7,8 @@ import { isExternalProvider } from '../../task-orchestrator/external-policy.js';
 import { externalTaskFingerprint } from '../../task-orchestrator/external-fingerprint.js';
 import { isTaskSurface, TASK_DEFAULTS, type TaskPriority } from '../../task-orchestrator/types.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { matchIngestAuthorization } from './ingest-token.js';
 
 function trace(req: Request): string {

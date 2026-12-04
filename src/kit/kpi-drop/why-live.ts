@@ -39,17 +39,25 @@ export function writeWhyCards(stateRoot: string, policy: KpiWhyPolicy, rows: rea
 }
 
 /** The live answers: msg-store replies addressed back to the asker (THROUGHPUT) with replyTo = the card mail · null = store unreadable. */
-export function readWhyReplies(card: WhyCardRow, now: Date): { at: string; from: string; body: string }[] | null {
+export function readWhyReplies(card: WhyCardRow, _now: Date, path?: string): { at: string; from: string; body: string }[] | null {
+  if (card.mailId === null) return null;
   try {
     const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
-    const store = m.openMsgStoreReadOnly(m.defaultMsgStorePath());
+    const store = m.openMsgStoreReadOnly(path ?? m.defaultMsgStorePath());
     try {
-      return store.list('THROUGHPUT', 0, 200).flatMap((r) => {
-        const at = (r as { at?: unknown }).at;
-        return r.replyTo === card.mailId && typeof r.body === 'string'
-          ? [{ at: typeof at === 'string' ? at : now.toISOString(), from: r.from, body: r.body }]
-          : [];
-      });
+      const replies: { at: string; from: string; body: string }[] = [];
+      let after = card.mailId;
+      while (true) {
+        const page = store.list('THROUGHPUT', after, 200, { includeAcked: true });
+        for (const r of page) {
+          const at = r.createdAt;
+          if (r.replyTo === card.mailId && typeof r.body === 'string' && typeof at === 'string')
+            replies.push({ at, from: r.from, body: r.body });
+        }
+        if (page.length < 200) break;
+        after = page[page.length - 1]!.id;
+      }
+      return replies;
     } finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
   } catch { return null; }
 }
@@ -93,6 +101,7 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
   policy?: KpiWhyPolicy; dropPolicy?: KpiDropPolicy; targets?: Targets | null; rows?: TpRow[];
   kpiOpen?: { open: boolean; since: string | null } | null; situation?: Situation | null; map?: LiaisonMap | null;
   answers?: readonly { at: string; from: string; body: string }[] | null; cards?: WhyCardRow[]; mail?: WhyMailPort;
+  readAnswers?: (card: WhyCardRow, now: Date) => readonly { at: string; from: string; body: string }[] | null;
 } = {}): WhySyncOutcome {
   try {
     const policy = deps.policy ?? liveKpiWhyPolicy();
@@ -101,36 +110,49 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
     let cards = deps.cards ?? readWhyCards(stateRoot, policy);
     let outcome: WhySyncOutcome = 'none';
     const save = () => { if (deps.cards === undefined) writeWhyCards(stateRoot, policy, cards); };
+    // postIncidentMail returns an id both for a fresh delivery and for an existing deduped mail.
+    const deliver = (input: Parameters<WhyMailPort>[0]): number | null => {
+      try { return mailIdOf(mail(input)); } catch { return null; }
+    };
 
-    // ① record the answer on the newest open card — all three elements (원인·행동·근거) or nothing
+    // Read every open thread before escalation: a later incident must not hide an older reply.
+    // The legacy injected answers fixture refers only to the newest card; real reads are per-thread.
     const open = cards.filter((c) => !c.answeredAt);
-    const answers = deps.answers === undefined ? (open.length ? readWhyReplies(open[open.length - 1]!, now) : []) : deps.answers;
-    if (open.length && answers?.length) {
-      const hit = [...answers].reverse().map((a) => ({ a, parsed: parseWhyAnswer(a.body) })).find((x) => x.parsed);
+    const unreadable = new Set<string>();
+    for (const card of open) {
+      const answers = deps.answers !== undefined
+        ? (card === open[open.length - 1] ? deps.answers : null)
+        : (deps.readAnswers ?? readWhyReplies)(card, now);
+      if (answers === null) { unreadable.add(card.key); continue; }
+      const hit = [...answers].reverse().filter((a) => a.from === card.to).map((a) => ({ a, parsed: parseWhyAnswer(a.body) })).find((x) => x.parsed);
       if (hit?.parsed) {
-        const i = cards.findIndex((c) => c.key === open[open.length - 1]!.key);
-        const card = cards[i]!;
+        const i = cards.findIndex((c) => c.key === card.key);
         cards.splice(i, 1, { ...cards[i]!, answeredAt: hit.a.at, cause: hit.parsed.cause });
         outcome = 'recorded'; save();
-        // ④ upstream: the same cause keeps closing down here → the structural cell draft (the owner · coordinator confirms it)
-        const same = cards.filter((x) => x.cause === hit.parsed!.cause && x.answeredAt);
-        if (!cards.some((x) => x.upstreamDrafted === hit.parsed!.cause) && same.length >= policy.repeatCauseCells) {
-          const d = upstreamDraft(hit.parsed.cause, same.length, same.map((x) => x.incident), policy);
-          if (d.ready) {
-            mail({ from: 'THROUGHPUT', key: `${KPI_WHY_UPSTREAM_PREFIX}${hit.parsed.cause}`, to: card.to, body: d.body,
-              meta: { incidentKey: whyCardKey(card.incident), priority: dropPolicy.mailPriority } });
-            const j = cards.findIndex((x) => x.key === card.key);
-            cards.splice(j, 1, { ...cards[j]!, upstreamDrafted: hit.parsed.cause });
-            outcome = 'upstream'; save();
-          }
-        }
       }
     }
 
+    // ④ Retry an eligible upstream draft on every tick, including after its answer was already saved.
+    const causes = [...new Set(cards.flatMap((c) => c.answeredAt && c.cause ? [c.cause] : []))];
+    for (const cause of causes) {
+      const same = cards.filter((c) => c.answeredAt && c.cause === cause);
+      if (cards.some((c) => c.upstreamDrafted === cause) || same.length < policy.repeatCauseCells) continue;
+      const card = same[same.length - 1]!;
+      const d = upstreamDraft(cause, same.length, same.map((c) => c.incident), policy);
+      if (!d.ready) continue;
+      const id = deliver({ from: 'THROUGHPUT', key: `${KPI_WHY_UPSTREAM_PREFIX}${cause}`, to: card.to, body: d.body,
+        meta: { incidentKey: whyCardKey(card.incident), priority: dropPolicy.mailPriority } });
+      if (id === null) continue;
+      const i = cards.findIndex((c) => c.key === card.key);
+      cards.splice(i, 1, { ...cards[i]!, upstreamDrafted: cause });
+      outcome = 'upstream'; save();
+    }
+
     // ② escalate the unanswered card to OP — the OP decision names the owner, the deadline or the upstream cell
-    for (const c of cards.filter((c) => !c.answeredAt && !c.escalatedAt && now.getTime() - Date.parse(c.askedAt) >= policy.opEscalateAfterMin * 60_000)) {
-      mail({ from: 'THROUGHPUT', key: `kpi-why-escalated:${c.incident}`, to: 'OP', body: opEscalationBody(c, policy),
+    for (const c of cards.filter((c) => !c.answeredAt && !c.escalatedAt && !unreadable.has(c.key) && now.getTime() - Date.parse(c.askedAt) >= policy.opEscalateAfterMin * 60_000)) {
+      const id = deliver({ from: 'THROUGHPUT', key: `kpi-why-escalated:${c.incident}`, to: 'OP', body: opEscalationBody(c, policy),
         meta: { mailKind: 'request', actionRequired: true, incidentKey: whyCardKey(c.incident), priority: dropPolicy.mailPriority } });
+      if (id === null) continue;
       const i = cards.findIndex((x) => x.key === c.key);
       cards.splice(i, 1, { ...cards[i]!, escalatedAt: now.toISOString() });
       if (outcome === 'none' || outcome === 'recorded' || outcome === 'upstream') outcome = 'escalated';
@@ -147,12 +169,13 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
         const map = deps.map === undefined ? loadLiaisonMap() : deps.map;
         const situation = deps.situation === undefined ? liveSituation() : deps.situation;
         const addr = map && situation ? whyAddressee(map, situation, 'OP') : { to: 'OP' as const, stage: null };
-        const res = mail({ from: 'THROUGHPUT', key: whyCardKey(kpiOpen.since), to: addr.to,
+        const id = deliver({ from: 'THROUGHPUT', key: whyCardKey(kpiOpen.since), to: addr.to,
           body: whyCardBody({ dropped: v.dropped, last: v.last, detectedAt: kpiOpen.since }, policy, addr),
           meta: { mailKind: 'request', actionRequired: true, deadlineAt: new Date(now.getTime() + policy.whyReplyDeadlineMin * 60_000).toISOString(),
             incidentKey: whyCardKey(kpiOpen.since), priority: dropPolicy.mailPriority } });
+        if (id === null) return outcome;
         cards.push({ key: whyCardKey(kpiOpen.since), incident: kpiOpen.since, to: addr.to, stage: addr.stage,
-          askedAt: now.toISOString(), answeredAt: null, cause: null, escalatedAt: null, recoveredAt: null, upstreamDrafted: null, mailId: mailIdOf(res) });
+          askedAt: now.toISOString(), answeredAt: null, cause: null, escalatedAt: null, recoveredAt: null, upstreamDrafted: null, mailId: id });
         outcome = 'asked'; save();
       }
     }

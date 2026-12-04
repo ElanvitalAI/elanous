@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SMART-MERGE-CLEAN": {
+      "expect": "green",
+      "reason": "A clean merge with main is pushed to the PR branch (plain push) with a receipt the land train reads.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-TEXT-CONFLICT": {
+      "expect": "green",
+      "reason": "A textual conflict is resolved hunk by hunk by the LLM brain with both sides kept, then verified and pushed.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-UNRESOLVABLE-CARD": {
+      "expect": "green",
+      "reason": "A conflict no brain resolves (one side only) runs autopsy@1, writes one lesson and raises the author card; the branch is untouched.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-STALE-BASE-REVERT": {
+      "expect": "green",
+      "reason": "The author's main merge dropped main's lines in a file the PR never touched; the graph restores them from main.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-MOVED-LINES": {
+      "expect": "green",
+      "reason": "Lines the PR moved to another file are a move, not a stale-base revert (#42412).",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-LOCKFILE": {
+      "expect": "green",
+      "reason": "A lockfile conflict is resolved by code (main's copy and the generator) with no LLM call.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-REGISTRY-UNION": {
+      "expect": "green",
+      "reason": "Two PRs adding sim entries at the same spot of a scenario registry (YAML and expect JSON) merge as a union by code with no LLM (#42529).",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-MARKERS-IN-HEAD": {
+      "expect": "green",
+      "reason": "Conflict markers committed in the PR head are resolved before the push (#42378).",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-MAIN-MOVES": {
+      "expect": "green",
+      "reason": "Main moves between the merge and the push; the graph merges the new main again before pushing.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-BRAIN-FALLBACK": {
+      "expect": "green",
+      "reason": "The first brain is unavailable and the second fails; the next brain resolves the conflict.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-LLM-RETRY": {
+      "expect": "green",
+      "reason": "Verify RED after the LLM resolution triggers one retry that merges again without rerere and resolves again (live #42378).",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-HOT-FILE-SERIALIZE": {
+      "expect": "green",
+      "reason": "Three PRs on a hot file merge one at a time: one merges, two queue, then both merge.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-INTENT-ASYNC": {
+      "expect": "green",
+      "reason": "The supervisors' intent (DSP: need() became async) reaches the LLM hunk solver, which awaits both calls instead of dropping main's change.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-SUPERVISOR-SILENT": {
+      "expect": "green",
+      "reason": "Supervisors silent past the bounded wait: the graph proceeds without intent and still resolves.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-OWNER-MAIN-WINS": {
+      "expect": "green",
+      "reason": "The LLM keeps dropping main lines; the owning supervisor answers «main» and main wins only the conflicting hunks — no human card.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-OWNER-SILENT-CARD": {
+      "expect": "green",
+      "reason": "The owner is asked before any card; silent owner → autopsy → the card is the last step.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-FIXUP": {
+      "expect": "green",
+      "reason": "A red typecheck after a clean resolution gets one small follow-up edit and goes green without an LLM retry.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-ARG-SKIP-OWNER": {
+      "expect": "green",
+      "reason": "When ARG skip-llm fires (the resolver keeps failing), the owning supervisor decides before any human card.",
+      "greenSince": "2026-12-04"
+    },
+    "land/SMART-MERGE-MAIN-MOVES-DISJOINT": {
+      "expect": "green",
+      "reason": "Main moving on files the PR never touches does not make the graph chase main: the verified merge is pushed as it is.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

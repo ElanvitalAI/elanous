@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HARNESS-GRAPH-SLICE-2C": {
+      "expect": "red",
+      "reason": "The pipeline still needs executable evidence and refine graph nodes.",
+      "redReason": "si-pipeline lacks executable evidence and refine nodes"
+    }
+  }
+}

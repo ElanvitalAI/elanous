@@ -1,7 +1,8 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── list_dir tool (structured directory listing) ──
 //
-// Ports claude-code-fork's LS / Codex's list_dir tool. Use when the
+// Independent implementation; behaviour modelled on Claude Code's LS /
+// Codex's list_dir UX (no code taken). Use when the
 // LLM wants to know "what's in this directory?" — names + kinds +
 // sizes + mtimes, rather than a content scan (Grep) or a full-tree
 // walk (Glob). Cheaper + more semantic than `Bash ls -la`:

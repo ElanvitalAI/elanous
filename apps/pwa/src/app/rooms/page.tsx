@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { enableRoomPush, disableRoomPush } from '@/lib/rooms-push';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
 import { writeFlag } from '@/components/shell/nav-visibility-prefs';
 import {
@@ -21,7 +22,7 @@ import {
   ROOMS_ENTERPRISE_KEY, type MentionCandidate, type RoomCardAnswerView, type RoomInviteCatalog, type RoomMessageView, type RoomsHome, type RoomSummaryView,
 } from '@/lib/rooms-client';
 import {
-  dayKey, dayLabel, firstUnreadSeq, groupRoomMessages, lastOwnMessage, mergeChanged, quickSwitch, reactionChips, threadReplyCounts,
+  dayKey, dayLabel, firstUnreadSeq, groupRoomMessages, lastOwnMessage, mergeChanged, quickSwitch, reactionChips, threadReplyCounts, trackVisibleRoomReads,
 } from '@/lib/rooms-view';
 
 /** Long-poll window per request — the daemon caps it (graphs/policies/rooms.yaml ledger.waitMaxMs). */
@@ -358,6 +359,9 @@ function QuickSwitcher({ rooms, onPick, onClose }: { rooms: readonly RoomSummary
 
 export default function RoomsPage() {
   const { client } = useDaemon();
+  const [pushId, setPushId] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
   const [home, setHome] = useState<RoomsHome | null>(null);
   const [catalog, setCatalog] = useState<RoomInviteCatalog | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'offline'>('loading');
@@ -381,6 +385,26 @@ export default function RoomsPage() {
   const [inviteValue, setInviteValue] = useState('');
   const [dmPicker, setDmPicker] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const pushKey = home?.me.address ? `elanous.rooms.push.${home.me.address}` : null;
+  useEffect(() => {
+    try { setPushId(pushKey ? localStorage.getItem(pushKey) : null); } catch { setPushId(null); }
+  }, [pushKey]);
+  const togglePush = async () => {
+    if (!pushKey || pushBusy) return;
+    setPushBusy(true); setPushError(null);
+    try {
+      if (pushId) {
+        await disableRoomPush(client, pushId);
+        localStorage.removeItem(pushKey); setPushId(null);
+      } else {
+        if (!('serviceWorker' in navigator) || !('Notification' in window) || !('PushManager' in window)) throw new Error('Push notifications are not supported');
+        const id = await enableRoomPush(client, navigator.serviceWorker, () => Notification.requestPermission());
+        localStorage.setItem(pushKey, id); setPushId(id);
+      }
+    } catch (e) { setPushError(e instanceof Error ? e.message : String(e)); }
+    finally { setPushBusy(false); }
+  };
 
   const refreshHome = useCallback(async () => {
     const next = await roomsApi.home(client);
@@ -426,6 +450,9 @@ export default function RoomsPage() {
   useEffect(() => {
     if (!activeId) return;
     let alive = true;
+    const reads = trackVisibleRoomReads(document, (seq) => {
+      void roomsApi.markRead(client, activeId, seq).then(() => alive ? refreshHome() : undefined).catch(() => undefined);
+    });
     setMessages([]);
     setCards({});
     setThreadRoot(null);
@@ -441,7 +468,7 @@ export default function RoomsPage() {
         setWorking(first.working);
         let after = first.messages.at(-1)?.seq ?? first.lastSeq;
         let rev = first.rev ?? 0;
-        if (after > 0) void roomsApi.markRead(client, activeId, after).then(() => refreshHome()).catch(() => undefined);
+        reads.observe(after);
         while (alive) {
           const page = await roomsApi.messages(client, activeId, after, WAIT_MS, undefined, rev);
           if (!alive) return;
@@ -455,14 +482,14 @@ export default function RoomsPage() {
             if (page.cards) setCards((c) => ({ ...c, ...page.cards }));
             setMessages((prev) => [...prev, ...page.messages.filter((m) => !prev.some((p) => p.id === m.id))]);
             after = page.messages.at(-1)!.seq;
-            void roomsApi.markRead(client, activeId, after).catch(() => undefined);
+            reads.observe(after);
           }
         }
       } catch (e) {
         if (alive) setError(roomsErrorText(e));
       }
     })();
-    return () => { alive = false; };
+    return () => { alive = false; reads.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the room's unread count is read once, when it opens
   }, [activeId, client, refreshHome]);
 
@@ -574,6 +601,8 @@ export default function RoomsPage() {
           <h1 className="text-[15px] font-bold">Rooms</h1>
           <button type="button" onClick={() => setCreating((v) => !v)} className="rounded px-1.5 text-lg leading-none text-muted-foreground hover:bg-sidebar-accent" aria-label="New room">+</button>
         </div>
+        <button type="button" disabled={pushBusy || !pushKey} onClick={() => void togglePush()} className="mx-3 mb-2 rounded border border-sidebar-border px-2 py-1 text-xs">{pushId ? 'Disable room notifications' : 'Enable room notifications'}</button>
+        {pushError ? <p role="alert" className="mx-3 mb-2 text-xs text-red-500">{pushError}</p> : null}
         <button type="button" onClick={() => setSwitcher(true)} className="mx-3 mb-2 flex items-center justify-between rounded-md border border-sidebar-border bg-background px-2 py-1 text-xs text-muted-foreground">
           <span>Jump to…</span><kbd className="rounded border border-border px-1 text-[10px]">⌘K</kbd>
         </button>

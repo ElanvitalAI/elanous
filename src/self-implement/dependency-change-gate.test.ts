@@ -1,5 +1,5 @@
-import { describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -8,6 +8,13 @@ import { pwaBuildCacheKey, runDependencyChangeGate } from './dependency-change-g
 import { pwaReachableSrcFiles } from './pwa-import-graph.js';
 
 const brokenConsumer = 'src/acp/server.ts(36,3): error TS2724: missing SDK session API';
+
+let previousSlots: string | undefined;
+beforeEach(() => { previousSlots = process.env.ELANOUS_TSC_SLOTS; process.env.ELANOUS_TSC_SLOTS = '0'; });
+afterEach(() => {
+  if (previousSlots === undefined) delete process.env.ELANOUS_TSC_SLOTS;
+  else process.env.ELANOUS_TSC_SLOTS = previousSlots;
+});
 
 function fixture(check: (cwd: string) => void, config = true): void {
   const cwd = mkdtempSync(join(tmpdir(), 'dependency-change-gate-'));
@@ -22,6 +29,51 @@ function fixture(check: (cwd: string) => void, config = true): void {
 }
 
 describe('runDependencyChangeGate', () => {
+  test('root tsc holds and releases a real host ledger slot, even if the runner throws', () => fixture((cwd) => {
+    const oldDir = process.env.ELANOUS_TSC_SLOT_DIR;
+    const oldPolicy = process.env.ELANOUS_TSC_RADIUS_POLICY;
+    const dir = join(cwd, 'slots');
+    const policy = join(cwd, 'policy.yaml');
+    const original = readFileSync(new URL('../../graphs/policies/tsc-radius.yaml', import.meta.url), 'utf8');
+    writeFileSync(policy, original.replace('mem_reserve_gb: 16', 'mem_reserve_gb: 0.001').replace('land-full: 9 ', 'land-full: 0.001 '));
+    process.env.ELANOUS_TSC_SLOTS = '1';
+    process.env.ELANOUS_TSC_SLOT_DIR = dir;
+    process.env.ELANOUS_TSC_RADIUS_POLICY = policy;
+    try {
+      const result = runDependencyChangeGate({ cwd, changedFiles: ['bun.lock'], run: (cmd) => {
+        const entries = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8'));
+        if (cmd === 'bunx') {
+          expect(entries).toHaveLength(1);
+          expect(entries[0]).toMatchObject({ kind: 'land-full', owner: 'dependency-change-gate', pid: process.pid });
+          throw new Error('compiler failed');
+        }
+        expect(entries).toEqual([]);
+        return { status: 0 };
+      } });
+      expect(result.passed).toBe(false);
+      expect(result.failures[0]?.lines.join(' ')).toContain('compiler failed');
+      expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8'))).toEqual([]);
+    } finally {
+      if (oldDir === undefined) delete process.env.ELANOUS_TSC_SLOT_DIR; else process.env.ELANOUS_TSC_SLOT_DIR = oldDir;
+      if (oldPolicy === undefined) delete process.env.ELANOUS_TSC_RADIUS_POLICY; else process.env.ELANOUS_TSC_RADIUS_POLICY = oldPolicy;
+    }
+  }));
+
+  test('slot admission failure does not launch tsc or pass the gate, but still runs the PWA build', () => fixture((cwd) => {
+    const oldPolicy = process.env.ELANOUS_TSC_RADIUS_POLICY;
+    process.env.ELANOUS_TSC_SLOTS = '1';
+    process.env.ELANOUS_TSC_RADIUS_POLICY = join(cwd, 'missing-policy');
+    try {
+      const calls: string[] = [];
+      const result = runDependencyChangeGate({ cwd, changedFiles: ['bun.lock'], run: (cmd) => { calls.push(cmd); return { status: 0 }; } });
+      expect(calls).toEqual(['bun']);
+      expect(result.passed).toBe(false);
+      expect(result.failures[0]).toMatchObject({ step: 'root-tsc' });
+      expect(result.failures[0]!.lines.join(' ')).toContain('TSC slot refused');
+    } finally {
+      if (oldPolicy === undefined) delete process.env.ELANOUS_TSC_RADIUS_POLICY; else process.env.ELANOUS_TSC_RADIUS_POLICY = oldPolicy;
+    }
+  }));
   test('source-only edits skip all commands', () => fixture((cwd) => {
     const calls: string[] = [];
     const result = runDependencyChangeGate({ cwd, changedFiles: ['src/a.ts'], run: (cmd) => {

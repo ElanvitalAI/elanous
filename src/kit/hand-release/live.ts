@@ -6,10 +6,11 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import {
-  isInside, loadHandReleasePolicy, releaseHand,
-  type HandClaim, type HandMail, type HandProcess, type HandReleaseDeps, type HandReleaseEvent, type HandReleasePolicy, type HandReleaseReport, type HandWorktree,
+  isInside, loadHandReleasePolicy, releaseHand, releaseHeldBoards,
+  type HandBlockRow, type HandClaim, type HandMail, type HandProcess, type HandReleaseDeps, type HandReleaseEvent, type HandReleasePolicy, type HandReleaseReport, type HandWorktree,
 } from './index.js';
 
 // A pathname is not an identity. Keep the directory chain and marker identity observed during
@@ -194,42 +195,84 @@ const TEST_REFUSAL = 'refused in a test run (NODE_ENV=test) — the live ritual 
 const firstSeat = (v: string | null | undefined): string => (v ?? '').trim().split(/[/:\s]/u)[0]!.toUpperCase();
 
 /** The live deps (the board of the working version · the seat folder beside <seat-state> · the msg store · fed-state). */
-export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?: string; seatStateRoot?: string } = {}): HandReleaseDeps {
+export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?: string; seatStateRoot?: string; boards?: readonly string[] } = {}): HandReleaseDeps {
   if (inTestUniverse()) throw new Error(TEST_REFUSAL);
   const req = <T>(p: string): T => require(p) as T;
   const checklist = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
   const version = opts.version ?? req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version;
   const seatStateRoot = opts.seatStateRoot ?? req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js').defaultSeatStateRoot();
   const msg = req<typeof import('../../msg/msg-store.js')>('../../msg/msg-store.js');
-  // WORK-NEXT-ALL-ACTIVE-VERSIONS ③ — one seat under its registry aliases (TC-H-CX-5 ≡ HAND-11).
+  // HAND-RELEASE-MULTI-BOARD ① — every board the ritual reads: the one it was called for, the working board, every
+  // scheduled board (releaseHeldBoards · liveCellBoard already walks the same boards for the version resolution).
+  const working = version;
+  const walk = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
+  const isBoardVersion = (v: string): boolean => req<typeof import('../../release-loop/current-board.js')>('../../release-loop/current-board.js').isBoardVersion(v);
+  const cb = req<typeof import('../../steward/space/cell-block.js')>('../../steward/space/cell-block.js');
+  const clock = req<typeof import('../../fed-state/block-clock.js')>('../../fed-state/block-clock.js');
+  const bq = req<typeof import('../work-pull/block-question.js')>('../work-pull/block-question.js');
+  const boards = opts.boards ?? releaseHeldBoards(version, working, walk.liveScheduledVersions(), isBoardVersion);
+  const versionOfClaim = (vs: readonly string[], cell: string): string | undefined => {
+    for (const v of vs) {
+      try { if ((checklist.listChecklist(v).items as Array<{ id: string }>).some((i) => i.id === cell)) return v; } catch { /* a board that cannot be read is skipped */ }
+    }
+    return undefined;
+  };
+  const cellBlockPath = (): string => cb.cellBlocksPath(effectiveInstanceRoot());
   const canon = (s: string): string => { try { return msg.canonicalSeatId(s); } catch { return s.trim().toUpperCase(); } };
   return {
     now: () => new Date(),
+    // HAND-RELEASE-MULTI-BOARD ① — the ritual was called for ONE board, but the hand's claim may sit on another: read
+    // the claim from every active board (the one whose cell id matches wins; a 0.4.3 fallthrough cell with the working
+    // 0.4.2 board no longer answers «claim writer=not-held»).
     claim: (cell) => {
-      const item = checklist.listChecklist(version).items.find((i) => i.id === cell) as { id: string; status: string; owner?: string; writer?: { seat: string } } | undefined;
-      return item ? { cell, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null } : null;
+      for (const v of boards) {
+        const items = checklist.listChecklist(v).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>;
+        const item = items.find((i) => i.id === cell);
+        if (item) return { cell, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null };
+      }
+      return null;
     },
+    // HAND-RELEASE-MULTI-BOARD ① — CAS writes stay on the board the claim came from (releaseHeldBoards order = the board
+    // the cell lives on first): setWriterIf/swapOwnerIf already read their own row again, so the target version is right.
     clearWriter: (c, actor) => {
-      const out = checklist.setWriterIf(version, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome;
+      const claimVersion = versionOfClaim(boards, c.cell) ?? version;
+      const out = checklist.setWriterIf(claimVersion, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome;
       if (out === 'swapped' && c.writer) {
         try {
           const leaseMod = req<typeof import('../../nexus/cell-writer-lease.js')>('../../nexus/cell-writer-lease.js');
-          const { effectiveInstanceRoot } = req<typeof import('../../instance/resolve.js')>('../../instance/resolve.js');
-          leaseMod.releaseLease(leaseMod.fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version, cell: c.cell, seat: c.writer, nowMs: Date.now() });
+          leaseMod.releaseLease(leaseMod.fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version: claimVersion, cell: c.cell, seat: c.writer, nowMs: Date.now() });
         } catch { /* lease close never blocks board release */ }
       }
       return out;
     },
-    returnOwner: (c, to, actor) => checklist.swapOwnerIf(version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: the hand returned the cell to its coordinator' }).outcome,
-    heldCells: (seat, except) => (checklist.listChecklist(version).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>)
-      .filter((i) => i.id !== except && i.status === 'yellow' && [i.owner, i.writer?.seat].some((s) => !!firstSeat(s) && canon(firstSeat(s)) === canon(seat))).map((i) => i.id),
+    returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: the hand returned the cell to its coordinator' }).outcome,
+    // HAND-RELEASE-MULTI-BOARD ① — every active board, not the one board: a hand holding a 0.4.5 cell while its 0.4.3
+    // cell is released keeps the 0.4.5 cell's trees (othersHeld sees it, the worktree filter spares it).
+    heldCells: (seat, except) => {
+      const held = new Set<string>();
+      for (const v of boards) {
+        for (const i of checklist.listChecklist(v).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>) {
+          if (i.id !== except && i.status === 'yellow' && [i.owner, i.writer?.seat].some((s) => !!firstSeat(s) && canon(firstSeat(s)) === canon(seat))) held.add(i.id);
+        }
+      }
+      return [...held];
+    },
     canonSeat: canon,
     coordinatorOf: (seat, c) => {
       const owner = firstSeat(c?.owner);
       if (owner && canon(owner) !== canon(seat)) return owner;
       return req<typeof import('../../msg/hand-raise-ladder.js')>('../../msg/hand-raise-ladder.js').loadFederationLadder().parentOf(seat);
     },
-    seatDir: (seat) => join(dirname(seatStateRoot), policy.seatsDir, seat),
+    // HAND-RELEASE ③ — the seat folder sits beside seat-state. A remote hand's defaultSeatStateRoot is
+    // ~/.elanous/seat-state, whose parent has no seats/ — that ENOENT made reset=unknown. Prefer the folder that
+    // exists; the HQ root is defaultSeatStateRoot() with isolation off (already the registry path, no new literal).
+    seatDir: (seat) => {
+      const beside = join(dirname(seatStateRoot), policy.seatsDir, seat);
+      if (existsSync(dirname(beside))) return beside;
+      const docs = req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js');
+      const hq = join(dirname(docs.defaultSeatStateRoot()), policy.seatsDir, seat);
+      return existsSync(dirname(hq)) ? hq : beside;
+    },
     worktrees: (dir) => findWorktrees(dir, policy.worktreeDepth, join(dirname(seatStateRoot), policy.seatsDir)),
     archive: (wt, branch) => archiveWorktree(wt, branch, `hand-release: kept unsaved work (${branch})`),
     removeWorktree: removeLinkedWorktree,
@@ -254,6 +297,32 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
       return read.status === 'ready' ? read.registry.seats.find((b) => b.address.toUpperCase() === seat)?.runtime : undefined;
     },
     requestReset: (seat, how) => recordFact({ type: 'hand', seat, state: 'reset-requested', kind: how, source: 'hand-release' }),
+    // HAND-RELEASE-BLOCK-RESUME ② — the open block on the released cell (any board · cell-blocks.jsonl at the instance
+    // root). A park row is the hand's own wait: never resumed, never removed.
+    openBlock: (cell): HandBlockRow | undefined => {
+      const rows = cb.readCellBlockRows(cellBlockPath());
+      for (const row of clock.openBlocksAllBoards(rows)) {
+        // openBlocksAllBoards drops closed rows and has no park field. A wait-park is not this ledger's block row.
+        if (row.cell !== cell) continue;
+        const hit: HandBlockRow = {
+          version: row.version, cell: row.cell, by: row.by, on: row.on, at: row.at,
+          ...(row.reason ? { reason: row.reason } : {}),
+          ...(row.cause ? { cause: row.cause } : {}),
+          ...(row.dependsOn ? { dependsOn: row.dependsOn } : {}),
+          ...(row.decisionOwner ? { decisionOwner: row.decisionOwner } : {}),
+        };
+        return hit;
+      }
+      return undefined;
+    },
+    // HAND-RELEASE-BLOCK-RESUME ② — one `op: 'resume'` row (closeStatus closed-unanswered · structured fields carried
+    // forward via buildResumeBlockRow) appended to cell-blocks.jsonl. Fail-open: a throw becomes `false` (named in the report).
+    resumeBlock: (block, actor, reason) => {
+      try {
+        appendFileSync(cellBlockPath(), `${JSON.stringify(bq.buildResumeBlockRow(block, { at: new Date().toISOString(), by: actor, reason, closeStatus: 'closed-unanswered' }))}\n`);
+        return true;
+      } catch { return false; }
+    },
     listDir: (dir) => { try { return readdirSync(dir); } catch { return []; } },
     record: (report) => recordRitual(report),
   };

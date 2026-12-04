@@ -62,6 +62,29 @@ export function readLoopAgentRef(root: string, ref: unknown): PluginLoopAgentRef
   return { id, name: id, version: man.version, description: typeof man.description === 'string' ? man.description : '', agent: ref, trigger, kpis };
 }
 
+/** ELAN-ORGAN-PLUGIN-PACK: one organ = one plugin pack. `organ:` points at `graphs/loop-agents/_organs/<id>/organ.yaml` INSIDE the
+ *  pack (never outside it); each task member's template must ship in the pack too (`graphs/loop-agents/_templates/<t>/agent.yaml`)
+ *  — the pack is the whole organ, installable into an install that has never seen it. */
+export interface PluginOrganRef { readonly id: string; readonly organ: string; readonly templates: readonly string[] }
+export function readOrganRef(root: string, ref: unknown): PluginOrganRef {
+  if (typeof ref !== 'string' || !ref.endsWith('/organ.yaml')) throw new Error('plugin.yaml organ must be a relative path to graphs/loop-agents/_organs/<id>/organ.yaml');
+  const parts = ref.replace(/^\.\//, '').split('/');
+  const id = parts.at(-2) ?? '';
+  if (parts.length !== 5 || parts[0] !== 'graphs' || parts[1] !== 'loop-agents' || parts[2] !== '_organs' || !/^[a-z0-9][a-z0-9-]{1,39}$/.test(id))
+    throw new Error(`plugin.yaml organ must be graphs/loop-agents/_organs/<id>/organ.yaml inside the pack: ${ref}`);
+  const doc = record(parseYaml(readFileSync(graphPath(root, ref), 'utf8')), ref);
+  if (doc.apiVersion !== 'elanous/elan-organ@1') throw new Error(`${ref} apiVersion must be elanous/elan-organ@1`);
+  if (doc.id !== id) throw new Error(`${ref} id ${String(doc.id)} ≠ its directory ${id}`);
+  const members = Array.isArray(doc.members) ? doc.members : [];
+  const templates = [...new Set(members.map(m => (m && typeof m === 'object' && (m as Dict).kind === 'task' ? (m as Dict).template : null))
+    .filter((t): t is string => typeof t === 'string'))];
+  for (const t of templates) {
+    if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(t)) throw new Error(`${ref}: template ${t} is not a template id`);
+    graphPath(root, `graphs/loop-agents/_templates/${t}/agent.yaml`);
+  }
+  return { id, organ: parts.join('/'), templates };
+}
+
 /** Compile a declarative plugin.yaml and its graph headers into the committed Agent Plugins JSON manifest. */
 export function compilePluginYaml(pluginDir: string): string {
   const root = realpathSync(pluginDir);
@@ -69,7 +92,7 @@ export function compilePluginYaml(pluginDir: string): string {
   const source = readFileSync(yamlPath, 'utf8');
   const raw = record(parseYaml(source), 'plugin.yaml');
   if (raw.apiVersion !== 'elanous.dev/plugin/v2') throw new Error('plugin.yaml apiVersion must be elanous.dev/plugin/v2');
-  const allowedKeys = new Set(['apiVersion', 'id', 'name', 'version', 'description', 'loopAgent', 'graphs', 'graphProviders', 'capabilities', 'ext',
+  const allowedKeys = new Set(['apiVersion', 'id', 'name', 'version', 'description', 'loopAgent', 'organ', 'graphs', 'graphProviders', 'capabilities', 'ext',
     'trust', 'contributes', 'skills', 'packs', 'sims', 'scenes', 'handlers', 'dependencies', 'httpGet', 'ui',
     'whenToUse', 'inputs', 'outputs', 'examples', 'requires']);
   const unknownKeys = Object.keys(raw).filter(key => !allowedKeys.has(key));
@@ -93,7 +116,8 @@ export function compilePluginYaml(pluginDir: string): string {
     throw new Error('plugin.yaml httpGet requires a /v1/ path and a declared handler');
   }
   const uiManifest = raw.ui === undefined ? undefined : compilePluginUiSection(root, raw.ui, id);
-  if (!graphAssets.length && !httpGet && !loopAgent && !uiManifest) throw new Error('plugin.yaml must declare at least one graph');
+  const organ = raw.organ === undefined ? null : readOrganRef(root, raw.organ);
+  if (!graphAssets.length && !httpGet && !loopAgent && !uiManifest && !organ) throw new Error('plugin.yaml must declare at least one graph');
   const graphProviders = raw.graphProviders === undefined ? {} : record(raw.graphProviders, 'plugin.yaml graphProviders');
   for (const [graphAsset, value] of Object.entries(graphProviders)) {
     const normalizedGraphAsset = graphAsset.replace(/^\.\//, '');
@@ -209,6 +233,7 @@ export function compilePluginYaml(pluginDir: string): string {
       ...(uiManifest ? { ui: uiManifest } : {}),
       ...(raw.ext === undefined ? {} : { ext: record(raw.ext, 'plugin.yaml ext') }),
       ...(loopAgent ? { loopAgents: [{ id: loopAgent.id, agent: loopAgent.agent, trigger: loopAgent.trigger, kpis: loopAgent.kpis }] } : {}),
+      ...(organ ? { organs: [{ id: organ.id, organ: organ.organ, templates: organ.templates }] } : {}),
     } },
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;

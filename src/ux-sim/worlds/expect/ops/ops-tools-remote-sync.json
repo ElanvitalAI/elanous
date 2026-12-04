@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-TOOLS-REMOTE-SYNC": {
+      "expect": "red",
+      "reason": "Remote pregate must synchronize operations tools and identify the responsible owner on tool failure.",
+      "redReason": "operations tools are not synchronized before remote pregate"
+    }
+  }
+}

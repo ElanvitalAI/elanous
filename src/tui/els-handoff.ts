@@ -10,7 +10,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { requestEls } from '../els/client.js';
 import { humanOwnerToken } from '../els/human-terminal-auth.js';
 import { elnSidetabPlacement, handOffToEls, type ElsHandoffDeps } from '../els/nesting.js';
-import { elsSocketPath, elsSocketTaken } from '../els/server.js';
+import { elsSocketPath, elsSocketTaken } from '../els/protocol.js';
 import { elanousCommandFor } from '../els/supervisor.js';
 
 export type ToggleHandoff =

@@ -1,0 +1,177 @@
+// DESKTOP-PROJECT-CHATS — the desktop window's Chats list: grouped by project, the page's project first and open, other
+// groups fold (remembered), a chat of another project loads that project's page with the chat in its slot.
+import { afterEach, expect, test } from 'bun:test';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { DaemonContext } from '@/components/providers/DaemonProvider';
+import { _resetSessionsServiceSingletonForTest, getSessionsService } from '@/lib/sessions-service';
+import { ChatConversationList } from './ChatConversationList';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let tree: ReactTestRenderer | undefined;
+const saved = {
+  window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+  localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+  navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+};
+afterEach(async () => {
+  if (tree) await act(async () => tree!.unmount());
+  tree = undefined;
+  _resetSessionsServiceSingletonForTest();
+  for (const [key, descriptor] of Object.entries(saved)) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete (globalThis as Record<string, unknown>)[key];
+  }
+});
+
+const now = Date.now();
+const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+const cards = [
+  { id: 'a1', title: 'Alpha landing page', preview: '', projectId: 'alpha', updatedAt: at(30), messageCount: 2, source: 'pwa', active: false, createdAt: '' },
+  { id: 'a2', title: 'Alpha pricing', preview: '', projectId: 'alpha', updatedAt: at(5), messageCount: 4, source: 'pwa', active: false, createdAt: '' },
+  { id: 'b1', title: 'Beta bug triage', preview: '', projectId: 'beta', updatedAt: at(120), messageCount: 3, source: 'pwa', active: true, createdAt: '' },
+  { id: 'n1', title: 'Loose question', preview: '', updatedAt: at(60), messageCount: 1, source: 'pwa', active: false, createdAt: '' },
+];
+const projects = [{ id: 'alpha', name: 'alpha-site' }, { id: 'beta', name: 'beta-api' }];
+
+async function mount(search: string, stored: Record<string, string> = {}) {
+  const store = new Map(Object.entries(stored));
+  const assigned: string[] = [];
+  const events: Array<{ type: string; detail: unknown }> = [];
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (key: string, value: string) => store.set(key, value),
+    getItem: (key: string) => store.get(key) ?? null,
+    removeItem: (key: string) => store.delete(key),
+  } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/39.2.0', platform: 'MacIntel' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
+    localStorage, location: { search, assign: (url: string) => assigned.push(url) },
+  }) });
+  window.addEventListener('elanous:terminal-panes', (event) => events.push({ type: event.type, detail: (event as CustomEvent).detail }));
+  const client = { fetchJson: async (path: string) => {
+    if (path === '/v1/projects') return { projects };
+    if (path === '/v1/usage') return { ok: true, rows: [] };
+    if (path === '/v1/desktop/terminal-status') return { terminals: [
+      { terminalId: 'split-c', alive: true, lastOutputAt: Date.now() },
+      { terminalId: 'split-x', alive: true, lastOutputAt: Date.now() - 60_000 },
+      { terminalId: 'split-e', alive: false, lastOutputAt: 0 },
+    ] };
+    return { sessions: cards };
+  }, sessionStoreEventsUrl: () => '' };
+  const selected: string[] = [];
+  const daemon = { client: client as never, config: { baseUrl: '', token: '', provider: '' }, sessionId: 'b1', setSessionId: (id: string) => selected.push(id), setConfig: () => {} };
+  await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatConversationList /></DaemonContext.Provider>); });
+  await act(async () => { await getSessionsService(client as never).forceRefresh(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return { store, assigned, selected, events };
+}
+
+const groupSections = () => tree!.root.findAll((node) => node.type === 'section' && node.props['data-elanous-chat-group'] !== undefined);
+const titlesIn = (section: ReturnType<typeof groupSections>[number]) =>
+  section.findAll((node) => node.type === 'span' && node.props.className === 'block truncate text-sm font-medium').map((node) => node.children.join(''));
+const button = (label: string) => tree!.root.find((node) => node.type === 'button' && node.props['aria-label'] === label);
+
+test('on a project page the project leads and stays open; chats are newest first under each project', async () => {
+  await mount('?project=beta');
+  const sections = groupSections();
+  expect(sections.map((s) => s.props['aria-label'])).toEqual(['beta-api', 'alpha-site', 'No project']);
+  expect(sections.map((s) => s.props['data-elanous-chat-group-current'] ?? null)).toEqual(['true', null, null]);
+  expect(sections.map(titlesIn)).toEqual([['Beta bug triage'], ['Alpha pricing', 'Alpha landing page'], ['Loose question']]);
+  expect(button('Collapse beta-api').props.disabled).toBe(true);
+});
+
+test('another project folds and unfolds, and the fold is remembered on this device', async () => {
+  const { store } = await mount('?project=beta');
+  await act(async () => button('Collapse alpha-site').props.onClick());
+  expect(groupSections().map(titlesIn)).toEqual([['Beta bug triage'], [], ['Loose question']]);
+  expect(store.get('elanous.desktop.chats.collapsed')).toBe('["alpha"]');
+  await act(async () => tree!.unmount());
+  tree = undefined;
+  _resetSessionsServiceSingletonForTest();
+  await mount('?project=beta', { 'elanous.desktop.chats.collapsed': '["alpha"]' });
+  expect(groupSections().map((s) => s.props['data-elanous-chat-group-open'])).toEqual(['true', 'false', 'true']);
+  await act(async () => button('Expand alpha-site').props.onClick());
+  expect(groupSections().map(titlesIn)[1]).toEqual(['Alpha pricing', 'Alpha landing page']);
+});
+
+test('a chat of the page project switches in place; a chat of another project loads that project with the chat in its slot', async () => {
+  const { store, assigned, selected } = await mount('?project=beta');
+  const chat = (title: string) => tree!.root.find((node) => node.type === 'button' && node.props['aria-current'] !== 'true'
+    && node.findAll((n) => n.type === 'span' && n.children.join('') === title).length > 0 && node.props.onClick);
+  await act(async () => chat('Beta bug triage').props.onClick());
+  expect(selected).toEqual(['b1']);
+  expect(assigned).toEqual([]);
+  await act(async () => chat('Alpha pricing').props.onClick());
+  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  expect(store.get('elanous.daemon.projectSession.alpha')).toBe('a2');
+  await act(async () => chat('Loose question').props.onClick());
+  expect(assigned).toEqual(['/app/chat/?project=alpha', '/app/chat/']);
+  expect(store.get('elanous.daemon.sessionId')).toBe('n1');
+  expect(selected).toEqual(['b1']);
+});
+
+test('New chat in a project row starts a fresh chat there: in place for the page project, by loading another', async () => {
+  const { store, assigned, selected } = await mount('?project=beta');
+  await act(async () => button('New chat in beta-api').props.onClick());
+  expect(selected).toHaveLength(1);
+  expect(['a1', 'a2', 'b1', 'n1']).not.toContain(selected[0]);
+  await act(async () => button('New chat in alpha-site').props.onClick());
+  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  const fresh = store.get('elanous.daemon.projectSession.alpha');
+  expect(typeof fresh).toBe('string');
+  expect(['a1', 'a2', 'b1', 'n1', selected[0]]).not.toContain(fresh);
+});
+
+test('a plain chat page (no project) keeps «No project» open and lists projects by their newest chat', async () => {
+  await mount('');
+  expect(groupSections().map((s) => s.props['aria-label'])).toEqual(['alpha-site', 'beta-api', 'No project']);
+  expect(groupSections().map((s) => s.props['data-elanous-chat-group-current'] ?? null)).toEqual([null, null, 'true']);
+});
+
+const panes = (leaves: Array<[string, string, string | null]>) => JSON.stringify({
+  root: leaves.length === 1
+    ? { kind: 'pane', id: leaves[0]![0], terminalId: leaves[0]![1], launcher: leaves[0]![2] }
+    : { kind: 'split', dir: 'row', ratio: 0.5,
+      a: { kind: 'pane', id: leaves[0]![0], terminalId: leaves[0]![1], launcher: leaves[0]![2] },
+      b: { kind: 'split', dir: 'column', ratio: 0.5,
+        a: { kind: 'pane', id: leaves[1]![0], terminalId: leaves[1]![1], launcher: leaves[1]![2] },
+        b: { kind: 'pane', id: leaves[2]![0], terminalId: leaves[2]![1], launcher: leaves[2]![2] } } },
+  focus: leaves[0]![0], view: 'tiles', full: false,
+});
+
+test('live terminal panes are listed under their project with body badge and status; ended ones fold into «n ended»', async () => {
+  await mount('?project=beta', {
+    'elanous.desktop.termPanes.beta': panes([['p1', 'split-c', 'claude'], ['p2', 'split-x', 'codex'], ['p3', 'split-e', 'eln']]),
+    'elanous.desktop.termPanes.alpha': panes([['q1', 'split-q', null]]),
+  });
+  const rowsOf = (label: string) => groupSections().find((s) => s.props['aria-label'] === label)!
+    .findAll((n) => n.type === 'button' && n.props['data-elanous-terminal-session'] !== undefined)
+    .map((b) => [
+      b.find((n) => n.type === 'span' && n.props['data-elanous-body-badge'] !== undefined).props['data-elanous-body-badge'],
+      b.find((n) => n.type === 'span' && n.props['data-elanous-status'] !== undefined).props['data-elanous-status'],
+    ]);
+  expect(rowsOf('beta-api')).toEqual([['claude', 'running'], ['codex', 'idle']]);
+  expect(rowsOf('alpha-site')).toEqual([]);
+  expect(tree!.root.find((n) => n.props['data-elanous-terminal-ended'] !== undefined).props['data-elanous-terminal-ended']).toBe(1);
+});
+
+test('a terminal row of the page project focuses that pane in place; of another project it opens that page with the pane shown', async () => {
+  const { store, assigned, events } = await mount('?project=beta', {
+    'elanous.desktop.termPanes.beta': panes([['p1', 'split-c', 'claude']]),
+    'elanous.desktop.termPanes.alpha': panes([['q1', 'split-x', 'codex'], ['q2', 'split-c', 'claude'], ['q3', 'split-x2', null]]),
+  });
+  const row = (badge: string, group: string) => groupSections().find((s) => s.props['aria-label'] === group)!
+    .find((n) => n.type === 'button' && n.props['data-elanous-terminal-session'] === badge);
+  await act(async () => row('claude', 'beta-api').props.onClick());
+  expect(events).toEqual([{ type: 'elanous:terminal-panes', detail: { action: 'focus', paneId: 'p1' } }]);
+  expect(assigned).toEqual([]);
+  await act(async () => row('claude', 'alpha-site').props.onClick());
+  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  expect(JSON.parse(store.get('elanous.desktop.termPanes.alpha')!).focus).toBe('q2');
+  expect(JSON.parse(store.get('elanous.desktop.centerTerminal.v1.alpha')!)).toMatchObject({ open: true, terminalId: 'split-x' });
+});
+
+test('New terminal asks the terminal area for a new pane', async () => {
+  const { events } = await mount('?project=beta');
+  await act(async () => tree!.root.find((n) => n.type === 'button' && n.children.join('').includes('New terminal')).props.onClick());
+  expect(events).toEqual([{ type: 'elanous:terminal-panes', detail: { action: 'new' } }]);
+});

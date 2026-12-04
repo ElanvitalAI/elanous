@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-SPAWN-CODEX-PERMISSION": {
+      "expect": "red",
+      "reason": "The launch response does not expose the raw first-turn output.",
+      "redReason": "raw first-turn output exposed in launch result"
+    }
+  }
+}

@@ -49,6 +49,17 @@ describe('light CLI entry routing', () => {
     expect(selectLightCliRoute(['side', 'ls'])).toBe('side');
     expect(selectLightCliRoute(['side', 'new', '--ws', 'w'])).toBe('side');
     expect(selectLightCliRoute(['side', 'attach'])).toBeUndefined();
+    // CLI-LAZY-IMPORT — the whole work group and the git/gh gateway skip the full registry.
+    expect(selectLightCliRoute(['work', 'next', '--json'])).toBe('work');
+    expect(selectLightCliRoute(['work', 'who', 'CELL', '--version', '0.4.5'])).toBe('work');
+    expect(selectLightCliRoute(['work', 'hq-tool', 'msg_list', '--args-b64', 'e30='])).toBe('work');
+    expect(selectLightCliRoute(['work', '--help'])).toBe('work');
+    expect(selectLightCliRoute(['work', '--help-all'])).toBeUndefined();
+    expect(selectLightCliRoute(['--test', 'work', 'next'])).toBeUndefined();
+    expect(selectLightCliRoute(['git', 'fetch', '--prune'])).toBe('gateway');
+    expect(selectLightCliRoute(['git', '-C', '/tmp', 'status'])).toBe('gateway');
+    expect(selectLightCliRoute(['gh', 'prs'])).toBe('gateway');
+    expect(selectLightCliRoute(['--test', 'git', 'status'])).toBeUndefined();
     expect(selectLightCliRoute(['pty', 'snapshot', 'tui:1'])).toBe('pty');
     expect(selectLightCliRoute(['pty', 'text', 'tui:1', 'hello'])).toBe('pty');
     expect(selectLightCliRoute(['pty', 'state', 'tui:1'])).toBe('pty');

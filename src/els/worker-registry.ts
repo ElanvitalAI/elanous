@@ -14,7 +14,7 @@ import type { WorkerState } from '../worker/contract.js';
 
 /** 장치 6종 — WORKER-UNIFY §1 지도의 이 호스트 작업자 곁가지 + BROWSER-WORKER-KIND. */
 export const WORKER_SOURCE_KINDS = ['eln', 'shell', 'pod', 'mission', 'script', 'browser'] as const;
-export type WorkerSourceKind = (typeof WORKER_SOURCE_KINDS)[number];
+export type WorkerSourceKind = (typeof WORKER_SOURCE_KINDS)[number] | 'cli';
 
 /** §4-2 상태는 공통 계약을 정본으로 사용한다. */
 export { WORKER_STATES } from '../worker/contract.js';
@@ -97,6 +97,7 @@ const SOURCE_TO_NEXUS_KIND: Readonly<Record<WorkerSourceKind, WorkerKind>> = {
   shell: 'shell',
   script: 'script',
   pod: 'cli',
+  cli: 'cli',
   mission: 'inline-agent',
   browser: 'browser',
 };
@@ -112,7 +113,7 @@ const NEXUS_TO_SOURCE_KIND: Readonly<Record<WorkerKind, WorkerSourceKind>> = {
 };
 
 export function isWorkerSourceKind(value: string): value is WorkerSourceKind {
-  return (WORKER_SOURCE_KINDS as readonly string[]).includes(value);
+  return value === 'cli' || (WORKER_SOURCE_KINDS as readonly string[]).includes(value);
 }
 
 export function mapSourceKindToNexus(kind: WorkerSourceKind): WorkerKind {
@@ -143,10 +144,20 @@ function decodePlace(isolation: string | null): Readonly<WorkerPlace> | null {
   return null;
 }
 
+function sourceKindForRow(row: WorkerRow): WorkerSourceKind {
+  if (row.kind === 'cli' && row.isolation) {
+    try {
+      const value = JSON.parse(row.isolation) as { sourceKind?: unknown };
+      if (value.sourceKind === 'cli') return 'cli';
+    } catch { /* legacy isolation values have no source marker */ }
+  }
+  return mapNexusKindToSource(row.kind);
+}
+
 function projectRow(row: WorkerRow): WorkerListRow {
   return {
     id: row.id,
-    kind: mapNexusKindToSource(row.kind),
+    kind: sourceKindForRow(row),
     title: row.goal ?? row.command ?? row.id,
     host: row.host,
     place: decodePlace(row.isolation),
@@ -191,8 +202,8 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
         ...(worker.role ? { role: worker.role } : {}),
         ...(worker.bindings ? { bindings: worker.bindings } : {}),
         ...(worker.capabilities ? { capabilities: worker.capabilities } : {}),
-        isolation: encodePlace(worker.place),
-        paneId: worker.kind === 'eln' ? worker.id : undefined,
+        isolation: worker.kind === 'cli' ? JSON.stringify({ ...worker.place, sourceKind: 'cli' }) : encodePlace(worker.place),
+        paneId: worker.kind === 'eln' || worker.kind === 'cli' ? worker.id : undefined,
       });
       if (worker.state !== 'working') {
         store.setActualState(worker.id, worker.state);
@@ -224,7 +235,7 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
       const stopFn = stopHandles.get(id);
       if (stopFn) stopFn(reason);
       store.setActualState(id, 'failed');
-      emit(id, mapNexusKindToSource(row.kind), 'stopped', reason ?? null);
+      emit(id, sourceKindForRow(row), 'stopped', reason ?? null);
       return true;
     },
 

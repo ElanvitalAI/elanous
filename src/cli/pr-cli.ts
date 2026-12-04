@@ -88,7 +88,8 @@ import type { TaskCard } from '../task-agent/task-hand.js';
 import { INFLIGHT_REGISTRY_FILE, removeInflightForPr } from '../pr-tool/inflight-registry.js';
 import type { L8ShadowQueueDeps } from '../self-implement/l8-merge-queue.js';
 import { createMacrophageRuntime } from '../release-loop/macrophage-heal-node.js';
-import { censusOpenPrs, guardNewPr, parseDiffHunks, readOpenPrs, sharedCensusDiffCache, type Seat } from '../pr-tool/census.js';
+import { censusOpenPrs, gitLocalPatch, guardNewPr, parseDiffHunks, readOpenPrs, sharedCensusDiffCache, type Seat } from '../pr-tool/census.js';
+import { snapshotOpenPrSource } from '../kit/work-pull/open-pr-pages.js';
 import { guardHotspotStart, hotspotApprovalCommentId, type HotspotApproval, type HotspotApprovalSource } from './open-guard.js';
 import { recordHotspotStartForecast, type HotspotStartForecastRow } from './hotspot-start-forecast.js';
 import { registerRestackPlanCommand } from './pr-land-restack.js';
@@ -3454,7 +3455,7 @@ export function registerPrCommands(program: Command, deps: PrLandDeps = {}, queu
       const patch = prToolRun('git', ['-C', cwd, 'diff', '--unified=0', `${opts.base}...HEAD`]);
       // PR-CENSUS-PARALLEL: the real runner fans `gh pr diff` out (cap 6); an injected runner stays one by one.
       const inventory = readOpenPrs(prToolRun, { cwd, ...(patch.ok && actualFiles ? { candidateFiles: actualFiles } : {}),
-        ...(deps.run ? {} : { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache }) });
+        ...(deps.run ? {} : { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache, sharedOpenPrs: snapshotOpenPrSource, localPatch: gitLocalPatch }) });
       // A clean tree with --planned-file is a work-start check, not a new-PR candidate.
       // If there are actual branch changes, keep the existing guard bound to those actual files.
       const result = plannedFiles && actualFiles?.length === 0 ? undefined : guardNewPr({

@@ -1,0 +1,16 @@
+kind: convert
+graph: workflow
+title: HWP ⇄ HWPX
+description: Convert a binary HWP 5 document to HWPX keeping its layout, or an HWPX document to binary HWP.
+inputs:
+  type: object
+  required: [path, output]
+  properties:
+    path: { type: string, title: Input .hwp or .hwpx }
+    output: { type: string, title: Output path ending in .hwpx or .hwp }
+outputs:
+  type: object
+  properties:
+    output: { type: string }
+run:
+  skill: { name: hangul-docs, prompt: "command=convert\npath={{inputs.path}}\noutput={{inputs.output}}" }

@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: GRAPH-FIRST-AUTHORING
+    module: src/ux-sim/sim-world/graph/graph-first-authoring.ts

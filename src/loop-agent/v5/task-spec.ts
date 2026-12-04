@@ -42,6 +42,9 @@ export interface TaskOrganPolicy {
   readonly ladder: readonly string[];
   /** The rung a first instance starts on (a recalled lesson may start a later instance higher). */
   readonly start: string;
+  /** The kind of deliverable this Elan produces (code · document · data · media · …; default code). The body that makes it is
+   *  chosen generically by the fleet policy (`drivers.child-harness.deliverable_runtime`) — never by the template (ELAN-DOCUMENT-BODY). */
+  readonly deliverable: string;
   /** Consecutive failures of one organ before the supervise tick grows the next one (an L1 variant choice). */
   readonly climbAfterFailures: number;
 }
@@ -90,6 +93,8 @@ export interface TaskSpec {
   readonly memory: TaskMemoryScope;
   readonly pool: { readonly maxActive: number; readonly maxWarm: number; readonly warmTtlMin: number };
   readonly selfDestruct: { readonly maxFailures: number };
+  /** Optional bounded retries of transient organ failures; absent preserves the original behavior. */
+  readonly transientRetry?: { readonly maxRetries: number; readonly intervalSec: number };
   /** v4 main tick budget (the same names as COS v4: tick_budget_sec · heavy_floor_sec). */
   readonly tick: { readonly budgetSec: number; readonly heavyFloorSec: number; readonly everySec: number };
   /** ARG cap the template declares (L0~L3) — effective = min(parent's, this) (src/graph-runner/cap-inherit.ts). */
@@ -141,6 +146,8 @@ export function parseTaskBlock(raw: unknown, resolve: PolicyResolve, knownCapsul
   const start = str(cp.start) || ladder[0] || '';
   if (start && !ladder.includes(start)) errors.push(`${at('organs.start')} ${start} is not on its ladder`);
   const climb = num(cp.climb_after_failures, 'organs.climb_after_failures', 1);
+  const deliverable = str(cp.deliverable) || 'code';
+  if (!/^[a-z][a-z0-9-]*$/.test(deliverable)) errors.push(`${at('organs.deliverable')} ${deliverable} is not a deliverable kind (a lowercase word: code · document · data · media …)`);
   const secretScope = strs(raw.secret_scope);
   for (const s of secretScope) if (!SECRET_NAME_RE.test(s) || SECRET_SHAPE.test(s)) errors.push(`${at('secret_scope')}: «${s.slice(0, 12)}…» is not a lease name — names only, never a value or a path`);
   const ms = isObj(raw.memory_scope) ? raw.memory_scope : {};
@@ -155,6 +162,17 @@ export function parseTaskBlock(raw: unknown, resolve: PolicyResolve, knownCapsul
   const maxActive = num(pl.max_active, 'pool.max_active', 1); const maxWarm = num(pl.max_warm, 'pool.max_warm', 0); const warmTtlMin = num(pl.warm_ttl_min, 'pool.warm_ttl_min', 1);
   const sd = isObj(raw.self_destruct) ? raw.self_destruct : {};
   const maxFailures = num(sd.max_failures, 'self_destruct.max_failures', 1);
+  let transientRetry: TaskSpec['transientRetry'];
+  if (raw.transient_retry !== undefined) {
+    if (!isObj(raw.transient_retry)) errors.push(`${at('transient_retry')} must be a block`);
+    else {
+      const maxRetries = num(raw.transient_retry.max_retries, 'transient_retry.max_retries', 0);
+      const intervalSec = num(raw.transient_retry.interval_sec, 'transient_retry.interval_sec', 0);
+      if (maxRetries !== null && !Number.isSafeInteger(maxRetries)) errors.push(`${at('transient_retry.max_retries')} must be an integer`);
+      if (intervalSec !== null && !Number.isFinite(intervalSec)) errors.push(`${at('transient_retry.interval_sec')} must be finite`);
+      if (maxRetries !== null && intervalSec !== null) transientRetry = { maxRetries, intervalSec };
+    }
+  }
   const tk = isObj(raw.tick) ? raw.tick : {};
   const budgetSec = num(tk.budget_sec, 'tick.budget_sec', 1); const heavyFloorSec = num(tk.heavy_floor_sec, 'tick.heavy_floor_sec', 0);
   const everySec = num(tk.every_sec, 'tick.every_sec', 0);
@@ -171,11 +189,12 @@ export function parseTaskBlock(raw: unknown, resolve: PolicyResolve, knownCapsul
   return {
     doneWhen,
     budget: { wallMin: wallMin!, ticks: ticks!, organs: organsMax! },
-    organs: { ladder, start, climbAfterFailures: climb! },
+    organs: { ladder, start, climbAfterFailures: climb!, deliverable },
     secretScope,
     memory: { areaKey, recallTopK: recallTopK!, forgetAfterD: forgetAfterD!, maxLessons: maxLessons!, packPromoteAreas: packPromoteAreas! },
     pool: { maxActive: maxActive!, maxWarm: maxWarm!, warmTtlMin: warmTtlMin! },
     selfDestruct: { maxFailures: maxFailures! },
+    ...(transientRetry ? { transientRetry } : {}),
     tick: { budgetSec: budgetSec!, heavyFloorSec: heavyFloorSec!, everySec: everySec! },
     cap: Number(capM![1]) as 0 | 1 | 2 | 3,
     domainPack: pack,

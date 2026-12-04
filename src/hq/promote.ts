@@ -32,10 +32,9 @@ python3 -c 'import os,socket,subprocess,sys; s=socket.socket(); s.bind(("127.0.0
 port_detail=$(lsof -nP -t -iTCP:31416 -sTCP:LISTEN 2>&1); port_rc=$?
 if [ "$port_rc" -ne 1 ] || [ -n "$port_detail" ]; then echo "port=31416 occupied or unreadable: $port_detail (lsof=$port_rc)" >&2; exit 1; fi
 python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 31416)); s.close(); print("port=31416 available")'`;
-// The drill uses short SSH aliases; host-local hq.hostName may use either the short or full name.
-export const hostNamesFor = (host: string): string[] => host === 'msb1' ? ['msb1', 'MacStudioB1']
-  : host === 'mshq' ? ['mshq', 'Joosungui-MacStudio']
-  : host === 'mbp' ? ['mbp', 'MacBookProM5'] : [host];
+// The drill uses short SSH aliases; host-local hq.hostName may use either the short or full name (leaf: ./host-names.ts).
+import { hostNamesFor } from './host-names.js';
+export { hostNamesFor };
 const checks: Array<[string, string]> = [
   ['PWA build', `test -f "$HOME/.local/share/elanous/current/node_modules/elanous/apps/pwa/out/index.html" && echo 'index.html present'`],
   ['MCP list', `set -o pipefail; codex mcp list --json | python3 -c 'import json,sys; data=json.load(sys.stdin); print("MCP entries="+str(len(data)))'`],

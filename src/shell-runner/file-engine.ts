@@ -5,10 +5,9 @@
 // PTY, no xterm emulator, no OSC 133 — this is the claude-code
 // "quick Bash tool" path. Boundary = child exit event.
 //
-// Reference: ~/source/ref/claude-code-fork
-//   src/utils/ShellCommand.ts   (ShellCommand + ExecResult)
-//   src/utils/task/TaskOutput.ts (1000-line CircularBuffer + disk spill)
-//   src/utils/shell/outputLimits.ts (8MB, 30KB, 150KB caps)
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Shape: command result, bounded in-memory line buffer with disk
+// spill, and byte caps on captured output.
 //
 // Design notes
 // ────────────

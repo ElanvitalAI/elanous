@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-PHASE-CALIBRATE-V4-KNOBS
+    module: src/ux-sim/sim-world/ops/op-phase-calibrate-v4-knobs.ts

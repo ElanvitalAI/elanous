@@ -173,7 +173,8 @@ describe('doneCriterion at the signing boundary', () => {
     // a data-loss PR (judging.yaml same_pr_fix): the cited «must-fail» blocks here — on an ordinary PR it is a rejected finding (below)
     const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 }, { files: ['src/release-loop/checklist-cr1.ts'] });
     const asked: string[] = []; const mail: string[] = []; let mode = 'pass';
-    const ports: ButlerPorts = { memory: fileMemory(memoryDir), merged: new Set([40494]), freshFacts: () => pf, readCell: id => { asked.push(id); return id === 'CR-1' ? c : null; },
+    const memory = fileMemory(memoryDir);
+    const ports: ButlerPorts = { memory, merged: new Set([40494]), freshFacts: () => pf, readCell: id => { asked.push(id); return id === 'CR-1' ? c : null; },
       sign: (_id, evidence, expected) => { expect(expected.doneCriterion).toBe(c.doneCriterion); c = { ...c, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' }; },
       decomposeCriterion: async () => ({ trusted: true, policyVersion: '1', requirements: [{ id: 'R1', text: 'core works', classification: 'must' }, { id: 'R2', text: 'retry', classification: 'edge' }, { id: 'R3', text: 'display', classification: 'edge' }] }),
       // JUDGE-NOT-OVERSTRICT: «must-fail» = a cited contradiction (verbatim clause ⊕ the contradicting evidence id) — the one refusal
@@ -184,6 +185,8 @@ describe('doneCriterion at the signing boundary', () => {
     const tick = (tickPorts: ButlerPorts = ports) => runTick({ now: new Date('2026-11-27T08:10:00Z'), version: '0.3.38', cells: [c], prFacts: pf, holds: [], blocks: [], hands: [] }, tickPorts);
     mode = 'must-fail'; const refused = await tick(); expect(refused.signed).toEqual([]); expect(c.status).toBe('yellow');
     expect(refused.signRefused).toEqual([{ cell: 'CR-1', why: '필수 미충족 — «core works» · 반대 근거 PR-40494: PR files never touch the core path' }]);
+    await tick(); // same cell + same refusal reason on the next loop tick is not a new unanswered question
+    expect(memory.cases().filter(k => k.kind === 'sign-refused' && k.subject === 'CR-1')).toHaveLength(1);
     // JUD-LOOP-STANDARDS must_unmet: the must goes back to the cell owner (no owner on this cell → the L0, OP) — never a judge tab
     expect(mail).toEqual(['[판정 집사 · 필수 반송] CR-1: 필수 1 반송: 필수 미충족 — «core works» · 반대 근거 PR-40494: PR files never touch the core path. 서명하지 않음 — 채우면 다음 틱에 다시 판정.']);
     mode = 'pass'; const signed = await tick(); expect(signed.signed).toEqual(['CR-1']);

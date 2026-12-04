@@ -1,0 +1,101 @@
+// Federation reads for live loops, kits and the els CLI (CHAIN-CUT-9): the federated pane list across this host, the
+// registered hosts and herdr. Moved verbatim out of src/cli/els-cli.ts (which re-exports these) so nothing in the app
+// has to import the CLI entry to read the federation.
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { requestEls } from './client.js';
+import { createFederation } from './federation.js';
+import { withHerdrHost } from './herdr-host.js';
+import { elsHostsPath, fetchHostJson, loadHostRegistry, type HostRegistry } from './hosts.js';
+import { loadRemoteLsPolicy } from './remote-ls-policy.js';
+import { elsHostName, elsSocketPath } from './protocol.js';
+
+// 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
+const DO_TIMEOUT_MS = 8_000;
+
+export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot()))) {
+  // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
+  const hosts = withHerdrHost({
+    registry,
+    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicy().timeoutMs),
+    postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
+  });
+  return createFederation({
+    localHost: elsHostName(),
+    askLocal: (request) => requestEls(elsSocketPath(), request),
+    ...hosts,
+  });
+}
+
+/** FED-OBSERVE: the whole `els ls` answer (panes ⊕ workspaces) for `eln fed snapshot|chatlog` — null when unreadable. */
+/**
+ * LOOP-AGENT-SPACE (대표 11-30 08:2x): the loop agents as `els ls` rows (kind=loop · under the space their agent.yaml declares, else
+ * their L0 seat's) — state (alive · stalled · never · off) · last tick age · unread · the open view tab. Read from the agent.yaml
+ * tree ⊕ each agent home ⊕ the mail ledger (read-only) by the CLI: the els server keeps no loop state (els stays light).
+ */
+export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }): Promise<{ loops: unknown[] } | { loopsError: string }> {
+  try {
+    const lv = await import('../loop-agent/v3/loop-view.js');
+    const { cardsRoot } = await import('../loop-agent/card.js');
+    const { loadOrgMap } = await import('../org/org-map.js');
+    const { readUnreadCount } = await import('../msg/msg-store.js');
+    const { defaultMsgStorePath } = await import('../msg/msg-path.js');
+    const msgPath = defaultMsgStorePath();
+    const unread = (addresses: readonly string[]): number | null => {
+      let n = 0;
+      for (const a of addresses) { const c = readUnreadCount(a, msgPath); if (c === null) return null; n += c; }
+      return n;
+    };
+    return { loops: lv.loopElsRows({ cardsRoot: cardsRoot(), stateRoot: effectiveInstanceRoot(), now: new Date(), policy: lv.loadLoopViewPolicy(), org: loadOrgMap().org,
+      listing: listing as import('../loop-agent/v3/loop-view.js').ElsListing, unread }) };
+  } catch (error) { return { loopsError: error instanceof Error ? error.message : String(error) }; }
+}
+
+export async function federationListing(): Promise<{ panes: Record<string, unknown>[]; workspaces: Record<string, unknown>[] } | null> {
+  try {
+    const answer = await federation().list();
+    if (answer.exitCode !== 0) return null;
+    const parsed = JSON.parse(answer.message) as { panes?: Record<string, unknown>[]; workspaces?: Record<string, unknown>[] };
+    return { panes: parsed.panes ?? [], workspaces: parsed.workspaces ?? [] };
+  } catch { return null; }
+}
+
+export function parseFederationPoolPanes(message: string): readonly { seat?: unknown; status?: unknown }[] | null {
+  try {
+    const panes = (JSON.parse(message) as { panes?: unknown } | null)?.panes;
+    return Array.isArray(panes) && panes.every((pane) => pane !== null && typeof pane === 'object' && !Array.isArray(pane)) ? panes : null;
+  } catch { return null; }
+}
+
+export async function federationPanesForPool(): Promise<readonly { seat?: unknown; status?: unknown }[] | null> {
+  try {
+    const answer = await federation().list();
+    if (answer.exitCode !== 0) return null;
+    return parseFederationPoolPanes(answer.message);
+  } catch { return null; }
+}
+
+/** STUCK-HAND-DETECTION — one pane's screen through the federation (local or a registered host) · null = not readable. */
+export async function federationReadScreen(address: string): Promise<string | null> {
+  try {
+    const answer = await federation().read(address);
+    return answer.exitCode === 0 ? answer.message : null;
+  } catch { return null; }
+}
+
+/** HAND-QUESTION-AUTO-CONTINUE — type one line into a pane through the federation (local owner or a registered host). */
+export async function federationDo(address: string, text: string, from: string): Promise<{ ok: boolean; line: string }> {
+  try {
+    const answer = await federation().do(address, text, from);
+    return { ok: answer.exitCode === 0, line: answer.message.slice(0, 200) };
+  } catch (error) { return { ok: false, line: String(error).slice(0, 200) }; }
+}
+
+/** STUCK-HAND-DETECTION — the federation pane rows (address · host · seat · cwd · status · kind) · null = els does not answer. */
+export async function federationPaneRows(): Promise<readonly Record<string, unknown>[] | null> {
+  try {
+    const answer = await federation().list();
+    if (answer.exitCode !== 0) return null;
+    return parseFederationPoolPanes(answer.message) as readonly Record<string, unknown>[] | null;
+  } catch { return null; }
+}

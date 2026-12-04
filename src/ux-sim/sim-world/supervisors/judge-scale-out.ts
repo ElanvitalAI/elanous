@@ -186,7 +186,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ];
         w.executor.enqueue(burst, w.now);
         const hosts = ['sim-host-a', 'sim-host-b', 'sim-host-c', 'sim-host-d'].map((name) => ({ name, freeSlots: 6, healthy: true }));
-        const d = drive(w, { hosts: () => hosts, maxTicks: 400 });
+        const signs = new Map<string, number>();
+        let victim: LeasedCapsule | undefined;
+        const d = drive(w, {
+          hosts: () => hosts, maxTicks: 400,
+          sign: lease => signs.set(lease.shardKey, (signs.get(lease.shardKey) ?? 0) + 1),
+          onTick: (tick, ww) => {
+            if (tick === 0) {
+              victim = ww.executor.activeLeases().find(lease => lease.item.kind === 'judge-candidate');
+              if (victim) ww.executor.killCapsule(victim.capsuleId, ww.now);
+            }
+          },
+        });
         const lastAge = d.ageCurveMin.at(-1) ?? 0;
         const maxAge = Math.max(0, ...d.ageCurveMin);
         ctx.recorder.event('jso:burst', { ageCurveMin: d.ageCurveMin, peakParallel: d.peakParallel, peakByHost: d.peakByHost });
@@ -196,8 +207,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           perHostWithin: Object.values(d.peakByHost).every((n) => n <= sc.perHost),
           maxAgeWithinTarget: maxAge <= sc.queueAgeTargetMin,
           recoveredToZero: lastAge === 0,
+          deadReassigned: w.executor.eventLog().filter(e => e.kind === 'capsule-reassigned' && e.shardKey === victim?.shardKey).length,
+          doubleSigns: [...signs.values()].filter(n => n > 1).length,
           dropped: w.executor.droppedShardCount(),
-        }, { completed: 86, peakWithinCap: true, perHostWithin: true, maxAgeWithinTarget: true, recoveredToZero: true, dropped: 0 },
+        }, { completed: 86, peakWithinCap: true, perHostWithin: true, maxAgeWithinTarget: true, recoveredToZero: true, deadReassigned: 1, doubleSigns: 0, dropped: 0 },
         { ageCurveMin: d.ageCurveMin, peakByHost: d.peakByHost });
       } finally { w.close(); }
     },

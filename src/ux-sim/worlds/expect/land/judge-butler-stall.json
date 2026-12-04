@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/JUDGE-BUTLER-STALL": {
+      "expect": "red",
+      "reason": "A signable queue item left waiting by an unresponsive butler needs a successor or escalation.",
+      "redReason": "no successor or escalation for stalled signable butler queue"
+    }
+  }
+}

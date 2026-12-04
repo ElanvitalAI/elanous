@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COS-CALIBRATE-AUTO-ADOPT": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "Signed-cap delegation, decision escalation, reject, rollback, deduplication and planner rates are exercised against isolated devices."
+    }
+  }
+}

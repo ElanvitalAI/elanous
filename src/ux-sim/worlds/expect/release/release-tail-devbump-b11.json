@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-TAIL-DEVBUMP-B11": {
+      "expect": "red",
+      "reason": "An untracked cut draft must be excluded without blocking dev-bump.",
+      "redReason": "dev-bump rejects an untracked cut draft instead of excluding it"
+    }
+  }
+}

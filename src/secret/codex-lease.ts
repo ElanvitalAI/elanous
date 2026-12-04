@@ -50,9 +50,6 @@ export const CODEX_LEASE_TTL_FLOOR_MS = 5 * 60_000;
 // 출처: 내부 문서 `HQ-CREDENTIAL-VAULT` §8 D1 «50% 갱신»
 /** `--renew` re-issues once this fraction of the lease life has passed. */
 export const CODEX_LEASE_RENEW_AT_FRACTION = 0.5;
-// 출처: 내부 문서 `HQ-CREDENTIAL-VAULT` §1 (OP codex-mirror-loop.sh:6-22 하드코딩 호스트 목록)
-/** Host allow-list = today's mirror target list (seat-state/OP/tools/codex-mirror-loop.sh:6 · OP 11-12 · 11-16). */
-export const CODEX_LEASE_HOSTS: readonly string[] = ['msb1', 'gcp1', 'gcp2', 'aws1', 'aws2', 'minih', 'minim5'];
 /** Remote store the non-owner Codex provider reads (`codexOwnerMirrorAuthPath`), relative to the remote $HOME.
  *  Source: REMOTE_CODEX_CLI_MIRROR_DIR in src/task-agent/parent-host.ts. */
 export const CODEX_LEASE_REMOTE_DIR = '.elanous/remote-parent-credentials/cli-mirror';
@@ -129,7 +126,7 @@ export function parseLeaseTarget(raw: string, deps: Pick<CodexLeaseDeps, 'allowe
     return { kind: 'config-dir', path };
   }
   const host = value.toLowerCase();
-  if (!HOST_RE.test(host) || !deps.allowedHosts().includes(host)) throw new CodexLeaseRefusedError('target-not-allowed', 'host not in mirror target list');
+  if (!HOST_RE.test(host) || !deps.allowedHosts().includes(host)) throw new CodexLeaseRefusedError('target-not-allowed', 'host not a worker in the world registry');
   if (host === deps.ownerHost()) throw new CodexLeaseRefusedError('target-is-owner-store', 'owner host');
   return { kind: 'host', host, remoteDir: CODEX_LEASE_REMOTE_DIR };
 }
@@ -458,6 +455,7 @@ export async function defaultCodexLeaseDeps(): Promise<CodexLeaseDeps> {
     import('../nexus/config/secrets/cred-owner.js'), import('../oauth/store.js'), import('../elanous-config-dir.js'), import('../oauth/codex.js'),
   ]);
   const { defaultSshRunner } = await import('../task-agent/parent-host.js');
+  const { workerHosts } = await import('../kit/resource-facts/route.js');
   return {
     now: () => Date.now(),
     ownerHost: () => credOwner.normalizeCredentialHost(getUserConfig().hq?.hostName || hostname()),
@@ -465,7 +463,8 @@ export async function defaultCodexLeaseDeps(): Promise<CodexLeaseDeps> {
     ownerStorePath: () => store.authStorePath(),
     stateRoot: () => configDir.getElanousConfigDir(),
     allowedRoots: () => defaultCodexLeaseRoots(),
-    allowedHosts: () => CODEX_LEASE_HOSTS,
+    // GUARDIAN-SPOT-WORKERS (CEO 12-04): the mirror targets are the world registry's worker hosts (spot hosts included) — no host list.
+    allowedHosts: () => workerHosts(),
     refreshOwnerAccount: async (account) => {
       const result = await codex.refreshCodexAccountHome(account);
       if (!result.ok) throw new Error(result.kind);

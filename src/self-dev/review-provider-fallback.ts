@@ -21,7 +21,7 @@ import { resolveModelAlias } from '../intelligence-map/model-alias.js';
 import { getProvider, inferProviderFromModel, resolveReviewModelAlias, type LLMProvider } from '../llm.js';
 import { acpLlmProviderForModel } from '../llm/acp-llm/route.js';
 import { spawnSync } from 'node:child_process';
-import { claudeBackend, resolveBackendSpawn } from '../agent-mission/driver.js';
+import { claudeBackend, resolveBackendSpawn } from '../agent-mission/backends.js';
 import { checkClaudeSubscription } from '../agent-mission/claude-subscription.js';
 import { getAcpBackend, type AcpBackendSpec } from '../acp/backend-registry.js';
 import { resolveAcpBinPath, type AcpBinResolution } from '../acp/client.js';

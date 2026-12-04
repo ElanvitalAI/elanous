@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-SPACES-HANDOFF": {
+      "expect": "green",
+      "reason": "Desktop browser pane separates spaces and hands login and 2FA back on the same tab.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

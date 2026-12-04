@@ -1,0 +1,4 @@
+# Shared hand-action exclusion: dead-owner expiry, post-action quiet period, and live renewal.
+active_ms: 300000
+quiet_ms: 60000
+renew_ms: 30000

@@ -1,8 +1,9 @@
 // ── Session persistence ──
 //
-// JSONL-backed conversation log. Design heavily borrowed from
-// claude-code-fork (`~/.claude/projects/.../{sessionId}.jsonl`) but
-// stripped to the minimum needed here:
+// JSONL-backed conversation log. Independent implementation; the
+// on-disk layout idea is modelled on Claude Code's public behaviour
+// (`~/.claude/projects/.../{sessionId}.jsonl`, no code taken), kept
+// to the minimum needed here:
 //
 //   - One JSONL file per session — append-only for crash-safety.
 //   - One index.json listing SessionMeta entries (id, title, counts,
@@ -206,7 +207,7 @@ function activeFile(): string { return join(stateRoot(), 'active'); }
 /** Persisted provenance for the surface that first created a session.
  * This deliberately differs from SessionSurface (subscription identity) and
  * DaemonSessionOrigin (daemon transport vocabulary). */
-export type SessionSource = 'cli' | 'telegram' | 'discord' | 'pwa' | 'native' | 'tui' | 'voice' | 'unknown';
+export type SessionSource = 'cli' | 'telegram' | 'discord' | 'slack' | 'pwa' | 'native' | 'tui' | 'voice' | 'unknown';
 
 /** Persisted protocol path, independent from the surface that created the session.
  * Absent means no transport was declared; legacy records remain transport-unknown. */

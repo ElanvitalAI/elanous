@@ -134,13 +134,14 @@ export interface ImplementStageUnitSeam {
 export const IMPLEMENT_STAGE_UNITS: readonly ImplementStageUnitSeam[] = [
   { stage: 'implement', call: 'implement@1', nodes: ['implement'], entry: 'implement',
     outputs: ['diff', 'evidence', 'result'],
-    exits: [{ exit: 'done', to: 'gate' }, { exit: 'rework', to: 'gate' }, { exit: 'failed', to: 'gate' }] },
+    exits: [{ exit: 'done', to: 'gate' }, { exit: 'rework', to: 'gate' }, { exit: 'failed', to: 'gate' },
+      { exit: 'sync', to: 'main-sync' }, { exit: 'open', to: 'open-pr' }] },
   { stage: 'gate', call: 'gate@1', nodes: ['gate'], entry: 'gate',
-    outputs: ['gate-verdict', 'evidence'],
+    outputs: ['result', 'evidence'],
     exits: [{ exit: 'pass', to: 'review' }, { exit: 'fail', to: 'rework' },
       { exit: 'sync', to: 'main-sync' }, { exit: 'open', to: 'open-pr' }] },
   { stage: 'review', call: 'review@1', nodes: ['review'], entry: 'review',
-    outputs: ['verdict', 'must-fix', 'evidence'],
+    outputs: ['result', 'evidence'],
     exits: [{ exit: 'pass', to: 'main-sync' }, { exit: 'fail', to: 'rework' },
       { exit: 'sync', to: 'main-sync' }, { exit: 'open', to: 'open-pr' }] },
   { stage: 'git', call: 'git@1', nodes: ['main-sync', 'open-pr'], entry: 'main-sync',
@@ -206,7 +207,10 @@ export function implementLoopUnitSpec(): GraphTemplateSpec {
     outcome('review', 'review'),
     outcome('git', 'main-sync'),
     outcome('git', 'open-pr'),
-    { from: 'rework', to: 'implement' },
+    { from: 'rework', to: 'implement', fallback: [
+      { node: 'main-sync', requires: ['mergeMain', 'commitWork'] },
+      { node: 'open-pr', requires: [] },
+    ] },
     { from: 'regate', to: 'open-pr' },
   ];
   return {

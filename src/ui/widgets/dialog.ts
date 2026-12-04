@@ -14,7 +14,7 @@
 //
 // Buttons can declare shortcut letters that trigger them directly
 // regardless of focus (modal key capture), matching the
-// claude-code-fork PermissionPrompt ergonomics.
+// permission-prompt ergonomics of Claude Code's UX (no code taken).
 //
 // IDX-6 Phase 4 (2026-04-19): optional ThemeTokens propagate to the
 // Button children and to the BoxView border via ansiForPair. When

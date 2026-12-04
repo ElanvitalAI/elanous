@@ -28,6 +28,19 @@ async function fixture(run: (dir: string, write: (body: Record<string, unknown>)
   try { await run(dir, write); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+test('missing graph snapshot retains v2 policy and does not bypass plugin declarations', () => fixture((dir, write) => {
+  const file = join(dir, 'missing.yaml');
+  const source = `apiVersion: elanous.dev/graph/v2\n` +
+    `graph: { id: snapshot-flow, version: 1.0.0, layer: flow, purpose: Run a declared graph }\n` +
+    `allow: { recipes: [] }\n` +
+    `entry: work\nnodes:\n  - { id: work, type: gate }\nedges:\n  - { from: work, to: done }\nterminal: [done]\n`;
+  expect(() => loadGraphManifestForFile(file, 'snapshot-flow')).toThrow();
+  expect(loadGraphManifestForFile(file, 'snapshot-flow', source)?.graphId).toBe('snapshot-flow');
+  expect(() => loadGraphManifestForFile(file, 'other-flow', source)).toThrow('graph.manifest-denied');
+  write({ graphs: ['./missing.yaml'], graphManifests: { 'snapshot-flow': { purpose: 'Declared', allow: { recipes: [] }, hitl: [] } } });
+  expect(() => loadGraphManifestForFile(file, 'snapshot-flow', source)).toThrow();
+}));
+
 test('generic graph plugin loader binds arbitrary graph IDs to their plugin declarations', () => fixture((dir, write) => {
   writeFileSync(join(dir, 'flow.yaml'), graph('custom-flow'));
   write({ graphs: ['./flow.yaml'], graphManifests: { 'custom-flow': { purpose: 'Run a custom flow', allow: { recipes: [] }, hitl: [] } } });

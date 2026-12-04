@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 // tool calls (which the model is actively reasoning about) stay
 // fully visible.
 
-import type { ContentBlock, LLMMessage } from '../llm.js';
+import type { ContentBlock, LLMMessage } from '../llm/types.js';
 import {
   appendArchiveEntry,
   archiveReferencePath,

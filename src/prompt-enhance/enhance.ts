@@ -12,7 +12,7 @@
 //
 // 재사용: streamLLM(가산 스캐폴드 생성)·debug.log(관측). 원문 임베딩은 결정론(구조적 보존 보장).
 import { tierModel } from '../llm/model-defaults.js';
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { streamRoleLlm } from '../llm/role-stream.js';
 import { debug } from '../debug/log.js';
 import type { LLMUsage } from '../prompt-cache/types.js';

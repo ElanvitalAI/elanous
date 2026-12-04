@@ -1,0 +1,35 @@
+# OP-PURPOSE-ANCHOR-CONVENE · OP 3축 블록 + 재조정 계약 (대표 12-03 04:5x «OP 가 큰 것을 봐야 함을 계속 잊나» ·
+# 12-04 15:20 «OP 목적 3가지 = 조직·KPI 점검·조정 · 메시지 전달 구조를 OP 스스로 알게» · 15:49 «KPI 를 OP 가 인지하고 재조정»).
+#
+# S: eln OP 의 깨움 입력은 낱건 계약(passive-results · resource-opt RX 행)이다 — 목적 3축은 liaison-map OP area 줄과
+#    자리 문서(AGENTS.local.md)에만 정적으로 있고, 지금 숫자는 어느 턴에도 없었다. 그래서 주의가 낱건으로 끌려갔다.
+# C: KPI 가 기준 밑이어도 OP 턴이 그 단계 주인에게 «원인·행동·기한» 을 묻고 끝나야 한다는 강제가 없었다 — 빼먹어도 아무도 모른다.
+# Q: 매 OP 턴 첫 블록에 3축 지금 값을 싣고, KPI 하락이면 한 병목 단계 주인에게 조치하거나 «조치 없음: 이유» 로 끝나게 하려면?
+# A: 이 정책 ⊕ src/kit/op-purpose(index.ts 순수 · live.ts 사실 읽기·원장) — repl 의 휘발 구역(buildReplVolatileContext) 맨 앞:
+#    ① 조직(주인 없는 칸 · SLA 넘긴 ✋ · 결정 대기) · KPI(착지/초록 vs 목표 · 가장 모자란 단계 → liaison-map 주인 · 왜? 카드)
+#       · 전달 구조(OP 수신/h · COS 경유 % · 미답 결정) — 사실은 cache_max_age_sec 동안 캐시(싸게)
+#    ② 착지/초록이 목표 × kpi.below_ratio 밑이면 «재조정 계약» 줄: 병목 단계 하나 + 그 주인(liaison-map kpi_tree → R&R A)
+#    ③ 턴 끝 판정: 그 주인에게 간 OP 우편 본문에 contract.action_fields 가 다 있으면 actioned · 답 마지막에
+#       contract.no_action_markers 하나 + 이유면 no-action · 둘 다 없으면 missed(다음 턴 블록에 «직전 누락» · eln fed kpi 줄)
+#    ④ KPI kpi_drop_actioned_ratio = (actioned + no-action) ÷ 판정된 요구 — eln fed kpi 와 eln op purpose 가 같은 원장을 읽는다.
+# 목표 숫자(착지 20 · 초록 10)는 여기 적지 않는다 — situation.json targets(= graphs/policies/throughput-targets.yaml)가 정본.
+# KPI 하락 «왜?» 카드(graphs/policies/kpi-why.yaml · KPI-DROP-WHY-30M)는 다시 만들지 않는다 — 블록이 그 카드 상태를 읽어 보여 준다.
+schema: op-purpose/1
+
+seats: [OP]                       # 이 블록을 매 턴 받는 자리(liaison-map 행위자 주소)
+cache_max_age_sec: 300            # 3축 사실 캐시(≤ 5분) — 원장·우편함·결정 원장을 매 턴 다시 읽지 않는다
+window: 1h                        # OP 수신/h · COS 경유 비율 · fed kpi 재조정 줄의 창
+
+org:
+  decision_wait_min: 30           # 이 분보다 오래 열린 결정 = 결정 대기(미답)로 센다
+
+kpi:
+  below_ratio: 1.0                # 착지/h 또는 초록/h 가 목표 × 이 값보다 작으면 재조정 계약이 선다
+
+contract:
+  ledger: snapshots/op-readjust.jsonl      # {stateRoot} 기준 상대경로(.. 금지) — 요구·판정 원장
+  action_fields: [원인, 행동, 기한]          # 주인에게 간 OP 우편 본문에 «이름 = 값» 또는 «이름: 값» 으로 다 있어야 actioned
+  no_action_markers: ['조치 없음:', 'no action:']   # 답 본문에 이 표지 + 이유(min_reason_chars 이상)면 no-action
+  min_reason_chars: 4
+  quiet_after_kept_min: 30        # 같은 단계→주인에 조치(또는 이유 있는 무조치)한 뒤 이 분 동안은 다시 요구하지 않는다
+  stale_pending_min: 60           # 판정 못 받은 요구가 이 분을 넘으면 unjudged(턴이 끝나지 않음 · 비율에서 뺀다)

@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import type { TrainWorkerPolicy } from './train-worker-policy.js';
 import { parseMachinePoolDeclarations, type MachinePoolDeclaration } from './machine-pool-inventory.js';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -131,14 +132,8 @@ export interface SlotLeaseRecord {
   reasonCode?: SlotLeaseDeniedReasonCode;
 }
 
-/** Human-authored, durable policy for the train worker supervisor. */
-export interface TrainWorkerPolicy {
-  minWorkers: number;
-  maxWorkers: number;
-  scaleDownCpuPercent: number;
-  scaleUpCpuPercent: number;
-  gateReserveWorkers: number;
-}
+// TrainWorkerPolicy lives in a leaf type module so user-config/schema.ts can name it without loading this ledger (CHAIN-CUT-4).
+export type { TrainWorkerPolicy } from './train-worker-policy.js';
 
 /** A provider-reported cumulative monthly total; ingestion authority is established by its adapter. */
 export interface GuardianCostSnapshot {
@@ -197,6 +192,7 @@ export type GuardianHostLeaseAdmissionDeniedEvent = { event: 'guardian-host-leas
 
 export type ResourceLedgerEvent =
   | { event: 'llm-proxy-call'; at: string; host: string; seat: string; purpose: string; pr?: number; model: string; inputTokens: number | null; outputTokens: number | null; costUsd: number | null; costBasis: 'subscription' | 'reported' | 'estimate' | 'unknown'; status: 'ok' | 'error' }
+  | { event: 'cloud-lifecycle'; at: string; host: string; action: 'start' | 'stop' | 'repair'; phase: 'requested' | 'confirmed' | 'failed'; actor: string; reason: string; state: 'running' | 'stopped' | 'unknown'; hourlyUsd: number | null }
   | { event: 'lease-created'; at: string; lease: ResourceLease }
   | { event: 'lease-heartbeat'; at: string; id: string; heartbeatAt: string; resources?: ResourceLease['resources'] }
   | { event: 'lease-ended'; at: string; id: string; reason: string; stoppedBy: string }
@@ -344,6 +340,12 @@ export function recordHostReadinessHeartbeat(heartbeat: HostReadinessHeartbeat, 
   withLedgerLock(path, () => appendEvent(event, path));
 }
 
+/** GUARDIAN-BRAIN-ROUTER — persist one brain supply fact (kit/brain-door receptor ⊕ probe). Validated like every line. */
+export function recordBrainObservation(event: Extract<ResourceObservationEvent, { event: 'brain-observed' }>, path = resourceLedgerPath()): void {
+  parseResourceLedgerEvents(`${JSON.stringify(event)}\n`);
+  withLedgerLock(path, () => appendEvent(event, path));
+}
+
 /** Resource-ledger view for callers that need explicit forward-compatibility observations. */
 export function readResourceLedgerWithObservations(path = resourceLedgerPath()): {
   events: ResourceLedgerEvent[];
@@ -356,7 +358,7 @@ export function readResourceLedgerWithObservations(path = resourceLedgerPath()):
 }
 
 const KNOWN_RESOURCE_LEDGER_EVENT_TYPES = new Set([
-  'llm-proxy-call',
+  'llm-proxy-call', 'cloud-lifecycle',
   'lease-created', 'lease-heartbeat', 'lease-ended', 'lease-reaped', 'pool-declared', 'pool-pod-receipt',
   'lease.requested', 'lease.granted', 'lease.queued', 'lease.denied', 'lease.released', 'lease.expired', 'lease.violation',
   'guardian-host-lease', 'guardian-host-lease-conflict', 'guardian-host-lease-admitted', 'guardian-host-lease-admission-denied',
@@ -395,6 +397,14 @@ function parseResourceLedgerEventsWithObservations(text: string): {
     }
     const row = value as Record<string, unknown>;
     if (!validTimestamp(row.at)) throw new Error(`resource ledger invalid event at line ${index + 1}`);
+    if (eventType === 'cloud-lifecycle') {
+      if (!validHost(String(row.host ?? '')) || !validGuardianText(row.actor) || !validGuardianText(row.reason)
+        || !['start', 'stop', 'repair'].includes(String(row.action))
+        || !['requested', 'confirmed', 'failed'].includes(String(row.phase))
+        || !['running', 'stopped', 'unknown'].includes(String(row.state))
+        || !(row.hourlyUsd === null || (typeof row.hourlyUsd === 'number' && Number.isFinite(row.hourlyUsd) && row.hourlyUsd >= 0)))
+        throw new Error(`resource ledger invalid cloud lifecycle at line ${index + 1}`);
+    }
     if (eventType === 'lease-created') {
       const lease = row.lease;
       if (!isRecord(lease) || !validGuardianText(lease.id) || !validFp(String(lease.fp ?? ''))
@@ -1078,6 +1088,14 @@ function withLedgerLock(path: string, action: () => void): void {
 
 function appendEvent(event: ResourceLedgerEvent, path: string): void {
   appendFileSync(path, `${JSON.stringify(event)}\n`, { encoding: 'utf8', flag: 'a' });
+}
+
+/** Append a validated lifecycle observation to this ledger, refusing test-to-production writes. */
+export function recordCloudLifecycleEvent(event: Extract<ResourceLedgerEvent, { event: 'cloud-lifecycle' }>, path = resourceLedgerPath()): void {
+  // Validate before writing, so a malformed event cannot poison subsequent reads.
+  parseResourceLedgerEvents(JSON.stringify(event));
+  if (refuseProductionLedgerWriteInTest(dirname(path), 'resource-ledger')) throw new Error('cloud lifecycle: production ledger refused in test');
+  withLedgerLock(path, () => appendEvent(event, path));
 }
 
 /** WORLD-REGISTRY — append world events (validated first) under one ledger lock. */

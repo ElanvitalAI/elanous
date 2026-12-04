@@ -18,7 +18,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 //
 //   3. Co-Authored-By trailer is appended automatically so every
 //      LLM-authored commit is attributable. Matches the convention
-//      used in prior PRs (claude-code-fork / this repo).
+//      used in this repo's prior PRs (and by Claude Code).
 //
 //   4. Hooks run by default. `--no-verify` is refused unless the
 //      caller passes `skipHooks: true` AND provides a written reason.

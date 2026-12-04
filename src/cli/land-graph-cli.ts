@@ -13,7 +13,7 @@
  */
 import type { Command } from 'commander';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -34,7 +34,7 @@ import { capacityOrder, loadCapacityPolicy } from '../land-graph/land-check-host
 import { hostUnavailable, strandedReceipts, type Stranded } from '../land-graph/receipt-rehome.js';
 import * as stageSlots from '../kit/stage-slots/live.js';
 import { isCapacityWait, landSignalOf, landSmartMergeSignalOf } from '../kit/stage-slots/index.js';
-import type { RefreshResult } from '../land-graph/finisher.js';
+import type { FinishJob, RefreshResult } from '../land-graph/finisher.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
@@ -43,6 +43,7 @@ import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/sma
 import { deletionLines as smartMergeDeletionLines, refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
 import { isPrStillOpenWithLsRemoteFallback, resolvePrViaLsRemote, resolveSmartMergePrTarget } from '../kit/smart-merge/pr-ref-resolve.js';
 import { autofixPr, redRaw } from '../land-graph/autofix.js';
+import { loadRefusalHealPolicy, pickRedLine } from '../land-graph/refusal-heal.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy, type GhGovernorPolicy } from '../kit/gh-governor/index.js';
 import {
@@ -108,6 +109,14 @@ export function ghInvocation(args: string[], repo: LandRepo): { args: string[]; 
 
 const hqRepo = () => join(homedir(), 'elanous-hq', 'repo.git');
 const landTarget = (cfg: LandConfig = readConfig()) => resolveLandRepo({ cfgRepo: cfg.repo, defaultRoot: hqRepo() });
+
+/** Refresh the land's local git latest for these PRs (git fetch only · API 0) — for readers that never call listPrs (the land
+ *  train's queue intake). Works through a GitHub cooldown, when the open-PR snapshot (and so listPrs) is refused. */
+export function refreshLandLocalGit(prNumbers: readonly number[]): void {
+  const target = landTarget(); const pol = liveGhGovernorPolicy();
+  if (!pol || !target.root || !existsSync(target.root)) return;
+  refreshLocalGitLatestAtTickStart({ slug: target.slug, cwd: target.root }, { stateRoot: effectiveInstanceRoot(), repo: target.root, now: Date.now, policy: pol, prNumbers: [...prNumbers] });
+}
 
 const noRepo = (repo: LandRepo) => { if (!repo.slug && !repo.root) throw new Error('no repo: set GH_REPO or config land.graph.repo (gh would read the cwd, which is the installed package)'); };
 /** One gh call through the governed door (src/git-fs/gh-cli.ts · kit/gh-governor): cooldown / budget refusals throw GhGovernorRefusal. */
@@ -211,17 +220,22 @@ export function readReceipt(dir: string, o: { red?: boolean; expectedPr?: number
 }
 
 /** Local copies of focused.raw a receipt dir may carry (seat mirrors: <dir>/focused.raw · raws/ · raw/), then the host temp rawDir. */
-export function localFocusedRaw(r: Receipt): string | null {
+function localFocusedResult(r: Receipt): { raw: string | null; invalid: boolean } {
   const cands = [join(r.dir, 'focused.raw'), join(r.dir, 'raws', 'focused.raw'), join(r.dir, 'raw', 'focused.raw'), ...(r.rawDir ? [join(r.rawDir, 'focused.raw')] : [])];
+  let invalid = false;
   for (const p of cands) {
     try {
       if (!statSync(p).isFile()) continue;
       const buf = readFileSync(p);
-      if (r.focusedSha && createHash('sha256').update(buf).digest('hex') !== r.focusedSha) continue; // a copy from another run is not this receipt's raw
-      return buf.toString('utf8');
+      if (!r.focusedSha || !/^[a-f0-9]{64}$/.test(r.focusedSha) || createHash('sha256').update(buf).digest('hex') !== r.focusedSha) { invalid = true; continue; }
+      return { raw: buf.toString('utf8'), invalid };
     } catch { /* missing → next */ }
   }
-  return null;
+  return { raw: null, invalid };
+}
+
+export function localFocusedRaw(r: Receipt): string | null {
+  return localFocusedResult(r).raw;
 }
 
 /**
@@ -279,7 +293,8 @@ export function createLedgerSshGrep(run: SshRun, unavailable: (host: string) => 
     const off = (() => { try { return unavailable(host); } catch { return null; } })();
     if (off) return { ok: false, stdout: '', missing: false, skipped: off };
     if (down.has(host)) return { ok: false, stdout: '', missing: false };
-    const out = run(host, `f='${rawDir}/focused.raw'; [ -f "$f" ] || { echo RAW-MISSING; exit 3; }; grep -hE '^ ?[0-9]+ (pass|fail)' "$f"`);
+    const path = `'${`${rawDir}/focused.raw`.replace(/'/g, `'\\''`)}'`;
+    const out = run(host, `f=${path}; [ -f "$f" ] || { echo RAW-MISSING; exit 3; }; cat -- "$f"`);
     if (out.status === 255 || out.status === null) down.add(host);
     return { ok: out.status === 0, stdout: out.stdout, missing: out.status === 3 && /RAW-MISSING/.test(out.stdout) };
   };
@@ -292,13 +307,15 @@ const sshGrep: RemoteGrep = createSshGrep();
  * mirrors receipt.json + SUMMARY.json only. When the raw is gone the step exit is all that is left (`swept`).
  */
 export function readFocused(r: Receipt, remote: RemoteGrep = sshGrep): Focused {
-  const local = localFocusedRaw(r);
-  if (local !== null) return parseFocused(local);
-  if (r.rawDir) {
-    const out = remote(r.host, r.rawDir);
-    if (out.ok) return parseFocused(out.stdout);
-    if (!out.missing) return 'unreadable'; // host unreachable: the raw may still be there
+  const local = localFocusedResult(r);
+  if (local.raw !== null) return parseFocused(local.raw);
+  if (!r.rawDir) return 'unreadable';
+  const out = remote(r.host, r.rawDir);
+  if (out.ok) {
+    if (!r.focusedSha || !/^[a-f0-9]{64}$/.test(r.focusedSha) || createHash('sha256').update(out.stdout, 'utf8').digest('hex') !== r.focusedSha) return 'unreadable';
+    return parseFocused(out.stdout);
   }
+  if (!out.missing || local.invalid) return 'unreadable';
   return typeof r.focusedExit === 'number' ? { swept: true, exit: r.focusedExit } : 'unreadable';
 }
 
@@ -306,7 +323,7 @@ export function parseFocused(text: string): Focused {
   // bun summary lines: « 26 pass» / « 0 fail» (one leading space). Last match wins — a raw may hold a baseline run first.
   const last = (re: RegExp) => { let m: RegExpExecArray | null = null; for (const x of text.matchAll(re)) m = x; return m; };
   const pass = last(/^\s*(\d+) pass\s*$/gm); const fail = last(/^\s*(\d+) fail\s*$/gm);
-  return pass ? { pass: Number(pass[1]), fail: fail ? Number(fail[1]) : 0 } : 'unreadable';
+  return pass && fail ? { pass: Number(pass[1]), fail: Number(fail[1]) } : 'unreadable';
 }
 
 const readJsonFile = (p: string): Record<string, unknown> | null => {
@@ -752,6 +769,10 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     stageSignal(res, newRows, tickStart) {
       stageSlots.recordStageSignal(landSignalOf(res, newRows, slots, tickStart, new Date()));
     },
+    stageCarrySignal(at, why) {
+      stageSlots.recordLandCarriedSignal(at, why);
+    },
+    stageCarryIntervalMs: stageSlots.landCarryIntervalMs() ?? undefined,
     stageSmartMergeSignal(res, outcomes, ledger) {
       const waiting = res.decisions.filter(isCapacityWait).length;
       const sig = landSmartMergeSignalOf(outcomes, ledger, waiting, slots, new Date());
@@ -1021,6 +1042,7 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
   return {
     repairCell: {
       policy: () => loadRepairCellPolicy(),
+      redLine: (dir, step) => { const raw = redRaw(dir, step); return raw ? pickRedLine(raw) : null; },
       board() {
         const version = readBoardPointer();
         return version ? { version, ids: new Set(listChecklist(version).items.map(i => i.id)) } : null;
@@ -1202,26 +1224,78 @@ function guardianPick(avoid: string): string | null {
   return r.status === 0 ? (r.stdout ?? '').trim().split('\n').pop() ?? null : null;
 }
 
+/**
+ * LAND-REFUSAL-SELF-HEAL ②: the finisher's pregate cwd — a land-owned detached work tree of `repo` (no files checked out).
+ * pregate pushes the head object from its cwd to mirror-push hosts (gcp4 …) and refuses outside a work tree
+ * (PREGATE_REFUSED NOT_GIT_CWD); the shared checkout root is a git dir, not a work tree (12-04: 44/60 finisher pregates).
+ * The work tree shares the object store, so a head fetched into `repo` is visible here. null = could not make one.
+ */
+export function pregateCwd(repo: string, stateRoot = effectiveInstanceRoot()): string | null {
+  const dir = join(stateRoot, 'land-graph', 'pregate-cwd');
+  const inside = (d: string) => spawnSync('git', ['-C', d, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', timeout: 30_000 }).stdout?.trim() === 'true';
+  if (existsSync(dir) && inside(dir)) return dir;
+  if (inside(repo)) return repo; // a plain clone is a work tree already
+  const g = gitAt(repo, { timeoutMs: 60_000 });
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true }); // a leftover that is not a work tree (pruned · moved)
+  g(['worktree', 'prune']);
+  const r = g(['worktree', 'add', '--detach', '--no-checkout', '--force', dir, 'origin/main']);
+  return r.status === 0 && inside(dir) ? dir : null;
+}
+
 /** Detached `pregate <PR> --light` (the RES launcher picks the least-loaded host) · log under the land-graph state dir. */
 export function finisherDeps(target: LandRepo, repo: string, hosts: readonly string[] = defaultRetryHosts()): NonNullable<LandDeps['finisher']> {
   return {
+    executionProof(job: FinishJob) {
+      try {
+        if (!job.log || readFileSync(`${job.log}.exit`, 'utf8').trim() !== '0') return null;
+        let final: Record<string, unknown> | null = null;
+        for (const line of readFileSync(job.log, 'utf8').split(/\r?\n/)) {
+          if (!line.startsWith('{')) continue;
+          try { const v: unknown = JSON.parse(line); if (v && typeof v === 'object' && !Array.isArray(v)) final = v as Record<string, unknown>; } catch { /* unrelated output */ }
+        }
+        if (!final || !['GATES_PASS_REVIEW_REQUIRED', 'LIGHT_PASS_NOT_FULL_GATE'].includes(String(final.status)) || final.head !== job.head || typeof final.host !== 'string' || !/^[\w.-]{1,64}$/.test(final.host) || typeof final.receiptSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(final.receiptSha256)) return null;
+        const dir = join(seatState(), 'RES', 'evidence', 'PREGATE-GREEN', `${job.pr}-${job.head.slice(0, 12)}-${final.host}`);
+        const raw = readFileSync(join(dir, 'receipt.json'));
+        if (createHash('sha256').update(raw).digest('hex') !== final.receiptSha256) return null;
+        const summary = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8')) as Record<string, unknown>;
+        if (summary.receiptSha256 !== final.receiptSha256 || summary.status !== final.status) return null;
+        const receipt = readReceipt(dir, { red: true, expectedPr: job.pr });
+        if (!receipt || receipt.head !== job.head || receipt.host !== final.host || receipt.focusedExit !== 0) return null;
+        const focusedRaw = localFocusedRaw(receipt);
+        if (focusedRaw === null) return null;
+        const focused = parseFocused(focusedRaw);
+        if (focused === 'unreadable' || 'swept' in focused || focused.fail !== 0 || focused.pass <= 0) return null;
+        return { exit: 0, receiptBound: true, baseline: !!receipt.focusedBaseline, tscTimeout: !!redVerdict(receipt)?.tscTimeout };
+      } catch { return null; }
+    },
     launchPregate(pr, opts) {
       const tool = join(seatState(), 'RES', 'tools', 'pregate');
       if (!existsSync(tool)) return { ok: false, why: `${tool} missing` };
       const dir = join(effectiveInstanceRoot(), 'land-graph', 'finisher'); mkdirSync(dir, { recursive: true });
       const log = join(dir, `${pr.number}-${pr.head.slice(0, 12)}.log`);
+      // LAND-REFUSAL-SELF-HEAL ②: run from a work tree holding the head (pregate pushes it from cwd to mirror hosts).
+      // No work tree could be made → the old cwd: a mirror-push host refuses NOT_GIT_CWD, settle relaunches it (bounded) and a
+      // dead end past the bound is a LAND-REPAIR cell; a self / ssh host still gates from here.
+      const cwd = pregateCwd(repo) ?? repo;
+      if (spawnSync('git', ['-C', cwd, 'cat-file', '-e', `${pr.head}^{commit}`], { timeout: 30_000 }).status !== 0) {
+        spawnSync('git', ['-C', cwd, 'fetch', '-q', 'origin', `pull/${pr.number}/head`], { timeout: 120_000 }); // Source: one PR ref fetch
+      }
+      const heal = (() => { try { return loadRefusalHealPolicy(); } catch { return null; } })(); // unreadable → settle reads no refusal either
+      if (heal) appendFileSync(log, `${heal.launchLine} ${new Date().toISOString()} pr=${pr.number} head=${pr.head.slice(0, 12)} cwd=${cwd}\n`);
       const fd = openSync(log, 'a');
       try {
         // PREGATE-RETRY: a tsc-timeout re-run goes to the next host of the rotation, never the one that timed out.
         const host = opts?.avoidHost ? retryHost(opts.avoidHost, hosts) : '';
         const args = [tool, String(pr.number), '--light', ...(host ? ['--host', host] : [])]; // '' = no routable host → pregate auto-picks
-        const child = spawn('sh', args, { detached: true, stdio: ['ignore', fd, fd], cwd: repo,
+        const wrapper = 'status=$1; shift; sh "$@"; rc=$?; printf "%s\\n" "$rc" > "$status.tmp" && mv "$status.tmp" "$status"; exit "$rc"';
+        const child = spawn('sh', ['-c', wrapper, 'pregate-wrapper', `${log}.exit`, ...args], { detached: true, stdio: ['ignore', fd, fd], cwd,
           env: { ...process.env, PATH: landToolPath(process.env.PATH), ...(target.slug ? { GH_REPO: target.slug } : {}) } });
         child.unref();
         return child.pid ? { ok: true, pid: child.pid, log } : { ok: false, why: 'spawn failed' };
       } catch (e) { return { ok: false, why: String(e).slice(0, 120) }; } finally { closeSync(fd); }
     },
     alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
+    readLog(path) { try { return readFileSync(path, 'utf8'); } catch { return null; } },
     refresh: (pr, ctx) => refreshBranch(repo, pr, ctx),
     autofix(pr, red) {
       // LAND10-AUTOFIX-LANE: only the mechanical red the ratchets named · plain push (the same PR lock as smart-merge).
@@ -1483,6 +1557,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   const land = program.command('land').description('Land graph — judge → land under judge-kingdom autonomy (shadow by default)');
   (require('./land-overlap-cli.js') as typeof import('./land-overlap-cli.js')).registerLandOverlapCommand(land); // FEATURE-OVERLAP-MAP
   (require('./land-writers-cli.js') as typeof import('./land-writers-cli.js')).registerLandWritersCommand(land, deps); // LAND-WRITERS-ONE
+  (require('./land-train-cli.js') as typeof import('./land-train-cli.js')).registerLandTrainCommand(land); // LAND-TRAIN-BUNDLE
   const graph = land.command('graph').description('Land graph status · plan · tick · replay · synth');
   graph.command('status').option('--json').action((o: { json?: boolean }) => handle(async () => {
     const d = deps(); const rows = readLedger(d.stateRoot).filter(r => !r.synthetic);
@@ -1793,6 +1868,43 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         ? JSON.stringify(out)
         : `smart-merge #${pr} ${r.result}${'newHead' in r ? ` → ${r.newHead.slice(0, 12)}` : ''}${resolved.source === 'git-ls-remote' ? ` [ls-remote ${branch}]` : ''}${redecided ? ` · status→${redecided.action}${redecided.cls ? `(${redecided.cls})` : ''} (${redecided.elapsedMs}ms)` : ''}${'why' in r ? ` · ${r.why}` : ''}${'card' in r ? `\n${r.card}` : ''}`);
       if (!['merged', 'rebuilt', 'up-to-date'].includes(r.result)) process.exitCode = 1;
+    }));
+  // SMART-MERGE-GRAPH (대표 12-04 06:50): the same job as a graph — graphs/land/smart-merge.yaml (known patterns · LLM hunks with both
+  // sides' intent · move-aware stale-base · verify · plain push · receipt for the train · autopsy@1 → lesson → card on failure).
+  land.command('smart-merge-graph <pr>').description('Bring one PR onto main through graphs/land/smart-merge.yaml (verified merge · plain push · train receipt)')
+    .option('--json')
+    .action((pr: string, o: { json?: boolean }) => handle(async () => {
+      const seat = process.env.ELANOUS_TRACK ?? landingOwner();
+      if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (smart-merge-graph pushes to PR branches)`);
+      const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
+      const stateRoot = effectiveInstanceRoot();
+      const snapTarget = { slug: target.slug, ...(target.root ? { cwd: target.root } : {}) };
+      const sm = await import('../land-graph/smart-merge/live.js');
+      const { runSmartMergeGraph } = await import('../land-graph/smart-merge/body.js');
+      const policy = sm.loadSmartMergeGraphPolicy();
+      const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
+      const focusedHosts = repairFocusedHosts(rl.loadRepairPolicy()?.focusedRoute ?? 'test-run');
+      const b = sm.liveBoundaries({ repo, stateRoot, by: seat, focusedHosts, resolvePr: async (n) => {
+        const resolved = resolveSmartMergePrTarget({ repo, pr: n, stateRoot, caller: 'smart-merge-graph',
+          snapshotLookup: () => resolveLandPrNow(n, { repo: target, stateRoot }),
+          staleHint: () => {
+            const file = readOpenPrSnapshotFile(stateRoot, snapTarget);
+            const hit = file?.prs.find(p => p.number === n);
+            return hit ? { head: hit.headRefOid, ...(hit.headRefName ? { headRef: hit.headRefName } : {}), ...(hit.state ? { state: hit.state } : {}), ...(hit.isCrossRepository ? { crossRepo: true } : {}) } : null;
+          } });
+        if (!resolved.ok) return { ok: false, pr: n, why: resolved.why };
+        const body = readOpenPrSnapshotFile(stateRoot, snapTarget)?.prs.find(p => p.number === n)?.body ?? '';
+        return { ok: true, pr: n, head: resolved.head, branch: resolved.branch, body };
+      } }, policy);
+      const r = await runSmartMergeGraph(Number(pr), sm.liveEnv(repo, stateRoot), b, policy);
+      if (r.headAfter && r.headAfter !== r.headBefore) { try { invalidateOpenPrSnapshot(stateRoot, { slug: target.slug }); } catch { /* next tick */ } }
+      console.log(o.json ? JSON.stringify(r) : [
+        `smart-merge-graph #${pr} · ${r.outcome} (${r.status}) · ${r.headBefore?.slice(0, 12) ?? '-'} → ${r.headAfter?.slice(0, 12) ?? '-'}${r.state ? ` · ${r.state}` : ''}`,
+        ...r.resolutions.map(x => `  ${x.type}${x.brain ? `(${x.brain})` : ''} ${x.path}`),
+        ...(r.receiptPath ? [`  receipt ${r.receiptPath}`] : []),
+        ...(r.cls ? [`  ${r.cls}${r.autopsy ? ` · autopsy → ${r.autopsy}` : ''}: ${(r.detail ?? '').split('\n')[0]}`] : []),
+        `  path ${r.path.join(' → ')}`].join('\n'));
+      if (r.outcome !== 'merged' && r.outcome !== 'up-to-date') process.exitCode = 1;
     }));
   land.command('latest-refresh').description('Sync origin/main + open PR heads into local git refs (API 0 · LATEST-LOCAL-GIT-SOURCE)')
     .option('--force', 'bypass refresh_interval_sec cadence').option('--json')

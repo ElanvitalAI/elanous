@@ -227,7 +227,11 @@ export function livePick(o: LivePickOptions): PickResult {
       try { return (require('../../budget/unified-usage.js') as typeof import('../../budget/unified-usage.js')).codexHomeSignals(h.homes[0], now.getTime()); } catch { return []; }
     };
     let pace: PickInput['pace'] = {};
-    try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch { pace = {}; }
+    try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch (error) {
+      const { remoteHandHqEln } = require('../remote-hand/hq-ledger.js') as typeof import('../remote-hand/hq-ledger.js');
+      if (remoteHandHqEln()) throw error;
+      pace = {};
+    }
     return pickLlm({ use: o.use, tier, provider: o.provider ?? null, account: o.account ?? null, host: o.host ?? null, decision, phase, order,
       homes, signals, remoteHome: (p, a) => (p === 'openai-codex' ? remoteMirrorHome(a) : null), pace,
       payment: (p, u) => dec.decideUsePayment(decision, { provider: p, use: u }) });

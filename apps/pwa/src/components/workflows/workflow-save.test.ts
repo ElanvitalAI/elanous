@@ -12,9 +12,9 @@ describe('new workflow save (K3 실물 2026-09-30 · 422 name mismatch)', () => 
     expect(yaml).toContain('bash: echo hello');
   });
   test('only the top-level name changes — a nested `name:` stays', () => {
-    const yaml = withWorkflowName('name: a\nnodes:\n  - id: x\n    skill:\n      name: hwp-write\n', 'b');
+    const yaml = withWorkflowName('name: a\nnodes:\n  - id: x\n    skill:\n      name: hangul-docs\n', 'b');
     expect(yaml).toContain('name: b\n');
-    expect(yaml).toContain('      name: hwp-write');
+    expect(yaml).toContain('      name: hangul-docs');
   });
   test('a YAML without a name gets one prepended', () => {
     expect(withWorkflowName('nodes: []\n', 'x')).toBe('name: x\nnodes: []\n');

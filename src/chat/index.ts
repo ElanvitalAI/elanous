@@ -19,7 +19,8 @@ import type { PromptRowOwner } from '../display/prompt-row-owner.js';
 // ChatMessage structurally compatible with LLMMessage lets the
 // dashboard stash rich tool_use/tool_result blocks in chat.history
 // instead of dropping them after each turn — the elanous side of the
-// "history-as-source-of-truth" pattern claude-code-fork uses.
+// "history-as-source-of-truth" pattern (behaviour modelled on Claude
+// Code's UX, no code taken).
 import type { ContentBlock } from '../llm.js';
 import { debug } from '../debug/log.js';
 import { createPasteFold } from './paste-fold.js';
@@ -84,8 +85,6 @@ import {
   createToolLoader,
   applyColor,
   FIGURES,
-  loadingMessage,
-  randomVerb,
   stalledIntensity,
   stalledColor,
   renderMarkdown,
@@ -392,7 +391,7 @@ export {
 
 /**
  * Start an animated spinner on a specific terminal row.
- * Uses Claude Code-style glyphs (· ✢ ✳ ✶ ✻ ✽) with stall detection.
+ * Uses the render.ts spinner glyphs with stall detection.
  */
 export function startSpinner(row: number, col: number, text: string): SpinnerHandle {
   const spinner = createSpinner(120);
@@ -736,8 +735,8 @@ export async function textInput(opts: {
    *  paste-start and paste-end markers into a single string and hands
    *  it off here — the host can tokenize file paths to attachment tags
    *  ([PDF #1], [Image #3], …) and return the final insert text. When
-   *  omitted, the raw paste body is inserted literally. Mirrors the
-   *  `onImagePaste` pattern in claude-code-fork's PromptInput. */
+   *  omitted, the raw paste body is inserted literally. Behaviour modelled
+   *  on Claude Code's paste-attachment UX (no code taken). */
   onPaste?: (text: string) => string | Promise<string>;
   /** Optional key source for embedded hosts and deterministic input tests. */
   readKey?: () => Promise<Key>;

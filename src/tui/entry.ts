@@ -480,6 +480,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const { parseSessionProvider, setSessionProvider } = await import('../tui-client/session-provider.js');
     setSessionProvider(id, parseSessionProvider(options.initialProvider.provider, options.initialProvider.model));
   }
+  // SEAT-MODEL-DESIRED: a seat that was offline when its world-ledger model changed takes it at boot (a launch --model holds
+  // until the ledger is written again — newest wins). Off the paint path; the first turn boundary converges again anyway.
+  const bootSessionId = id;
+  const bootSeatModel = (async (): Promise<{ readonly kind: string }> => {
+    const converge = await import('../tui-client/seat-model-converge.js');
+    if (options.initialProvider) { converge.holdLaunchModel(bootSessionId); return { kind: 'none' }; }
+    return converge.convergeSeatModelForSession(bootSessionId);
+  })().catch((): { readonly kind: string } => ({ kind: 'none' }));
   let session = id ? loadSession(id) : null;
   let messages = session?.messages ?? [];
   /** TUI-ANSWER-VANISH ⑤ — the reload that replaced `messages` since the last frame, and the running turn's door. */
@@ -574,6 +582,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     });
   };
   refreshHandTitle('boot');
+  void bootSeatModel.then((outcome) => { if (outcome.kind === 'applied') refreshHandTitle('model'); });
   // ELN-BLOCKED-BANNER-STALE: clears matching «⏸ Blocked … a person is needed» rows from the TUI notice tray (bound once notices/render exist).
   let clearBlockedNotices = (_causeKey?: string, _bannerLine?: string): boolean => false;
   // NEED-HUMAN-PUSH: the needs-person block is also pushed up the ladder (coordinator → OP → CEO card), one mail per block.
@@ -1141,7 +1150,19 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         try {
           const { parseSessionProvider, setSessionProvider } = await import('../tui-client/session-provider.js');
           const selection = parseSessionProvider(request.provider, request.model);
-          setSessionProvider(id, selection);
+          // SEAT-MODEL-DESIRED: a wake from `eln seat model` converges from the world ledger (preflight included — the message
+          // only wakes); any other request (`eln seat provider`) applies as before and is reported as observed.
+          const converge = await import('../tui-client/seat-model-converge.js');
+          const fromLedger = await converge.convergeFromWake(id, selection);
+          if (fromLedger.kind === 'refused') {
+            status = `외부 모델 선택 보류: ${fromLedger.reason} · 지금 모델 유지`;
+            render();
+            return 'failed';
+          }
+          if (fromLedger.kind === 'none') {
+            setSessionProvider(id, selection);
+            converge.noteSeatModelApplied(id, selection);
+          }
           const chosenModel = selection.model ?? selection.provider;
           status = `외부 모델 선택: ${selection.provider}/${chosenModel} · 다음 턴부터 적용`;
           refreshHandTitle('external-provider');
@@ -1765,7 +1786,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         const { loadSubagentScaleOutPolicy } = await import('../worker/subagent-scale-out.js');
         if (!activeSubagentOverflow()) {
           const o = loadSubagentScaleOutPolicy().overflow;
-          bindSubagentOverflow(createLiveSubagentOverflow({ perHostSlots: o.perHostSlots, timeoutMs: o.remoteTimeoutMin * 60_000 }));
+          bindSubagentOverflow(createLiveSubagentOverflow({ timeoutMs: o.remoteTimeoutMin * 60_000 }));
         }
         await watchSubagentKpi();
       } catch { /* a malformed policy = no overflow; launches queue locally as before */ }
@@ -6282,7 +6303,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               activity = activity.slice(-80);
               render();
             }, id ?? undefined))
-            .then(() => { refreshHandTitle('model'); status = 'provider 명령 완료 · Enter 전송'; })
+            .then(async () => {
+              // SEAT-MODEL-DESIRED: a person's model choice in a seat is written to the world ledger (single source of truth).
+              if (id && /^use\s/u.test(command.trim()) && !/\s--global(\s|$)/u.test(command)) {
+                const [{ getSessionProvider }, converge] = await Promise.all([import('../tui-client/session-provider.js'), import('../tui-client/seat-model-converge.js')]);
+                const selection = getSessionProvider(id);
+                if (selection) converge.recordHumanSeatModel(id, selection);
+              }
+              refreshHandTitle('model'); status = 'provider 명령 완료 · Enter 전송';
+            })
             .catch((error: unknown) => {
               const message = error instanceof Error ? error.message : String(error);
               status = message === 'provider lookup cancelled' || message === 'provider switch cancelled'

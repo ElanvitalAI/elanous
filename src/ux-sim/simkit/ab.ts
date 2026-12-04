@@ -76,7 +76,7 @@ const defaultGit = (args: readonly string[], cwd: string) => {
 /** Per-side numbers the axes are computed from (pure). */
 export function sideNumbers(receipt: SimKitReceipt): Record<string, number> {
   const m = receipt.totals.metrics;
-  const okHintFree = receipt.runs.filter((run) => run.ok && !(run.metrics.hints > 0)).length;
+  const okHintFree = receipt.runs.filter((run) => run.ok && run.metrics.hints === 0).length;
   return {
     runs: receipt.totals.runs, pass: receipt.totals.pass, failures: receipt.totals.failures, wallMs: receipt.totals.wallMs,
     hintFreeRuns: okHintFree,

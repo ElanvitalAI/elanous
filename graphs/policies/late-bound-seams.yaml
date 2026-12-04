@@ -1,0 +1,50 @@
+# LATE-BOUND SEAMS (TSC-RADIUS · OP 12-04) — the registry of non-literal module specifiers the import-chain cuts introduced.
+#
+# Why: a literal specifier — static import, `import('…')`, `require('…')` or even a type-only `typeof import('…')` — puts its target
+# into the TypeScript program. A chain cut that cannot move code down to a leaf may instead call a module through a non-literal
+# specifier (`const X_MODULE: string = '…'; require(X_MODULE)` — the src/mss/logging/log-store.ts pattern). That is a real radius win,
+# AND it removes the call from type checking. The compensating control for every seam: a typed local API ⊕ a seam test that
+# resolves the specifier and checks the functions are `toBe` the real module's. Keep these rare: prefer moving types/pure code to a
+# leaf; a seam only where the call is a deferred runtime call into a module that imports the caller back.
+#
+# Registry, not a ceiling (대표 12-04 05:33 «단순 상한 래칫은 하지 말아 주세요»): a plain list to look seams up. A new seam adds its row
+# in the same PR. scripts/ratchets/late-bound-seams.test.ts only checks the rows are true — every landed row names a constant present
+# in its file, a target that exists and a pinning test that exists. Rows of unlanded PRs are `status: pending` (skipped until their
+# constant appears). No count of non-literal require/import sites is gated.
+
+seams:
+  - file: src/msg/msg-store-seams.ts
+    symbol: STEWARD_MAIL_MODULE
+    target: ../kit/mail-route/steward-mail.js
+    test: src/msg/msg-store-seams.test.ts
+    pr: 42400
+    status: landed   # this PR is stacked on #42400
+  - file: src/msg/msg-store-seams.ts
+    symbol: MSG_WAKE_MODULE
+    target: ../loops/msg-wake.js
+    test: src/msg/msg-store-seams.test.ts
+    pr: 42400
+    status: landed   # this PR is stacked on #42400
+  - file: src/agent-mission/mission-seam.ts
+    symbol: AGENT_MISSION_DRIVER_MODULE
+    target: ./driver.js
+    test: src/agent-mission/mission-seam.test.ts
+    pr: 42412
+    status: pending
+  - file: src/user-config.ts
+    symbol: LLM_MODULE
+    target: ./llm.js
+    test: src/user-config-seams.test.ts
+    pr: 42417
+    status: pending
+  - file: src/llm/acp-llm/backends.ts
+    symbol: ACP_HAND_RUNNER_MODULE
+    target: ../../acp/acp-hand-runner.js
+    test: src/user-config-seams.test.ts
+    pr: 42417
+    status: pending
+  - file: src/llm/runtime.ts
+    symbol: llmModulePath
+    target: ../llm.js
+    test: src/llm/runtime.test.ts
+    status: pending   # CHAIN-CUT-3 C (llm.ts value-importer inversion · stacked on #42405)

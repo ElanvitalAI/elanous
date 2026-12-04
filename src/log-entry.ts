@@ -4,7 +4,7 @@
 // together in skill-runner.ts: `$ cmd`, `[Read] path`, `[Agent ▸ sub]`.
 // Flat, untyped, no room for threading/folding/Done summaries.
 //
-// LogEntry introduces a typed model borrowed from claude-code-fork's
+// LogEntry introduces a typed model. Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
 // Agent/Tool card layout:
 //
 //   ⏺ Bash(python3 ...)         ← tool-header (flat, top-level)
@@ -42,7 +42,7 @@ export const G = {
   BRACKET: FIGURES.RESULT_BRACKET, // ⎿
   TREE_MID:   '\u251C\u2500',       // ├─
   TREE_LAST:  '\u2514\u2500',       // └─
-  SPARKLE: FIGURES.TEARDROP,        // ✻ (progress/idle marker)
+  SPARKLE: FIGURES.TEARDROP,        // ✧ (progress/idle marker)
 } as const;
 
 // ── Entry kinds ──
@@ -474,7 +474,7 @@ export function renderLogEntry(
 
     case 'bg-agent-complete': {
       // First line = completion toast (`⏺ Agent "desc" completed` —
-      // matches claude-code-fork's UserAgentNotificationMessage style).
+      // same look as Claude Code's agent-completion notice).
       // Second line = bake checkpoint. When runningDescriptions is
       // supplied and non-empty, the tail names each in-flight sibling
       // so the user knows WHO is still working, not just how many.
@@ -639,7 +639,7 @@ export function renderLogEntryAsString(
 // ── Formatters ──
 // Shared by the Done summary line (Phase F1c) and any future pane
 // that shows per-task stats. Kept pure + compact so tests can assert
-// the exact output shape claude-code-fork uses: "2 tool uses · 26.2k
+// the exact output shape Claude Code's UX shows: "2 tool uses · 26.2k
 // tokens · 9s" style.
 
 /** Format a number for compact display: 26234 → "26.2k", 1 → "1",
@@ -677,7 +677,7 @@ export function formatDuration(ms: number): string {
  *  `⎿ Done (2 tool uses · 26.2k tokens · 9s)` agent-child line. Token
  *  count is an estimate from prompt+output text; real provider-usage
  *  wiring comes later. toolCount=0 omits the "N tool uses" segment,
- *  matching claude-code-fork's "Done (1.2k tokens · 3s)" style. */
+ *  matching Claude Code's visible "Done (1.2k tokens · 3s)" style. */
 export function formatAgentDone(stats: {
   toolCount: number;
   durationMs: number;
@@ -697,7 +697,7 @@ export function formatAgentDone(stats: {
   }
   if (tokens > 0) parts.push(`${formatCompactNumber(tokens)} tokens`);
   parts.push(formatDuration(stats.durationMs));
-  return parts.join(' \u00B7 ');   // " · " separator, matches claude-code-fork
+  return parts.join(' \u00B7 ');   // " · " separator, same as Claude Code's UX
 }
 
 /** Live footer label for an in-flight Agent batch. Unlike

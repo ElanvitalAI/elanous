@@ -19,7 +19,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [run-doctor.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [worker-watch.observe, run-doctor.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
     facts: []
   provides:
     agent: run-doctor
@@ -162,6 +162,7 @@ supervises:
   # HAND-LLM-ERROR-AUTO-RESUME (대표 12-02 14:0x «전체 새너타이징은 누구 책임? 손들 정상화를 왜 책임 안 지고 있었나»): 손탭 건강 = 이 닥터 몫
   # (dsp 는 배정 · 손 풀 크기는 수호자) — 화면 분류 → LLM 오류 멈춤 이어가기 · 재기동 사다리 · KPI 3틱 위반 = 사건 + OP 카드
   - { graph: hand-tab-health, kpis: [hand_tab_healthy] }        # 손탭 건강 (kind tab-health.observe · graphs/triggers/hand-tab-health.yaml)
+workers: { kind: [pane-agent], state: [stalled], door: restart, act: retry-loop, after_min: 15 }
 wake:
   registered_as: run-doctor-agent
   trigger:

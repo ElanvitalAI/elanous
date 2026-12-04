@@ -541,13 +541,23 @@ function ensureSharedDependencyStoreCopy(
 ): 'ready' | 'unshareable' {
   return withWorktreeDependencyStoreLock(source, () => {
     const marker = `${source}.complete.json`;
+    const manifest = join(dirname(directSource), 'package.json');
     try {
       const expected = JSON.parse(readFileSync(marker, 'utf8')) as { digest?: unknown };
-      if (lstatSync(source).isDirectory() && typeof expected.digest === 'string' && digestDependencyTree(source) === expected.digest) return 'ready';
+      if (lstatSync(source).isDirectory() && typeof expected.digest === 'string' && digestDependencyTree(source) === expected.digest
+        && missingManifestDependencies(source, manifest).length === 0) return 'ready';
     } catch { /* a missing, malformed, or unreadable completion marker requires rebuilding */ }
     removeDependencyTree(source);
     rmSync(marker, { force: true });
     if (hasExternalDependencySymlink(directSource)) return 'unshareable';
+    // The store is keyed by the lockfile, but the source tree is whatever was last installed there: a checkout whose
+    // lockfile moved on without a reinstall would seal a stale tree (read-only) under the new key, and every worktree's
+    // build then fails writing into it. Share only a tree that carries every package its manifest declares.
+    const missing = missingManifestDependencies(directSource, manifest);
+    if (missing.length > 0) {
+      debug.log('git-fs.worktree', 'dependencies.source-stale', { source: directSource, missing: missing.slice(0, 8), count: missing.length }, { level: 'warn' });
+      return 'unshareable';
+    }
     const staging = `${source}.building-${process.pid}`;
     removeDependencyTree(staging);
     mkdirSync(dirname(source), { recursive: true });
@@ -565,6 +575,14 @@ function ensureSharedDependencyStoreCopy(
     }
     return 'ready';
   }, testHooks);
+}
+
+/** Packages the manifest beside a dependency tree declares (dependencies ⊕ devDependencies) that the tree lacks · no manifest = none. */
+export function missingManifestDependencies(nodeModules: string, manifestPath: string): string[] {
+  let manifest: { dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> };
+  try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as typeof manifest; } catch { return []; }
+  const names = [...new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})])];
+  return names.filter((name) => !existsSync(join(nodeModules, name, 'package.json')));
 }
 
 function digestDependencyTree(root: string): string {

@@ -19,6 +19,17 @@ import {
   type SetupItem,
 } from './setup-status.js';
 
+test('setup accepts the runtime Codex CLI login when no API key is configured', () => {
+  const cfg = buildUserConfig();
+  cfg.llm = { ...cfg.llm, provider: 'openai-codex', apiKey: '' };
+  let checked = false;
+  const result = checkSetupStatus({ cfg, pwaBuilt: true, codexOAuthAvailable: () => { checked = true; return true; } });
+  expect(result.required.find((item) => item.id === 'llm')?.passed).toBe(true);
+  expect(setupBootMode(result).mode).toBe('normal');
+  // This assertion also ensures the test is not satisfied by a host OAuth store.
+  expect(checked).toBe(true);
+});
+
 test('credential setup options attach per-slot health only when a metadata observer is supplied', () => {
   const fake = createFakeCred({ now: () => 1_000 }); // Source: fixed simulation clock keeps expiry states deterministic.
   fake.install('cred:eodhd.api_key', { permissions: ['read'], expiresAt: 2_000 });

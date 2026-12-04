@@ -73,3 +73,15 @@ On first open it takes you to model setup. See [Web app](pwa.md).
 - [commands](commands.md) — the commands you will actually use
 - [configuration](configuration.md) — where settings live and how to change them
 - [troubleshooting](troubleshooting.md) — messages that look like one thing and mean another
+
+## 0.3.39: choose a safe first task
+
+This release adds a user path for extending and checking Elanous before you let a definition run in a real workflow:
+
+1. Install a plugin only after reviewing its declared capabilities: [Plugins](plugins.md).
+2. For your own agent or bundle, inspect and lint the YAML before using it: [YAML definitions](yaml-definitions.md).
+3. Use a simulation world or the bundle simulator to check supported behavior in isolation: [Simulation worlds](simulation-worlds.md). Bundle simulation installs supported units into a temporary universe; it does **not** start a runtime or run a judge.
+4. Sign in to an eligible subscription and inspect routing before configuring paid fallbacks: [Subscription-first setup](codex-subscription.md#subscription-first).
+5. Review the loop-agent fleet and its audit trail before changing supervision: [Loop agents](loop-agents.md#agent-definitions-and-auditing).
+
+A successful lint or simulation is evidence for the check it ran, not proof that a live integration, production runtime, or unrelated configuration is ready. See [Elanous 0.3.39](0.3.39.md) for the release summary.

@@ -2,7 +2,7 @@
 // ② 턴 회상(사람·우편 글에 맞는 기억 본문 · 매 턴 · 같은 대화에서 이미 꺼낸 것은 다시 안 꺼냄).
 // 대시보드(turn-preamble)와 새 TUI REPL 이 같이 쓴다. 실패는 층만 빠지고 턴은 간다(fail-soft).
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { debug } from '../debug/log.js';
 import { buildSeatMemoryIndexSystemMessages, resolveSessionMemoryStore, seatMemoryIndexSnapshot, seatMemoryIndexStaleness, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
 import { listSeatMemories, readSeatMemoryIndex, recallSeatMemoriesForTurn, seatMemoryUpdatedAtMs } from './seat-memory.js';
@@ -105,29 +105,10 @@ function liveCrownTail(seat: string, dir: string, cwd: string, stale: boolean): 
 }
 
 /** Per-task memory mode (MEMORY-CONTRACT E-9 · MEMORY-NO-USE-WIRING). */
-export type TaskMemoryMode = 'on' | 'off';
-
-/** Env marker propagated into harness child / subprocess runs when a task opts out of memory recall. */
-export const TASK_MEMORY_ENV = 'ELANOUS_TASK_MEMORY';
-
-/** Parse an untrusted wire/JSON value into a structured TaskMemoryMode (never inferred from prose). */
-export function parseTaskMemoryMode(value: unknown): TaskMemoryMode | undefined {
-  if (value === 'off' || value === false) return 'off';
-  if (value === 'on' || value === true) return 'on';
-  return undefined;
-}
-
-/** Resolve effective per-task memory mode: explicit structured flag wins over env (`ELANOUS_TASK_MEMORY=off`); default is `'on'`. */
-export function resolveTaskMemoryMode(
-  explicit?: TaskMemoryMode | boolean | null,
-  env: NodeJS.ProcessEnv = process.env,
-): TaskMemoryMode {
-  const parsed = parseTaskMemoryMode(explicit);
-  if (parsed !== undefined) return parsed;
-  const raw = env[TASK_MEMORY_ENV]?.trim().toLowerCase();
-  if (raw === 'off' || raw === '0' || raw === 'false') return 'off';
-  return 'on';
-}
+// CHAIN-CUT-HARNESS-SPACE — the per-task memory mode lives in the leaf task-memory-mode.ts (re-exported here unchanged) so
+// harness/harness-space.ts reads it without this module's seat-boot graph.
+export { TASK_MEMORY_ENV, parseTaskMemoryMode, resolveTaskMemoryMode, type TaskMemoryMode } from './task-memory-mode.js';
+import { resolveTaskMemoryMode, type TaskMemoryMode } from './task-memory-mode.js';
 
 /** One turn / task of a seat session. `memory: 'off'` = «do not use memory for this task» (MEMORY-CONTRACT E-9) — a structured
  *  input from the task, never guessed from its words. It holds for this call only: the store is untouched and the next task

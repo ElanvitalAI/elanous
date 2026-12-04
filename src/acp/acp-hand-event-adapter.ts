@@ -8,6 +8,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { classifyDestructive } from '../ask-user-question/guardian.js';
 import { AcpProtocolVersionError } from './capabilities.js';
 import { parseResetAt } from '../llm/quota-reset.js';
+import { toolInputFingerprint } from './hand-loop-detect.js';
 
 export type HandEventSink = (kind: string, payload: unknown) => void;
 
@@ -139,6 +140,7 @@ export class AcpHandEventAdapter {
         this.emit('tool.updated', {
           ...base, toolCallId: u.toolCallId, status: u.status ?? null, kind: u.kind ?? null,
           title: typeof u.title === 'string' ? u.title.slice(0, 200) : null,
+          ...(update.sessionUpdate === 'tool_call' ? { inputFingerprint: toolInputFingerprint(u.rawInput), started: true } : {}),
         });
         return;
       case 'plan':

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-GRAPH-SUPERVISOR-BIND, module: src/ux-sim/sim-world/supervisors/graph-supervisor-bind.ts }

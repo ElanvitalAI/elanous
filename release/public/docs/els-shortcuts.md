@@ -14,6 +14,10 @@ For chords beginning with **ctrl+b**, press that prefix and then the listed key.
 | `ctrl+b ,` | Rename the tab | normal view |
 | `ctrl+b m` | Move the tab to a workspace | normal view |
 | `ctrl+b x` | Close the tab | normal view |
+| `Right click` | Split right / down · close the pane | normal view |
+| `Mouse drag` | Resize at a split border (double click: equal) | normal view |
+| `ctrl+b S` | Steer capsule tab | normal view |
+| `ctrl+b P` | Promote capsule to hand tab | normal view |
 | `ctrl+b b / s` | Collapse or expand the side list | normal view |
 | `ctrl+b g` | Group or sort the agent list | normal view |
 | `ctrl+b Space / Enter` | Fold the selected tab's group | normal view |

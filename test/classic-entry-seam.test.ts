@@ -57,7 +57,7 @@ function dashboardEdges(path: string, text: string): string[] {
   return edges;
 }
 
-test('classic dashboard has one named root launcher seam and no other production imports', () => { // 출처: #38824 스캔 시험 6.8s 실측(부하 호스트 · bun 기본 5s 초과) — timeout 부여(tsc 오버로드는 숫자 인자 형태만)
+test('classic dashboard has no root launcher seam and only the shared production imports', () => { // 출처: #38824 스캔 시험 6.8s 실측(부하 호스트 · bun 기본 5s 초과) — timeout 부여(tsc 오버로드는 숫자 인자 형태만)
   const edges = productionTypescriptFiles(sourceRoot).flatMap((path) => dashboardEdges(path, readFileSync(path, 'utf8')));
   // #38701 TURN-FIELD-BUG-3 · #38298 A217 요청 계약 · #38210 TURN-PACING · #37875 graph-cli owner 바인딩(2026-11-18
   // known-fail 묶음5: 지연 적재로 전환 — 정적 import 면 elanous --help 파싱만으로 plugin-route-adapter가 즉시 돈다) ·
@@ -67,10 +67,9 @@ test('classic dashboard has one named root launcher seam and no other production
   // #39242 ELN-SEAT-AUTOWAKE-BUDGET — next-mail-wake 의 budget seam 등록 누락 보충: fbd9c03ade 착지가 이 목록을 갱신하지 않아 main known-fail.
   // CLASSIC-TUI-RETIRE-SWEEP ① 2단계 — goal-continue 의 turn-outcome-shadow seam 을 정본 src/commitment/turn-outcome-shadow 로 전환해 목록에서 제거.
   // TEST-FAILURE-CLEARING(11-23) — next TUI 의 seat-local-instructions · seat-task-decompose seam 을 정본 src/seat/ 로 전환해 목록에서 제거.
+  // self-timer-watch uses src/commitment/ledger.ts, not the dashboard shim.
   expect(edges.sort()).toEqual([
     'src/graph-runner/graph-cli-owner.ts dynamic ../dashboard/plugin-route-adapter.js',
-    'src/index.ts dynamic ./dashboard/index.js',
-    'src/msg/self-timer-watch.ts static ../dashboard/input/commitment-ledger.js',
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',

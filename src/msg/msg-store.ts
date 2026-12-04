@@ -1,4 +1,6 @@
 import { defaultMsgStorePath } from './msg-path.js';
+import { msgWakeSeam, stewardMailSeam } from './msg-store-seams.js';
+import type { MessageEnvelope, MessageOrigin, TaskResultArtifact, TaskResultEnvelope } from './msg-envelope.js';
 import { recordFact as recordFedFact } from '../fed-state/ledger.js';
 import { RENAMED_LOOP_AGENTS, V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import { installDormantGuardianOutbox, enqueueDormantGuardian } from './dormant-guardian-outbox.js';
@@ -89,56 +91,8 @@ export function causeFoldProtected(message: MessageEnvelope): boolean {
     || (message.refs ?? []).some(ref => /^(?:security|urgent)(?::|$)/i.test(ref));
 }
 
-/** ELS-ORCH-TASK-ENVELOPE §1 — one result artifact reference (WU §4-3 `attachments[{path, sha}]` shape). */
-export interface TaskResultArtifact { path: string; sha: string; }
-/** ELS-ORCH-TASK-ENVELOPE §1 — the finishing result a reply carries: done/failed, artifacts, summary. */
-export interface TaskResultEnvelope {
-  state: 'done' | 'failed';
-  artifacts?: TaskResultArtifact[];
-  summary?: string;
-}
-
-export interface MessageEnvelope {
-  from: string;
-  to: string;
-  body: string;
-  kind?: string;
-  replyTo?: number;
-  expiresAt?: string;
-  priority?: number;
-  supersedes?: number;
-  provenance?: Provenance;
-  intent?: 'request' | 'decision' | 'info' | 'alert';
-  /** MSG-THREE-VERBS (0.4.7 P1): canonical speech-act verb (`ask` | `propose` | `decide` | `fact`). */
-  verb?: MsgVerb;
-  refs?: string[];
-  deadlineAt?: string;
-  /** A217 request contract: the completion condition («done = …») a request names with its `deadlineAt`. */
-  doneWhen?: string;
-  needsAck?: boolean;
-  crownDirective?: string;
-  /** SEAT-INBOX-PROTOCOL §1b: explicit structural origin; derived from the sender when absent. */
-  origin?: MessageOrigin;
-  /** ELS-ORCH-TASK-ENVELOPE §1: request↔reply correlation — ties the replies of one chain (independent of `replyTo`). */
-  correlationId?: string;
-  /** ELS-ORCH-TASK-ENVELOPE §1: the finishing result this reply carries (done/failed · artifacts · summary). */
-  result?: TaskResultEnvelope;
-  /** CROWN-GOAL-APPLY: the autopilot goal this mail sets on the receiving seat (structured — the body is never parsed for it). */
-  goal?: string;
-  /** OP-SILENCE-TURN-MAIL: the automatic door that posted this (kit/mail-door) · absent = a seat/session turn. Defaults to the process door. */
-  door?: string;
-}
-
-/**
- * SEAT-INBOX-PROTOCOL §1b: structural message origin — the person/seat/tool/system source of a
- * message. Value range matches #38108 TUI `from.kind` exactly: `human` (a person), `agent` (a
- * seat's agent body), `tool` (a tool author such as TA), `system` (hooks and infrastructure).
- */
-export interface MessageOrigin {
-  kind: 'human' | 'agent' | 'system' | 'tool';
-  seat?: string;
-  delegatedByCrown?: boolean;
-}
+// The envelope shapes live in the leaf msg-envelope.ts so helpers msg-store imports (baton-copy) can name them without a cycle (CHAIN-CUT-7).
+export type { MessageEnvelope, MessageOrigin, TaskResultArtifact, TaskResultEnvelope } from './msg-envelope.js';
 
 export interface Message extends MessageEnvelope {
   id: number;
@@ -234,7 +188,7 @@ export const SEAT_ALIASES: Readonly<Record<string, string>> = {
 let seatAliasReader: (() => ReadonlyMap<string, string>) | null = null;
 const liveSeatAliases = (): ReadonlyMap<string, string> => {
   try {
-    const { resolveSeatStateRoot } = require('../loops/msg-wake.js') as typeof import('../loops/msg-wake.js');
+    const { resolveSeatStateRoot } = msgWakeSeam();
     const reg = require('../loops/seat-registry.js') as typeof import('../loops/seat-registry.js');
     return reg.registryAliasMap(reg.seatRegistryPath(resolveSeatStateRoot()));
   } catch { return new Map(); }
@@ -1172,8 +1126,7 @@ export class MsgStore {
           }
         }
       }
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const sm = require('../kit/mail-route/steward-mail.js') as typeof import('../kit/mail-route/steward-mail.js');
+      const sm = stewardMailSeam();
       const route = sm.stewardRoute({ id: 0, from: msg.from, to: msg.to, body: msg.body, kind: msg.kind ?? null, intent: msg.intent ?? null, needsAck: msg.needsAck ?? null,
         priority: msg.priority ?? null, crownDirective: msg.crownDirective ?? null, originDelegated: msg.origin?.delegatedByCrown ?? null, fromKind: msg.origin?.kind ?? null,
         refs: msg.refs ?? [], replyTo: msg.replyTo ?? null, doneWhen: msg.doneWhen ?? null, deadlineAt: msg.deadlineAt ?? null }, sm.readStewardMailPolicy());

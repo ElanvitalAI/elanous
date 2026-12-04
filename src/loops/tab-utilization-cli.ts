@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { elanousStateRoot } from "../autopilot/state-paths.js";
 import { openMsgStoreReadOnly } from "../msg/msg-store.js";
 import { acquireLockAsync } from "../storage/file-lock.js";
+import { boardVersion } from "../release-loop/board-version.js";
 import { parseState, runTabUtilizationCycle } from "./tab-utilization-runner.js";
 import { tabUtilizationPolicy, type PendingTabAssignment, type TabCandidateCell, type TabUtilizationState } from "./tab-utilization.js";
 
@@ -99,6 +100,10 @@ function readSeatTool(path: string): { text: string; error?: string } {
   try { return { text: readFileSync(path, "utf8") }; }
   catch (error) { return { text: "", error: `${path}: ${error instanceof Error ? error.message : String(error)}` }; }
 }
+/** RELEASE-LINE-SINGLE-SOURCE: the board read (env override first) — the current working board, never a literal (was 0.3.11). */
+export function tabUtilizationVersion(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return env.ELANOUS_TAB_UTILIZATION_VERSION?.trim() || boardVersion();
+}
 export async function main(): Promise<void> {
   const statePath = join(elanousStateRoot(), "ops", "tab-utilization.json");
   const seatTools = join(homedir(), "elanous-hq", "seat-state", "OP", "tools");
@@ -116,7 +121,7 @@ export async function main(): Promise<void> {
       return messages;
     },
     hasStartReceipt: async pending => readStartReceipt(pending),
-    listCells: async () => parseCells(await command("eln", ["release", "checklist", "list", "--version", process.env.ELANOUS_TAB_UTILIZATION_VERSION ?? "0.3.11", "--json"])),
+    listCells: async () => parseCells(await command("eln", ["release", "checklist", "list", "--version", tabUtilizationVersion(), "--json"])),
     postAssignment: async ({ seat, body }) => {
       if (!stillHeld()) throw new Error("tab utilization lock lost before post");
       const output = await command("eln", ["msg", "post", "--from", process.env.ELANOUS_TRACK ?? "MVP-B", "--to", seat,

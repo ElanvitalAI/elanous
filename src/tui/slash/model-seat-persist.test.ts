@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyNextTuiModelTier, busyModelCommand, parseNextTuiModelCommand, restoreSeatTier, tuiSeat } from './model.js';
 import { getSessionTierOverride } from '../../model-tier/session-override.js';
+import { nextTuiFooterModel } from '../chat/status-model.js';
 
 const KEYS = ['ELANOUS_TRACK', 'ELANOUS_SEAT', 'ELANOUS_ELS_WS'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -52,5 +53,18 @@ describe('/model deep sent into a seat is persisted and restored after a restart
     applyNextTuiModelTier('hand-session', 'budget', 'fast', { root });
     expect(tierFile('TC-H-CX-1')).toMatchObject({ seat: 'TC-H-CX-1', tier: 'budget', choice: 'fast' });
     expect(existsSync(join(root, 'seat-model', 'TC.tier.json'))).toBe(false);
+  });
+});
+
+describe('footer shows the effective main-turn model (live 11-27 11:2x: turns on sol · footer said terra)', () => {
+  test('a session tier override → the resolved status model, not the config route badge', () => {
+    applyNextTuiModelTier('footer-s1', 'best', 'deep', { seat: '' });
+    expect(nextTuiFooterModel('footer-s1', 'openai-codex/gpt-6.1-sol', 'gpt-6.1-terra')).toBe('openai-codex/gpt-6.1-sol');
+  });
+  test('known next-turn model wins over stale answer and route; unresolved auto falls back', () => {
+    expect(nextTuiFooterModel('footer-s2', 'openai-codex/gpt-6.1-terra', 'gpt-6.1-terra', 'gpt-6.1-sol')).toBe('openai-codex/gpt-6.1-terra');
+    expect(nextTuiFooterModel('footer-s2', 'openai-codex/gpt-6.1-terra', 'gpt-6.1-terra', 'openrouter/glm-5.3')).toBe('openai-codex/gpt-6.1-terra');
+    expect(nextTuiFooterModel('footer-s2', 'openai-codex/gpt-6.1-terra', 'gpt-6.1-terra', null)).toBe('openai-codex/gpt-6.1-terra');
+    expect(nextTuiFooterModel(undefined, 'auto/auto', undefined)).toBe('auto/auto');
   });
 });

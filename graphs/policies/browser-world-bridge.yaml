@@ -1,0 +1,161 @@
+# ELANOUS-BROWSER-WORLD-BRIDGE ⊕ ELANOUS-BROWSER-STEP-RECEIPTS (0.4.6 · 대표 12-04 16:08 «창 하나 = 세계 하나 — 브라우저가 다시 엘라누스를 부른다»).
+# Design: 내부 문서 `ELANOUS-BROWSER` §2. ONE reader: src/browser-world/policy.ts.
+#
+# S: the desktop browser and the companion extension (#42727) let an agent drive a page. Nothing in the page could call Elanous back.
+# C: Aside and ego lite stop at «an agent inside a browser». Our strength — memory, documents, shell, code, Elans, decision cards,
+#    graphs — stayed outside the window.
+# Q: from the page the person is on (desktop built-in browser · the Elanous side panel in their own Chrome/Edge/Whale), how do they
+#    call an Elanous tool with the page as its input, see the result beside the page and in chat, and grow that step into a graph?
+# A: «world verbs» declared here. A verb = one Elanous tool (the daemon's MCP tools · the elanous CLI · a local argv run) + an
+#    argument template filled from the page context + a consent mode + the step kind the smart router picks a brain for. Every
+#    browser action and every verb leaves a STEP RECEIPT (graph-node shaped) that can be promoted to a graph runner node.
+#
+# 세 얼굴: 관측 = receipts ledger (`elanous work browser steps`) ⊕ `[world]` log lines (verb · status · ms) / 판단 근거 = this file
+#          (consent · step kind → brain role · promotion kinds) / 수복과 인계 = a refused or unavailable verb says what to do
+#          (start the daemon · approve the card · pick text first) · a card waits for the person on any surface.
+version: 1
+
+# The daemon's MCP endpoint (POST <base>/v1/mcp tools/call · loopback · no Origin header — src/nexus/api/mcp-http.ts).
+daemon:
+  call_timeout_ms: 180000
+  list_timeout_ms: 8000
+
+# Page context a verb template may use: {url} {title} {host} {selection} {page} {input} {selection_or_title} {selection_or_page}
+# {doc_path}. Bigger values are cut to these sizes.
+context:
+  selection_max_chars: 4000
+  page_max_chars: 12000
+  input_max_chars: 2000
+  # {doc_path} = <home>/<docs_folder>/<host>-<YYYYMMDD-HHmm> (no extension — the verb adds it).
+  docs_folder: Documents/Elanous
+
+# Consent modes:
+#   none = read-only verbs, no question.
+#   once = ask the first time for this site + verb; «Always for this site» is remembered in grants_file (under the config dir).
+#   each = ask every time (shell).
+#   card = a step decision card: the step waits until the person approves on ANY surface — the desktop, the side panel,
+#          the CLI (`elanous work browser steps decide`), Telegram (the card renders as the same text + buttons).
+consent:
+  grants_file: browser-world/consent.json
+  # A card nobody answers expires after this long (the step is then declined, never run).
+  card_ttl_ms: 86400000
+
+# Step receipts (ELANOUS-BROWSER-STEP-RECEIPTS): one JSON line per browser action or verb, under <config dir>/<dir>/.
+receipts:
+  dir: browser-world
+  ledger: steps.jsonl
+  cards: cards.jsonl
+  shots_dir: shots
+  graphs_dir: graphs
+  input_chars: 400
+  result_chars: 1500
+  # A run = the steps of one page session; a new run starts after this much quiet.
+  run_idle_ms: 1800000
+
+# Per-step brain choice (ELANOUS-BROWSER-ROUTER-STEP first slice): step kind → brain door role (graphs/policies/brain-door.yaml
+# roles). The door picks the brain for that role on this host now (subscription windows first); the receipt keeps the pick and why.
+# null = the step needs no model (a plain tool).
+brain:
+  roles:
+    read: null
+    act: null
+    doc: hand-medium
+    verify: review
+    implement: implement
+    dispatch: elan
+    decide: null
+
+# «Promote this step to a graph node»: receipt → a graph runner node (graphs/catalog/node-kinds.yaml).
+promote:
+  kinds:
+    # subgraph nodes carry the unit contract the graph runner asks for (graphs/default-loop.yaml shape).
+    verify:   { kind: subgraph, recipe: none, call: verb-verify@1, budget: { inner_steps: 4 }, contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] } }
+    human:    { kind: hitl, recipe: 'approval:browser-step' }
+    subgraph: { kind: subgraph, recipe: none, call: verb-verify@1, budget: { inner_steps: 4 }, contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] } }
+    autopsy:  { kind: subgraph, recipe: none, call: autopsy@1, budget: { inner_steps: 4 }, contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] } }
+  max_visits: 1
+
+# The elanous CLI the `cli` verbs run (argv, no shell). The test universe's --config-dir is passed through by the environment.
+cli:
+  bin: elanous
+  timeout_ms: 30000
+
+# `local` shell verb: argv only (no shell, no pipes), from the person's home, short and capped.
+shell:
+  timeout_ms: 30000
+  output_chars: 6000
+
+# The desktop built-in browser shows the world panel as a drawer under the page (toolbar button «Elanous»). The same panel
+# component (apps/world-panel/world-panel.js) is the extension's side panel and the web chat's panel.
+desktop:
+  drawer_height_ratio: 0.42
+  drawer_min_px: 200
+  page_min_px: 160
+  # Results that came back ok are also appended to the chat input (not sent) with this prefix.
+  chat_prefix: '[Elanous · {label}]'
+
+verbs:
+  - id: recall
+    label: Recall
+    help: What Elanous remembers about this page or the selected text
+    via: mcp
+    tool: memory_recall
+    args: { query: '{selection_or_title}' }
+    consent: none
+    step: read
+
+  - id: verify
+    label: Check facts
+    help: Check the selected text (or the page) against independent sources
+    via: mcp
+    tool: skill_exec
+    args: { skill: omni-crawl, task: "Check this against independent sources. Say what holds, what does not, and cite each source.\nPage: {url}\n\n{selection_or_page}" }
+    consent: once
+    step: verify
+
+  - id: hwp
+    label: Make an HWP report
+    help: Turn the selection (or the page) into a Korean HWPX report
+    via: mcp
+    tool: skill_exec
+    args: { skill: hangul-docs, task: "command=create\noutput={doc_path}.hwpx\npreset=report\n---markdown---\n# {title}\n\nSource: {url}\n\n{selection_or_page}" }
+    consent: once
+    step: doc
+
+  - id: sheet
+    label: Make a sheet
+    help: Put the selected table into a new spreadsheet
+    via: mcp
+    tool: skill_exec
+    args: { skill: google-workspace, task: "Create a new Google Sheet named «{title}» from this table (first row = headers). Reply with the sheet link.\nSource: {url}\n\n{selection_or_page}" }
+    consent: once
+    step: doc
+
+  - id: shell
+    label: Run as a command
+    help: Run the selected text as one command on this computer (no shell — one program and its arguments)
+    via: local
+    handler: shell
+    needs_input: true
+    consent: each
+    step: act
+
+  - id: implement
+    label: Build this
+    help: Hand the selected request to Elanous to implement (it asks before opening a pull request)
+    via: mcp
+    tool: elanous_task_submit
+    args: { title: '{input}', description: "From the page {url} «{title}».\n\n{selection}", url: '{url}', priority: medium }
+    needs_input: true
+    consent: card
+    step: implement
+
+  - id: elan
+    label: Send an Elan
+    help: Start an Elan on the selected goal — it grows what it needs and reports back
+    via: cli
+    argv: [elan, run, mission, --goal, "{input}\nStarted from {url}", --json]
+    detach: true
+    needs_input: true
+    consent: card
+    step: dispatch

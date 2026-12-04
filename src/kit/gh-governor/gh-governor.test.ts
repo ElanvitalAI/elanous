@@ -145,9 +145,10 @@ describe('per-actor GraphQL budget (GH-BUDGET-PER-ACTOR)', () => {
     const elnOp = { ...gov(root, 'OP', now, p), actor: 'pane:wK:p1' };
     const land = { ...gov(root, 'OP', now, p), actor: 'graph:land-graph/run-7' };
     for (let i = 0; i < 4; i++) expect(governGhRun(pump, ['pr', 'view', String(i)], () => ok('{}')).status).toBe(0);
-    const refused = governGhRun(pump, ['pr', 'diff', '9'], () => ok('{}'));
+    // GH-QUOTA-BURN-1204: `pr diff` is REST (not GraphQL) — the GraphQL pump uses `pr checks`.
+    const refused = governGhRun(pump, ['pr', 'checks', '9'], () => ok('{}'));
     expect([refused.status, refused.refused]).toEqual([75, 'budget']);
-    expect(refused.stderr.toString()).toContain('[gh-governor] REFUSED pr diff · actor seat:OP GraphQL budget 4/4 (seat OP 4/6) per hour');
+    expect(refused.stderr.toString()).toContain('[gh-governor] REFUSED pr checks · actor seat:OP GraphQL budget 4/4 (seat OP 4/6) per hour');
     expect(governGhRun(elnOp, ['pr', 'view', '9'], () => ok('{}')).status).toBe(0);
     // the lane is billed apart: its 3 pass even though the seat has spent 5 of 6
     expect([0, 1, 2].map(i => governGhRun(land, ['pr', 'view', String(i)], () => ok('{}')).status)).toEqual([0, 0, 0]);

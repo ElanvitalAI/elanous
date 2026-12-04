@@ -1,0 +1,22 @@
+# LAND-REFUSAL-SELF-HEAL (0.4.5 P0 · 대표 12-04 «착지 20/h · 초록 10/h») — how the land graph heals its own refusals
+# instead of re-refusing them (src/land-graph/refusal-heal.ts · finisher.ts settle · land-graph.ts sticky own-revert).
+#
+# S: 12-04 06–09Z, 41 land decisions → 13 landed. 44 of the last 60 finisher pregates never measured anything
+#    (PREGATE_REFUSED NOT_GIT_CWD: the finisher spawned pregate in the shared git dir, not a work tree) and each one
+#    became a «failed» job → a hand repair cell; one PR (#41990) burned 24 land attempts on the same own-diff revert.
+# A: (1) a pregate launcher refusal is not a measurement → the job goes «retry» and relaunches (bounded below);
+#    (2) the finisher runs pregate from a land-owned work tree; (3) a stale-base revert whose every hit is the PR's
+#    own change sticks across heads with the same refusal context and goes to fleet repair, never to refresh.
+# Read by name; change a value here, not in TS.
+version: 1
+# Log markers of a pregate run that stopped before it measured the PR (launcher side). Any of them in the run's log
+# (after its launch line) = the job relaunches next tick instead of failing.
+launcher_refusal_markers:
+  - PREGATE_REFUSED NOT_GIT_CWD          # cwd was not a git work tree (the head object is pushed from cwd)
+  - PREGATE_REFUSED HEAD_NOT_IN_CHECKOUT # head object missing from the checkout — fetched on the next launch
+  - PREGATE_REFUSED AUTHOR_TREE_DIRTY    # a hand's worktree on the branch has uncommitted work — wait for its push
+  - PREGATE_INFLIGHT_REFUSED             # the same head is already being gated elsewhere — its receipt settles the job
+# Relaunches per (PR, head) before the job is a real dead end (→ LAND-REPAIR cell · fleet conductor).
+max_relaunches: 3
+# The line the finisher writes into the pregate log before every launch (the refusal scan reads only the last run).
+launch_line: FINISHER_PREGATE_LAUNCH

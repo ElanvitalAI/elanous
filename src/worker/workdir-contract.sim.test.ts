@@ -184,7 +184,7 @@ test('W5 a capsule that failed by itself keeps its worktree for autopsy · swept
   };
   let clock = Date.parse('2026-12-03T12:00:00.000Z');
   // CHILD-HARNESS-DONE-NEEDS-ARTIFACT: a done end names its PR · this host answers «exists» (no gh in a test)
-  const d = createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: () => true }, { continueSettings: { maxContinues: 0, perTurnWallMs: 60_000 }, now: () => new Date(clock) });
+  const d = createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: () => true }, { continueSettings: { maxContinues: 0, perTurnWallMs: 60_000 }, salvagePushPolicy: null, now: () => new Date(clock) }); // autopsy only — salvage-push has its own sim
   const red = await d.spawn({ goal: 'red', owner: 'TC', params: { repo, runtime: 'red' } }, CH_POLICY(runtimes, 'red'), () => {});
   const redClean = await d.cleanup!(red.ref, CH_POLICY(runtimes, 'red'));
   const redWt = join(repo, '.worktrees', 'capsule', red.ref);
@@ -249,7 +249,11 @@ test('W7 the task Elan validates the contract at wake, hands it to every organ, 
   }, async collect() { return { tail: 'PR is ready', result: { ok: true, summary: 'PR is ready' } }; }, async stop() { return 'stopped'; } });
   const fleet = createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: ['subagent', 'hand', 'child-harness', 'ta'].map(organ) as never });
   let clock = Date.parse('2026-12-03T12:00:00.000Z');
-  const world = { ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'child-harness', cwd: '/src/tree', universe: 'test', envKeep: ['PATH'] }), organs: ['subagent', 'hand', 'child-harness', 'ta'] };
+  // a synthetic world host: the organ-capacity check must not read the loaded test machine (gcp4 load 15+ → «cpu: 0 slots» → the Elan waits)
+  const world = { ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'child-harness', cwd: '/src/tree', universe: 'test', envKeep: ['PATH'] }), organs: ['subagent', 'hand', 'child-harness', 'ta'],
+    host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 },
+    // land-repair-task observes the train and the gate (unobservable without them → the Elan fails before any organ)
+    locations: { repo: '/src/tree', train: 'sim-train', gate: 'sim-gate' } };
   const base = {
     template: lint.compiled!, fleet, worldGuide: null, minimalWorld: () => world, memoryPort: () => null, secrets: () => null, skills: () => null,
     env: { PATH: '/usr/bin' }, now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; await new Promise((r) => setTimeout(r, 2)); },
@@ -331,7 +335,8 @@ test('W9 the envelope names every hint given outside the world (approval · area
   };
   try {
     resetElanWorldCache();
-    const free = await startElan({ goal: 'PR 9 refused — bring it back', doneWhen: ['probe:pr-ready'], owner: 'TC' }, deps);
+    const noResourceSignal = { ...deps, template: { ...deps.template, task: { ...deps.template.task!, signals: deps.template.task!.signals.filter((kind) => kind !== 'need.resource') } } };
+    const free = await startElan({ goal: 'PR 9 refused — bring it back', doneWhen: ['probe:pr-ready'], owner: 'TC' }, noResourceSignal);
     if ('refused' in free) throw new Error(free.refused);
     const r1 = await free.done;
     expect(r1.hints).toEqual([]);

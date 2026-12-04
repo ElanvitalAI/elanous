@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { runCoreTurn } from '../core-turn/run-core-turn.js';
-import type { LLMProvider } from '../llm.js';
+import type { LLMProvider } from '../llm/types.js';
 import { debug } from '../debug/log.js';
 import { getUserConfig, runWithUserConfigSnapshot } from '../user-config.js';
 import { buildKnowledgeQueryTool, dispatchKnowledgeQuery, type KnowledgeQueryToolInput } from '../knowledge/tools/knowledge-query.js';

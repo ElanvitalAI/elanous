@@ -1,0 +1,81 @@
+import { openClaudeStreamWorkerSession, openCodexWorkerSession } from '../../../agent-mission/cli-worker-session.js';
+import { openCliWorkerTab } from '../../../els/cli-worker-tab.js';
+import { createElsCore } from '../../../els/core.js';
+import { emptyJournal } from '../../../els/space.js';
+import { tabBadge } from '../../../els/tab-badge.js';
+import { createUnifiedWorkerRegistry, type WorkerCompletionEvent } from '../../../els/worker-registry.js';
+import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
+import { createShellRegistry } from '../../../shell-runner/registry.js';
+import { createShellWorkerSessionBridge } from '../../../shell-runner/shell-worker-session.js';
+import { makeSimShellHandle } from '../supervisors/shell-worker-session.js';
+import type { MessageEnvelope } from '../../../worker/contract.js';
+import type { SimWorldScenario } from '../types.js';
+import { createFakeClaudeStream, createFakeCodexAppServer } from './cli-worker-devices.js';
+
+async function until(check: () => boolean) {
+  for (let i = 0; i < 2000; i++) { if (check()) return; await new Promise(resolve => setImmediate(resolve)); }
+  throw new Error('stream timeout');
+}
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'WORKER-CLI-APPROVAL',
+  title: 'fake CLI approval, delivery, completion and shell-shaped registry events',
+  async run(ctx) {
+    for (const engine of ['codex', 'claude'] as const) {
+      const secret = `fake-credential-${ctx.seed}-${engine}`;
+      const fake = engine === 'codex' ? createFakeCodexAppServer(secret) : createFakeClaudeStream(secret);
+      const session = 'client' in fake ? await openCodexWorkerSession(fake.client) : openClaudeStreamWorkerSession(fake);
+      let journal = emptyJournal();
+      const core = createElsCore({
+        load: () => journal,
+        save: next => { journal = next; },
+        spawn: () => { throw new Error('unexpected PTY spawn'); },
+        mailBadges: () => new Map(),
+      });
+      core.start();
+      const store = new WorkerRegistryStore(':memory:');
+      const registry = createUnifiedWorkerRegistry({ store });
+      const shells = createShellRegistry();
+      const shellBridge = createShellWorkerSessionBridge({ shellRegistry: shells, elsCore: core, store, ws: 'sim', cwd: ctx.universeRoot, bindOnRegister: 'explicit' });
+      const shell = makeSimShellHandle('shell');
+      const shellBinding = shellBridge.registerShell(shell.handle);
+      const events: WorkerCompletionEvent[] = [];
+      registry.onCompletion(event => events.push(event));
+      try {
+        const tab = await openCliWorkerTab({ core, registry, session, ws: 'sim', cwd: ctx.universeRoot, title: engine });
+        const envelope: MessageEnvelope = { id: 'one', from: 'operator', to: tab.pane, kind: 'request', priority: 'normal', body: 'work' };
+        if (!(await tab.deliver('send', envelope)).ok) throw new Error('send rejected');
+        await until(() => tab.state() === 'needs-approval');
+        const pane = journal.panes.find(row => row.id === tab.pane);
+        if (!pane || tabBadge(pane, 0).label !== '[? needs-approval]') throw new Error('approval badge mismatch');
+        if (!(await tab.deliver('steer', envelope)).ok) throw new Error('steer rejected');
+        if (registry.list().filter(row => row.kind === 'cli').length !== 1) throw new Error('cli registry count mismatch');
+        await tab.answer(true);
+        await until(() => events.length === 1);
+        shell.done(0, Date.now());
+        const doneEvents = store.eventsSince(0).filter(event => event.type === 'state' && event.toState === 'done');
+        const cliDone = doneEvents.find(event => event.workerId === tab.worker.id);
+        const shellDone = doneEvents.find(event => event.workerId === shellBinding.workerId);
+        if (!cliDone || !shellDone || Object.keys(cliDone).sort().join(',') !== Object.keys(shellDone).sort().join(',') || events[0]?.outcome !== 'done') throw new Error('completion shape mismatch');
+        const stopFake = engine === 'codex' ? createFakeCodexAppServer(secret) : createFakeClaudeStream(secret);
+        const stopSession = 'client' in stopFake ? await openCodexWorkerSession(stopFake.client) : openClaudeStreamWorkerSession(stopFake);
+        try {
+          const stopTab = await openCliWorkerTab({ core, registry, session: stopSession, ws: 'sim', cwd: ctx.universeRoot, title: `${engine}-stop` });
+          const stopShell = makeSimShellHandle('shell-stop');
+          const stopBinding = shellBridge.registerShell(stopShell.handle);
+          const cliStopped = stopTab.stop('stop');
+          const shellStopped = shellBridge.stopShellWorker(stopShell.handle.id);
+          const stopped = store.eventsSince(0).filter(event => event.type === 'state' && event.toState === 'failed');
+          const cliStopEvent = stopped.find(event => event.workerId === stopTab.worker.id);
+          const shellStopEvent = stopped.find(event => event.workerId === stopBinding.workerId);
+          if (!cliStopped || cliStopped !== shellStopped || !cliStopEvent || !shellStopEvent || Object.keys(cliStopEvent).sort().join(',') !== Object.keys(shellStopEvent).sort().join(',')) throw new Error('stop shape mismatch');
+        } finally { await stopSession.close(); }
+        const output = JSON.stringify({ events, rows: registry.list(), journal });
+        if (output.includes(secret)) throw new Error('credential value printed');
+        ctx.recorder.event('cli-worker:result', { engine, badge: '[? needs-approval]', send: 1, steer: 1, done: 1, shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0 });
+      } catch (error) {
+        return { ok: false, reason: 'cli worker adapter mismatch', diff: error instanceof Error ? error.message : 'unknown failure' };
+      } finally { await session.close(); shellBridge.dispose(); shells.dispose(); registry.dispose(); store.close(); }
+    }
+    return { ok: true };
+  },
+}];

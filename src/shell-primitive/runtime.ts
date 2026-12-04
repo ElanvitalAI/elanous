@@ -65,11 +65,34 @@ export function _getShellApproverForTesting(): ShellApprover | null {
 
 const KILL_ESCALATE_MS = SHELL_KILL_GRACE_MS;
 
+/**
+ * HARNESS-PROTECTED-ZONES (대표 12-04 15:27 «불필요한 권한 관문»): inside a harness child, a guardian finding that only means
+ * «housekeeping of a tree» (recursive rm · reset --hard · clean -fdx · branch -D …, listed in graphs/policies/
+ * harness-protected-zones.yaml guardian_waived_when_zone_clear) is waived when the protected-zones judgement found no
+ * zone and no destructive rule in the command — `rm -rf dist` in the capsule's own tree needs no approver. Every other
+ * guardian finding (sudo · piped into a shell · SQL · host exposure …) keeps asking. Outside a harness: unchanged.
+ */
+async function harnessWaivedGuardian(guardian: GuardianFinding | null, command: readonly string[], cwd: string): Promise<GuardianFinding | null> {
+  if (!guardian || !process.env.ELANOUS_HARNESS_SPACE?.trim()) return guardian;
+  try {
+    const [{ loadProtectedZonesPolicy }, { harnessCommandWriteReject }] = await Promise.all([
+      import('../harness/protected-zones.js'),
+      import('../harness/harness-write-boundary.js'),
+    ]);
+    if (!loadProtectedZonesPolicy().guardian_waived_when_zone_clear.includes(guardian.reason)) return guardian;
+    if (harnessCommandWriteReject(command, cwd, 'shell-guardian') !== null) return guardian;
+    recordAudit({ type: 'approval', ts: new Date().toISOString(), approvalKey: commandKey({ command: [...command], cwd }), decision: 'allow-once', source: 'harness-zones-clear', command: [...command], cwd });
+    return null;
+  } catch {
+    return guardian;
+  }
+}
+
 /** Approval boundary shared by the argv runtime and the runner/Bash tool paths. */
 export async function gateShellCommand(req: ShellRequest, priorHumanApproval = false): Promise<ShellResult | null> {
   const cwd = req.cwd ?? getSessionCwd();
   const key = commandKey({ command: req.command, cwd });
-  const guardian = classifyDestructive(req.command);
+  const guardian = await harnessWaivedGuardian(classifyDestructive(req.command), req.command, cwd);
   const withGuardian = (result: ShellResult): ShellResult => guardian ? { ...result, guardian } : result;
   const policy = guardian ? 'always' : (req.approval ?? 'none');
   const audit = (result: ShellResult): ShellResult => {
@@ -368,9 +391,11 @@ function spawnSafely(
   grant?: { approval: SignedRunShellApproval; publicKeyPem: string; callerSeat: string; sessionId: string; executablePath: string; signal?: AbortSignal },
 ): ChildProcess | Error {
   try {
-    const childEnv = envPolicy === 'allowlist'
-      ? shellChildEnv(process.env, env)
-      : { ...process.env, ...(env ?? {}) };
+    const childEnv = envPolicy === 'exact'
+      ? { ...(env ?? {}) }
+      : envPolicy === 'allowlist'
+        ? shellChildEnv(process.env, env)
+        : { ...process.env, ...(env ?? {}) };
     // The child claims this live runtime, not a possibly inherited stale claim.
     const runtime = runtimeProcessIdentity(process.pid);
     if (runtime) childEnv.ELN_SEAT_RUNTIME = JSON.stringify({ pid: runtime.pid, start: runtime.start });

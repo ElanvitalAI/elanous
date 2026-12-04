@@ -1,0 +1,25 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-TRAIN-BUNDLE
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-ISOLATE
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-OVERLAP
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-QUEUE-30
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-UNMEASURED-SOLO
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-MAIN-RED
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-UNMEASURED
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-MERGE-API-HOLD
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-OWNER-EJECT
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-FLAKY-RECHECK
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts
+  - id: LAND-TRAIN-CLASSES
+    module: src/ux-sim/sim-world/land/land-train-bundle.ts

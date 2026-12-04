@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SINGLE-MACHINE-FIRST-PROFILE
+    module: src/ux-sim/sim-world/ops/single-machine-first-profile.ts

@@ -13,6 +13,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { AcpHandEventAdapter, AcpProtocolViolationError, decideHandPermission, pickHandUsage, type HandEventSink, type HandFailure, type HandPermissionDecision, type HandPermissionRequest } from './acp-hand-event-adapter.js';
 import { AcpHandWire } from './acp-hand-wire.js';
 import { debug } from '../debug/log.js';
+import { HandLoopDetector } from './hand-loop-detect.js';
 
 /** `agy acp` — standard ACP over stdio. Not added to ACP_BACKENDS: this is a
  *  mission hand, not a chat-selectable agent. Billing env (GEMINI_API_KEY …)
@@ -84,7 +85,25 @@ function refusedNewerProtocol(error: unknown, offered: readonly number[]): boole
 
 export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurnResult> {
   const startedAt = Date.now();
-  const adapter = new AcpHandEventAdapter(opts.emit, { hand: opts.spec.id });
+  const detector = new HandLoopDetector();
+  let rejectLoop: (error: Error) => void = () => {};
+  const loop = new Promise<never>((_, reject) => { rejectLoop = reject; });
+  loop.catch(() => {});
+  let loopDetected = false;
+  const adapter = new AcpHandEventAdapter((kind, payload) => {
+    opts.emit(kind, payload);
+    if (loopDetected || !payload || typeof payload !== 'object') return;
+    const p = payload as Record<string, unknown>;
+    const reason = kind === 'tool.updated' && p.started === true
+      ? detector.tool(typeof p.title === 'string' ? p.title : '', p.inputFingerprint)
+      : kind === 'message.delta' && typeof p.delta === 'string' ? detector.text(p.delta) : null;
+    if (reason) {
+      loopDetected = true;
+      opts.emit('loop.detected', { hand: opts.spec.id, reason });
+      rejectLoop(new Error(`ACP hand loop detected: ${reason}`));
+      if (sessionId) void agent.cancel(sessionId).catch(() => {});
+    }
+  }, { hand: opts.spec.id });
   let allowed = 0;
   let denied = 0;
   let wire = new AcpHandWire();
@@ -129,7 +148,7 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   let agent = makeAgent(versions);
   const handshakeMs = opts.handshakeTimeoutMs ?? 60_000;
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
-  const strict = <T>(step: Promise<T>): Promise<T> => Promise.race([step, violation]);
+  const strict = <T>(step: Promise<T>): Promise<T> => Promise.race([step, violation, loop]);
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   const withinHandshake = <T>(step: Promise<T>): Promise<T> => Promise.race([strict(step), new Promise<never>((_, reject) => {
     handshakeTimer = setTimeout(() => reject(new Error(`ACP handshake timeout (${handshakeMs}ms)`)), handshakeMs);

@@ -14,6 +14,7 @@
 // {@link dormantRoutes} (census: no tab · hand-routes.yaml) minus seats a probe reports live ⊕ `ELANOUS_DORMANT_SEATS` · 수복과 인계 =
 // a revived tab is reported live by the probe and receives its mail directly again.
 import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
+import { msgWakeSeam } from './msg-store-seams.js';
 import { opDigestUrgent, REROUTED_FROM_REF } from './op-machine-digest.js';
 
 export { REROUTED_FROM_REF, reroutedFrom } from './op-machine-digest.js';
@@ -32,8 +33,8 @@ const LIVE_WAKES: ReadonlySet<string> = new Set(['pty-inject', 'herdr', 'els', '
 export function liveByWake(wakeDeps?: unknown): (address: string) => boolean {
   return (address: string) => {
     try {
-      const { resolveWake } = require('../loops/msg-wake.js') as typeof import('../loops/msg-wake.js');
-      const r = resolveWake(address, (wakeDeps ?? {}) as Parameters<typeof resolveWake>[1]);
+      const { resolveWake } = msgWakeSeam();
+      const r = resolveWake(address, (wakeDeps ?? {}) as never);
       return LIVE_WAKES.has(r.wake) && !String((r as { reason?: string }).reason ?? '').startsWith('dead-');
     } catch { return false; }
   };

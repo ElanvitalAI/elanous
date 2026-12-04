@@ -21,7 +21,7 @@ import { join, relative } from 'node:path';
 export const ROOT = join(import.meta.dir, '..', '..');
 export const BASELINE_PATH = join(import.meta.dir, 'resource-facts-literals.baseline.json');
 
-export const KINDS = ['host', 'account', 'model', 'expiry', 'seat', 'path'] as const;
+export const KINDS = ['host', 'account', 'model', 'expiry', 'seat', 'path', 'usage'] as const;
 export type Kind = typeof KINDS[number];
 export type Counts = Record<Kind, Record<string, number>>;
 
@@ -34,6 +34,7 @@ export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
   expiry: new Set(['src/kit/resource-facts/defaults.ts']),
   seat: new Set(['src/kit/resource-facts/defaults.ts']),
   path: new Set(['src/kit/resource-facts/defaults.ts']),
+  usage: new Set(['src/kit/resource-facts/defaults.ts']),
 };
 
 const HOST = /\b(?:msb1|minim5|minih|mbp|mshq|gcp\d|aws\d)\b/;
@@ -45,6 +46,11 @@ const MODEL = /\b(?:gpt-\d+(?:\.\d+)?(?:-[a-z]+)?|grok-\d+(?:\.\d+)?(?:-[a-z-]+)
 const DATE = /(['"`])20\d\d-[01]\d-[0-3]\d/;
 const EXPIRY_CTX = /expir|until|deadline|sunset|\bEND\b|validTo|notAfter/i;
 const SEAT = /\b(?:TC|OP|MK|UX|JUD|RES|REL)-H-(?:CX|CC|POOL)-\d+\b/;
+const ACCOUNT_HOME = /~\/\.codex-[\w-]+/;
+const HOME_PATH = /\/Users\/[a-zA-Z0-9_.-]+(?:\/|(?=['"`\s]|$))/;
+// Require both a usage concept and an upper-bound concept to avoid unrelated numbers.
+const USAGE_LIMIT = /(?:usage|utilization|utilisation|used)[\w.-]*(?:limit|cap|max|ceiling|threshold)|(?:limit|cap|max|ceiling|threshold)[\w.-]*(?:usage|utilization|utilisation|used)/i;
+const NUMERIC_LITERAL = /(?:[:=]|[<>]=?)\s*(?:\d+(?:\.\d+)?|\.\d+)\b/;
 const HQ_PATH = /\/elanous-hq\/|\/source\/ref\b|'elanous-hq'|'source',\s*'ref'/;
 
 export function isCommentLine(line: string): boolean {
@@ -62,11 +68,12 @@ export function kindsInLine(line: string): Kind[] {
   if (MODEL.test(code)) out.push('model');
   if (DATE.test(code) && EXPIRY_CTX.test(code)) out.push('expiry');
   if (SEAT.test(code)) out.push('seat');
-  if (HQ_PATH.test(code)) out.push('path');
+  if (HQ_PATH.test(code) || HOME_PATH.test(code) || ACCOUNT_HOME.test(code)) out.push('path');
+  if (USAGE_LIMIT.test(code) && NUMERIC_LITERAL.test(code)) out.push('usage');
   return out;
 }
 
-export function emptyCounts(): Counts { return { host: {}, account: {}, model: {}, expiry: {}, seat: {}, path: {} }; }
+export function emptyCounts(): Counts { return { host: {}, account: {}, model: {}, expiry: {}, seat: {}, path: {}, usage: {} }; }
 
 /** Pure: per-kind counts for one file's source. */
 export function countSource(rel: string, source: string, into: Counts = emptyCounts()): Counts {
@@ -96,11 +103,14 @@ export function scanRepo(root = ROOT): Counts {
   walk(join(root, 'src'), files);
   walk(join(root, 'graphs'), files);
   walk(join(root, 'packs'), files);
+  walk(join(root, 'scripts'), files);
   if (existsSync(join(root, 'agent.yaml'))) files.push(join(root, 'agent.yaml'));
   const c = emptyCounts();
   for (const f of files) {
     const rel = relative(root, f);
-    if (/\.test\.ts$/.test(rel)) continue;
+    if (/\.test\.ts$/.test(rel) || rel.startsWith('scripts/ratchets/')) continue;
+    // Policy files are the source of truth, not consumers of fixed values.
+    if (rel.startsWith('policies/')) continue;
     const bytes = readFileSync(f);
     // Binary assets cannot express textual source configuration.
     if (bytes.includes(0)) continue;

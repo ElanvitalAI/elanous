@@ -133,7 +133,7 @@ describe('buildUniversalPreamble + loadProjectAnchor', () => {
       .filter(m => !(m.content as string).startsWith('## Chat without tools'));
     expect(msgs.slice(0, -1)).toEqual(expected);
     expect(msgs.at(-1)!.role).toBe('system');
-    expect((msgs.at(-1)!.content as string)).toContain('# Session-specific guidance');
+    expect((msgs.at(-1)!.content as string)).toContain('# Notes on the tools in this session');
     expect(msgs.every(m => !(m.content as string).startsWith('## Chat without tools'))).toBe(true);
     const systemPrompt = msgs.map(m => m.content as string).filter(Boolean).join('\n\n');
     expect(systemPrompt).not.toContain('## Chat without tools');
@@ -422,21 +422,18 @@ describe('buildUniversalPreamble — codex-family addendum (fix L-1) + lifecycle
     expect(addendum).toContain('hybrid rhythm');
   });
 
-  test('claude family appends the anthropic addendum (Wave 3, 2026-05-04) but not the codex addendum', () => {
+  test('claude family gets no family addendum — same messages as a family with none', () => {
     writeFileSync(join(tmp, 'AGENTS.md'), '# Anchor v1\n');
     const msgs = buildUniversalPreamble({ cwd: tmp, modelFamily: 'claude' });
-    // [anchor, project-tree, no-tools guidance, lifecycle, claude-addendum]
-    expect(msgs.length).toBe(5);
+    // [anchor, project-tree, no-tools guidance, lifecycle] — nothing family-specific after lifecycle.
+    expect(msgs.length).toBe(4);
     expect((msgs[0]!.content as string)).not.toContain('Codex Behavioral Discipline');
     expect((msgs[1]!.content as string)).toContain('## Project Layout');
     expect((msgs[2]!.content as string)).toContain('Chat without tools');
     expect((msgs[3]!.content as string)).toContain('Coding Agent Pipelines');
-    expect((msgs[4]!.content as string)).toContain('Claude Behavioral Discipline');
-    // Wave 3 — engineering-standards directives (read-first, no gold-
-    // plating, faithful reporting, verification) sourced from ref/
-    // claude-code-fork getSimpleDoingTasksSection.
-    expect((msgs[4]!.content as string)).toContain('Read Before Proposing Changes');
-    expect((msgs[4]!.content as string)).toContain('Faithful Reporting');
+    resetUniversalPreambleCache();
+    const other = buildUniversalPreamble({ cwd: tmp, modelFamily: 'other' });
+    expect(msgs).toEqual(other);
   });
 
   test('omitted modelFamily defaults to no codex addendum (still gets tree + lifecycle)', () => {

@@ -44,8 +44,19 @@ export interface HqStandbyPolicy {
     readonly autoReconnect: boolean;
     readonly reconnectBackoffSec: number;
   };
+  /** HQ-STANDBY-READINESS-GRAPH — the readiness line thresholds (absent in a policy without the section · see loadHqReadinessPolicy). */
+  readonly readiness?: HqReadinessPolicy;
   /** CLOUD-HQ-FORMAL: which federation.yaml hq.standby slot is the standby, first declared wins (empty = none stated). */
   readonly standbyOrder: readonly HqStandbySlot[];
+}
+
+/** HQ-STANDBY-READINESS-GRAPH — the «대기 본부» readiness thresholds (graphs/policies/hq-standby.yaml `readiness:`). */
+export interface HqReadinessPolicy {
+  readonly lagWarnMin: number;
+  readonly lagRealertMin: number;
+  readonly drillFreshDays: number;
+  readonly incidentOwner: string;
+  readonly incidentSeverity: string;
 }
 
 export const HQ_STANDBY_SLOTS = ['cloud', 'warm'] as const;
@@ -96,6 +107,7 @@ export function parseHqStandbyPolicy(text: string): HqStandbyPolicy {
   const tier2 = requireSection(tiers, 'tier2_cloud_vm');
   const failback = requireSection(raw, 'failback');
   const remoteHands = requireSection(raw, 'remote_hands');
+  const readiness = raw.readiness === undefined ? undefined : parseReadiness(requireSection(raw, 'readiness'));
 
   if (replication.secrets_mirror_mode !== 'keykeeper-host-to-host') {
     throw new Error('hq-standby policy: replication.secrets_mirror_mode must be keykeeper-host-to-host');
@@ -154,6 +166,23 @@ export function parseHqStandbyPolicy(text: string): HqStandbyPolicy {
       autoReconnect: requireBoolean(remoteHands, 'auto_reconnect', 'remote_hands'),
       reconnectBackoffSec: requirePositiveNumber(remoteHands, 'reconnect_backoff_sec', 'remote_hands'),
     },
+    ...(readiness ? { readiness } : {}),
+  };
+}
+
+function requireName(obj: RawRecord, key: string, ctx: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || !/^[A-Z][A-Z0-9-]*$/u.test(v.trim())) throw new Error(`hq-standby policy: ${ctx}.${key} must be an upper-case name`);
+  return v.trim();
+}
+
+function parseReadiness(r: RawRecord): HqReadinessPolicy {
+  return {
+    lagWarnMin: requirePositiveNumber(r, 'lag_warn_min', 'readiness'),
+    lagRealertMin: requirePositiveNumber(r, 'lag_realert_min', 'readiness'),
+    drillFreshDays: requirePositiveNumber(r, 'drill_fresh_days', 'readiness'),
+    incidentOwner: requireName(r, 'incident_owner', 'readiness'),
+    incidentSeverity: requireName(r, 'incident_severity', 'readiness'),
   };
 }
 
@@ -163,4 +192,11 @@ export function hqStandbyPolicyPath(repoRoot = resolve(import.meta.dir, '../..')
 
 export function loadHqStandbyPolicy(repoRoot?: string): HqStandbyPolicy {
   return parseHqStandbyPolicy(readFileSync(hqStandbyPolicyPath(repoRoot), 'utf8'));
+}
+
+/** HQ-STANDBY-READINESS-GRAPH — the readiness section, fail-closed (a policy without it throws: no silent TS defaults). */
+export function loadHqReadinessPolicy(repoRoot?: string): HqReadinessPolicy {
+  const r = loadHqStandbyPolicy(repoRoot).readiness;
+  if (!r) throw new Error('hq-standby policy: readiness section missing');
+  return r;
 }

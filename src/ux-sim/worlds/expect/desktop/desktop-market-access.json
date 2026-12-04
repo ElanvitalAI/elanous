@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MARKET-ACCESS": {
+      "expect": "red",
+      "reason": "The desktop marketplace entry is not yet exposed on the default menu.",
+      "redReason": "default desktop menu does not expose Marketplace at /app/market"
+    }
+  }
+}

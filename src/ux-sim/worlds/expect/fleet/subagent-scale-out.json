@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-SCALE-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Host sizing, overflow placement, graph fan-out, and component-level notification/KPI consumers."
+    }
+  }
+}

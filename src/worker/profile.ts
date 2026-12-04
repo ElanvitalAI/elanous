@@ -117,6 +117,10 @@ export interface WorkerProfile {
   /** A hand's seat · otherwise the registry row id. */
   readonly id: string;
   readonly body: WorkerBody;
+  /** Original registry contract kind; absent for hand-pool-only profiles. */
+  readonly kind?: string;
+  /** Registry identity of a hand whose ELS pane row was deduplicated into this profile. */
+  readonly registryId?: string;
   readonly seat: string | null;
   readonly brain: WorkerBrain | null;
   readonly host: string | null;
@@ -126,6 +130,10 @@ export interface WorkerProfile {
   readonly cell: string | null;
   /** Epoch ms of the last thing the worker did (pane event · registry write) · null = never seen. */
   readonly heartbeatAt: number | null;
+  /** Start of the current registry state, when known; distinct from heartbeat. */
+  readonly stateSince?: number | null;
+  /** Raw registry state, before heartbeat-based stall inference. */
+  readonly reportedState?: string;
   readonly stalled: boolean;
   readonly parent: string | null;
   /** WORKER-UNIFY census: a hand's live pane address (`<host>:<local>`) — the handle run-doctor reads the screen through. */
@@ -166,6 +174,7 @@ export interface RegistryFacts {
   readonly capabilitiesJson: string | null;
   readonly actualState: string;
   readonly updatedAt: string;
+  readonly stateSince?: string | null;
   /** Who wrote the row, when the id does not say (agent-mission: paneId `mission-<branch>` · els pod tab: goal `pod:<run>` ·
    *  federation mirror: goal `remote-tab:<host>`). */
   readonly goal?: string | null;
@@ -229,8 +238,10 @@ export function registryProfile(row: RegistryFacts, policy: WorkerProfilePolicy 
     || (row.actualState === 'working' && heartbeatAt !== null && nowMs - heartbeatAt > staleMs);
   const state = (stalled ? 'stalled' : PROFILE_STATES.includes(row.actualState) ? row.actualState : 'working') as WorkerProfileState;
   return {
-    id: row.id, body: bodyOf(row, caps.driver), seat: null, brain: policy ? brainOf(caps.model, policy) : null,
+    id: row.id, body: bodyOf(row, caps.driver), kind: row.kind, seat: null, brain: policy ? brainOf(caps.model, policy) : null,
     host: row.host, area: row.owner ? up(row.owner) : null, state, cell: caps.cellId ?? null, heartbeatAt, stalled, parent: row.parent,
+    reportedState: row.actualState,
+    ...(row.stateSince !== undefined ? { stateSince: row.stateSince && Number.isFinite(Date.parse(row.stateSince)) ? Date.parse(row.stateSince) : null } : {}),
   };
 }
 
@@ -241,7 +252,14 @@ export function registryProfile(row: RegistryFacts, policy: WorkerProfilePolicy 
  */
 export function workerProfiles(input: { readonly hands: readonly HandFacts[]; readonly registry: readonly RegistryFacts[];
   readonly policy: WorkerProfilePolicy | null; readonly now: number }): WorkerProfile[] {
-  const hands = input.hands.map((h) => handProfile(h, input.policy));
+  const hands = input.hands.map((h) => {
+    const profile = handProfile(h, input.policy);
+    const rows = input.registry.filter(r => ELS_PANE_ROW.test(r.id) && r.owner && up(r.owner) === profile.id);
+    if (rows.length !== 1) return profile;
+    const row = rows[0]!;
+    return { ...profile, kind: row.kind, registryId: row.id, reportedState: row.actualState,
+      stateSince: row.stateSince && Number.isFinite(Date.parse(row.stateSince)) ? Date.parse(row.stateSince) : null, parent: row.parent };
+  });
   const handSeats = new Set(hands.map((h) => h.id));
   const rest = input.registry
     .filter((row) => !(ELS_PANE_ROW.test(row.id) && row.owner !== null && handSeats.has(up(row.owner))))

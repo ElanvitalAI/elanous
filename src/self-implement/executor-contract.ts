@@ -5,7 +5,7 @@
 //   **식별자만 표면화**하면 K(run-identity join)·G5(제어루프 관측)가 **별도 bolt-on 없이** 그 seam 을 소비.
 // 원칙: 전부 기존 값의 co-location — 신규 개념 없음. 이 모듈은 순수(타입+상수+순수 헬퍼).
 
-import type { AgentBackend } from '../agent-mission/driver.js';
+import type { AgentBackend } from '../agent-mission/driver-types.js';
 
 /**
  * PTY-spawn executor backend SSOT (계약 §8 Q5). `AgentBackend`(외부 에이전틱

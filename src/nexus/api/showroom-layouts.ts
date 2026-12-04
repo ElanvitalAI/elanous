@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { SSE_HEARTBEAT_MS } from './sse-heartbeat.js';
 
 const STORE_BASE = join(homedir(), '.elanous');

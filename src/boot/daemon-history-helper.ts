@@ -27,7 +27,7 @@
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk';
 
 import type { LLMMessage } from '../llm.js';
-import type { DaemonSessionHistory } from './daemon-runtime.js';
+import type { DaemonHistoryMessages } from './daemon-runtime-contract.js';
 import { acpPromptToLlmContent, flattenLlmContent } from '../acp/content-blocks.js';
 
 /** Step 1-3 + persist: append the new user message to history,
@@ -35,7 +35,7 @@ import { acpPromptToLlmContent, flattenLlmContent } from '../acp/content-blocks.
  *  ONLY at the head of the very first turn (when history was
  *  empty before this user message landed). */
 export function appendUserAndBuildMessages(
-  history: DaemonSessionHistory,
+  history: DaemonHistoryMessages,
   sessionId: string,
   userText: string,
   systemPrompt?: string,
@@ -58,7 +58,7 @@ export function appendUserAndBuildMessages(
  *  `LLMMessage.content: string | ContentBlock[]` (llm.ts:53-57)
  *  already permits both shapes. */
 export function appendUserPromptBlocksAndBuildMessages(
-  history: DaemonSessionHistory,
+  history: DaemonHistoryMessages,
   sessionId: string,
   promptBlocks: readonly AcpContentBlock[],
   systemPrompt?: string,
@@ -79,7 +79,7 @@ export function appendUserPromptBlocksAndBuildMessages(
  *  call site reads as the symmetric companion to
  *  `appendUserAndBuildMessages`. */
 export function appendAssistantMessages(
-  history: DaemonSessionHistory,
+  history: DaemonHistoryMessages,
   sessionId: string,
   newMessages: LLMMessage[],
 ): void {

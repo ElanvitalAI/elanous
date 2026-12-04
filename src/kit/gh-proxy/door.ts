@@ -26,6 +26,7 @@ import {
   type GhCallClass, type GovernorDeps,
 } from '../gh-governor/index.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
+import { localGhAnswer, snapshotFileOpenPrs, type LocalAnswerDeps } from './local-answer.js';
 
 /** First lines of the shim carry this word: the door (and the shim itself) skip any gh that is a shim when looking for the real one. */
 export const GH_SHIM_MARKER = 'eln-gh-shim';
@@ -199,6 +200,8 @@ export interface DoorOptions {
   readonly policy?: GhProxyPolicy | null;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly commonDir?: (cwd: string) => string | null;
+  /** GH-QUOTA-BURN-1204: local answers (git · snapshot file) · undefined = live when the governor is live · null = off. */
+  readonly local?: LocalAnswerDeps | null;
 }
 
 const liveIo = (): DoorIo => ({
@@ -222,6 +225,15 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
     const c = classifyGhCall(args);
     if (c.kind === 'meta') { spawned = true; return (await runChild(real, args, childEnv, 'inherit', io)).status; }
     const gov = o.governor === undefined ? liveGhGovernorDeps() : o.governor;
+    // GH-QUOTA-BURN-1204: git / the shared snapshot first — an exact local answer never reaches GitHub (and never waits on a hold).
+    const localDeps = o.local !== undefined ? o.local : o.governor === undefined && gov
+      ? { openPrs: snapshotFileOpenPrs(gov.stateRoot, gov.now(), gov.policy.snapshot.staleMaxSec * 1000) } : null;
+    const local = localDeps ? localGhAnswer(args, o.cwd ?? process.cwd(), localDeps) : null;
+    if (local) {
+      io.out(local.stdout);
+      if (gov) safe(() => appendLedger(gov, { ...ledgerWho(gov), k: 'rest', w: 0, l: local.label, o: 'cache' }));
+      return local.status;
+    }
     if (gov) {
       const pre = preflightGhCall(gov, c);
       if (!pre.allow) { io.err(Buffer.from(`${pre.message}\n`)); return GOVERNOR_EXIT; }

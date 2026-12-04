@@ -1,5 +1,7 @@
 // DESKTOP-WORK-CANVAS · ARTIFACTS-LEDGER — the daemon's read/append surface for the Work view (owner credential only):
-//   GET  /v1/organs                                   organs on this host, latest first
+//   GET  /v1/organs?after=&waitMs=                    organs on this host, latest first ⊕ `version` (long-poll: waits for any
+//                                                     append past version `after` · the chat's Elan stage · DESKTOP-ELAN-STAGE)
+//   GET  /v1/work/stage-policy                        the Elan stage's numbers and words (graphs/policies/elan-stage.yaml)
 //   GET  /v1/organs/<organ>/events?after=&waitMs=     organ-event@1 page { organ, gen, events, done } (long-poll ≤ waitMaxMs)
 //   POST /v1/organs/<organ>/events                    append { events:[…], root?, project?, reset? } (a runner · a replay)
 //   GET  /v1/organs/<organ>/board                     the Kanban board (work-board.ts)
@@ -12,6 +14,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join } from 'node:path';
 import type { ArtifactRegistration, ArtifactsLedger } from './artifacts-ledger.js';
+import { elanStagePolicy } from './elan-stage-policy.js';
 import { graphRunEvents } from './graph-run-board.js';
 import type { OrganEvent } from './organ-event.js';
 import type { OrganEventStore } from './organ-event-store.js';
@@ -29,6 +32,8 @@ export interface WorkCanvasApiDeps {
   /** Where graph runner v2 keeps run states (<instance root>/graph-runs). */
   readonly graphRunsDir: string;
   readonly now?: () => Date;
+  /** DESKTOP-HITL-CARD — close asks answered on another surface before a board is read (src/work-canvas/hitl.ts). */
+  readonly syncAsks?: () => void;
 }
 
 const json = (body: unknown, status = 200): Response =>
@@ -92,7 +97,16 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
 
   if (pathname === '/v1/organs') {
     if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
-    return json({ organs: store.list() });
+    const waitMs = intParam(url, 'waitMs', 0);
+    const version = waitMs > 0 && url.searchParams.has('after') && store.waitList
+      ? await store.waitList(intParam(url, 'after', 0), waitMs, req.signal)
+      : store.version?.() ?? 0;
+    return json({ organs: store.list(), version });
+  }
+
+  if (pathname === '/v1/work/stage-policy') {
+    if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
+    return json({ policy: elanStagePolicy(policy) });
   }
 
   const events = ORGAN_EVENTS.exec(pathname);
@@ -128,6 +142,7 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
   if (board) {
     if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
     const organ = decode(board[1]!);
+    deps.syncAsks?.();
     const all = organ ? store.all(organ) : null;
     if (!all) return json({ error: 'not-found', organ }, 404);
     return json({ board: workBoard(all, policy, now()), meta: store.meta(organ!) });

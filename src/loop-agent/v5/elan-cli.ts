@@ -4,12 +4,18 @@
 // until then the minimal world: one local organ (a child harness in its own worktree of this repo), no secrets, local memory,
 // signals to the log.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 
 const REPO = resolve(import.meta.dir, '..', '..', '..');
 export const elanTemplatesDir = (repo = REPO): string => join(repo, 'graphs', 'loop-agents', '_templates');
+/** A template's dir: the repo's _templates, then each installed organ pack's (ELAN-ORGAN-PLUGIN-PACK) — the repo path when nowhere
+ *  (so the «no template» line names the repo dir). */
+export function elanTemplateDir(template: string, repo = REPO): string {
+  const { installedOrganPacks, packTemplatesDir, templateDirIn } = require('../../kit/elan-organ/organ-packs.js') as typeof import('../../kit/elan-organ/organ-packs.js');
+  return templateDirIn([elanTemplatesDir(repo), ...installedOrganPacks().map(p => packTemplatesDir(p.pkg))], template) ?? join(elanTemplatesDir(repo), template);
+}
 
 /** Env names an organ keeps after sanitize in the minimal world (a process needs these to start; nothing else is inherited). */
 const MINIMAL_ENV_KEEP = ['PATH', 'HOME', 'USER', 'LANG', 'TERM', 'TMPDIR', 'SHELL']; // not-policy: the OS process minimum
@@ -25,6 +31,12 @@ async function core(stateRoot: string, cwd: string, universe: 'prod' | 'test' | 
 /** ELAN-WORKDIR-CONTRACT · receptor: the nexus world guide of THIS universe (its own state root) lays its workdir facts (repo ·
  *  worktree root · eln · gate) over the minimal world. No guide (a fresh universe · a single PC) = the minimal defaults, each
  *  marked «minimal: …» in the contract provenance. Read-only: a universe without a world db is not given one. */
+/** a plain (non-git) folder: the guide-overlaid world with no repo anywhere (workdir · locations). */
+async function plainFolderGuideWorld(stateRoot: string, world: import('./world.js').ElanWorld): Promise<import('./world.js').ElanWorld> {
+  const { plainFolderWorld } = await import('./world.js');
+  return plainFolderWorld(await withGuideWorkdir(stateRoot, world));
+}
+
 async function withGuideWorkdir(stateRoot: string, world: import('./world.js').ElanWorld): Promise<import('./world.js').ElanWorld> {
   try {
     const { worldDbPath } = await import('../../nexus/world/store.js');
@@ -45,7 +57,7 @@ export async function elanDryRun(template: string, opts: { goal: string; doneWhe
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   const { weighJob } = await import('./elan-life.js');
   const { parseElanPack, parseElanWorkflow, recipesFor, approvalCardOf, workUnitsOf, skillOf, bodyGraphOf } = await import('./elan-pack.js');
-  const lint = lintAgentDir(join(elanTemplatesDir(repo), template), { triggersDir: join(repo, 'graphs', 'triggers') });
+  const lint = lintAgentDir(elanTemplateDir(template, repo), { triggersDir: join(repo, 'graphs', 'triggers') });
   if (!lint.present) return { ok: false, lines: [`no template ${template} (${elanTemplatesDir(repo)})`] };
   if (!lint.ok || !lint.compiled?.task) return { ok: false, lines: [`template ${template} refused — ${lint.errors.join(' · ') || 'not a task template'}`] };
   const t = lint.compiled; const spec = t.task!;
@@ -134,8 +146,8 @@ async function runOne(template: string, opts: { goal: string; doneWhen: string[]
  *  lint the template · the minimal world ⊕ this universe's world guide · the one assignment door on its organs · its own ledger
  *  claim (lease) · its own memory · the workdir contract read from the world. `model` = the brain the organ chose (fleet
  *  params.model on the `eln-model` runtime · claude:/agy: = their ACP subscription) · null = the runtime default. */
-export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string } = {}):
-  Promise<{ readonly handle: import('./elan-life.js').ElanHandle; close(): void } | { readonly refused: string }> {
+export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; approval?: import('./elan-life.js').ApprovalPort } = {}):
+  Promise<{ readonly handle: import('./elan-life.js').ElanHandle; close(): void } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }> {
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   const { liveStateRoot } = await import('../live.js');
   const { startElan } = await import('./elan-life.js');
@@ -144,17 +156,30 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
   const { WorkerRegistryStore } = await import('../../nexus/worker-registry/store.js');
   const { nexusRootDir } = await import('../../nexus/paths.js');
   const { createSqliteGraphMemoryPort } = await import('../../graph-runner/memory-scopes.js');
-  const dir = join(elanTemplatesDir(), template);
+  const dir = elanTemplateDir(template);
   const lint = lintAgentDir(dir, { triggersDir: join(REPO, 'graphs', 'triggers') });
-  if (!lint.present) return { refused: `no template ${template} (${elanTemplatesDir()})` };
-  if (!lint.ok || !lint.compiled) return { refused: `template ${template} refused — ${lint.errors.join(' · ')}` };
+  // permanent = no retry can change it (a missing or broken template · a code body outside a checkout): the organ asks its owner once
+  // instead of spending runs on it (ELAN-BODY-NO-GIT-WORKDIR · DOOR-PERMANENT-REFUSAL)
+  if (!lint.present) return { refused: `no template ${template} (${elanTemplatesDir()})`, permanent: true };
+  if (!lint.ok || !lint.compiled) return { refused: `template ${template} refused — ${lint.errors.join(' · ')}`, permanent: true };
   const cwd = opts.cwd ?? process.cwd();
-  if (!insideGitCheckout(cwd)) return { refused: 'the minimal world grows a child-harness organ in a worktree — run inside a git checkout' };
+  // only a body whose «done» is a PR (deliverable code) needs a git checkout — a document · data · media body works in its own
+  // contract dir, so a single-machine user's plain folder runs it (12-04 installed build aws2: every body refused in a plain folder)
+  const kind = lint.compiled.task?.organs.deliverable ?? 'code';
+  const inCheckout = insideGitCheckout(cwd);
+  if (!inCheckout) {
+    const { loadChildHarnessEngineSettings, bodyNeedsCheckout } = await import('../../worker/child-harness-graph.js');
+    const { workerFleetPolicyPath } = await import('../../worker/fleet.js');
+    if (bodyNeedsCheckout(loadChildHarnessEngineSettings(workerFleetPolicyPath()), kind)) {
+      return { refused: `a ${kind} Elan works in a worktree of a git repo — ${cwd} is not a git checkout`, permanent: true };
+    }
+  }
   const stateRoot = liveStateRoot();
   // the world's memory universe = the contract's (a --config-dir / --test run is not «prod» — 12-03 gcp4)
   const wd = await elanWorkdirResolver();
   const { world: minimal } = await core(stateRoot, cwd, wd.resolve('probe', cwd).universe, wd.bodyRoots);
-  const world = await withGuideWorkdir(stateRoot, minimal);
+  // a plain folder is no repo: the world names none (the body works in its own contract dir)
+  const world = inCheckout ? await withGuideWorkdir(stateRoot, minimal) : await plainFolderGuideWorld(stateRoot, minimal);
   const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
   try {
     // WORKER-UNIFY-ONE-DOOR — the organs an Elan grows go through the one assignment door (brain pick · cell lease · row).
@@ -175,7 +200,8 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
       memoryPort: (w) => createSqliteGraphMemoryPort({ root: w.memory.root, identity: { memberId: w.memory.tenant, universe: w.memory.universe, provenance: w.memory.universe === 'prod' ? 'real' : w.memory.universe === 'replay' ? 'replay' : 'sim' } }),
       secrets: () => null, skills: () => null, env: process.env,
       // approval cards: the steps the person named with --approve (node id, with or without «ask-») · any other card stops the run
-      approval: { ask: async (c) => (approve.some(a => a === c.node || `ask-${a}` === c.node) ? 'approved' : null) }, now: () => new Date(), judge: prReadyJudge,
+      // (an organ part's cards go through the organ's ask desk instead — one ask per question for the whole organ · ELAN-ORGAN-ASK-DEDUPE)
+      approval: opts.approval ?? { ask: async (c) => (approve.some(a => a === c.node || `ask-${a}` === c.node) ? 'approved' : null) }, now: () => new Date(), judge: prReadyJudge,
       sleep: (ms) => new Promise(r => setTimeout(r, ms)),
       log: (event, data) => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loops.elan', event, data); } catch { /* logging never blocks */ } },
       holder: `cli-${process.pid}-${randomUUID().slice(0, 8)}`,
@@ -183,7 +209,7 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
       workdir: { policy: wd.policy, resolve: ({ id, world: w }) => { const c = wd.fromWorld(id, w.workdir); return model ? { ...c, env: { ...c.env, ELANOUS_LLM_MODEL: model } } : c; } },
       graphBody: liveGraphBody(stateRoot),
     });
-    if ('refused' in h) { store.close(); return { refused: `refused — ${h.refused}` }; }
+    if ('refused' in h) { store.close(); return { refused: `refused — ${h.refused}`, ...(h.busy ? { busy: true } : {}) }; }
     let closed = false;
     const close = (): void => { if (!closed) { closed = true; store.close(); } };
     void h.done.finally(close).catch(() => undefined);
@@ -205,8 +231,8 @@ async function runLiveOrganCli(id: string, unitsFile: string | undefined, maxTic
   if (!Array.isArray(units) || units.some(u => typeof u?.id !== 'string' || typeof u?.goal !== 'string')) { console.error('eln elan organs --run: every unit needs id and goal'); return 2; }
   const deps = await liveOrganDeps(organ.spec, liveStateRoot(), { print: (l) => console.log(l) });
   const r = await driveLiveOrgan({ spec: organ.spec, units, maxTicks: Number.isFinite(maxTicks) && maxTicks > 0 ? maxTicks : 200, tickEveryMs: 15_000 }, deps);
-  console.log(`${id}: ${r.dissolved ? `dissolved · ${r.note?.reason}` : `not dissolved after ${r.ticks} ticks`} · Elans ${r.elans.map(e => `${e.role}=${e.elan}@${e.brain.route}:${e.end}`).join(' ')} · package ${r.aggregates.at(-1)?.outcome ?? '-'}`);
-  return r.dissolved && (r.aggregates.length === 0 || ['package-ok', 'accepted'].includes(r.aggregates.at(-1)!.outcome)) ? 0 : 1;
+  console.log(`${id}: ${r.dissolved ? `dissolved · ${r.note?.reason}` : `not dissolved after ${r.ticks} ticks`} · Elans ${r.elans.map(e => `${e.role}=${e.elan}@${e.brain.route}:${e.end}`).join(' ')} · package ${r.aggregates.at(-1)?.outcome ?? '-'} · ${r.delivered ? 'delivered' : 'not delivered'}`);
+  return r.delivered ? 0 : 1;
 }
 
 /** ELAN-WORKDIR-CONTRACT: this process's run-contract resolver for an Elan run (the child-harness organ's layout from
@@ -232,16 +258,47 @@ function insideGitCheckout(dir: string): boolean {
   }
 }
 
-/** probe:pr-ready on a PR-number unit = the PR is not a draft any more (gh · one read per check) — the pack judge for other units. */
-async function prReadyJudge(check: string, ctx: Parameters<import('./elan-life.js').DoneWhenJudge>[1]): Promise<{ ok: boolean | null; evidence: string }> {
-  const { defaultDoneWhenJudge } = await import('./elan-life.js');
-  if (check !== 'probe:pr-ready' || !/^\d{1,7}$/u.test(ctx.unit)) return defaultDoneWhenJudge(check, ctx);
-  const { runGhCliWithResultAsync } = await import('../../git-fs/gh-cli.js');
-  const r = await runGhCliWithResultAsync(['pr', 'view', ctx.unit, '--json', 'isDraft', '-q', '.isDraft']);
-  const draft = r.stdout.toString('utf8').trim();
-  if (!r.ok) return { ok: null, evidence: `gh pr view ${ctx.unit}: ${r.refused ?? r.stderr.toString('utf8').split('\n')[0]}` };
-  return { ok: draft === 'false', evidence: `PR ${ctx.unit} isDraft=${draft}` };
+type PrReadyInfo = { state: string; isDraft: boolean; headRefOid: string };
+
+/** Read the current PR twice around receipt lookup; a moved head cannot inherit an earlier gate. */
+export function createPrReadyJudge(readPr: (unit: string) => Promise<PrReadyInfo>, greenDir: string): import('./elan-life.js').DoneWhenJudge {
+  return async (check, ctx) => {
+    const { defaultDoneWhenJudge } = await import('./elan-life.js');
+    if (check !== 'probe:pr-ready' || !/^\d{1,7}$/u.test(ctx.unit)) return defaultDoneWhenJudge(check, ctx);
+    try {
+      const pr = await readPr(ctx.unit);
+      if (pr.state !== 'OPEN' || pr.isDraft !== false || !/^[0-9a-f]{40}$/u.test(pr.headRefOid))
+        return { ok: false, evidence: `PR ${ctx.unit} is not open and ready with a valid head` };
+      const prefix = `${ctx.unit}-${pr.headRefOid.slice(0, 12)}-`;
+      const lanes = existsSync(greenDir) ? readdirSync(greenDir).filter(n => n.startsWith(prefix)) : [];
+      const lane = lanes.find(n => {
+        try {
+          const r = JSON.parse(readFileSync(join(greenDir, n, 'receipt.json'), 'utf8'));
+          return r.pr === Number(ctx.unit) && r.head === pr.headRefOid && Array.isArray(r.steps)
+            && r.steps.some((s: { name?: string; exit?: number }) => s.name === 'focused' && s.exit === 0)
+            && r.steps.every((s: { exit?: number }) => s.exit === 0);
+        } catch { return false; }
+      });
+      if (!lane) return { ok: false, evidence: `PR ${ctx.unit} has no green pregate receipt for ${pr.headRefOid}` };
+      const latest = await readPr(ctx.unit);
+      if (latest.state !== 'OPEN' || latest.isDraft !== false || latest.headRefOid !== pr.headRefOid)
+        return { ok: false, evidence: `PR ${ctx.unit} changed while checking pregate` };
+      return { ok: true, evidence: `PR ${ctx.unit} ready at ${pr.headRefOid}; pregate ${lane}` };
+    } catch (error) {
+      return { ok: null, evidence: `PR ${ctx.unit} readiness unavailable: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  };
 }
+
+const prReadyJudge: import('./elan-life.js').DoneWhenJudge = async (check, ctx) => {
+  const { pregateGreenDir } = await import('../../commitment/pregate-receipt-dir.js');
+  const { runGhCliWithResultAsync } = await import('../../git-fs/gh-cli.js');
+  return createPrReadyJudge(async unit => {
+    const r = await runGhCliWithResultAsync(['pr', 'view', unit, '--json', 'state,isDraft,headRefOid']);
+    if (!r.ok) throw new Error(r.refused ?? r.stderr.toString('utf8').split('\n')[0]);
+    return JSON.parse(r.stdout.toString('utf8')) as PrReadyInfo;
+  }, pregateGreenDir())(check, ctx);
+};
 
 const collectOpt = (v: string, prev: string[]): string[] => [...prev, v];
 
@@ -278,8 +335,7 @@ export function registerElanCommands(program: Command): void {
       // the same receptor path `eln elan run` takes: minimal world (repo = this checkout) ⊕ this universe's world guide
       const cwd = process.cwd();
       const { world: minimal } = await core(stateRoot, cwd, wd.resolve('probe', cwd).universe, wd.bodyRoots);
-      const world = insideGitCheckout(cwd) ? await withGuideWorkdir(stateRoot, minimal)
-        : await withGuideWorkdir(stateRoot, { ...minimal, workdir: minimal.workdir ? { ...minimal.workdir, repo: null } : undefined });
+      const world = insideGitCheckout(cwd) ? await withGuideWorkdir(stateRoot, minimal) : await plainFolderGuideWorld(stateRoot, minimal);
       const contract = wd.fromWorld(o.run, world.workdir); const policy = wd.policy;
       const runVerdict = validateElanWorkdirContract(contract, { scope: 'run', policy });
       const body = o.body ? elanWorkdirBody(contract, o.body) : null;
@@ -404,7 +460,7 @@ export function registerElanCommands(program: Command): void {
       const { liveStateRoot } = await import('../live.js');
       const { lintAgentDir } = await import('../v3/agent-yaml.js');
       const { rollbackElanGraph } = await import('./elan-graph.js');
-      const lint = lintAgentDir(join(elanTemplatesDir(), template), { triggersDir: join(REPO, 'graphs', 'triggers') });
+      const lint = lintAgentDir(elanTemplateDir(template), { triggersDir: join(REPO, 'graphs', 'triggers') });
       if (!lint.ok || !lint.compiled) { console.error(`eln elan rollback: template ${template} refused — ${lint.errors.join(' · ') || 'not found'}`); process.exitCode = 1; return; }
       const { world } = await core(liveStateRoot(), process.cwd());
       const r = rollbackElanGraph(world.packRoot, template, lint.compiled.workflowText ?? '', 'person', o.reason, false, new Date());
@@ -423,4 +479,4 @@ export function registerElanCommands(program: Command): void {
     });
 }
 
-export const elanTemplateExists = (name: string): boolean => existsSync(join(elanTemplatesDir(), name, 'agent.yaml'));
+export const elanTemplateExists = (name: string): boolean => existsSync(join(elanTemplateDir(name), 'agent.yaml'));

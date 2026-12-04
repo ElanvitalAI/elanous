@@ -16,6 +16,11 @@
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
       "reason": "Blocked approval frame transitions Nexus WorkerRegistryStore to needs-approval and projects [? needs-approval] hybrid seat badge (5 seeds · legacy+graph)"
     },
+    "worker/WORKER-CLI-APPROVAL": {
+      "expect": "green",
+      "reason": "Fake codex and claude sessions exercise approval, envelope delivery and shell-shaped completion without exposing credential values.",
+      "greenSince": "2026-12-04"
+    },
     "worker/WORKER-REORDER": {
       "expect": "green",
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
@@ -101,10 +106,10 @@
       "reason": "SUBAGENT-SCALE-OUT: a launch at depth 1 is refused with one line, nothing runs, no notification",
       "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
     },
-    "worker/SUBAGENT-BUDGET-CAP": {
+    "worker/SUBAGENT-NO-COUNT-CAP": {
       "expect": "green",
-      "reason": "SUBAGENT-SCALE-OUT: max_remote_per_session 5 sends 5 remote and 14 wait locally; all 30 deliver (local 25)",
-      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+      "reason": "UNIFIED-FLEET-POOL: no session count — 60 launches fill 11 local + every free host slot (10 · 9 · 5), 25 queue, all 60 delivered, peak 35",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
     },
     "worker/SUBAGENT-DUPLICATE": {
       "expect": "green",
@@ -133,8 +138,153 @@
     },
     "worker/MAP-REDUCE-CANCEL": {
       "expect": "green",
-      "reason": "MAP-REDUCE@1: cancel mid-run answers every shard once (3 ok · 37 cancelled), releases every lease, drops 31 late answers (31 were running · remote live cap 20) and decides cancelled",
+      "reason": "MAP-REDUCE@1: cancel mid-run answers every shard once (3 ok · 37 cancelled), releases every lease, drops 35 late answers (35 were running · no remote live cap since UNIFIED-FLEET-POOL) and decides cancelled",
       "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/RTU-SAME-SHA": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a test parent's remote child runs the parent sha in the test universe (commit-present · run line) and its per-run state root is removed",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-SHA-FETCH": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: the parent sha missing on the worker is fetched from GitHub then run · the next run is a cache hit",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-DIRTY-PATCH": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: unpushed commit ⊕ dirty tracked edit ⊕ untracked file travel as one patch over the pushed merge-base · patch-applied with its sha256 · an altered hash exits 84",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-PROD-WRITE-REFUSED": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: ELANOUS_REMOTE_UNIVERSE=test is a test-process signal · a prod run-ledger write is refused · the real entry exits 86 when its root is the operational root",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-WORKER-OFFLINE": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: ssh 255 on worker-a re-dispatches once to worker-b and the child still runs the parent sha in the test universe",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-PROD-PARENT": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a prod parent sends the installed-eln command exactly as before (no launcher · no stdin · no cache)",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-CACHE-LRU": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: max_entries 2 · three trees → the least recently used tree is evicted with one line",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/DECOMPOSE-BIG-FIVE": {
+      "expect": "green",
+      "reason": "goal-decompose: a cell with 4 past failures is big → scout gives the brain repo files → 5 sub-cells registered under the parent with depends_on → launched in dependency waves {1 ∥ 3} → 2 → 4 → 5 (one map-reduce@1 call per wave) → decomposed with 5 PRs",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-CYCLE-REPLAN": {
+      "expect": "green",
+      "reason": "goal-decompose: a plan with a 1→2→1 cycle is rejected naming the cycle → the second brain call gets the reason → the acyclic plan runs to decomposed",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-TINY-UNTOUCHED": {
+      "expect": "green",
+      "reason": "goal-decompose: a one-file cell with no history is small → launch as is (0 brain calls · 0 board rows · 0 children from the graph)",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-NEEDS-DESIGN": {
+      "expect": "green",
+      "reason": "goal-decompose: a cell with two open questions → one decision card carrying both questions · 0 brain calls · 0 launches",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-INDIVISIBLE": {
+      "expect": "green",
+      "reason": "goal-decompose: a big cell whose every plan is one step is rejected max_replans times → indivisible (the caller hands it to a tab/Pod) · 0 board rows · 0 children · 0 cards",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-BOARD-UNREGISTERED": {
+      "expect": "green",
+      "reason": "goal-decompose: every sub-cell board write refused (HQ relay included) → register answers unregistered → needs-human · 0 children launched · the summary names the unwritten rows",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-SUBCELL-FAILS-TWICE": {
+      "expect": "green",
+      "reason": "goal-decompose: sub-cell 2 fails both tries → its dependant never starts · the independent lane still runs · parent blocked with the 2/2 autopsy",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/FLEET-POOL-60-MIXED": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 60 tasks over 11 local RAM slots + 3 workers run 34 at once (no count cap) spread by RAM · one note each · 0 leases",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-ACCOUNT-PACING": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: codex at cap waits while claude runs at 16 x 0.5 = 8 · codex resumes when its pace recovers",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-PARENT-CONTEXT": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 60 x 5000-char outputs reach the parent as aggregate ref lines under 24000 tokens · outputs stored",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-BODY-BY-SHAPE": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: light in-process · artifact child harness · heavy Pod · interactive hand tab",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-HOST-DIES": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-b dies, its 7 attempts re-dispatch elsewhere and never return to it",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-DUPLICATE": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: first result wins · the in-flight answer and a late copy are dropped (2 counted)",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-JOIN-MID-RUN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-c appears as a world row mid-run and takes 5 queued tasks on the next tick",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-LEAVE-MID-RUN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-a row disappears mid-run, its 6 attempts re-dispatch on the next tick",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-MERGE-SPLIT": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: two sessions merge into one scheduler (20 tasks, 3 shared ids run once) and split back with their tasks",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-GOING-AWAY": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: a going-away fact stops new work, aborts 3 attempts, which resume on wk-b from checkpoint test",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-LEASE-EXPIRY": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: a silent attempt is reclaimed after the 90 s heartbeat lease, not before, and re-dispatched",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-CHAOS-30": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 3 of 10 hosts killed mid-node during 40 x 4-node tasks, all complete, re-run work = one node per loss",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-CONTRACT-MATRIX": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 4 bodies x 8 failures give the same literal outcome (one note · 0 leases · same note shape)",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-SIZE-BODIES": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: big + workspace runs on a hand tab, heavy RAM on a Pod, human-in-the-loop on a hand tab, a big cell without workspace is refused «decompose first» naming the sizeGoal reasons",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-SIZE-MIXED-PLAN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: one plan, three bodies — the big piece on a hand tab, 5 satellites on child harnesses, 3 quick ones in-process",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
     }
   }
 }

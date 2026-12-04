@@ -87,15 +87,8 @@ export function workScopeOf(seatRaw: string, policy: SeatRolesPolicy, ladder: Co
   return { scope: up(ladder.parentOf(seat)), source: 'ladder' };
 }
 
-/** HAND-TAB-ONE-CONTRACT ⓐ — the contract's ladder declarations (msg/hand-raise-ladder.ts buildFederationLadder `declared`):
- *  a seat-roles row of kind coordinator, or one whose scope is itself (JUD under JUD*), is a coordinator; a declared scope
- *  naming another seat is the hand's coordinator. A `default` rule declares nothing. */
-export function declaredSeatsOf(policy: SeatRolesPolicy): { coordinator(seat: string): boolean; scopeOf(seat: string): string | undefined } {
-  return {
-    coordinator: (raw) => { const seat = up(raw); const { key, rule } = seatRuleOf(seat, policy); return key !== 'default' && (rule.kind === 'coordinator' || rule.scope === seat); },
-    scopeOf: (raw) => { const seat = up(raw); const { key, rule } = seatRuleOf(seat, policy); return key !== 'default' && rule.scope && rule.scope !== seat ? rule.scope : undefined; },
-  };
-}
+// declaredSeatsOf lives in ./index.ts (re-exported) so hand-raise-ladder.ts reads it without this contract's work-pull graph (CHAIN-CUT-HAND-RAISE-LADDER).
+export { declaredSeatsOf } from './index.js';
 
 /** A pool hand on the contract (kind hand · pool true · not a ladder coordinator) — the seats idle-with-work counts. */
 export function isContractHand(seat: string, policy: SeatRolesPolicy, ladder: Pick<ContractLadder, 'depthOf'>): boolean {

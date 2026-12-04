@@ -118,7 +118,6 @@ describe('PluginHost user-dir contract vs Claude package management', () => {
     await host.discover();
     const builtins = host.list().filter((entry) => entry.source === 'builtin');
     expect(builtins.some((entry) => entry.manifest.id === 'botlab')).toBe(true);
-    expect(builtins.some((entry) => entry.manifest.id === 'elanous-hwp')).toBe(true);
     expect(host.list().filter((entry) => entry.source === 'user')).toHaveLength(0);
   });
 

@@ -7,7 +7,11 @@ import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { debug } from '../debug/log.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { hqSeenGenerationPath, readHqLease, readSeenGeneration } from '../hq/hq.js';
+import type { readHqLease } from '../hq/hq.js';
+// CLI-LAZY-IMPORT — src/hq/hq.ts carries the HQ promotion web (promote → graph runner → …, ~1,700 modules). Every checklist
+// read (`release checklist status` · `work next` · `work who`) loads this store, but only the fenced write path reads the
+// lease — require it there, so a board read never pays for the HQ move machinery.
+const hqLease = () => require('../hq/hq.js') as typeof import('../hq/hq.js');
 import { devVersion, withoutDispatchSkipLine, type Checklist, type ChecklistHistory, type ChecklistItem } from './checklist.js';
 
 export function validateVersion(version: string): void {
@@ -407,12 +411,12 @@ export function mutate(version: string, released: string, dev: string, apply: (d
   // Only 'enforce' (opt-in) re-reads once inside the transaction just before writing, so a lease taken over meanwhile
   // still rolls the write back; shadow never touches the lease under the lock.
   const hq = getUserConfig().hq;
-  const writerGeneration = hq ? readSeenGeneration(hqSeenGenerationPath(hq)) : null;
+  const writerGeneration = hq ? hqLease().readSeenGeneration(hqLease().hqSeenGenerationPath(hq)) : null;
   let recordedGeneration: number | null = null;
   let firstMeasured = false;
   if (hq) {
     let lease: ReturnType<typeof readHqLease>['record'] | undefined;
-    try { lease = readHqLease({ config: hq }).record; }
+    try { lease = hqLease().readHqLease({ config: hq }).record; }
     catch (error) { debug.log('hq.fence', 'board-lease-unmeasured', { writer: writerGeneration, version, reason: String(error).slice(0, 200) }); }
     // A missing lease (null) and a broken one (parseLease throws → caught above with its reason) are both «unmeasured».
     if (lease === null) debug.log('hq.fence', 'board-lease-unmeasured', { writer: writerGeneration, version, reason: 'no-lease' });
@@ -450,7 +454,7 @@ export function mutate(version: string, released: string, dev: string, apply: (d
         if (hq?.boardFencing === 'enforce') {
           let late: ReturnType<typeof readHqLease>['record'] = null;
           let lateReason = 'no-lease';
-          try { late = readHqLease({ config: hq }).record; }
+          try { late = hqLease().readHqLease({ config: hq }).record; }
           catch (error) { late = null; lateReason = String(error).slice(0, 200); }
           if (!late) {
             // Unmeasured right before the write: the write still goes through, but carries no generation it cannot vouch for.

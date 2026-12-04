@@ -15,6 +15,7 @@ import { median, type PulseMeasure, type SpaceMeasure } from './op-pulse.js';
 import type { PulseExtra, PulseProbes } from './op-pulse-run.js';
 import type { BurstLaunch } from './op-pulse-burst.js';
 import type { BurstActuatorPolicy, BurstActuators, BurstUnit } from './op-pulse-burst-actuate.js';
+import { UNBOUNDED, type StepBudget } from './step-budget.js';
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
 const HOUR = 3_600_000;
@@ -27,13 +28,42 @@ function landedSince(sinceMs: number, cwd: string): Set<number> | null {
   return prs;
 }
 
-/** The pulse graph's measure step: the live probes plus the OP next-action planner's live snapshot and actuators. */
-export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState: string }): PulseProbes {
+/** One hand-pool read per pulse process (the measure and the throughput controller both read it — one federated pane list). */
+type HandPoolRead = () => Promise<import('../seat/hand-pool.js').HandPoolEntry[]>;
+function sharedHandPool(): HandPoolRead {
+  let once: Promise<import('../seat/hand-pool.js').HandPoolEntry[]> | null = null;
+  return () => (once ??= (async () => (await import('../seat/hand-pool-live.js')).liveHandPool({ now: Date.now() }))());
+}
+
+/** One `git fetch origin main` per repo per pulse process (the controller runs first and must count fresh lands). */
+type FetchOnce = (cwd: string, budget: StepBudget, unmeasured: string[]) => void;
+function sharedFetch(): FetchOnce {
+  const done = new Set<string>();
+  return (cwd, budget, unmeasured) => {
+    if (!cwd || done.has(cwd)) return;
+    if (budget.skip('git fetch', unmeasured)) return;
+    done.add(cwd);
+    // Source: one fetch per pulse so landed/h is current · clamped to the step budget left (a slow remote never eats the kill).
+    spawnSync('git', ['-C', cwd, 'fetch', '-q', 'origin', 'main'], { timeout: budget.timeout(30_000) });
+  };
+}
+
+/** The pulse graph's measure step: the live probes plus the OP next-action planner's live snapshot and actuators.
+ *  OP-PULSE-MEASURE-WRITER: `budget` = the step's soft deadline (graph YAML) · `throughputBudget` = the verdict row's share
+ *  (the controller runs first) · both absent = unbounded (`eln pulse` CLI). */
+export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState: string }, opts: { budget?: StepBudget; throughputBudget?: StepBudget } = {}): PulseProbes {
+  const handPool = sharedHandPool(); const fetchOnce = sharedFetch();
   return {
-    ...livePulseProbes(),
+    ...livePulseProbes({ ...(opts.budget ? { budget: opts.budget } : {}), handPool, fetchOnce }),
     nextActionState: async (now: Date) => (await import('./op-next-action-live.js')).liveNextActionState(roots, now),
     nextActuators: () => (require('./op-next-action-live.js') as typeof import('./op-next-action-live.js')).liveNextActuators(roots),
-    throughput: async (now: Date, stage: string) => { const r = await (await import('./throughput-controller-live.js')).runThroughputLive(roots, now, stage); return { block: r.block, head: r.head }; },
+    throughput: async (now: Date, stage: string) => {
+      const tp = await import('./throughput-controller-live.js');
+      const repo = tp.resolveDevRepoRoot();
+      if (repo) fetchOnce(repo, opts.throughputBudget ?? UNBOUNDED, []);
+      const r = await tp.runThroughputLive(roots, now, stage, { ...(opts.throughputBudget ? { budget: opts.throughputBudget } : {}), handPool });
+      return { block: r.block, head: r.head };
+    },
     // OP-WORLD-LENS — the world card rides the brief (computed fresh · cache refreshed · Δ against OP's last turn, not advanced).
     worldCard: async (now: Date) => (await import('../op-world/world-lens.js')).freshLensLines('OP', now),
     // BURST-ACTUATOR-WIRED — the lane doors a live burst launches through (els new · eln hosts start · els close).
@@ -102,7 +132,7 @@ async function handPlacement(p: { localMax: number; remoteMax: number }): Promis
 async function remotePlaces(now: Date): Promise<{ remoteLive?: ReadonlySet<string>; quarantined?: ReadonlySet<string> }> {
   const out: { remoteLive?: ReadonlySet<string>; quarantined?: ReadonlySet<string> } = {};
   try {
-    const panes = await (await import('../cli/els-cli.js')).federationPanesForPool();
+    const panes = await (await import('../els/federation-client.js')).federationPanesForPool();
     if (panes) {
       const { paneSeatOf } = await import('../seat/hand-pool-live.js');
       out.remoteLive = new Set(panes.filter((p) => (p as { state?: unknown }).state !== 'exited').map((p) => paneSeatOf(p as { seat?: unknown; cwd?: unknown })).filter((s): s is string => !!s));
@@ -149,7 +179,7 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
         ...(place ? { placement: place } : {}), ...remote });
       const { openSeat } = await import('../els/seat-open.js');
       const { requestEls } = await import('../els/client.js');
-      const { elsSocketPath } = await import('../els/server.js');
+      const { elsSocketPath } = await import('../els/protocol.js');
       const units: BurstUnit[] = []; const failed: string[] = [...skipped]; const opened = new Set<string>();
       for (const p of picks) {
         if (p.mint || p.host) mkdirSync(join(seatsRoot, p.seat), { recursive: true });
@@ -197,7 +227,9 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
   return { up, close: liveBurstCloser, ...(hands.door === 'seat-open' ? { firstTurn: liveFirstTurn } : {}) };
 }
 
-export function livePulseProbes(): PulseProbes {
+export function livePulseProbes(opts: { budget?: StepBudget; handPool?: HandPoolRead; fetchOnce?: FetchOnce } = {}): PulseProbes {
+  const stepB = opts.budget ?? UNBOUNDED; // not `budget`: measure() keeps its own `budget` rows (unified usage)
+  const fetchOnce = opts.fetchOnce ?? sharedFetch();
   return {
     now: () => new Date(),
     localHour: (d) => d.getHours(),
@@ -227,7 +259,7 @@ export function livePulseProbes(): PulseProbes {
       const nowMs = now.getTime();
       const { repoRoot } = await import('../domains/schedule-registry.js');
       const cwd = repoRoot();
-      spawnSync('git', ['-C', cwd, 'fetch', '-q', 'origin', 'main'], { timeout: 30_000 }); // Source: one fetch per pulse so landed/h is current.
+      fetchOnce(cwd, stepB, unmeasured);
       const landed1h = landedSince(nowMs - HOUR, cwd); const landed3h = landedSince(nowMs - 3 * HOUR, cwd);
       if (!landed1h) unmeasured.push('landed(git log)');
       let version: string | null = null;
@@ -240,7 +272,7 @@ export function livePulseProbes(): PulseProbes {
         items = listChecklist(version, releaseLedgerRoot()).items;
       } catch (e) { unmeasured.push(`checklist(${short(e)})`); }
       let pool: Awaited<ReturnType<typeof import('../seat/hand-pool-live.js').liveHandPool>> | null = null;
-      try { pool = await (await import('../seat/hand-pool-live.js')).liveHandPool({ now: nowMs }); } catch (e) { unmeasured.push(`hand-pool(${short(e)})`); }
+      try { if (!stepB.skip('hand-pool', unmeasured)) pool = opts.handPool ? await opts.handPool() : await (await import('../seat/hand-pool-live.js')).liveHandPool({ now: nowMs }); } catch (e) { unmeasured.push(`hand-pool(${short(e)})`); }
       const homeOf = new Map((pool ?? []).map(h => [h.seat.toUpperCase(), h.home.toUpperCase()] as const));
       const spaceOf = (owner: string | undefined): string | null => { const seat = (owner ?? '').split(/[/:\s]/u)[0]?.toUpperCase() ?? ''; return seat ? homeOf.get(seat) ?? seat : null; };
       let blocked: Map<string, number> | null = null;
@@ -251,7 +283,7 @@ export function livePulseProbes(): PulseProbes {
       } catch (e) { unmeasured.push(`cell-blocks(${short(e)})`); }
       let judgeAges: number[] | null = null;
       try {
-        if (version && items) {
+        if (version && items && !stepB.skip('judge-queue', unmeasured)) {
           const { createDiskReceiptProbe, isVerifiedSignable, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
           const { existsSync, readdirSync } = await import('node:fs');
           const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
@@ -264,7 +296,7 @@ export function livePulseProbes(): PulseProbes {
         }
       } catch (e) { unmeasured.push(`judge-queue(${short(e)})`); }
       const budget: string[] = [];
-      try {
+      if (!stepB.skip('budget', unmeasured)) try {
         const { collectUnifiedUsage } = await import('../budget/unified-usage.js');
         const report = await collectUnifiedUsage();
         for (const r of report.rows) if (r.provider === 'codex' || r.provider === 'openrouter') budget.push(`${r.provider}:${r.accountName} ${JSON.stringify(r.subscription).slice(0, 60)}`);
@@ -293,7 +325,7 @@ export function livePulseProbes(): PulseProbes {
         greenPerH: items ? [...greenBySpace.values()].reduce((a, b) => a + b, 0) : null, judgeQueue: judgeAges ? judgeAges.length : null,
         judgeWaitMedianMin: judgeAges ? median(judgeAges) : null, budget, spaces: spaceRows, unmeasured,
         // WORLD-REGISTRY — every actor in one line (lease ledger); unread stays null, never «all well».
-        world: (await import('../resource-ledger/world-summary.js')).liveWorldDigest(now)?.line ?? null };
+        world: stepB.skip('world', unmeasured) ? null : (await import('../resource-ledger/world-summary.js')).liveWorldDigest(now)?.line ?? null };
       const open = items ? items.filter(i => i.status !== 'green' && i.status !== 'done').length : null;
       const extra: PulseExtra = { landed3hPerH: landed3h ? landed3h.size / 3 : null, green3hPerH: null,
         readyBacklog: items ? [...readyBySpace.values()].reduce((a, b) => a + b, 0) : null, openInScope: open,

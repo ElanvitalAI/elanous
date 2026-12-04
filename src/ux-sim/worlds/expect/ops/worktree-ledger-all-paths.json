@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORKTREE-LEDGER-ALL-PATHS": {
+      "expect": "red",
+      "reason": "The default steward does not discover or consolidate the scattered legacy worktree roots.",
+      "redReason": "default steward does not consolidate scattered worktree locations"
+    }
+  }
+}

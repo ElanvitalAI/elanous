@@ -293,11 +293,14 @@ export interface AssignDeps {
   readonly census: () => Promise<CensusView | null> | CensusView | null;
   readonly backends: AssignBackends;
   readonly now: () => number;
+  /** FLEET-GOAL-AUTO-DECOMPOSE — a goal target walks graphs/work/goal-decompose.yaml before any lease or backend: `launch: false`
+   *  = the graph handled it (split into sub-cells · decision card · blocked) and the door spawns nothing for it. */
+  readonly decompose?: (target: { readonly goal: string; readonly key: string }) => Promise<{ readonly launch: true } | { readonly launch: false; readonly detail: string }>;
 }
 
 export type AssignResult =
   | { readonly ok: true; readonly backend: AssignBackend; readonly worker: string; readonly brain: string | null; readonly host: string | null; readonly cell: string; readonly released: readonly StaleLease[]; readonly detail: string }
-  | { readonly ok: false; readonly why: 'never-offer' | 'lease-held' | 'no-worker' | 'backend-failed'; readonly holder?: string; readonly released: readonly StaleLease[]; readonly detail: string };
+  | { readonly ok: false; readonly why: 'never-offer' | 'lease-held' | 'no-worker' | 'backend-failed' | 'decomposed'; readonly holder?: string; readonly released: readonly StaleLease[]; readonly detail: string };
 
 const cellOf = (t: AssignTarget): OfferCell => ('cell' in t ? t.cell : goalCell(t.key));
 
@@ -314,6 +317,11 @@ export async function assignWork(req: AssignRequest, deps: AssignDeps): Promise<
   const cell = cellOf(req.target);
   const pre = offerable(cell, { rows: deps.leases.read(), nowMs, silenceMin: deps.silenceMin, policy: deps.policy });
   if (!pre.ok) return { ...pre, released };
+  if ('goal' in req.target && deps.decompose) {
+    let d: { readonly launch: true } | { readonly launch: false; readonly detail: string };
+    try { d = await deps.decompose(req.target); } catch (error) { d = { launch: false, detail: `decompose threw: ${error instanceof Error ? error.message : String(error)}` }; }
+    if (!d.launch) return { ok: false, why: 'decomposed', released, detail: d.detail };
+  }
   const via = req.via ?? 'auto';
   const fits = (w: WorkerProfile): boolean => (!req.families?.length || req.families.includes(w.brain?.family ?? ''))
     && (!req.host || (w.host ?? 'local') === req.host);

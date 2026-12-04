@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WAITING-MISSING-FORWARD-NOPANE
+    module: src/ux-sim/sim-world/ops/waiting-missing-forward-nopane.ts

@@ -6,6 +6,17 @@ import { runSimWorlds } from '../kernel.js';
 import { parseEventFrame } from '../../../agent-events/protocol.js';
 import { createWorkerSim } from './device.js';
 import { simWorldScenarios } from './scenarios.js';
+import { simWorldScenarios as cliScenarios } from './cli-worker-approval.js';
+import type { SimWorldScenarioContext } from '../types.js';
+
+test('fake CLI approval scenario runs without external services', async () => {
+  const events: unknown[] = [];
+  const ctx = { seed: 1, engine: 'legacy', universeRoot: '/tmp', recorder: { event: (kind: string, data: unknown) => events.push({ kind, data }) } } as unknown as SimWorldScenarioContext;
+  expect(await cliScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  expect(events).toHaveLength(2);
+  for (const event of events) expect(event).toMatchObject({ kind: 'cli-worker:result', data: { shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0 } });
+  expect(JSON.stringify(events)).toContain('"credentialValuePrinted":0');
+});
 
 test('worker device emits existing wire frames and deterministic injected anomalies', () => {
   const worker = createWorkerSim('pane-A', () => 1234);
@@ -60,6 +71,7 @@ test('worker world through the kernel: all 7 worker scenarios + wire accept/reje
         'WORKER-STALL:legacy:pass', 'WORKER-STALL:graph:pass',
         'WORKER-DEATH:legacy:pass', 'WORKER-DEATH:graph:pass',
         'WORKER-APPROVAL:legacy:pass', 'WORKER-APPROVAL:graph:pass',
+        'WORKER-CLI-APPROVAL:legacy:pass', 'WORKER-CLI-APPROVAL:graph:pass',
         'WORKER-REORDER:legacy:pass', 'WORKER-REORDER:graph:pass',
         'WORKER-FLOOD:legacy:pass', 'WORKER-FLOOD:graph:pass',
         'WORKER-MIXED:legacy:pass', 'WORKER-MIXED:graph:pass',

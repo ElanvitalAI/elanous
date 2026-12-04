@@ -5,8 +5,8 @@ import type { ChatConfig } from "./chat.js";
 import type { OrchestratorLoopConfig } from "./orchestrator.js";
 import type { GroundingConfig } from "../grounding/sources.js";
 import type { BudgetUserConfig, ModelTierUserConfig, SmartDefaultsUserConfig } from "../model-tier/types.js";
-import type { TrainWorkerPolicy } from "../resource-ledger/resource-ledger.js";
-import type { ResConfigSection } from "../res-policy/policy.js";
+import type { TrainWorkerPolicy } from "../resource-ledger/train-worker-policy.js";
+import type { ResConfigSection } from "../res-policy/config-section.js";
 import type { StewardSpaceConfig } from "../steward/space/config.js";
 import type { GraphViewConfigSetting } from "../graph-view/surface.js";
 

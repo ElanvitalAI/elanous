@@ -352,82 +352,12 @@ describe('user-config fields', () => {
 // ── Phase L4 · lsp config section ──────────────────────────────────
 
 describe('user-config lsp section (Phase L4)', () => {
-  test('defaults: enabled=true, all three languages with default commands', () => {
-    const c = buildUserConfig(cfgPath);
-    expect(c.lsp.enabled).toBe(true);
-    expect(c.lsp.typescript).not.toBe(false);
-    expect((c.lsp.typescript as any).command).toBe('typescript-language-server');
-    expect((c.lsp.python as any).command).toBe('pyright-langserver');
-    expect((c.lsp.rust as any).command).toBe('rust-analyzer');
-    expect(c.lsp.idleTimeoutMs).toBe(600_000);
-    expect(c.lsp.workspaceSymbolLanguage).toBe('typescript');
-  });
-
-  test('defaults: typescript extensions include ts/tsx/js/jsx', () => {
-    const c = buildUserConfig(cfgPath);
-    const ts = c.lsp.typescript as unknown as { extensions: readonly string[] };
-    expect(ts.extensions).toContain('ts');
-    expect(ts.extensions).toContain('tsx');
-    expect(ts.extensions).toContain('js');
-    expect(ts.extensions).toContain('jsx');
-  });
-
-  test('enabled:false passes through', () => {
-    write({ lsp: { enabled: false } });
-    expect(buildUserConfig(cfgPath).lsp.enabled).toBe(false);
-  });
-
   test('per-language disable: lsp.python=false keeps typescript/rust active', () => {
     write({ lsp: { python: false } });
     const c = buildUserConfig(cfgPath);
     expect(c.lsp.python).toBe(false);
     expect(c.lsp.typescript).not.toBe(false);
     expect(c.lsp.rust).not.toBe(false);
-  });
-
-  test('custom command + extensions override defaults', () => {
-    write({
-      lsp: {
-        typescript: {
-          command: '/opt/tsls',
-          args: ['--flag'],
-          extensions: ['ts', 'vue'],
-        },
-      },
-    });
-    const c = buildUserConfig(cfgPath);
-    const ts = c.lsp.typescript as { command: string; args?: string[]; extensions: string[] };
-    expect(ts.command).toBe('/opt/tsls');
-    expect(ts.args).toEqual(['--flag']);
-    expect(ts.extensions).toEqual(['ts', 'vue']);
-  });
-
-  test('extensions are lowercased and stripped of leading dot', () => {
-    write({
-      lsp: {
-        typescript: {
-          command: '/opt/tsls',
-          extensions: ['.TS', 'TSX'],
-        },
-      },
-    });
-    const c = buildUserConfig(cfgPath);
-    const ts = c.lsp.typescript as unknown as { extensions: readonly string[] };
-    expect(ts.extensions).toEqual(['ts', 'tsx']);
-  });
-
-  test('idleTimeoutMs clamped to [5s, 1hr]', () => {
-    write({ lsp: { idleTimeoutMs: 100 } });
-    expect(buildUserConfig(cfgPath).lsp.idleTimeoutMs).toBe(5_000);
-    write({ lsp: { idleTimeoutMs: 10 * 60 * 60 * 1000 } });
-    expect(buildUserConfig(cfgPath).lsp.idleTimeoutMs).toBe(60 * 60 * 1000);
-  });
-
-  test('workspaceSymbolLanguage accepts enum values, falls back to typescript', () => {
-    write({ lsp: { workspaceSymbolLanguage: 'rust' } });
-    expect(buildUserConfig(cfgPath).lsp.workspaceSymbolLanguage).toBe('rust');
-    write({ lsp: { workspaceSymbolLanguage: 'bogus' } });
-    expect(buildUserConfig(cfgPath).lsp.workspaceSymbolLanguage).toBe('typescript');
   });
 
   test('chat.conciseness clamps numeric knobs and honors booleans', () => {

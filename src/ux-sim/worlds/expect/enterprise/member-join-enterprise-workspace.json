@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/MEMBER-JOIN-ENTERPRISE-WORKSPACE": {
+      "expect": "red",
+      "reason": "The enterprise bucket does not resolve code-joined membership from the member ledger.",
+      "redReason": "code-joined member cannot read the enterprise bucket"
+    }
+  }
+}

@@ -21,6 +21,89 @@ import { buildPodJobManifest } from './pod-job-spec.js';
 import { emitPodLifecycle, parseSiTaskDepsSkipped, parseSiTaskPodStages, siTaskPodK8sTiming, siTaskPodLifecycleEvent, siTaskPodStageShell } from './pod-lifecycle-stages.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podImageDigestGate, requestedImageDigest, verifyPodImageDigest, type PodImageDigestVerdict } from './pod-image-digest-check.js';
+import {
+  broadPodTestWarning,
+  goalTouchesPwa,
+  k8sLabelValue,
+  memoryGi,
+  parsePodGoalType,
+  parsePodMemoryTier,
+  parsePodPredecessor,
+  POD_MEMORY_TIERS,
+  podJobName,
+  podPlacementKind,
+  podPredecessorFor,
+  podReviewProvider,
+  podRunLabels,
+  type PodMemorySource,
+  type PodMemoryTier,
+} from './pod-stages/admit.js';
+import {
+  fitPodDeadlineToGrokWithBounds,
+  formatGrokRemaining,
+  formatPodGrokSkippedLine,
+  githubRepositoryFromUrl,
+  shippedGrokExpiresAtMs,
+} from './pod-stages/cred.js';
+import { readJobPodImage } from './pod-stages/image.js';
+import {
+  defaultKubectl,
+  POD_DEADLINE_AFTER_WAIT,
+  podDeadlineWatchdogScript,
+  podSigtermTrapScript,
+  waitForRunningPod,
+} from './pod-stages/job.js';
+export const POD_USAGE_PARTIAL_SEQ_FILE = '/tmp/si.usage-partial-seq';
+import {
+  parsePodRepairExportEvidence,
+  parsePodSalvageLines,
+  parsePodSourceAttemptOutcome,
+  podJobFinishedTiming,
+  podPrOpenFailure,
+  podRowCost,
+  recordPodSalvage,
+  recordPodSourceIoSummary,
+  repairPodExitCode,
+  type PodRowReprice,
+  type PodSourceAttemptOutcome,
+} from './pod-stages/result-parse.js';
+export {
+  broadPodTestWarning,
+  goalTouchesPwa,
+  k8sLabelValue,
+  parsePodMemoryTier,
+  parsePodPredecessor,
+  POD_MEMORY_TIERS,
+  podJobName,
+  podPlacementKind,
+  podPredecessorFor,
+  podReviewProvider,
+  podRunLabels,
+  type PodMemorySource,
+  type PodMemoryTier,
+} from './pod-stages/admit.js';
+export {
+  formatGrokRemaining,
+  shippedGrokExpiresAtMs,
+} from './pod-stages/cred.js';
+export {
+  defaultKubectl,
+  POD_DEADLINE_AFTER_WAIT,
+  podDeadlineWatchdogScript,
+  podSigtermTrapScript,
+} from './pod-stages/job.js';
+export {
+  parsePodRepairExportEvidence,
+  parsePodSalvageLines,
+  parsePodSourceAttemptOutcome,
+  podJobFinishedTiming,
+  podRowCost,
+  recordPodSalvage,
+  recordPodSourceIoSummary,
+  repairPodExitCode,
+  type PodRowReprice,
+  type PodSourceAttemptOutcome,
+} from './pod-stages/result-parse.js';
 import { parseSelfImplementEngine, SELF_IMPLEMENT_ENGINE_ENV, type SelfImplementEngine } from '../../self-implement/stages/si-engine.js';
 import { verifyPodSourceHead, podSourceHeadGate, type PodSourceHeadVerdict } from './pod-source-head-check.js';
 import { GROUNDING_TOKEN_ENV, GROUNDING_URL_ENV, mintGroundingToken, revokeGroundingRun, type GroundingTokenScope } from '../../grounding/token.js';
@@ -71,70 +154,6 @@ export const POD_LOGS_KEEP_BYTES = 4_500_000;
 export const POD_RESULT_FLATTEN = `ELANOUS_CHILD_RC="$rc" bun -e ' const fs=require("fs"); const p="/tmp/si.out"; const lines=fs.readFileSync(p,"utf8").trimEnd().split("\\n"); const failed=Number(process.env.ELANOUS_CHILD_RC)!==0; let terminal=null; let appendTerminal=false; let successIndex=-1; for(let i=lines.length-1;i>=0;i--){ const l=lines[i].trim(); if(!l.startsWith("{"))continue; let o; try{o=JSON.parse(l)}catch{continue} if(!o||typeof o!=="object"||Array.isArray(o))continue; const nested=o.kind==="self"&&o.result&&typeof o.result==="object"&&!Array.isArray(o.result); const flat=nested ? {...o.result,...(typeof o.ok==="boolean"?{ok:o.ok}:{})} : o.kind===undefined?o:null; if(!flat||typeof flat.ok!=="boolean"||typeof flat.stage!=="string"||!flat.stage||flat.stage==="running")continue; if(failed&&flat.ok===true){successIndex=i;break;} terminal=flat; appendTerminal=i!==lines.length-1||flat!==o; break; } let reason=""; let reasonIndex=-1; if(failed){ for(let i=successIndex>=0?successIndex+1:0;i<lines.length;i++){ const l=lines[i].trim(); if(/골 완료 경계 누락|self-implement PR guard 실패|draft PR 생성 실패/u.test(l)){ reason=l;reasonIndex=i; }else if(/^(Error:|❌)/u.test(l)&&(!reason||lines.slice(reasonIndex+1,i).some(x=>x.trim().startsWith("[retry]")||x.trim().startsWith("재시도:")))){ reason=l;reasonIndex=i; } } } if(terminal){ if(appendTerminal)fs.appendFileSync(p,"\\n"+JSON.stringify(terminal)+"\\n"); }else if(failed){ if(reason)fs.appendFileSync(p,"\\n"+JSON.stringify({stage:reason.includes("골 완료 경계 누락")?"preflight-blocked":"error",ok:false,error:lines.slice(reasonIndex).join("\\n").trim().slice(0,4000)})+"\\n"); else if(successIndex>=0)fs.appendFileSync(p,"\\n"+JSON.stringify({stage:"error",ok:false,error:"child exited rc="+process.env.ELANOUS_CHILD_RC+" after a success result without a terminal failure result"})+"\\n"); }'`;
 
 export const POD_JOB_DEADLINE_SECONDS = 10_800;
-
-/** Record the source-stage IO marker emitted by podSourceScript. */
-export function recordPodSourceIoSummary(logs: string, job: string, runId: string | null | undefined,
-  runIdSource: 'explicit-child-id' | 'pod-launch-child-run-id',
-  log: typeof debug.log = (category, event, data, options) => debug.log(category, event, data, options),
-  hostOriginCalls: number | null = 0): void {
-  const ioSummary = /^ELANOUS_POD_SOURCE_IO (\{[^\r\n]+\})\r?$/m.exec(logs)?.[1];
-  if (!ioSummary) return;
-  try {
-    const measured = JSON.parse(ioSummary) as Record<string, unknown>;
-    const pushCounterReady = /^ELANOUS_POD_GIT_PUSH_COUNTER ready\r?$/m.test(logs);
-    const pushCalls = (logs.match(/^ELANOUS_POD_GIT_PUSH_ATTEMPT\r?$/gm) ?? []).length;
-    log('pod.source', 'io-summary', { job, runId, runIdSource, ...measured, hostOriginCalls,
-      ...(pushCounterReady ? { pushCalls } : {}) });
-  } catch (error) {
-    log('pod.source', 'io-summary-invalid', { job, runId, runIdSource, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
-  }
-}
-
-export type PodSourceAttemptOutcome = {
-  classification: 'explicit-source-failure' | 'source-complete' | 'status-not-recorded';
-  sourceStage: string | null;
-  sourceKind: string | null;
-  sourceVia: string | null;
-  sourceStatus: string | null;
-  baseSha: string | null;
-  exitCode: number | null;
-  failureCode: string | null;
-};
-
-/** Keep missing telemetry distinct from an observed source-stage failure. */
-export function parsePodSourceAttemptOutcome(logs: string | null, fallback: { sourceKind?: string | null; baseSha?: string | null } = {}): PodSourceAttemptOutcome {
-  const resultLine = logs ? /^ELANOUS_POD_SOURCE_RESULT (\{[^\r\n]+\})\r?$/m.exec(logs)?.[1] : undefined;
-  const result = resultLine ? (() => { try { return JSON.parse(resultLine) as Record<string, unknown>; } catch { return null; } })() : null;
-  const explicitBaseFailure = !!logs && /^ELANOUS_POD_SOURCE_BASE_SHA_UNAVAILABLE [^\r\n]+\r?$/m.test(logs);
-  const ioLine = logs ? /^ELANOUS_POD_SOURCE_IO (\{[^\r\n]+\})\r?$/m.exec(logs)?.[1] : undefined;
-  const io = ioLine ? (() => { try { return JSON.parse(ioLine) as Record<string, unknown>; } catch { return null; } })() : null;
-  const validString = (value: unknown): string | null => typeof value === 'string' && value.length > 0 ? value : null;
-  const resultFailure = validString(result?.failureCode) ?? (explicitBaseFailure ? 'base-sha-unavailable' : null);
-  const status = validString(result?.sourceStatus) ?? (io?.sourceStatus === 'complete' || io?.sourceStatus === 'incomplete' ? io.sourceStatus : null);
-  return {
-    classification: resultFailure || explicitBaseFailure ? 'explicit-source-failure' : status === 'complete' ? 'source-complete' : 'status-not-recorded',
-    sourceStage: validString(result?.sourceStage) ?? (explicitBaseFailure ? 'base-sha' : null),
-    sourceKind: validString(result?.sourceKind) ?? fallback.sourceKind ?? null,
-    sourceVia: validString(result?.sourceVia) ?? validString(io?.sourceVia) ?? (/^ELANOUS_POD_SOURCE_VIA (image|mirror|github|bundle|min-sync)\r?$/m.exec(logs ?? '')?.[1] ?? null),
-    sourceStatus: status,
-    baseSha: validString(result?.baseSha) ?? fallback.baseSha ?? null,
-    exitCode: typeof result?.exitCode === 'number' && Number.isInteger(result.exitCode) ? result.exitCode : null,
-    failureCode: resultFailure,
-  };
-}
-
-/** Select a timestamp for a DeadlineExceeded observation without making detector time look like Job completion.
- *  `podFinishedAt` must come from readPodTermination for the same verified Job uid. */
-export function podJobFinishedTiming(input: { jobCreatedAt: string | null; jobCompletedAt: string | null;
-  podFinishedAt: string | null; observedAt: string }): { finishedAt: string; finishedAtSource: 'job-completion' | 'pod-termination' | 'observed-at'; elapsedMs: number | null } {
-  const valid = (value: string | null): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
-  const selected = valid(input.jobCompletedAt) ? { finishedAt: input.jobCompletedAt, finishedAtSource: 'job-completion' as const }
-    : valid(input.podFinishedAt) ? { finishedAt: input.podFinishedAt, finishedAtSource: 'pod-termination' as const }
-      : { finishedAt: input.observedAt, finishedAtSource: 'observed-at' as const };
-  const elapsedMs = valid(input.jobCreatedAt) && Number.isFinite(Date.parse(selected.finishedAt))
-    ? Math.max(0, Date.parse(selected.finishedAt) - Date.parse(input.jobCreatedAt)) : null;
-  return { ...selected, elapsedMs };
-}
 
 /** 자식 컨테이너 «요청» — 🩸 2026-09-27: limits 만 두면 k8s 가 requests=limits(cpu 4)로 잡아, 32코어 노드에
  *  «자리 요청»이 88% 차서 잡이 Pending 인데 실사용은 14%였다(풀 25 자리 중 ~8 만 떴다). 상한(limits)은 그대로 두고
@@ -402,24 +421,6 @@ export interface PodSpawnOptions {
   memoryAdvice?: () => PodMemoryAdvice;
 }
 
-export function defaultKubectl(args: readonly string[], input?: string, timeoutMs = 120_000): { status: number | null; stdout: string; stderr: string } {
-  // 셸 프록시가 kubectl 의 로컬 API 요청을 가로챈다(2026-09-25 실측) — 자식 env 에서 뺀다.
-  const env = { ...process.env };
-  for (const k of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) delete env[k];
-  const r = spawnSync('kubectl', [...args], { encoding: 'utf8', input, env, timeout: timeoutMs, maxBuffer: LEASE_KUBECTL_MAX_BUFFER });
-  const error = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS'
-    ? `kubectl 출력 너무 큼 (ENOBUFS; maxBuffer=${LEASE_KUBECTL_MAX_BUFFER} bytes)`
-    : r.error ? String(r.error) : '';
-  return { status: r.status, stdout: r.stdout ?? '', stderr: (r.stderr ?? '') + error };
-}
-
-/** Job·Secret 이름 — 런마다 다르게(병렬) · k8s 이름 규칙(소문자·숫자·하이픈 · 63자 이하). */
-export function podJobName(spaceId: string): string {
-  const slug = spaceId.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  const hash = createHash('sha256').update(spaceId).digest('hex').slice(0, 8);
-  return `si-${slug || 'job'}-${hash}`.replace(/-+/g, '-').slice(0, 58);
-}
-
 /** The child LLM the Pod's delegated `harness say/ask` will be launched with — the question the host verdict answers. */
 export interface PodBudgetChildLlm { provider?: string; model?: string }
 
@@ -627,34 +628,10 @@ export const POD_GROK_EXPIRY_MARGIN_MS = 15 * 60_000;
 /** Minimum remaining token life for a grok Pod launch = minimum Job + margin (1 h 45 m). */
 export const POD_GROK_MIN_VALIDITY_MS = POD_GROK_MIN_JOB_SECONDS * 1000 + POD_GROK_EXPIRY_MARGIN_MS;
 
-/** «1h45m» · «20m» · «만료» — remaining-time text for refusal lines (no token value). */
-export function formatGrokRemaining(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms)) return '알 수 없음';
-  if (ms <= 0) return '만료됨';
-  const m = Math.floor(ms / 60_000);
-  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
-}
-
-/** POD-GROK-VALIDITY-FIT — this launch's Job deadline for a refresh-less grok subscription copy.
- *  · relay (the Pod can renew from the host) or unknown expiry → the requested deadline as is.
- *  · otherwise → min(requested, remaining − margin); below the minimum Job (time passed since the credential check)
- *    the launch is refused — the deadline never outlives the token. */
+/** POD-GROK-VALIDITY-FIT — this launch's Job deadline for a refresh-less grok subscription copy. */
 export function fitPodDeadlineToGrok(o: { requestedSeconds: number; expiresAtMs: number | null; nowMs: number; relay: boolean }):
   { refused: false; deadlineSeconds: number; fitted: boolean; availableSeconds: number | null } | { refused: true; availableSeconds: number } {
-  if (o.relay || o.expiresAtMs === null || !Number.isFinite(o.expiresAtMs)) return { refused: false, deadlineSeconds: o.requestedSeconds, fitted: false, availableSeconds: null };
-  const availableSeconds = Math.floor((o.expiresAtMs - o.nowMs - POD_GROK_EXPIRY_MARGIN_MS) / 1000);
-  if (availableSeconds < POD_GROK_MIN_JOB_SECONDS) return { refused: true, availableSeconds };
-  if (availableSeconds >= o.requestedSeconds) return { refused: false, deadlineSeconds: o.requestedSeconds, fitted: false, availableSeconds };
-  return { refused: false, deadlineSeconds: availableSeconds, fitted: true, availableSeconds };
-}
-
-/** Expiry of the access the Pod will actually use — only scopes with a key, latest wins (same rule as the Pod reader). */
-export function shippedGrokExpiresAtMs(grokAuth: string): number | null {
-  try {
-    const scopes = JSON.parse(grokAuth) as Record<string, { key?: unknown; expires_at?: unknown }>;
-    const all = Object.values(scopes).flatMap((sc) => (sc && typeof sc.key === 'string' && sc.key && typeof sc.expires_at === 'string' && Number.isFinite(Date.parse(sc.expires_at)) ? [Date.parse(sc.expires_at)] : []));
-    return all.length ? Math.max(...all) : null;
-  } catch { return null; }
+  return fitPodDeadlineToGrokWithBounds(o, POD_GROK_EXPIRY_MARGIN_MS, POD_GROK_MIN_JOB_SECONDS);
 }
 /** PODCRED1 (10-05): an App installation token lives ~60 min and the host renews it in the Pod at the ten-minute
  *  boundary; below this remaining life at launch the token is observed (`github-app-short-lived`). */
@@ -780,11 +757,7 @@ export function grokLaunchReadiness(opts: { home?: string; env?: NodeJS.ProcessE
 
 /** The one launch line for a skipped grok copy — the reader sees why grok left this run's chain. */
 export function podGrokSkippedLine(skip: { reason: PodGrokSkipReason; expiresAt: string | null }, now?: () => number): string {
-  const why = skip.reason === 'missing' ? '구독 자격 없음' : skip.reason === 'expiring' ? '만료 임박' : '만료 임박 · 호스트 갱신 실패';
-  const at = skip.expiresAt ? Date.parse(skip.expiresAt) : NaN;
-  const left = skip.reason !== 'missing' && Number.isFinite(at) ? ` · 남은 ${formatGrokRemaining(at - (now ?? Date.now)())} < 기준 ${formatGrokRemaining(POD_GROK_MIN_VALIDITY_MS)}` : '';
-  const next = skip.reason === 'missing' ? '' : ' · 다음: 호스트에서 grok login --device-auth';
-  return `⚠️ grok 자격 없음(${why}${skip.expiresAt ? ` · 만료 ${skip.expiresAt}` : ''}${left}) — 이 런의 폴백 체인에서 grok 을 뺐다${next}`;
+  return formatPodGrokSkippedLine(skip, POD_GROK_MIN_VALIDITY_MS, now);
 }
 
 /** 키 캐시 관례: `~/.cache/<env 이름 소문자>`(예: OPENROUTER_API_KEY → ~/.cache/openrouter_api_key · src/config.ts 와 같다). */
@@ -796,14 +769,6 @@ export function defaultGhToken(): string {
   const r = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8', maxBuffer: SPAWN_SYNC_MAX_BUFFER });
   if (r.status !== 0 || !r.stdout.trim()) throw new Error('gh auth token 실패 — 호스트에서 gh auth login');
   return r.stdout.trim();
-}
-
-/** Bind credential issuance to the repository the host actually supplied to the Pod. */
-function githubRepositoryFromUrl(repoUrl: string): string | null {
-  const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?$/.exec(repoUrl);
-  const owner = match?.[1];
-  const name = match?.[2];
-  return owner && name && ![owner, name].some((part) => part === '.' || part === '..') ? `${owner}/${name}` : null;
 }
 
 /** GROK-CHILD-GIT-GUARD — the Pod holds a GitHub write token and our repo cannot protect main (private free plan · API 403).
@@ -1050,24 +1015,9 @@ function podCodexAccountScript(accounts: readonly string[]): string {
   ].join('\n');
 }
 
-/** Job 매니페스트(JSON) — docker/harness/job.yaml 과 같은 격리(관문 ⊕ 읽기 전용 Secret ⊕ 한도). */
-/** k8s 라벨 값 규칙(63자 이하 · 영숫자로 시작·끝 · 가운데 `-_.`) 밖은 정리한다. 비면 undefined. */
-export function k8sLabelValue(value: string | undefined): string | undefined {
-  const cleaned = (value ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 63).replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
-  return cleaned || undefined;
-}
-
 /** POD9 — Job identity for OOM-retry recovery: which goal execution (hash of the request) and which attempt (1 = first · 2 = high retry). */
 export const POD_EXECUTION_KEY_ANNOTATION = 'elanous.dev/execution-key';
 export const POD_ATTEMPT_ANNOTATION = 'elanous.dev/attempt';
-
-/** `elanous.run` = 사람이 보는 하니스 런(오케스트레이터 · `ELANOUS_RUN_ID`) — `harness stop <runId>` 와 오케스트레이터의 신호 정리(#21171)가
- *  이 라벨로 Job 을 고른다. 자식 런 id 는 `elanous.child-run`. */
-export function podRunLabels(o: { runId?: string; parentRunId?: string }): Record<string, string> {
-  const run = k8sLabelValue(o.parentRunId ?? o.runId);
-  const child = k8sLabelValue(o.runId);
-  return { ...(run ? { 'elanous.run': run } : {}), ...(child ? { 'elanous.child-run': child } : {}) };
-}
 
 /** Pod 메모리 «등급» — 09-27 결정: PWA Pod 골이 16Gi 에서 OOM 으로 죽는다 ⇒ «high» 등급을 옵션으로 고른다.
  *  등급 = `standard`(`ELANOUS_POD_MEMORY` 또는 16Gi) · `high`(`ELANOUS_POD_MEMORY_HIGH` 또는 32Gi · standard 보다 작아지지 않는다).
@@ -1098,63 +1048,7 @@ function podMemoryRequestForWithCap(kind: GoalType | null, advice: PodMemoryAdvi
   const requestGi = capGi !== null ? Math.min(measuredGi, capGi) : measuredGi;
   return `${requestGi}Gi`;
 }
-export const POD_MEMORY_TIERS = ['lite', 'standard', 'high'] as const;
-export type PodMemoryTier = (typeof POD_MEMORY_TIERS)[number];
-export type PodMemorySource = 'option' | 'goal-line' | 'pwa-auto' | 'default' | 'parent-goal-line' | 'parent-pwa-auto' | 'advise' | 'goal-type-auto';
-const PWA_PATH = /(?:^|[\s`'"(,·])apps\/pwa\//m;
 const GOAL_LINE = /^[ \t]*(?:Pod 메모리|pod-memory)[ \t]*:[ \t]*(lite|standard|high)[ \t]*\r?$/im;
-
-/** L7c — Pod queue predecessor («선행 = 결과 위에 짓는 경우만»; sharing target files is not a predecessor).
- *  Order (first wins): spawn input `after` · launch option `--after` (→ `ELANOUS_POD_AFTER`) · piece line `선행: #N|<goal id>` · parent goal line. */
-const AFTER_LINE = /^[ \t]*(?:선행|after)[ \t]*:[ \t]*(#?[1-9]\d*|[a-f0-9]{16})[ \t]*\r?$/im;
-
-export function parsePodPredecessor(v: string | undefined): string | number | null {
-  const t = v?.trim();
-  if (!t) return null;
-  if (/^[a-f0-9]{16}$/.test(t)) return t;
-  if (/^#?[1-9]\d*$/.test(t)) { const n = Number(t.replace(/^#/, '')); return Number.isSafeInteger(n) ? n : null; }
-  return null;
-}
-
-export function podPredecessorFor(feature: string, env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>, parentGoal?: string): string | number | undefined {
-  return parsePodPredecessor(env.ELANOUS_POD_AFTER) ?? parsePodPredecessor(AFTER_LINE.exec(feature)?.[1])
-    ?? parsePodPredecessor(AFTER_LINE.exec(parentGoal ?? '')?.[1]) ?? undefined;
-}
-
-export function goalTouchesPwa(feature: string): boolean {
-  return PWA_PATH.test(feature);
-}
-
-/** A launch-time warning, not a memory-tier override or a test-command parser. */
-export function broadPodTestWarning(goal: string): string | null {
-  const broad = /(?:전체\s*(?:시험|테스트)|(?:full|whole|entire|all)\s+(?:test|suite)|(?:전체|모든)\s*(?:test|suite)|\bbun\s+test\s+(?:[\w./-]+\/|[\w./-]+(?<!\.[cm]?[jt]sx?))(?:\s|$)|\bbun\s+test\s*(?:$|[;&|]))/imu.test(goal);
-  return broad ? '[pod] 넓은 시험 골 경고: 10-04 W10b 32Gi OOM — 넓은 bun test 한 프로세스가 16GB+ 사용; 바꾼 시험 파일만 지정해 실행하세요.' : null;
-}
-
-export function parsePodMemoryTier(v: string | undefined): PodMemoryTier | null {
-  const t = v?.trim().toLowerCase();
-  return t && (POD_MEMORY_TIERS as readonly string[]).includes(t) ? (t as PodMemoryTier) : null;
-}
-
-/**
- * POOL-LITE (10-07): which pool member a Job prefers. Lite tier, or a docs/measurement goal not raised to `high`,
- * goes small-first (minih); everything else is an implementation Job and goes big-first (msb1).
- */
-export function podPlacementKind(tier: PodMemoryTier, declared: DeclaredGoalType | null, requestKind: string | null): PodPlacementKind {
-  if (tier === 'lite') return 'lite';
-  if (tier !== 'high' && (declared === 'document' || declared === 'research' || requestKind === 'docs')) return 'lite';
-  return 'standard';
-}
-
-function parsePodGoalType(value: string | undefined): DeclaredGoalType | null {
-  return value === 'implement' || value === 'research' || value === 'document' || value === 'operate' ? value : null;
-}
-
-function memoryGi(v: string): number | null {
-  const m = /^(\d+(?:\.\d+)?)(Gi|Mi)$/.exec(v);
-  if (!m) return null;
-  return m[2] === 'Gi' ? Number(m[1]) : Number(m[1]) / 1024;
-}
 
 export function podMemoryLimitFor(feature: string, env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>, parentGoal?: string, advice?: PodMemoryAdvice): { limit: string; tier: PodMemoryTier; source: PodMemorySource } {
   const option = parsePodMemoryTier(env.ELANOUS_POD_MEMORY_TIER);
@@ -1294,37 +1188,6 @@ export function podDelegatedChildLlm(args: readonly string[]): { provider: strin
  *  ⛔ 롤업 실패는 rc 를 바꾸지 않는다(각 단계 `|| true`). trap 몸통은 짧게 유지한다(골 ①). */
 /** METER-POD-ROLLUP-GAP-2 — 부분 롤업 표본기가 «방금 낸 seq» 를 적는 파일. trap 은 여기에 +1 해 마지막 PARTIAL 이 가장 큰 seq 를 갖게 한다
  *  (표본기는 서브셸이라 변수가 trap 에 안 보인다 · 없거나 숫자가 아니면 0 으로 보고 1 을 쓴다). */
-export const POD_USAGE_PARTIAL_SEQ_FILE = '/tmp/si.usage-partial-seq';
-
-export function podSigtermTrapScript(seqFile: string = POD_USAGE_PARTIAL_SEQ_FILE): string {
-  // ⭐ METER-POD-ROLLUP-GAP-2 — trap PARTIAL 은 `--seq <표본기 seq + 1>` 로 낸다(전엔 seq 가 늘 1 이라 dedup 에서 앞선 표본에 졌다) ·
-  //   표본기를 먼저 끊어 trap 뒤에 옛 표본이 «마지막 줄»로 끼어들지 않게 한다.
-  return `trap '{ [ -n "$si_pid" ] && kill "$si_pid" 2>/dev/null || true; [ -n "\${usage_partial_pid:-}" ] && kill "$usage_partial_pid" 2>/dev/null || true; si_seq=$(cat ${seqFile} 2>/dev/null || true); case "$si_seq" in ""|*[!0-9]*) si_seq=0;; esac; si_seq=$((10#$si_seq + 1)); { [ -f scripts/usage-rollup.ts ] && bun scripts/usage-rollup.ts --since 12h --partial --seq "$si_seq"; } & si_rollup_pid=$!; for si_i in 1 2 3 4 5 6 7 8; do kill -0 "$si_rollup_pid" 2>/dev/null || break; sleep 1; done; kill "$si_rollup_pid" 2>/dev/null || true; wait "$si_rollup_pid" 2>/dev/null || true; exit 143; }' TERM`;
-}
-
-/** Leave enough time for the Pod wrapper to print its result and push a salvage branch before Kubernetes kills the Job. */
-export function podDeadlineWatchdogScript(input: { deadlineSeconds: number; job: string; runId?: string; prNumber?: number }): string {
-  const leadSeconds = Math.max(1, Math.min(600, Math.floor(input.deadlineSeconds / 10)));
-  const waitSeconds = Math.max(1, input.deadlineSeconds - leadSeconds);
-  const job = /^[A-Za-z0-9_.:-]+$/.test(input.job) ? input.job : 'unknown-job';
-  const runId = input.runId && /^[A-Za-z0-9_.:-]+$/.test(input.runId) ? input.runId : 'unknown-run';
-  const pr = input.prNumber && Number.isSafeInteger(input.prNumber) && input.prNumber > 0 ? String(input.prNumber) : 'unknown';
-  const jsonPr = pr === 'unknown' ? 'null' : pr;
-  return `printf 'clone\\n' > /tmp/si.stage
-(sleep ${waitSeconds}; [ -f /tmp/si.finished ] && exit 0
-  stage=$(cat /tmp/si.stage 2>/dev/null || true); case "$stage" in clone|setup|run) ;; *) stage=unknown;; esac
-  branch=$(git -C repo branch --show-current 2>/dev/null || true); case "$branch" in ''|*[!A-Za-z0-9_./-]*) branch=unknown;; esac
-  [ -f /tmp/si.finished ] && exit 0
-  si_target=$(cat /tmp/si.pid 2>/dev/null || true)
-  case "$si_target" in ''|*[!0-9]*) ;; *) kill -0 "$si_target" 2>/dev/null || exit 0;; esac
-  printf 'ELANOUS_POD_DEADLINE_RESULT ${job} ${runId} stop-cause=deadline stage=%s pr=${pr} branch=%s\\n' "$stage" "$branch" | tee /tmp/si.deadline-marker
-  printf '{"stage":"deadline","ok":false,"error":"Pod deadline preemption","stopCause":"deadline","prNumber":${jsonPr},"branch":"%s"}\\n' "$branch" > /tmp/si.deadline-result
-  case "$si_target" in ''|*[!0-9]*) ;; *) kill -TERM "$si_target" 2>/dev/null || true;; esac
-) & si_deadline_watch_pid=$!`;
-}
-
-export const POD_DEADLINE_AFTER_WAIT = `if [ "$rc" -ne 0 ] && [ -f /tmp/si.deadline-result ]; then printf '\\n' >> /tmp/si.out; cat /tmp/si.deadline-result >> /tmp/si.out; rc=124; fi`;
-
 export const POD_IMAGE_MAIN_SHA_ENV = 'ELANOUS_POD_IMAGE_MAIN_SHA';
 
 export type PodMainShaPinVerdict =
@@ -1385,7 +1248,7 @@ export function resolvePodSelfImplementEngine(
   return parsed;
 }
 
-export function podJobManifest(o: { name: string; namespace: string; image: string; workIdentity?: PodWorkIdentity; boundPrNumber?: number; /** 레지스트리 이미지면 IfNotPresent(노드가 pull) · 반입 이미지면 Never. */ imagePullPolicy?: 'Never' | 'IfNotPresent'; repoUrl: string; source?: PodSource; repairCommitOnly?: { pr: number; baseHead: string }; hostMirror?: string; /** TA-POD-MEMORY-DIET — shallow clone/fetch depth (1) & host shared bun-cache mount path. */ shallowDepth?: 1 | 50; bunCacheHostPath?: string; args: readonly string[]; passEnv: readonly string[]; deadlineSeconds: number; runId?: string; parentRunId?: string; armEnv?: Readonly<Record<string, string>>; hostId?: string; imageCommit?: string | null; selfImplementEngine?: SelfImplementEngine; imageMainShaPin?: string; skillEnvs?: readonly string[]; memoryLimit?: string; memoryRequest?: string; goalDoc?: string; /** AUTHOR-POD2 — run `harness say` on /creds/feature inside the Pod (authoring happens off the host). */ authorSentence?: boolean; authorGrade?: 'full' | 'lite'; grokCredential?: 'subscription' | 'api_key'; codexAccounts?: readonly string[]; codexLease?: boolean; appCredential?: boolean; /** Test seam — default POD_GH_STALE_SECONDS. */ githubStaleSeconds?: number; /** Which goal execution and attempt this Job is — a resumed host verifies it before following the Job (POD9). */ execution?: { key: string; attempt: number }; hostLeaseAdmitted?: boolean; /** POD-ROLE-LLM — OpenRouter 자식 Pod 에 리뷰어용 codex 자격을 깐다. */ reviewerCodexAuth?: boolean; /** BEDROCK-PROVIDER ② — bedrock 자식만: 이름 있는 AWS Secret 의 키(secretKeyRef) ⊕ 리전 ⊕ 이그레스 라벨. */ bedrock?: BedrockPodSpec; /** ZAI-POD-CHILD — glm(ZAI) 자식만: 이름 있는 ZAI Secret 의 키(secretKeyRef) ⊕ 이그레스·동시 상한 라벨(Pod ⊕ Job). */ zai?: ZaiPodSpec; /** Codex Job may use the same named Secret only for an explicitly admitted ZAI fallback. */ zaiFallback?: ZaiPodSpec; fallbackChain?: { steps: readonly FallbackStep[]; source: 'host' | 'default' }; configSnapshotHash?: string; /** TA-POD-WARMBOOT-PARITY — the child's final line (podResultMarkerShellLine), just before `exit $rc`. */ resultMarkerLine?: string; /** POD-LAUNCH-PROVENANCE — the shared provenance set (labels ⊕ annotations ⊕ child env) for this si-task Job. */ provenance?: PodProvenanceMetadata }): Record<string, unknown> {
+export function podJobManifest(o: { shallowDepth?: 1 | 50; bunCacheHostPath?: string; selfImplementEngine?: SelfImplementEngine; imageMainShaPin?: string; name: string; namespace: string; image: string; workIdentity?: PodWorkIdentity; boundPrNumber?: number; /** 레지스트리 이미지면 IfNotPresent(노드가 pull) · 반입 이미지면 Never. */ imagePullPolicy?: 'Never' | 'IfNotPresent'; repoUrl: string; source?: PodSource; repairCommitOnly?: { pr: number; baseHead: string }; hostMirror?: string; args: readonly string[]; passEnv: readonly string[]; deadlineSeconds: number; runId?: string; parentRunId?: string; armEnv?: Readonly<Record<string, string>>; hostId?: string; imageCommit?: string | null; skillEnvs?: readonly string[]; memoryLimit?: string; memoryRequest?: string; goalDoc?: string; /** AUTHOR-POD2 — run `harness say` on /creds/feature inside the Pod (authoring happens off the host). */ authorSentence?: boolean; authorGrade?: 'full' | 'lite'; grokCredential?: 'subscription' | 'api_key'; codexAccounts?: readonly string[]; codexLease?: boolean; appCredential?: boolean; /** Test seam — default POD_GH_STALE_SECONDS. */ githubStaleSeconds?: number; /** Which goal execution and attempt this Job is — a resumed host verifies it before following the Job (POD9). */ execution?: { key: string; attempt: number }; hostLeaseAdmitted?: boolean; /** POD-ROLE-LLM — OpenRouter 자식 Pod 에 리뷰어용 codex 자격을 깐다. */ reviewerCodexAuth?: boolean; /** BEDROCK-PROVIDER ② — bedrock 자식만: 이름 있는 AWS Secret 의 키(secretKeyRef) ⊕ 리전 ⊕ 이그레스 라벨. */ bedrock?: BedrockPodSpec; /** ZAI-POD-CHILD — glm(ZAI) 자식만: 이름 있는 ZAI Secret 의 키(secretKeyRef) ⊕ 이그레스·동시 상한 라벨(Pod ⊕ Job). */ zai?: ZaiPodSpec; /** Codex Job may use the same named Secret only for an explicitly admitted ZAI fallback. */ zaiFallback?: ZaiPodSpec; fallbackChain?: { steps: readonly FallbackStep[]; source: 'host' | 'default' }; configSnapshotHash?: string; /** TA-POD-WARMBOOT-PARITY — the child's final line (podResultMarkerShellLine), just before `exit $rc`. */ resultMarkerLine?: string; /** POD-LAUNCH-PROVENANCE — the shared provenance set (labels ⊕ annotations ⊕ child env) for this si-task Job. */ provenance?: PodProvenanceMetadata }): Record<string, unknown> {
   const bunCache = o.bunCacheHostPath ? podBunCacheVolume(o.bunCacheHostPath) : null;
   if (o.repairCommitOnly && (o.source?.kind !== 'pr' || o.source.number !== o.repairCommitOnly.pr || !/^[0-9a-f]{40}$/.test(o.repairCommitOnly.baseHead) || o.args.includes('--open-pr') || o.args.includes('--merge-by-host') || o.args.includes('--auto-merge'))) {
     throw new Error('repair commit-only requires matching PR source and no PR/merge flags');
@@ -1640,16 +1503,6 @@ if [ "$found" -eq 0 ]; then echo ELANOUS_RUN_LEDGER_NONE; fi`,
   });
 }
 
-async function waitForRunningPod(kubectl: Kubectl, namespace: string, job: string, sleep: (ms: number) => Promise<void>): Promise<string | null> {
-  for (let i = 0; i < 60; i++) {
-    const listed = kubectl(['-n', namespace, 'get', 'pods', '-l', `job-name=${job}`, '-o', 'jsonpath={range .items[*]}{.metadata.name} {.status.phase}{"\\n"}{end}']);
-    const running = listed.stdout.split('\n').map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === 'Running');
-    if (running?.[0]) return running[0];
-    await sleep(250);
-  }
-  return null;
-}
-
 function defaultGhComment(prNumber: number, body: string): void {
   const r = spawnSync('gh', ['pr', 'comment', String(prNumber), '--body', body], {
     cwd: findGitDir(process.cwd())?.root ?? process.cwd(), encoding: 'utf8', timeout: 60_000, maxBuffer: SPAWN_SYNC_MAX_BUFFER,
@@ -1689,93 +1542,6 @@ function defaultLookupOpenPrByBranch(branch: string, repoUrl: string): OpenPrByB
   if (row.url.replace(/\/$/u, '').toLowerCase() !== `https://github.com/${repo}/pull/${row.number}`.toLowerCase())
     return { status: 'failed', reason: 'pr-url-mismatch' };
   return { status: 'found', prNumber: row.number, prUrl: row.url };
-}
-
-type PodImageObservation = { podName: string | null; podUid: string | null; podCreatedAt: string | null;
-  imageID: string | null; digest: string | null; digestUnavailable: string | null };
-
-/** Read the newest Pod owned by this Job. A stale replacement must never be named as the final Pod. */
-function readJobPodImage(kubectl: Kubectl, namespace: string, job: string, jobUid?: string): PodImageObservation {
-  const unavailable = (reason: string, podName: string | null = null, imageID: string | null = null,
-    podUid: string | null = null, podCreatedAt: string | null = null): PodImageObservation =>
-    ({ podName, podUid, podCreatedAt, imageID, digest: null, digestUnavailable: reason });
-  let result: ReturnType<Kubectl>;
-  try { result = kubectl(['-n', namespace, 'get', 'pods', '-l', `job-name=${job}`, '-o', 'json', '--request-timeout=5s']); }
-  catch { return unavailable('pod-status-threw'); }
-  if (result.status !== 0) return unavailable(`pod-status-rc-${result.status ?? 'null'}`);
-  let rows: unknown;
-  try { rows = (JSON.parse(result.stdout) as { items?: unknown }).items; }
-  catch { return unavailable('pod-status-invalid-json'); }
-  if (!Array.isArray(rows)) return unavailable('pod-status-invalid-items');
-  const owned = rows.filter((row): row is {
-    metadata: { name: string; uid?: string; creationTimestamp?: string; ownerReferences: Array<{ kind: string; name: string; uid?: string }> };
-    status?: { containerStatuses?: Array<{ name?: string; imageID?: string }> };
-  } => {
-    if (!row || typeof row !== 'object') return false;
-    const meta = (row as { metadata?: unknown }).metadata;
-    if (!meta || typeof meta !== 'object') return false;
-    const m = meta as { name?: unknown; ownerReferences?: unknown };
-    if (typeof m.name !== 'string' || !Array.isArray(m.ownerReferences)) return false;
-    return m.ownerReferences.some((owner: unknown) => !!owner && typeof owner === 'object'
-      && (owner as { kind?: unknown }).kind === 'Job' && (owner as { name?: unknown }).name === job
-      && (!jobUid || (owner as { uid?: unknown }).uid === jobUid));
-  }).sort((a, b) => {
-    const at = Date.parse(a.metadata.creationTimestamp ?? '') || 0;
-    const bt = Date.parse(b.metadata.creationTimestamp ?? '') || 0;
-    return bt - at || b.metadata.name.localeCompare(a.metadata.name);
-  });
-  const pod = owned[0];
-  if (!pod) return unavailable(rows.length ? 'no-job-owned-pod' : 'pod-not-created');
-  const podUid = typeof pod.metadata.uid === 'string' ? pod.metadata.uid : null;
-  const podCreatedAt = typeof pod.metadata.creationTimestamp === 'string' ? pod.metadata.creationTimestamp : null;
-  const child = pod.status?.containerStatuses?.find((entry) => entry.name === 'child');
-  if (!child) return unavailable('child-container-not-started', pod.metadata.name, null, podUid, podCreatedAt);
-  const imageID = typeof child.imageID === 'string' ? child.imageID : null;
-  if (!imageID?.trim()) return unavailable('image-id-missing', pod.metadata.name, imageID, podUid, podCreatedAt);
-  const digest = /(?:^|[@/])(sha256:[0-9a-f]{64})$/iu.exec(imageID.trim())?.[1]?.toLowerCase() ?? null;
-  return { podName: pod.metadata.name, podUid, podCreatedAt, imageID, digest, digestUnavailable: digest ? null : 'nonstandard-image-id' };
-}
-
-/** A repair Pod succeeds only with a verified result/bundle, even if its child gate exited 1. */
-export function repairPodExitCode(input: { state: string; repairCommitOnly: boolean; repairArtifactReady: boolean;
-  disposition?: { stage?: string; ok?: boolean } }): 0 | 1 {
-  if (input.state !== 'complete') return 1;
-  if (input.repairCommitOnly) return input.repairArtifactReady ? 0 : 1;
-  return input.disposition?.stage !== 'host-regate-failed' && input.disposition?.ok !== false ? 0 : 1;
-}
-
-export function parsePodRepairExportEvidence(output: string): { exportExitCode: number | null; podExitCode: number | null; exported: boolean;
-  reasonCode: 'none' | 'no-new-commit' | 'source-head-mismatch' | 'export-failed' } | null {
-  const outcomes = [
-    ...[...output.matchAll(/^ELANOUS_POD_REPAIR_FAILED ([^\r\n]+)$/gm)].map((match) => ({ index: match.index!, failure: match[1]! })),
-    ...[...output.matchAll(/^ELANOUS_POD_REPAIR_COMMIT ([1-9]\d*) ([0-9a-f]{40}) ([0-9a-f]{40})$/gm)].map((match) => ({ index: match.index!, failure: null })),
-  ].sort((a, b) => a.index - b.index);
-  const outcome = outcomes.at(-1);
-  if (!outcome) return null;
-  const podRc = [...output.matchAll(/__ELANOUS_POD_DONE__[^\r\n]*\brc=(\d+)/g)].at(-1)?.[1];
-  const reasonCode = outcome.failure === null ? 'none' : outcome.failure === 'repair made no new commit' ? 'no-new-commit'
-    : outcome.failure === 'source-head-mismatch' ? 'source-head-mismatch' : 'export-failed';
-  const exported = outcome.failure === null;
-  return { exportExitCode: exported ? 0 : reasonCode === 'source-head-mismatch' ? null : 1,
-    podExitCode: podRc === undefined ? null : Number(podRc), exported, reasonCode };
-}
-
-/** 리뷰 역할 provider 는 «OpenRouter 자격을 같이 실을지»만 가른다 — 발사 조건이 아니다(아래 호출부 주석).
- *  호스트에 전역 provider 가 하나도 없으면(`NoLlmProviderAvailableError`) 리뷰 provider 를 «모름»으로 두고
- *  발사를 막지 않는다 — 자식은 자기 provider·자격으로 돈다. 그 판정은 관측으로 남긴다. */
-export function podReviewProvider(
-  config: UserConfig,
-  env: NodeJS.ProcessEnv,
-  spaceId?: string,
-  resolve: typeof resolveRoleLlm = resolveRoleLlm,
-): string | undefined {
-  try {
-    return resolve('review', { config, env }).provider;
-  } catch (error) {
-    if (!(error instanceof NoLlmProviderAvailableError)) throw error;
-    debug.log('self-implement.pod', 'review-provider-unresolved', { spaceId, reason: 'no-host-llm-provider' });
-    return undefined;
-  }
 }
 
 export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplementJobSpawn {
@@ -4394,85 +4160,6 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
       }
     })().then(recordFailure, recordRejectedFailure);
     return { address, done };
-  };
-}
-
-/** Pod 가 낸 `ELANOUS_USAGE_ROLLUP` 한 줄 → 호스트 logs.db 에 `llm-usage`(site=`pod-rollup:<site>`)로 재방출(RFC F2).
- *  Pod 의 logs.db 는 Pod 와 함께 사라지므로 이것이 그 칸의 토큰·비용이 남는 유일한 자리다. */
-/** Pod 롤업 한 행의 비용 칸 (BACKLOG C5 · C1b).
- *  ⛔ «모름»을 0 으로 보이지 않는다 — 전부 모르면 `kind:'unknown', usd:null`.
- *  ⭐ Pod 엔 단가 스냅숏이 없어 «모름»이 나기 쉽다. 호스트는 레지스트리(OpenRouter `/models` 폴드)를 알므로
- *    «토큰 합계»로 다시 매긴다(단가는 선형이라 합계로 매겨도 같다) → `source:'host-reprice'`. */
-export type PodRowReprice = (u: { model: string; inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }) => { kind: string; usd?: number } | null;
-export function podRowCost(r: Record<string, unknown>, reprice?: PodRowReprice): Record<string, unknown> {
-  const calls = Number(r.calls ?? 0);
-  const unknown = Number(r.unknownCostCalls ?? 0);
-  const usdKnown = typeof r.usdKnown === 'number' ? r.usdKnown : 0;
-  const included = Number(r.includedCalls ?? 0);
-  // ⭐ 전부 구독·local(C6) — 청구 0 · API 환산가는 따로.
-  if (calls > 0 && included >= calls) return { kind: 'included', usd: 0, includedCalls: included, ...(typeof r.apiEquivalentUsd === 'number' ? { apiEquivalentUsd: r.apiEquivalentUsd } : {}) };
-  if (unknown === 0) return { kind: 'known', usd: usdKnown, unknownCostCalls: 0, ...(included ? { includedCalls: included } : {}) };
-  // ⛔ 캐시 쓰기량을 «모르는» 행 — 칸이 없거나(옛 Pod rollup) 쓰기 칸 없는 호출이 섞였다 — 은 0 으로 가정해 `known` 으로 매기지 않는다(재매김 생략 → 미상 유지).
-  const host = r.cacheCreationInputTokens === undefined || Number(r.cacheCreationUnmeasuredCalls ?? 0) > 0 ? undefined
-    : reprice?.({ model: String(r.model ?? ''), inputTokens: Number(r.inputTokens ?? 0), outputTokens: Number(r.outputTokens ?? 0), cacheReadInputTokens: Number(r.cacheReadInputTokens ?? 0), cacheCreationInputTokens: Number(r.cacheCreationInputTokens) });
-  if (host && host.kind === 'known' && typeof host.usd === 'number') return { kind: 'known', usd: host.usd, source: 'host-reprice', podUnknownCostCalls: unknown };
-  if (calls > 0 && unknown >= calls) return { kind: 'unknown', usd: null, unknownCostCalls: unknown };
-  return { kind: 'partial', usd: usdKnown, unknownCostCalls: unknown };
-}
-
-const SALVAGE_LINE = /^ELANOUS_POD_SALVAGE (\S+) (\S+)$/;
-
-/** Job 로그의 `ELANOUS_POD_SALVAGE <branch> <commit>` — 호스트가 거둘 브랜치. 접두가 salvage/ 가 아니면 버린다. */
-export function parsePodSalvageLines(logs: string): Array<{ branch: string; commit: string }> {
-  const out: Array<{ branch: string; commit: string }> = [];
-  for (const line of logs.split('\n')) {
-    const m = SALVAGE_LINE.exec(line.trim());
-    if (!m || !m[1]!.startsWith('salvage/')) continue;
-    out.push({ branch: m[1]!, commit: m[2]! });
-  }
-  return out;
-}
-
-/** 기존 Job 로그 소비 경로가 부르는 salvage 기록. 사람용 런 결과 줄에 붙일 브랜치 목록을 돌려준다. */
-export function recordPodSalvage(logs: string, job: string, log: (category: string, event: string, data: Record<string, unknown>) => void = (c, e, d) => debug.log(c, e, d)): string[] {
-  const rows = parsePodSalvageLines(logs);
-  for (const row of rows) log('self-implement.pod', 'salvage-pushed', { job, branch: row.branch, commit: row.commit });
-  return rows.map((row) => row.branch);
-}
-
-type PodPrOpenFailure = {
-  childErrorTail: string;
-  prFailureStage: 'pr-open-failed';
-  prFailureSource: 'child-ledger' | 'terminal-result';
-  blockingPrNumber?: number;
-  candidateCardId?: string;
-  blockingCardId?: string;
-};
-
-/** Preserve the actionable tail independently of the bounded human error. Never infer a card from a PR number. */
-function podPrOpenFailure(ledger: Record<string, unknown> | undefined | null, terminalError: string): PodPrOpenFailure | null {
-  const ledgerError = typeof ledger?.error === 'string' ? ledger.error : '';
-  // A previous rework round can leave a pr-open-failed row behind. Only a terminal PR failure may consume it.
-  if (!/draft PR 생성 실패|PR (?:gh|guard) 실패|same-cell reuse:/u.test(terminalError)) return null;
-  // The terminal must contain the complete ledger error. A shared prefix such as "same-cell"
-  // cannot distinguish an earlier rework round from the current failed attempt.
-  const matchingLedger = ledgerError.length >= 20 && terminalError.includes(ledgerError);
-  const source = terminalError || ledgerError;
-  const sanitized = redactSecretText(source).replace(/\/home\/[^/\s]+\//gu, '~/');
-  const tail = sanitized.split(/\r\n|\n|\r/u).filter(Boolean).at(-1) ?? sanitized;
-  const terminalHasIds = /(?:blockers=|blockingPr=|candidateCardId=)/u.test(terminalError);
-  const detail = `${terminalError}\n${matchingLedger ? ledgerError : ''}`;
-  const blocker = /(?:blockers=|blockingPr=)\s*#?(\d+)(?::([A-Za-z0-9_-]{1,128}))?/u.exec(detail);
-  const prNumber = blocker ? Number(blocker[1]) : null;
-  const candidate = /candidateCardId=([A-Za-z0-9_-]{1,128})/u.exec(detail)?.[1];
-  const card = blocker?.[2];
-  return {
-    childErrorTail: tail.slice(-240),
-    prFailureStage: 'pr-open-failed',
-    prFailureSource: terminalHasIds || !matchingLedger ? 'terminal-result' : 'child-ledger',
-    ...(prNumber && Number.isSafeInteger(prNumber) ? { blockingPrNumber: prNumber } : {}),
-    ...(candidate && candidate !== 'unknown' ? { candidateCardId: candidate } : {}),
-    ...(card && card !== 'unknown' ? { blockingCardId: card } : {}),
   };
 }
 

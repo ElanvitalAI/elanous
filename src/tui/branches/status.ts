@@ -70,15 +70,11 @@ function selectedCredentialPresent(config: ReturnType<typeof getUserConfig>, pro
 function readStatusSnapshot(sessionId?: string): NextTuiStatusSnapshot {
   const config = getUserConfig();
   const tier = sessionId ? explicitTurnTier(config, sessionId) : undefined;
-  // The session's own provider/model (e.g. `--provider glm --model glm-5` · `/model claude:sonnet`) is what the next request
-  // uses, so `/status` reads the same selection as the status bar instead of the global default.
+  // Resolve against the same session-provider merged config as the turn and footer.
   const selected = sessionId ? getSessionProvider(sessionId) : undefined;
   const selection = selected ? resolveNextTuiSelection(sessionId) : undefined;
-  // ACP-PARITY-STATUS-TIER: a model the session picked by name beats a tier (resolveNextTuiSelection · the turn passes it as
-  // its model, so the tier is not consulted). The tier model used to override it here, so `/model claude:sonnet` then
-  // `/model deep` showed the HTTP tier model while the turn ran on the subscription brain.
   const tierApplies = tier !== undefined && !selected?.model;
-  const runtimeModel = selection ? selection.model : tier?.model;
+  const runtimeModel = selection?.model ?? tier?.model;
   const provider: ActiveProviderInfo = selection
     ? inspectActiveProvider({ ...config, llm: { ...config.llm, provider: selection.provider as typeof config.llm.provider, model: selection.model } }, runtimeModel)
     : inspectActiveProvider(config, runtimeModel);

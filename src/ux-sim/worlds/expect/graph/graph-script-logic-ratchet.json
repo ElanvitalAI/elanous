@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-SCRIPT-LOGIC-RATCHET": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "The incremental script ratchet detects direct LLM calls and multi-step orchestration and points to graph nodes."
+    }
+  }
+}

@@ -16,10 +16,10 @@ loop:
     ONE internal OP turn (origin pulse, via the pulse inbox — not a mail, not a wake); all green → one heartbeat line,
     no turn. Done-when = the pulse ledger has the window's goal line (all green, or beat mails verified by
     `eln pulse verify`). Live from the first tick (no shadow stage · CEO 11-29); the legacy path is the pinned standing goal (marker).
-    Absorbed op-retro (LOOP-AUDIT-APPLY 11-26 · loop audit «keep 5 · merge 4 → 2 · retire 1»): after the pulse step the
-    `retro` node drafts the hourly retro once per clock hour (the first pulse of the hour; night cadence 90 min = a retro
-    every 90 min) and queues its one retro turn. A retro failure never fails the pulse (its node record keeps the error).
+    The independent op-hourly-retro trigger ensures an hourly retro; the pulse retro is a deduplicated fallback.
+    A retro failure never fails the pulse (its node record keeps the error).
   owner: OP
+  # Retire the old registry row on upgrade; hourly retro and this fallback remain independent.
   absorbs: [op-retro]
   trigger:
     condition:
@@ -52,6 +52,14 @@ nodes:
     max_visits: 1
     input:
       rhythm: op-pulse.rhythm.yaml
+      # OP-PULSE-MEASURE-WRITER (12-04 02:58Z–08:56Z every measure killed at the recipe's 120 s on gcp1 load ~90 · the verdict
+      # row came last and was lost → `eln fed kpi` landed/h 0). Soft deadlines under the hard kill (recipes.yaml timeout_ms):
+      # the throughput controller runs first and writes its verdict row (lands/h · greens/h) inside throughput_ms; every
+      # later probe starts only before total_ms, else it is listed «<probe>(over budget)» — never read as 0. Child CLIs are
+      # clamped to the time left. Measured 12-04 on gcp1 (load 80): controller 36–61 s, the whole chain ~85 s + fetch unbounded.
+      budget:
+        total_ms: 70000
+        throughput_ms: 45000
   - node_id: turn
     kind: agent
     recipe: 'cmd:trigger-pulse-turn'
@@ -66,7 +74,9 @@ nodes:
       # retro-turn ledger · not a wake — the wake cap/fold swallowed the 18:xx·19:xx retros on 11-25).
       seat: OP
       every: hour # once per clock hour, not once per pulse window
-      file: '{seatState}/OP/retro/ELN-OP-RETRO-{date}.md'
+      file: '{seatState}/OP/retro/{yyyymmdd}-{hh}.md'
+      skip_night: true
+      retro_signal_brief: true
       # OP-NEXT-BEST-ACTION 3/3: «턴 결과» — the last hour's OP turns from fed-state; request-only turns (mail out, no
       # state change) are flagged ⚠ so the hypothesis line starts from them.
       turn_outcome: true

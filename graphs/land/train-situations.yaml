@@ -1,0 +1,52 @@
+# LAND-TRAIN v2 — the train manager's adaptive layer (ARG situations of loop:train-manager@1 over graphs/land/train.yaml).
+#
+# S: v1 trains use fixed sizes, every pool host and one eject budget — a run of main-red mornings or a flaky host costs the same
+#    wasted checks every train.
+# C: no fixed numbers in code; every change is logged with its reason; the supervisor only moves policy knobs inside bounds
+#    (it never edits the graph's nodes or edges — graph edits stay with the ARG verbs of the runner).
+# Q: which ledger signals move which knob, and how far?
+# A: the `adapt` node (src/land-graph/train/adapt.ts) reads the last `window_checks` checks of the run ledger
+#    (<stateRoot>/land-graph/train.jsonl), computes the signals below and applies every situation whose condition holds, in order.
+#    Each change → one `train.adapt` ledger line { situation, knob, from, to, reason }.
+#
+# signals
+#   main_red_rate     train.main-red lines ÷ checks          (main itself red — big trains waste the most)
+#   flaky_rate        train.flaky lines ÷ checks             (a red that was not the car's fault)
+#   unmeasured_rate   unmeasured checks ÷ checks             (no slot · transport · preempted shard)
+#   host_pass_rate    per host: green ÷ (green + red) shards  (a host whose shards fail moves out of placement)
+# adjust ops: scale (× then round) · add · min · max — knobs: train.max_cars · classes.scene.max_cars · isolate.max_ejects ·
+#   train.target_green · check.avoid_host (host situations only).
+schema: 1
+supervisor: 'loop:train-manager@1'
+window_checks: 30
+situations:
+  - id: main-red-spike
+    signal: main_red_rate
+    at_least: 0.15
+    min_samples: 4
+    reason: 'main itself was red in recent checks — shorter trains waste fewer checks while main is repaired'
+    adjust:
+      - { knob: train.max_cars, scale: 0.5, min: 2 }
+      - { knob: classes.scene.max_cars, scale: 0.5, min: 4 }
+  - id: flaky-spike
+    signal: flaky_rate
+    at_least: 0.2
+    min_samples: 4
+    reason: 'many reds were not the cars — shorter trains and one more eject before halving'
+    adjust:
+      - { knob: train.max_cars, scale: 0.5, min: 2 }
+      - { knob: isolate.max_ejects, add: 1, max: 4 }
+  - id: unmeasured-high
+    signal: unmeasured_rate
+    at_least: 0.3
+    min_samples: 4
+    reason: 'checks often never measured — ask for fewer, safer cars per train'
+    adjust:
+      - { knob: train.target_green, add: 0.05, max: 0.95 }
+  - id: host-failing
+    signal: host_pass_rate
+    below: 0.5
+    min_samples: 3
+    reason: 'this host fails most of the shards placed on it — move placement off it'
+    adjust:
+      - { knob: check.avoid_host }

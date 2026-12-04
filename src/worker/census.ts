@@ -309,7 +309,11 @@ export async function liveWorkerCensus(opts: { readonly now?: number } = {}): Pr
     const path = join(nexusRootDir(), 'worker-registry.sqlite');
     if (existsSync(path)) {
       const store = new WorkerRegistryStore(path);
-      try { registry = store.listWorkers(); } finally { store.close(); }
+      try {
+        registry = store.db.transaction(() => store.listWorkers().map(row => ({
+          ...row, stateSince: store.stateSince(row.id, row.actualState),
+        })))();
+      } finally { store.close(); }
     }
   } catch (error) { fault('WorkerRegistryStore', error); registry = []; }
   return buildWorkerCensus({ hands: pool, discovery, registry, policy: loadWorkerProfilePolicy(), census: loadCensusPolicy(), now, sourceErrors,

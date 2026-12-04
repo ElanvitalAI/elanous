@@ -16,7 +16,7 @@ tasks:
 tools:
   - { name: omni-digest, from: elanous-basics }
   - { name: doc-draft, from: doc-draft, optional: true }
-  - { name: hwp-write, from: elanous-hwp }
+  - { name: hangul-docs, from: hangul-docs }
 firstQuestions:
   - 전에 쓴 글을 하나 보여 주시겠어요? 문체를 맞추겠습니다.
   - 주로 어디에 실을 글인가요?

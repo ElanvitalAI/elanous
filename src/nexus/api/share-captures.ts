@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 export const SHARE_CAPTURES_PATH = '/v1/captures';
 const MAX_BYTES = 8 * 1024 * 1024;

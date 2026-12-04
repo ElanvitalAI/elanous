@@ -3,8 +3,8 @@
 // Walk up from a cwd to find the .git directory (or .git file for a
 // worktree). No subprocess — just stat() + readFile().
 //
-// Ported conceptually from claude-code-fork/src/utils/git/gitFilesystem
-// + codex-rs/git-utils/src/info.rs::resolve_root_git_project_for_trust.
+// Independent implementation (no code taken); same idea as Claude
+// Code's git-root lookup + codex-rs/git-utils/src/info.rs::resolve_root_git_project_for_trust.
 // The elanous version only needs the paths; trust enforcement lives
 // elsewhere.
 

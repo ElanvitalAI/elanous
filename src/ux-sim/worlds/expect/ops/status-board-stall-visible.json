@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STATUS-BOARD-STALL-VISIBLE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Four distinct stalled-hand rows and dump count parity are checked against literals."
+    }
+  }
+}

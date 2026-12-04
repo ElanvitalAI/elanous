@@ -1,6 +1,9 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/SUP-WORKER-STALL-RESTART": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"stalled worker enters run-doctor restart door"},
+    "supervisors/SUP-WORKER-ORPHAN-STOP": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"orphan worker enters macrophage stop door"},
+    "supervisors/SUP-WORKER-APPROVAL-CARD": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"four-day approval enters admin card door"},
     "supervisors/COS-V4-E1": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "card write throws mid-act → restarted body: 30 mails closed · cards 1 · doubles 0 (5 seeds)"},
     "supervisors/COS-V4-E2": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "steward tick ⊕ Jev never answer → t0 steward 1 · Jev 0 · deferred 12 · t5 Jev 1 · deferred 11 · each tick ≤ 90 s (5 seeds)"},
     "supervisors/COS-V4-E3": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "two instances, same minute → cards 1 · doubles 0 · unhandled 0 (5 seeds)"},
@@ -1363,6 +1366,14 @@
       "expect": "green",
       "greenSince": "2026-12-01 OP-PROXY-LESSON-LOOP (this PR)",
       "reason": "synthetic test-universe lesson-loop receipt: incident -> 1 bound card -> next retro readback + required items + op-eval first line + KPI 0->1->0, actionless retro incomplete, duplicate/concurrent -> 1 card, card-write failure visible, readback failure visible + retro incomplete, restart keeps card & retro, large input edge (5 seeds · legacy+graph)"
-    }
+    },
+    "supervisors/HQ-MOVE-TRIGGERS-MIGRATE": {
+      "expect": "red",
+      "reason": "anonymised 12-01 HQ crontab → migrate --to-triggers --apply into a temp ops folder → 68 triggers (hq 63 · host 5) registered on both hosts → moved lines commented → crontab = the one safety-net tick line; then transfer ③ (cronFenceVerdict) is asked about that crontab (5 seeds · legacy+graph)",
+      "redReason": "transfer3-needs-heartbeat-line"
+    },
+    "supervisors/HQ-MOVE-TRIGGERS-PLANNED": {"expect": "green", "greenSince": "2026-12-01 HQ-MOVE-TRIGGERS (this PR)", "reason": "planned partial promote ⊕ handback (production transferHq · promoteHq · tier-1 return) with the migrated 68 triggers ticked on both hosts at every phase: hq share 63 on the lease holder only (home → standby in one tick → home) · host share 5 on both · 0 double writes · 0 lost writes · standby fenced after handback (5 seeds · legacy+graph)"},
+    "supervisors/HQ-MOVE-EVENT-SELF-MOVE": {"expect": "green", "greenSince": "2026-12-01 HQ-MOVE-TRIGGERS (this PR)", "reason": "synthetic hq.unhealthy event through the production event door (appendTriggerEvent ⊕ triggersForEvent ⊕ tick --only) wakes one host-scoped trigger on the standby: reason=maint-drill → planned partial promote ⊕ handback (hq share 63 standby then home · 0 lost · 0 double writes) · outage → arbiter dual detection (3 checks) emergency promote (hq 63 standby · home 0) · no drill mark with a reachable home and a 2-check delay → no move (lease home@1) · 0 cards to a human (5 seeds · legacy+graph)"},
+    "supervisors/HQ-MOVE-TRIGGERS-EMERGENCY": {"expect": "green", "greenSince": "2026-12-01 HQ-MOVE-TRIGGERS (this PR)", "reason": "home vanishes → standby heartbeat view ⊕ arbiter dual detection (streak 3) moves the lease (generation 2, promotedFrom) → standby heartbeat runs the partial promotion once → next tick hq share 63 on the standby, 0 on home · old home back stays fenced (5 seeds · legacy+graph)"}
   }
 }

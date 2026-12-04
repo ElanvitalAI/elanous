@@ -26,6 +26,11 @@
       "greenSince": "2026-11-27 SEAT-MODEL-SURVIVES-MIGRATION (this PR)",
       "reason": "seat /model choice restored after a migration (5 seeds × seats OP·TC·UX·OPT) · an existing session choice kept · corrupt file restores nothing · unwritable store keeps the session choice"
     },
+    "op-channel/OP-SEAT-MODEL-DESIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-04 SEAT-MODEL-DESIRED (this PR)",
+      "reason": "a seat's model set from outside through the world ledger (5 seeds × seats OP·TC·UX·OPT·MK × ACP/codex ids): idle → applied + observed converged · busy wake held, applied at the turn boundary in the same session · unknown id refused with ledger untouched · host cannot run it → observed old + reason · a person's /model writes the ledger as KING · offline → applied at the next start · a newer seat directive wins · the /model tier file is cleared by an explicit model"
+    },
     "op-channel/OP-QUEUE-LANES": {
       "expect": "green",
       "greenSince": "2026-11-30 SEAT-QUEUE-PRIORITY-LANES (this PR)",
@@ -55,6 +60,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 OP-SIGNAL-OWNER-BATCH (this PR)",
       "reason": "OP-SIGNAL-OWNER-BATCH (0.4.2 P0): 4-rule alignment across liaison-map/cos-door/upward-mail/steward-mail, synthetic-clock 14m no-escalate / 15m unresolved -> 30m OP batch, loop commitment/status -> ContextBus, CEO/P0 immediate only (non-urgent individual OP turns = 0), duplicate/missing-owner/loop-delay, writer lease preservation, bus write fault + recovery, concurrent burst, restart durability, and same-window KPIs vs CEO baselines (5 seeds · legacy+graph)"
+    },
+    "op-channel/OP-STATUS-MODEL": {
+      "expect": "green",
+      "greenSince": "2026-11-27 STATUS-MODEL-TRUTH (this PR)",
+      "reason": "Selected provider tier and cleared override show the next model."
     }
   }
 }

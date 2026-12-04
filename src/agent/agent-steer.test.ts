@@ -44,7 +44,7 @@ describe('steer a running subagent', () => {
       },
     };
     const handle = registry.spawn({
-      definition: { name: 'general-purpose', systemPrompt: 'Child.' }, prompt: 'Do plan A.', label: 'scout',
+      definition: { name: 'general-purpose', systemPrompt: 'Child.', tools: ['Read'] }, prompt: 'Do plan A.', label: 'scout',
       parentSessionId: 'sess-1', provider, maxTurns: TURN_BUDGET, tools: READ_TOOL,
       dispatchTool: async () => { toolStarted = true; await toolGate; return 'file body'; },
     });

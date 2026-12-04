@@ -69,7 +69,21 @@ test('an invalid policy names every problem and yields no policy', () => {
     'refusals.terminal: required',
     'refusals.no-candidate: required',
     'observe.max_events: a positive integer is required',
+    'brief.verify_how: a non-empty string is required',
   ]);
+});
+
+test('fleet passes its selected policy to the driver', async () => {
+  const selected = { ...loadWorkerFleetPolicy(), brief: { verifyHow: 'selected fleet verification' } };
+  let received = '';
+  const driver: FleetDriver = {
+    id: 'ta',
+    async spawn(_input, _driverPolicy, _emit, policy) { received = policy?.brief?.verifyHow ?? ''; return { ref: 'policy', registryId: 'ta:policy', adopt: false }; },
+    async collect() { return {}; }, async stop() { return 'stopped'; },
+  };
+  const fleet = createWorkerFleet({ store: freshStore(), policy: selected, drivers: [driver] });
+  expect((await fleet.spawn({ target: 'ta', owner: 'test' })).ok).toBe(true);
+  expect(received).toBe('selected fleet verification');
 });
 
 function fakeTa(log: string[]): FleetDriver & { finish(ok: boolean): void } {

@@ -1,7 +1,7 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
@@ -130,6 +130,7 @@
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
     "diff": "^9.0.0",
+    "fuzzysort": "^4.0.2",
     "google-auth-library": "^10.6.2",
     "iconv-lite": "^0.7.0",
     "jsdom": "25.0.1",

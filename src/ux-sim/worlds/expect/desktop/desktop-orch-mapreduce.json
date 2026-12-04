@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ORCH-MAPREDUCE": {
+      "expect": "green",
+      "reason": "The existing graph map-reduce unit and desktop memory classifier pass the synthetic single-machine checks; desktop UI integration and actual RSS are not asserted.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

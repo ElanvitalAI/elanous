@@ -25,7 +25,7 @@ describe('runCodexExec resumable turns', () => {
     const firstRun = runCodexExec({ cwd: '/tmp/worktree', prompt: 'first question', env: { HOME: '/tmp/home' }, spawn: first.spawn });
     expect(first.calls).toEqual([{
       command: 'codex',
-      args: ['exec', '--json', '--approve-for-me', '-'],
+      args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '-'],
       options: { cwd: '/tmp/worktree', env: { HOME: '/tmp/home' }, stdio: ['pipe', 'pipe', 'pipe'] },
     }]);
     expect(Buffer.concat(first.writes).toString()).toBe('first question');
@@ -38,7 +38,7 @@ describe('runCodexExec resumable turns', () => {
     const follow = fakeProcess();
     const followRun = runCodexExec({ cwd: '/tmp/worktree', prompt: 'follow-up', resumeSessionId: 'thread-123', env: { HOME: '/tmp/home' }, spawn: follow.spawn });
     expect(follow.calls[0]?.args).toEqual([
-      'exec', 'resume', '--json', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', 'thread-123', '-',
+      'exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', 'thread-123', '-',
     ]);
     expect(Buffer.concat(follow.writes).toString()).toBe('follow-up');
     follow.stdout.write('{"type":"thread.started","thread_id":"thread-123"}\n{"type":"turn.started","turn_id":"turn-2"}\n{"type":"item.completed","item":{"type":"agent_message","text":"revised result"}}\n{"type":"turn.completed","turn_id":"turn-2"}\n');

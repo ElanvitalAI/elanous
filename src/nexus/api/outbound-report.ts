@@ -15,7 +15,8 @@
 //   No `outbound` config → telegram-only (pre-R6 behavior, cron fleet
 //   unaffected).
 
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { routeOutbound } from '../outbound/router.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { openSurfaceEventsDb, recordEvent } from '../../domains/surface-events.js';

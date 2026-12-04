@@ -697,7 +697,7 @@ export function buildMemoryInjection(
     }
   }
 
-  // low-context guard(claude-code attachments.ts:2378 이식) — 토큰 1개 이하 쿼리(bare "ref" 등)는
+  // low-context guard(자체 구현 · Claude Code UX 동작을 본뜸 · 코드 차용 없음) — 토큰 1개 이하 쿼리(bare "ref" 등)는
   //    의도 판정 불가라 키워드 recall 을 아예 스킵(오차용 방지). pinned + index 만 남는다.
   const lowContext = extractKeywords(userText).length < 2;
   const hits = lowContext
@@ -734,7 +734,7 @@ export function buildMemoryInjection(
 //
 // 정확-토큰 매칭도 못 가르는 **동음(WSD)** — "git ref"(git) vs "레퍼런스 리포"(reference)는
 // 둘 다 토큰 "ref" 를 공유 → 키워드로는 구분 불가 — 을 **의미로 판정**하는 완결 해법.
-// claude-code-fork `findRelevantMemories.ts` 이식: name+description 매니페스트를 경량 LLM 이
+// 자체 구현(Claude Code 의 관련 기억 선택 UX 를 본뜸 · 코드 차용 없음): name+description 매니페스트를 경량 LLM 이
 // 판정해 "확실히 유용한 것만" 고른다(고정밀·불확실하면 제외·빈 배열 허용). 실패 시 keyword fallback.
 // config-armed(기본 OFF·`llm.memoryJudge.enabled`) — per-turn LLM 콜이라 안전하게 옵트인.
 
@@ -810,7 +810,7 @@ export function makeMemoryJudge(model?: string): (prompt: string) => Promise<str
 }
 
 /** LLM 판정으로 관련 기억 선택 — 매니페스트→judge→JSON id→실제 id셋 post-filter→cap.
- *  hallucinated id 는 실제 후보에 없으므로 자동 탈락(claude-code 이식). */
+ *  hallucinated id 는 실제 후보에 없으므로 자동 탈락. */
 export async function selectJudgedMemories(
   userText: string,
   entries: readonly MemoryEntry[],

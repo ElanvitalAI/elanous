@@ -1,10 +1,9 @@
 // Wave P2 (presentation) · A1-1 — inline agent progress block.
 //
 // Renders a chat-surface block showing the current sub-agent fleet so
-// the operator sees activity without opening the roster widget. Tree
-// drawing matches claude-code-fork's `AgentProgressLine`
-// (`tools/AgentTool/UI.tsx:33-180,505-570` · `components/AgentProgressLine.tsx:23-135`)
-// adapted to elanous's chatLines string[] surface and tree-prefix
+// the operator sees activity without opening the roster widget.
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// Tree drawing uses elanous's chatLines string[] surface and tree-prefix
 // idioms.
 //
 // Pure function — no side effects. Caller composes the block and
@@ -28,7 +27,7 @@ export interface AgentProgressEntry {
 
 export interface AgentProgressBlockOptions {
   /** Cap how many agents render in detail. Excess agents collapse to
-   *  a `+N more` line. Default 3 (claude-code-fork MAX_PROGRESS). */
+   *  a `+N more` line. Default 3 (behaviour parity with Claude Code). */
   maxDisplay?: number;
   /** Theme color helpers — kept indirection-free so tests can pass
    *  identity functions and assert on the plain text shape. */

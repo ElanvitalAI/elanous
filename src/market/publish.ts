@@ -96,6 +96,8 @@ export interface PublishResult {
   skipped: Array<{ dir: string; reason: string; hits?: InternalRefHit[] }>;
   /** Published anyway, but a reviewer should look (e.g. a third-party graph relying on core recipes). */
   warnings: Array<{ dir: string; graph: string; reason: 'third-party-core-recipe'; recipes: string[] }>;
+  /** Folders whose plugin.json declares `ai.elanous.retired: { replacedBy }`: the name leaves the index (archives and history stay). */
+  retired: Array<{ name: string; replacedBy: string }>;
 }
 
 export function publishMarket(input: {
@@ -150,6 +152,7 @@ export function publishMarket(input: {
     const skipped: PublishResult['skipped'] = [];
     const warnings: PublishResult['warnings'] = [];
     const plugins: MarketplaceIndex['plugins'] = [];
+    const retired: PublishResult['retired'] = [];
     const archives: Array<{ key: string; data: Uint8Array; name: string }> = [];
     for (const dir of readdirSync(input.pluginsDir).sort()) {
       const folder = join(input.pluginsDir, dir);
@@ -175,6 +178,16 @@ export function publishMarket(input: {
       if (!/^[a-z0-9-]{2,40}$/.test(manifest.name) || manifest.name !== dir ||
           !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$/.test(manifest.version)) {
         skip('invalid-plugin.json'); continue;
+      }
+      // A retired pack keeps its folder as a tombstone: it owns its name, so the old entry is not carried over.
+      const retiredSpec = (ai as Record<string, unknown>).retired;
+      if (retiredSpec !== undefined) {
+        const replacedBy = retiredSpec && typeof retiredSpec === 'object' && !Array.isArray(retiredSpec)
+          ? (retiredSpec as Record<string, unknown>).replacedBy : undefined;
+        if (typeof replacedBy !== 'string' || !/^[a-z0-9-]{2,40}$/.test(replacedBy) || replacedBy === dir) { skip('invalid-plugin.json'); continue; }
+        retired.push({ name: dir, replacedBy });
+        debug.log('market.publish', 'retired', { name: dir, version: currentVersion, replacedBy, sequence });
+        continue;
       }
       const { category, bundle, ...metadata } = ai as MarketplaceIndex['plugins'][number]['ai.elanous'] & { category?: string; bundle?: unknown };
       if (!Array.isArray(metadata.capabilities) ||
@@ -347,6 +360,8 @@ export function publishMarket(input: {
         unpackLocal(archive.data, unpacked);
       }
     }
+    // A retired name's unpacked tree leaves the static marketplace; its archives stay addressable for pinned installs.
+    if (!input.source) for (const item of retired) rmSync(join(input.outDir, 'plugins', item.name), { recursive: true, force: true });
     mkdirSync(input.outDir, { recursive: true });
     // Preserve the ledger before exposing an index that may later omit these versions.
     writeFileSync(historyPath, JSON.stringify(history, null, 2) + '\n');
@@ -361,7 +376,7 @@ export function publishMarket(input: {
       signatureText: readFileSync(join(input.outDir, 'index.sig'), 'utf8'), trustedKeys });
     if (!verified.ok) throw new Error(`index verification failed: ${verified.reason}: ${verified.detail}`);
     for (const item of published) debug.log('market.publish', 'published', { name: item.name, version: item.version, sequence });
-    return { ok: !skipped.some(item => item.reason === 'internal-reference'), sequence, published, kept, skipped, warnings };
+    return { ok: !skipped.some(item => item.reason === 'internal-reference'), sequence, published, kept, skipped, warnings, retired };
   } catch (error) {
     const rawReason = error instanceof Error ? error.message : 'unknown-error';
     const reason = input.key.privateKeyPem && rawReason.includes(input.key.privateKeyPem) ? 'invalid signing key' : rawReason;

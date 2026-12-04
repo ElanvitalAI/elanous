@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createChildPluginRuntimeContract } from './child-plugin-runtime.js';
+import { childPluginRuntimeBinding, createChildPluginRuntimeContract } from './child-plugin-runtime.js';
 import { decideGraphApproval, readGraphRun, runGraph } from '../graph-runner/runner.js';
 import { APP_BUILD_OWNER_APPROVAL_WINDOW_MS } from '../core-turn/seat-turn-cap.js';
 import type { ApprovalOutcome } from '../graph-runner/approval-outcome.js';
@@ -551,10 +551,10 @@ test('next TUI child CLI catalog dispatches plugin graph and runtime calls throu
     run: async () => { calls.push('runtime'); return { output: 'runtime-called' }; },
   });
   try {
-    const cli = buildCliAgentTools(undefined, undefined, process.cwd(), {
+    const cli = buildCliAgentTools(undefined, undefined, process.cwd(), childPluginRuntimeBinding({
       verifiedOwner: { id: 'member-next' },
       dispatchGraph: async () => { calls.push('graph'); return { status: 'done' }; },
-    });
+    }));
     expect(cli.specs.find(spec => spec.name === 'suggest_list')).toMatchObject({ pluginId: 'absorb' });
     expect(cli.specs.map(spec => spec.name)).toContain(id);
     await expect(cli.dispatch('suggest_list', {})).resolves.toEqual({ status: 'done' });

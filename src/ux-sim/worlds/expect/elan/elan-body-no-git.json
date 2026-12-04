@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-BODY-NO-GIT": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A document Elan in a plain folder delivers from its own contract dir; git is never called; only a code body needs a checkout."
+    },
+    "elan/DOOR-PERMANENT-REFUSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A permanent door refusal raises one owner card and spends no run; stop ends the organ undelivered."
+    }
+  }
+}

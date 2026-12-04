@@ -1,0 +1,224 @@
+// BROWSER-SECRET-INJECT (0.4.5) ⊕ ELANOUS-BROWSER-EXT-ACCOUNT (0.4.6) — the pure rules of «fill my saved sign-in», shared by the
+// desktop browser (apps/desktop/src/browser-site-credentials.ts re-exports these) and the companion hub in the person's own
+// browser (src/browser-companion/hub.ts). Vault ids site:<host>:username / site:<host>:password · https only (http only for
+// listed local hosts) · per-site consent (Allow once · Always allow · Don't allow — «Always» kept in a 0600 file) · the page-side
+// functions that set values from an isolated JS world and return only booleans. Values never reach the agent, a log or a snapshot.
+// No Electron and no vault backend here: each body brings its own vault (desktop = `elanous secret site` pipe · hub = in-process).
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { BrowserActionError, type Cdp } from './browser-agent-actions.js';
+
+export interface SiteCredential { username?: string; password?: string }
+
+/** The vault seam. `has` answers from secret ids only (no value is read); `read` is called after consent, right before filling. */
+export interface SiteVault {
+  has(host: string): Promise<{ username: boolean; password: boolean }>;
+  read(host: string): Promise<SiteCredential>;
+}
+
+export interface CredentialRules {
+  readonly idPrefix: string;
+  readonly usernameSuffix: string;
+  readonly passwordSuffix: string;
+  /** Hosts where plain http is allowed (local dev servers). Everywhere else only https. */
+  readonly httpHosts: readonly string[];
+}
+
+/** Vault ids for a host: site:<host>:username / site:<host>:password (lower-case host, no port). */
+export function credentialIds(host: string, rules: CredentialRules): { username: string; password: string } {
+  const h = host.toLowerCase();
+  return { username: `${rules.idPrefix}${h}${rules.usernameSuffix}`, password: `${rules.idPrefix}${h}${rules.passwordSuffix}` };
+}
+
+/** Which vault host a page may receive credentials for — the page's own hostname, https only (http for listed local hosts). */
+export function credentialHostFor(pageUrl: string, rules: CredentialRules): { host: string } | { refused: string } {
+  let url: URL;
+  try { url = new URL(pageUrl); } catch { return { refused: 'the page has no address' }; }
+  const host = url.hostname.toLowerCase();
+  if (!/^[a-z0-9.-]+$/.test(host) || host === '') return { refused: `no saved sign-in can be used on ${url.protocol}// pages` };
+  if (url.protocol === 'https:') return { host };
+  if (url.protocol === 'http:' && rules.httpHosts.includes(host)) return { host };
+  return { refused: `saved sign-ins are only filled over https (this page is ${url.protocol.replace(/:$/, '')})` };
+}
+
+export type ConsentAnswer = 'once' | 'always' | 'deny';
+
+interface ConsentFile { version: 1; sites: Record<string, { decision: 'allow'; at: string }> }
+
+/** Per-site consent: «Always allow» is stored (0600 ledger), «Don't allow» lasts for this app session. */
+export class SiteConsent {
+  private readonly deniedThisSession = new Set<string>();
+
+  constructor(private readonly path: string, private readonly now: () => Date = () => new Date()) {}
+
+  private read(): ConsentFile {
+    if (!existsSync(this.path)) return { version: 1, sites: {} };
+    try {
+      const raw = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<ConsentFile>;
+      if (raw.version !== 1 || !raw.sites || typeof raw.sites !== 'object') return { version: 1, sites: {} };
+      return { version: 1, sites: raw.sites };
+    } catch {
+      // A damaged ledger means «ask again», never «allowed».
+      return { version: 1, sites: {} };
+    }
+  }
+
+  decision(host: string): 'allow' | 'deny' | 'ask' {
+    if (this.deniedThisSession.has(host)) return 'deny';
+    return this.read().sites[host]?.decision === 'allow' ? 'allow' : 'ask';
+  }
+
+  record(host: string, answer: ConsentAnswer): void {
+    if (answer === 'deny') { this.deniedThisSession.add(host); return; }
+    if (answer !== 'always') return;
+    const file = this.read();
+    file.sites[host] = { decision: 'allow', at: this.now().toISOString() };
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(file, null, 2), { mode: 0o600 });
+    renameSync(tmp, this.path);
+  }
+}
+
+/** Which fields a consent question names (product UI text — English). */
+export function savedSignInWhat(fields: { username: boolean; password: boolean }): string {
+  return fields.username && fields.password ? 'username and password' : fields.password ? 'password' : 'username';
+}
+
+/* ── page side (run in an isolated JS world: page scripts cannot patch what these functions call) ── */
+
+/** Expression → the password field (or null): the given selector, else the first visible password input, also inside
+ *  same-origin frames. */
+export function passwordFieldExpression(selector: string | undefined): string {
+  return `(() => {
+    const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const docs = [document];
+    for (let i = 0; i < docs.length && i < 20; i++) for (const f of docs[i].querySelectorAll('iframe, frame')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
+    for (const d of docs) {
+      const found = ${selector ? `d.querySelector(${JSON.stringify(selector)})` : `Array.from(d.querySelectorAll('input[type=password]')).find(visible)`};
+      if (found) return found;
+    }
+    return null;
+  })()`;
+}
+
+/** Function on the password field → the username field: the given selector (same document), else the closest visible
+ *  text/email/tel input before it in its form (or document). */
+export function usernameFieldFunction(selector: string | undefined): string {
+  return `function () {
+    const doc = this.ownerDocument;
+    ${selector ? `return doc.querySelector(${JSON.stringify(selector)});` : ''}
+    const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const scope = this.form || doc;
+    const inputs = Array.from(scope.querySelectorAll('input')).filter((el) => visible(el) && (el.autocomplete === 'username' || ['text', 'email', 'tel', ''].includes((el.getAttribute('type') || '').toLowerCase())));
+    const before = inputs.filter((el) => el.compareDocumentPosition(this) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before.length ? before[before.length - 1] : null;
+  }`;
+}
+
+/** Function on a field: its document's hostname (read from the isolated world — not spoofable by the page). */
+export const FIELD_HOST_FUNCTION = `function () { return this.ownerDocument.location.hostname.toLowerCase(); }`;
+
+/** Function on a field: set the value the way a person typing would look to React/Vue/Angular (native setter + input/change),
+ *  without moving focus. Returns only whether the value stuck — never the value. */
+export const FILL_FIELD_FUNCTION = `function (value) {
+  // The field may live in a same-origin iframe: use its own realm's prototypes (instanceof is per realm).
+  const W = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  if (!(this instanceof W.HTMLInputElement) && !(this instanceof W.HTMLTextAreaElement)) return false;
+  const proto = this instanceof W.HTMLTextAreaElement ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
+  this.dispatchEvent(new Event('input', { bubbles: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  return Object.getOwnPropertyDescriptor(proto, 'value').get.call(this).length === value.length;
+}`;
+
+/** Function on the password field: submit its form like the person pressing the form's button. */
+export const SUBMIT_FORM_FUNCTION = `function () {
+  const form = this.form;
+  if (!form) return false;
+  if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
+  return true;
+}`;
+
+/** Run before every agent evaluate in its isolated world: password inputs read as empty there — in the page and in every
+ *  same-origin frame (each frame is its own realm with its own prototypes). The page's own world is untouched.
+ *  ELANOUS-BROWSER-OTP-AUTOFILL — a verification code the app filled for the agent (marked data-elanous-otp) reads as empty too. */
+export const MASK_PASSWORD_VALUES = `(() => {
+  const mask = (w) => {
+    if (!w || w.__elanousMasked) return;
+    w.__elanousMasked = true;
+    const d = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value');
+    Object.defineProperty(w.HTMLInputElement.prototype, 'value', {
+      configurable: false,
+      enumerable: d.enumerable,
+      get() { return this.type === 'password' || this.hasAttribute('data-elanous-otp') ? '' : d.get.call(this); },
+      set(v) { d.set.call(this, v); },
+    });
+  };
+  const wins = [window];
+  for (let i = 0; i < wins.length && i < 20; i++) {
+    mask(wins[i]);
+    for (let j = 0; j < wins[i].frames.length; j++) { try { if (wins[i].frames[j].document) wins.push(wins[i].frames[j]); } catch (e) {} }
+  }
+  return true;
+})()`;
+
+/* ── the fill itself over CDP (the companion hub runs it; the desktop pane keeps its own copy wired to its hand-off) ── */
+
+/** An isolated JS world in the tab's main frame: page scripts cannot patch what runs there. */
+export async function isolatedWorld(cdp: Cdp, worldName: string): Promise<number> {
+  const tree = await cdp('Page.getFrameTree');
+  const frameId = (tree.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id;
+  if (!frameId) throw new BrowserActionError('bad-request', 'the page has no main frame yet');
+  const world = await cdp('Page.createIsolatedWorld', { frameId, worldName, grantUniveralAccess: false });
+  if (typeof world.executionContextId !== 'number') throw new BrowserActionError('eval-error', 'could not open an isolated world');
+  return world.executionContextId;
+}
+
+export interface FillSignInRequest {
+  host: string;
+  vault: SiteVault;
+  /** Which of the two the vault holds (from `vault.has` — no value read yet). */
+  present: { username: boolean; password: boolean };
+  usernameSelector?: string;
+  passwordSelector?: string;
+  submit?: boolean;
+  /** Ask the person (after the fields are found, before any value is read). true = allowed. */
+  ask(fields: { username: boolean; password: boolean }): Promise<boolean>;
+}
+
+/** Find the password (and username) field from an isolated world, check it belongs to `host`, ask, then read the vault and set
+ *  the values. Values live only inside this call: vault → CDP argument → page field. Only field names come back. */
+export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise<{ fields: Array<'username' | 'password'>; submitted: boolean }> {
+  const ctx = await isolatedWorld(cdp, 'elanous-fill');
+  const pw = await cdp('Runtime.evaluate', { expression: passwordFieldExpression(req.passwordSelector), contextId: ctx, returnByValue: false });
+  const pwResult = pw.result as { objectId?: string; subtype?: string } | undefined;
+  if (!pwResult?.objectId || pwResult.subtype === 'null') throw new BrowserActionError('not-found', 'no password field on this page');
+  const pwId = pwResult.objectId;
+  const objects = [pwId];
+  const call = (objectId: string, functionDeclaration: string, values?: unknown[]) =>
+    cdp('Runtime.callFunctionOn', { objectId, functionDeclaration, returnByValue: true, ...(values ? { arguments: values.map((value) => ({ value })) } : {}) });
+  const valueOf = (res: Record<string, unknown>) => (res.result as { value?: unknown } | undefined)?.value;
+  try {
+    if (valueOf(await call(pwId, FIELD_HOST_FUNCTION)) !== req.host) throw new BrowserActionError('refused', 'the password field belongs to another site than the page');
+    const user = await cdp('Runtime.callFunctionOn', { objectId: pwId, functionDeclaration: usernameFieldFunction(req.usernameSelector), returnByValue: false });
+    const userResult = user.result as { objectId?: string; subtype?: string } | undefined;
+    const userId = userResult?.objectId && userResult.subtype !== 'null' ? userResult.objectId : undefined;
+    if (userId) objects.push(userId);
+    if (!(await req.ask({ username: req.present.username && userId !== undefined, password: true }))) {
+      throw new BrowserActionError('consent-denied', `the person did not allow the saved sign-in for ${req.host}`);
+    }
+    const fields: Array<'username' | 'password'> = [];
+    {
+      const saved = await req.vault.read(req.host);
+      if (userId && saved.username && valueOf(await call(userId, FILL_FIELD_FUNCTION, [saved.username])) === true) fields.push('username');
+      if (saved.password && valueOf(await call(pwId, FILL_FIELD_FUNCTION, [saved.password])) === true) fields.push('password');
+    }
+    if (!fields.includes('password')) throw new BrowserActionError('eval-error', 'the page did not take the saved password');
+    const submitted = req.submit === true && valueOf(await call(pwId, SUBMIT_FORM_FUNCTION)) === true;
+    return { fields, submitted };
+  } finally {
+    for (const objectId of objects) void cdp('Runtime.releaseObject', { objectId }).catch(() => undefined);
+  }
+}

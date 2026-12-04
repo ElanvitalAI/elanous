@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-HITL-CARD
+    module: src/ux-sim/sim-world/desktop/desktop-hitl-card.ts
+  - id: DESKTOP-HITL-CARD-CLOSE-ALL
+    module: src/ux-sim/sim-world/desktop/desktop-hitl-card-close-all.ts

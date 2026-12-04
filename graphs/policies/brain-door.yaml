@@ -1,0 +1,102 @@
+# GUARDIAN-BRAIN-ROUTER (대표 12-04 06:48 «LLM 공급자 분산·정상 동작 체크는 수호자 몫 · 훨씬 더 스마트한 브레인 · 구독 잔량 확인 및
+# 로테이션 등 스마트 라우팅» ⊕ «함대가 LLM 문제까지 크게 고민 없이»). ONE reader: src/kit/brain-door/policy.ts.
+#
+# S: the KD organ run on aws2 (12-03) failed because its Elans picked brains that could not think on that host — agy not signed
+#    in, the Claude subscription at its limit until 12-09 — and kept retrying the same brain. Each consumer (Elan organ · fleet
+#    child · hand · reviewer · loop voice) probed or guessed on its own; the organ grew a local receptor (#42563).
+# C: LLM supply is the guardian's duty (liaison-map rnr «LLM 배분» A = GUARDIAN), and the facts already exist in pieces — the usage
+#    snapshot (window % · reset), llm/accounts.yaml caps (grok 80 · codex accounts), llm/mix.yaml pacing, the router's route
+#    health (llm-route-state.json) and provider-detect sign-in — but nothing joined them per HOST, and nobody fed failures back.
+# Q: one door every consumer asks — «on this host, for this role, which brain now, and why» — and one receptor every failure
+#    reports to, so the next ask on any consumer already knows?
+# A: the brain door (src/kit/brain-door). Candidates are the consumer's own ordered chain (uses.yaml grade · roles/router use)
+#    — the door never invents a model; it filters and orders them with these rules (LLM-free), and every failure a consumer
+#    reports becomes a `brain-observed` fact in the resource ledger (no new store) that the next ask reads.
+#
+# 세 얼굴: 관측 = `eln brain status [--host]` (the ledger per host × provider/account) ⊕ `eln brain for <role> --json` (every
+#          candidate with its verdict) ⊕ `elanous logs --category brain-door` / 판단 근거 = this file ⊕ llm/accounts.yaml caps ⊕
+#          llm/mix.yaml pace ⊕ the usage snapshot ⊕ brain-observed facts / 수복과 인계 = a failure holds the brain for its class
+#          (host-scoped for sign-in faults, account-wide for windows) · the consumer re-asks with the error and gets the next brain
+#          (failover cap per run) · nothing left = a refusal with every reason ⊕ one first-class card to the owner below.
+version: 1
+owner: GUARDIAN
+
+# Catalog provider (graphs/policies/llm/catalog.yaml `provider`) → the usage snapshot provider whose windows pay for it, and the
+# sign-in check that says whether the brain can think on a host (provider-detect agent CLI). A provider not listed is taken as is
+# (no window fact = unknown, never invented). ping_route = the catalog route the probe sends one tiny turn on when a signed-in
+# ACP brain has no fresh fact (how «at its limit until 12-09» is learned before a body spends a run on it).
+providers:
+  openai-codex: { usage: codex }
+  claude:       { usage: claude, signin: claude, ping_route: claude-acp }
+  agy:          { usage: agy, signin: agy, ping_route: gemini-acp }
+  grok:         { usage: grok }
+  glm:          { usage: zai }
+  openrouter:   { usage: openrouter }
+
+# Failure classes (src/llm-route/router.ts classifyFailure ⊕ the patterns below, checked first). How long one failure holds the
+# brain, and whether the hold is per HOST (the fault lives on that machine: sign-in · network · a tool the body lacks) or per
+# ACCOUNT (the window is shared by every host).
+failures:
+  # A reply that is not a result counts as a failure (대표 06:48 «tool unavailable / no artifact = failure, not ok»).
+  patterns:
+    quota: ['hit your (?:usage )?limit', 'subscription limit', 'usage limit']
+    unusable: ['tool unavailable', 'tools? (?:is|are) not available', 'no artifact', 'produced no artifacts?', 'empty (?:reply|answer|response)', 'not signed in']
+  # minutes of hold per class · null = held until a newer ok/sign-in fact for that host (or the window's reset for quota)
+  hold_min:
+    auth: null
+    expired: null
+    quota: 60          # used only when the error carries no reset time (a parsed reset time wins)
+    overload: 5
+    network: 2
+    policy: 30
+    unusable: 15
+    unknown: 0         # a failure the classifier cannot place (a task that failed on its own merits) holds no brain
+  host_scoped: [auth, expired, network, unusable]
+  # The same brain failing this many times inside window_min doubles its hold per extra failure (no thrash), up to max_doublings.
+  flap: { count: 2, window_min: 60, max_doublings: 4 }
+
+# Facts older than this are «unknown» (a stale sign-in fact neither blocks nor vouches).
+facts:
+  stale_after_min: 120
+  # The door's in-memory view is re-read at most this often (the fleet pool asks synchronously every tick).
+  refresh_sec: 30
+
+# The guardian's probes (kit:brain-supply · graphs/ops/brain-supply.yaml): one tiny turn waits at most ping_timeout_sec · one
+# remote `eln brain probe --json` over host-exec at most remote_timeout_sec (it includes that host's pings).
+probe:
+  ping_timeout_sec: 60
+  remote_timeout_sec: 180
+
+# Ordering (after the filters). Subscriptions before metered credits; among accounts of one provider the window that should be
+# spent first goes first (mix.yaml pace state, then the soonest reset) — never past its cap (accounts.yaml subscription_cap_percent).
+order:
+  billing: [subscription, credit]
+  pace: [cold, even, unknown, warm, hot]
+
+# Metered (credit) routes are taken only when no subscription candidate passed, and only while the account policy allows
+# credits (accounts.yaml daily_credit_budget · credit_floor · the guardian's llm-state · overrides — llm-decide veto).
+paid:
+  only_when_subscriptions_out: true
+
+# A consumer re-asks the door with its error at most this many times for one run before it stops and says why.
+failover:
+  max_per_run: 4
+
+# Nothing passes and no credit route is allowed → one first-class card (kit/incident · 30-minute clock).
+all_out:
+  card_key: brain-door-all-out
+  card_owner: GUARDIAN
+
+# Role → where the candidate chain comes from when the consumer does not pass one: a router use (graphs/policies/llm via
+# kit/resource-facts) or a uses.yaml loop-voice grade. Fleet stages name their role here (fleet-pool.yaml stages.<s>).
+roles:
+  implement:       { use: hand-hard }
+  hand-hard:       { use: hand-hard }
+  hand-medium:     { use: hand-medium }
+  hand-easy:       { use: hand-easy }
+  review:          { use: review }
+  autopsy:         { grade: brain-high }
+  decompose:       { grade: brain-high }
+  goal-authoring:  { grade: brain-high }
+  elan:            { grade: brain-high }
+  voice:           { grade: brain-base }

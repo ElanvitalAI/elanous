@@ -12,17 +12,29 @@
 //    question asked N times at once is computed once. The answer is the CLI's own stdout ⊕ exit code (`x-eln-exit`) ⊕ its age.
 //    Writes stay on the ssh + CLI path: a `work next` that would CLAIM answers 409 and the wrapper runs the real CLI.
 //
+// HQ-CLI-RESIDENT (0.4.5 P0 · 12-04 gcp1 load 89–110): ~9 of 32 cores were fresh bun processes of 1–2 s start each (10–90 per
+//    minute: `work next` from hand tabs · `work hq-tool` and `release checklist status` from remote hands over ssh · timers).
+//    A: the installed launcher (bin/hq-fast.sh, sourced before bun) asks this gate on loopback first, so an HQ-local caller is
+//    answered by nexus without a process · the gate also answers the remote hands' ledger door (`work hq-tool` — the same
+//    runHqToolDoor, its own thread so a slow walk never holds it) · a miss of any kind runs the CLI exactly as before.
+//
 // 세 얼굴: 관측 = `x-eln-age-ms` ⊕ `x-eln-source` on every answer · GET /hq/q/stats (computations · served · inflight shares)
 //          ⊕ debug log `hq.gate` · 판단 근거 = hq-query-gate.yaml (TTLs · budget · the query list) · 수복과 인계 = any
 //          non-200 (unknown argv 400 · claim 409 · busy/timeout/wedged 503 · nexus down) → the wrapper's ssh path, unchanged.
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { isHqWrite } from '../remote-hand/hq-ledger.js';
 
 export const HQ_QUERY_PATH = '/hq/q';
 export const HQ_QUERY_STATS_PATH = '/hq/q/stats';
 
-export type HqQueryName = 'work-next' | 'msg-list';
+export type HqQueryName = 'work-next' | 'msg-list' | 'hq-tool';
+
+/** HQ-CLI-RESIDENT — the two threads of the gate: `walk` = the work-next read model (a walk can take seconds) · `door` = msg list
+ *  and the remote hands' ledger door (one ledger op each). A slow walk never holds a door call behind it. */
+export type HqGateLane = 'walk' | 'door';
+export const laneOf = (q: { readonly query: HqQueryName }): HqGateLane => (q.query === 'work-next' ? 'walk' : 'door');
 
 export interface HqGatePolicy {
   readonly slowTtlMs: number;
@@ -30,14 +42,17 @@ export interface HqGatePolicy {
   readonly queryTimeoutMs: number;
   readonly workerWedgeMs: number;
   readonly queries: ReadonlySet<HqQueryName>;
+  /** HQ-CLI-RESIDENT — door runtimes the gate leaves to the CLI (a call that waits, e.g. msg_ask up to 300 s). */
+  readonly hqToolRefuse: ReadonlySet<string>;
 }
 
 /** The guard numbers when the YAML is unreadable — the same as hq-query-gate.yaml (never «no budget»). */
 export const FALLBACK_HQ_GATE_POLICY: HqGatePolicy = {
-  slowTtlMs: 30_000, ledgerMaxAgeMs: 30_000, queryTimeoutMs: 5_000, workerWedgeMs: 20_000, queries: new Set(['work-next', 'msg-list']),
+  slowTtlMs: 60_000, ledgerMaxAgeMs: 30_000, queryTimeoutMs: 5_000, workerWedgeMs: 120_000,
+  queries: new Set(['work-next', 'msg-list', 'hq-tool']), hqToolRefuse: new Set(['msg_ask']),
 };
 
-const QUERY_NAMES: readonly HqQueryName[] = ['work-next', 'msg-list'];
+const QUERY_NAMES: readonly HqQueryName[] = ['work-next', 'msg-list', 'hq-tool'];
 
 function positive(raw: unknown, field: string): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) throw new Error(`hq-query-gate.yaml: ${field} must be a positive number`);
@@ -50,12 +65,15 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
   if (raw.version !== 1) throw new Error('hq-query-gate.yaml: version must be 1');
   const queries = Array.isArray(raw.queries) ? raw.queries : [];
   for (const q of queries) if (!QUERY_NAMES.includes(q as HqQueryName)) throw new Error(`hq-query-gate.yaml: unknown query ${String(q)}`);
+  const refuse = raw.hqToolRefuse === undefined ? [] : raw.hqToolRefuse;
+  if (!Array.isArray(refuse) || refuse.some((r) => typeof r !== 'string' || !RUNTIME.test(r))) throw new Error('hq-query-gate.yaml: hqToolRefuse must be a list of runtime ids');
   return {
     slowTtlMs: positive(raw.slowTtlSeconds, 'slowTtlSeconds') * 1000,
     ledgerMaxAgeMs: positive(raw.ledgerMaxAgeSeconds, 'ledgerMaxAgeSeconds') * 1000,
     queryTimeoutMs: positive(raw.queryTimeoutMs, 'queryTimeoutMs'),
     workerWedgeMs: positive(raw.workerWedgeMs, 'workerWedgeMs'),
     queries: new Set(queries as HqQueryName[]),
+    hqToolRefuse: new Set(refuse as string[]),
   };
 }
 
@@ -76,10 +94,21 @@ export function liveHqGatePolicy(path: string = hqGatePolicyPath()): HqGatePolic
 
 export interface WorkNextQuery { readonly query: 'work-next'; readonly seat: string; readonly json: boolean; readonly version?: string; readonly scope?: string }
 export interface MsgListQuery { readonly query: 'msg-list'; readonly argv: readonly string[] }
-export type HqQuery = WorkNextQuery | MsgListQuery;
+/** HQ-CLI-RESIDENT — `work hq-tool <runtime> --args-b64 … [--surface …] [--request-id …]` (the remote hands' ledger door,
+ *  kit/remote-hand/hq-tool-door) under the seat and calling host the wrapper fixed on HQ. */
+export interface HqToolQuery {
+  readonly query: 'hq-tool'; readonly seat: string; readonly host: string; readonly runtime: string; readonly argsB64: string;
+  readonly surface?: string; readonly requestId?: string;
+}
+export type HqQuery = WorkNextQuery | MsgListQuery | HqToolQuery;
 
 const SEAT = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const VALUE = /^[A-Za-z0-9._:@/+-]{1,128}$/;
+const RUNTIME = /^[A-Za-z0-9_-]{1,64}$/;
+const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+// Source: a door call's args are one tool request (a msg_post body is the largest) — 48 KiB of base64 rides a GET with room
+// under Bun's URL limit; a longer one takes the CLI path unchanged.
+const ARGS_B64 = /^[A-Za-z0-9+/=]{0,49152}$/;
 
 /** `--flag value` and `--flag=value` → pairs; a bare `--flag` = true. Null = a positional or an unsafe value (→ CLI). */
 function flags(rest: readonly string[], withValue: ReadonlySet<string>, bare: ReadonlySet<string>): Map<string, string | true> | null {
@@ -102,8 +131,32 @@ function flags(rest: readonly string[], withValue: ReadonlySet<string>, bare: Re
  * The hand's argv (`work next …` / `msg list …`) and its seat → the query the gate answers, or `{ refuse }` (the wrapper
  * then runs the CLI over ssh). Pure. Only the flags the CLI documents; a remote thread (`--thread host:id`) is the CLI's.
  */
-export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: HqGatePolicy = FALLBACK_HQ_GATE_POLICY): HqQuery | { refuse: string } {
+export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: HqGatePolicy = FALLBACK_HQ_GATE_POLICY, hostRaw = ''): HqQuery | { refuse: string } {
   const [a0, a1, ...rest] = argv;
+  if (a0 === 'work' && a1 === 'hq-tool') {
+    if (!policy.queries.has('hq-tool')) return { refuse: 'hq-tool is off (hq-query-gate.yaml queries)' };
+    const [runtime, ...more] = rest;
+    if (!runtime || !RUNTIME.test(runtime)) return { refuse: 'hq-tool: no runtime' };
+    if (policy.hqToolRefuse.has(runtime)) return { refuse: `hq-tool: ${runtime} stays on the CLI (hq-query-gate.yaml hqToolRefuse)` };
+    const out: { argsB64?: string; surface?: string; requestId?: string } = {};
+    for (let i = 0; i < more.length; i++) {
+      const a = more[i]!;
+      const eq = a.indexOf('=');
+      const name = eq > 0 ? a.slice(0, eq) : a;
+      const value = eq > 0 ? a.slice(eq + 1) : more[++i];
+      if (value === undefined) return { refuse: 'hq-tool: an argument the gate does not read' };
+      if (name === '--args-b64' && ARGS_B64.test(value)) out.argsB64 = value;
+      else if (name === '--surface' && RUNTIME.test(value)) out.surface = value;
+      else if (name === '--request-id' && VALUE.test(value)) out.requestId = value;
+      else return { refuse: 'hq-tool: an argument the gate does not read' };
+    }
+    if (out.argsB64 === undefined) return { refuse: 'hq-tool: no --args-b64' };
+    const seat = seatRaw.trim().toUpperCase();
+    const host = hostRaw.trim();
+    // The door refuses a call without the wrapper's two marks — the CLI path prints that refusal (never answered here).
+    if (!SEAT.test(seat) || !HOST.test(host)) return { refuse: 'hq-tool: no seat or calling host (the wrapper\'s marks)' };
+    return { query: 'hq-tool', seat, host, runtime, argsB64: out.argsB64, ...(out.surface ? { surface: out.surface } : {}), ...(out.requestId ? { requestId: out.requestId } : {}) };
+  }
   if (a0 === 'work' && a1 === 'next') {
     if (!policy.queries.has('work-next')) return { refuse: 'work-next is off (hq-query-gate.yaml queries)' };
     const f = flags(rest, new Set(['seat', 'version', 'scope']), new Set(['json']));
@@ -127,9 +180,13 @@ export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: H
   return { refuse: `not a gate query: ${[a0, a1].filter(Boolean).join(' ') || '(empty)'}` };
 }
 
-/** One key per identical question (the in-flight share). */
+let unshared = 0;
+/** One key per identical question (the in-flight share). A door WRITE is never shared — each call is its own op. */
 export function hqQueryKey(q: HqQuery): string {
-  return q.query === 'work-next' ? `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}` : `msg-list|${q.argv.join(' ')}`;
+  if (q.query === 'work-next') return `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}`;
+  if (q.query === 'msg-list') return `msg-list|${q.argv.join(' ')}`;
+  if (isHqWrite(q.runtime)) return `hq-tool|write|${++unshared}`;
+  return `hq-tool|${q.seat}|${q.runtime}|${q.surface ?? ''}|${q.argsB64}`;
 }
 
 // ── the answer ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -157,6 +214,14 @@ export interface HqGateDeps {
   readonly policy?: () => HqGatePolicy;
   readonly modelStats?: () => Promise<Record<string, number> | undefined>;
   readonly log?: (event: string, fields: Record<string, unknown>) => void;
+  /** HQ-CLI-RESIDENT — this nexus's state root (realpath). A caller that names its state root (`state=` · the launcher does) is
+   *  answered only when it is the same universe; another (a test HOME · a config dir) gets 400 and runs its own CLI. */
+  readonly stateRoot?: () => string;
+}
+
+function sameRoot(a: string, b: string): boolean {
+  const norm = (p: string): string => { try { return realpathSync(p); } catch { return p.replace(/\/+$/, ''); } };
+  return norm(a) === norm(b);
 }
 
 function text(status: number, body: string, headers: Record<string, string> = {}): Response {
@@ -182,8 +247,10 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
         const model = await deps.modelStats?.().catch(() => undefined);
         return new Response(JSON.stringify({ ...s, inflight: inflight.size, ...(model ? { model } : {}) }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
       }
+      const state = url.searchParams.get('state');
+      if (state !== null && deps.stateRoot && !sameRoot(state, deps.stateRoot())) { s.refused++; return text(400, 'another universe: this gate answers its own state root only\n'); }
       const policy = policyOf();
-      const q = parseHqQuery(url.searchParams.getAll('a'), url.searchParams.get('seat') ?? '', policy);
+      const q = parseHqQuery(url.searchParams.getAll('a'), url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '');
       if ('refuse' in q) { s.refused++; return text(400, `${q.refuse}\n`); }
       const key = hqQueryKey(q);
       let p = inflight.get(key);

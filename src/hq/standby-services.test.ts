@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decideAcquire, decideRelease, fileLeaseStore, parseLease, serializeLease, type SshRunner } from './lease.js';
@@ -62,6 +63,33 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
     expect(checked.ok).toBe(true);
     expect(checked.present).toHaveLength(4);
     expect(checked.missing).toEqual([]);
+  });
+
+  test('remote preflight reads the OS-specific service declaration and rejects missing or invalid files', () => {
+    const home = mkdtempSync(join(tmpdir(), 'hq-service-preflight-'));
+    try {
+      const bin = join(home, 'bin');
+      mkdirSync(bin);
+      const uname = join(bin, 'uname');
+      const label = 'com.elanous.nexus';
+      const run: SshRunner = (_host, command) => {
+        const result = spawnSync('bash', ['-c', command], { env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+        return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+      };
+      for (const [os, dir, suffix] of [['Linux', '.config/systemd/user', 'service'], ['Darwin', 'Library/LaunchAgents', 'plist']] as const) {
+        writeFileSync(uname, `#!/bin/sh\necho ${os}\n`);
+        chmodSync(uname, 0o755);
+        const path = join(home, dir, `${label}.${suffix}`);
+        mkdirSync(join(home, dir), { recursive: true });
+        expect(checkStandbyServicePlists({ host: 'test', run, services: [label] }).missing).toEqual([label]);
+        writeFileSync(path, 'unrelated declaration');
+        expect(checkStandbyServicePlists({ host: 'test', run, services: [label] }).ok).toBe(false);
+        writeFileSync(path, 'ELANOUS_STATE_DIR=standby');
+        expect(checkStandbyServicePlists({ host: 'test', run, services: [label] }).ok).toBe(true);
+      }
+      writeFileSync(uname, '#!/bin/sh\necho FreeBSD\n');
+      expect(checkStandbyServicePlists({ host: 'test', run, services: [label] }).ok).toBe(false);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   test('resolveNexusPortOwnership exits 0 when healthy nexus already holds port 31416 and fails closed on foreign occupant', () => {

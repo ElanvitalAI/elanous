@@ -1,0 +1,77 @@
+// kit/brain-door/probe — the guardian's cheap probes for the brain ledger (GUARDIAN-BRAIN-ROUTER ②). Run on the host they describe
+// (the guardian graph runs it locally and on each world host over the host-exec kit):
+//   sign-in  = the product's own provider detection (llm/provider-detect · `claude auth status` · agy · codex/grok stores) — no LLM
+//   ping     = one tiny tool-free turn for an ACP brain that is signed in OR whose sign-in is unknown (agy answers null) and whose
+//              last ok/fail fact is older than facts.stale_after_min
+//              (that is how «Claude at its limit until 12-09» is learned before an Elan spends a run on it)
+// Every result is a brain-observed fact through the door (ledger ⊕ view). Never throws: a probe that cannot run says so in its row.
+import type { BrainDoor } from './live.js';
+import type { BrainDoorPolicy } from './policy.js';
+
+export interface ProbeRow { readonly provider: string; readonly signedIn: boolean | null; readonly via: string; readonly ping: 'ok' | 'fail' | 'skipped'; readonly detail: string | null }
+
+/** detected provider name (provider-detect) → usage provider (the ledger's vocabulary). */
+const DETECT_USAGE: Readonly<Record<string, string>> = { 'openai-codex': 'codex', grok: 'grok', openrouter: 'openrouter' };
+
+export interface ProbePorts {
+  detect(): Promise<readonly { provider: string; available: boolean; agent?: { cli: 'claude' | 'agy'; loggedIn: boolean | null } }[]>;
+  /** One tiny turn on an ACP brain (`claude:` / `agy:` model ref) → null = answered · text = the error. */
+  ping(model: string, timeoutSec: number): Promise<string | null>;
+  pingModel(provider: string, policy: BrainDoorPolicy): string | null;
+}
+
+export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: string, ports: ProbePorts, opts: { ping: boolean; nowMs: number }): Promise<ProbeRow[]> {
+  const rows: ProbeRow[] = [];
+  let detected: Awaited<ReturnType<ProbePorts['detect']>> = [];
+  try { detected = await ports.detect(); } catch (e) { return [{ provider: '*', signedIn: null, via: 'provider-detect', ping: 'skipped', detail: `detect failed: ${String(e).slice(0, 120)}` }]; }
+  const seen = new Set<string>();
+  for (const d of detected) {
+    const provider = d.agent ? d.agent.cli : DETECT_USAGE[d.provider];
+    if (!provider || seen.has(provider)) continue;
+    seen.add(provider);
+    const signedIn = d.agent ? d.agent.loggedIn : d.available;
+    if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe');
+    let ping: ProbeRow['ping'] = 'skipped'; let detail: string | null = null;
+    const model = ports.pingModel(provider, policy);
+    // an UNKNOWN sign-in (agy answers loggedIn=null on aws2 · KD run7) is exactly when the one tiny turn must decide
+    if (opts.ping && signedIn !== false && d.agent && model) {
+      const book = door.status({ host }).filter(r => r.provider === provider);
+      const lastMs = Math.max(-Infinity, ...book.flatMap(r => [r.lastOkAt, r.lastFail?.at].filter((x): x is string => !!x).map(x => Date.parse(x))));
+      if (opts.nowMs - lastMs > policy.staleAfterMin * 60_000) {
+        const err = await ports.ping(model, policy.pingTimeoutSec).catch((e: unknown) => String(e));
+        door.report({ host, candidate: { id: `probe:${provider}`, provider }, result: err === null ? { ok: true } : { ok: false, error: err }, consumer: 'brain-door.probe' });
+        ping = err === null ? 'ok' : 'fail'; detail = err ? err.slice(0, 160) : null;
+      }
+    }
+    rows.push({ provider, signedIn, via: d.agent ? `${d.agent.cli} cli` : d.provider, ping, detail });
+  }
+  return rows;
+}
+
+/** Live probe ports (provider-detect · the ACP adapter for one tiny turn). */
+export function liveProbePorts(): ProbePorts {
+  return {
+    async detect() { return (await import('../../llm/provider-detect.js')).detectProviders(); },
+    pingModel(provider, policy) {
+      // brain-door.yaml providers.<p>.ping_route — the ACP route a body of that vendor would think with
+      try {
+        const rule = Object.values(policy.providers).find(r => r.usage === provider && r.pingRoute);
+        if (!rule?.pingRoute) return null;
+        const { catalogRoute, loadLlmCatalog } = require('../resource-facts/llm-catalog.js') as typeof import('../resource-facts/llm-catalog.js');
+        return `${provider}:${catalogRoute(rule.pingRoute, loadLlmCatalog()).modelId}`;
+      } catch { return null; }
+    },
+    async ping(model, timeoutSec) {
+      const { acpLlmProviderForModel } = await import('../../llm/acp-llm/route.js');
+      const p = acpLlmProviderForModel(model);
+      if (!p) return `no ACP provider for ${model}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutSec * 1000);
+      try {
+        let got = false;
+        for await (const chunk of p.chat([{ role: 'user', content: 'Reply with OK.' }], { model: p.defaultModel, maxTokens: 16, tools: [], toolChoice: 'none', signal: controller.signal })) if (chunk.length) got = true;
+        return got ? null : 'empty reply';
+      } catch (e) { return e instanceof Error ? e.message : String(e); } finally { clearTimeout(timer); }
+    },
+  };
+}

@@ -5,7 +5,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
-import { HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
+import { HQ_ACCOUNT_PACE, HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
 
 const SURFACES = new Set(['tui', 'skill', 'chat', 'dashboard', 'mcp']);
 
@@ -57,6 +57,12 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     args = parsed as Record<string, unknown>;
   } catch (error) {
     return { answer: { ok: false, error: `hq-tool: --args-b64 is not a JSON object (${error instanceof Error ? error.message : String(error)})` }, exit: 2 };
+  }
+  if (runtimeId === HQ_ACCOUNT_PACE) {
+    try {
+      const pace = (require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js')).livePaceById();
+      return { answer: { ok: true, result: pace }, exit: 0 };
+    } catch (error) { return { answer: { ok: false, error: error instanceof Error ? error.message : String(error) }, exit: 0 }; }
   }
   if (runtimeId === HQ_WORK_CELLS) {
     try {

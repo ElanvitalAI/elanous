@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-CHECK-HOST-WINDOW-AWARE
+    module: src/ux-sim/sim-world/land/land-check-host-window-aware.ts

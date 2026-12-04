@@ -8,7 +8,7 @@ import { parsePaneSeatStatus, type PaneSeatStatus } from './seat-status.js';
 import { formatAddress, parseAddress } from './address.js';
 import type { ElsResult } from './core.js';
 import type { FederatedHost, HostRegistry, HostRouteKind } from './hosts.js';
-import type { ElsRequest } from './server.js';
+import type { ElsRequest } from './protocol.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 
 export type HostReach = 'local' | 'up' | 'down';

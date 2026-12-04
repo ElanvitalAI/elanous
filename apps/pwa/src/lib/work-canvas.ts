@@ -2,14 +2,17 @@
 // draws with (no React here; tests read it directly). The shapes mirror src/work-canvas/work-board.ts and
 // src/work-canvas/artifacts-ledger.ts — the daemon folds, the page only draws. Product text is English.
 
-export type ColumnId = 'todo' | 'doing' | 'review' | 'done';
+export type ColumnId = 'todo' | 'doing' | 'review' | 'needs' | 'done';
 export type CardStatus = 'waiting' | 'running' | 'needs-you' | 'failed' | 'verifying' | 'done';
 export type NodeKind = 'llm' | 'code' | 'decision' | 'verify' | 'human' | 'unit' | 'autopsy';
 export type PreviewKind = 'image' | 'video' | 'audio' | 'pdf' | 'html' | 'text';
 
 export interface BoardOwner { kind: 'elan' | 'human' | 'agent'; id: string; name: string; dept: string | null; deptLabel: string | null; color: string }
+/** DESKTOP-HITL-CARD — the open decision a Needs you card stands for (src/work-canvas/work-board.ts BoardDecision). */
+export interface BoardDecision { id: string; options: { key: string; label: string }[]; default: string | null; dueAt: string | null; tier: string | null }
 export interface BoardCard {
-  id: string; label: string; dept: string | null; owner: BoardOwner; kind: NodeKind; kindDerived: boolean; status: CardStatus; column: ColumnId;
+  /** The unit id — or its decision id while it waits on one. */
+  id: string; node: string; decision: BoardDecision | null; label: string; dept: string | null; owner: BoardOwner; kind: NodeKind; kindDerived: boolean; status: CardStatus; column: ColumnId;
   startedAt: string | null; endedAt: string | null; elapsedMs: number | null; note: string | null; ask: string | null; deps: string[];
   inputs: { from: string; text: string; artifact: string | null }[]; artifacts: string[]; log: { seq: number; at: string; type: string; text: string }[]; lastSeq: number;
 }
@@ -25,7 +28,7 @@ export interface OrganSummary { organ: string; title: string | null; project: st
 export interface ArtifactView {
   id: string; ref: string; organ: string | null; project: string | null; node: string | null; dept: string | null; owner: string | null; color: string | null;
   kind: string; icon: string; title: string; sub: string | null; ext: string | null; preview: PreviewKind | null; url: string | null; thumb: string | null;
-  hasFile: boolean; at: string; firstAt: string; version: number; chain: { id: string; ref: string; version: number; title: string; at: string }[]; showcase: boolean;
+  hasFile: boolean; path?: string | null; at: string; firstAt: string; version: number; chain: { id: string; ref: string; version: number; title: string; at: string }[]; showcase: boolean;
 }
 
 export interface WorkFetcher { fetchJson<T>(path: string, init?: RequestInit): Promise<T> }

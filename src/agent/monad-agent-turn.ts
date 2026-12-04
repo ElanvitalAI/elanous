@@ -112,7 +112,7 @@ async function recoverEmptyAnswer(args: {
  *  enabled (A0) — the analyst orientation + resource map + first-class
  *  finance tools. Drop-in for the hosting bot's `runTurnImpl`. */
 export function makeElanousAgentRunTurn(cfg: UserConfig, surface: SessionSource, runTurnImpl: typeof runTurn = runTurn): typeof runTurn {
-  if (surface !== 'telegram' && surface !== 'discord') {
+  if (surface !== 'telegram' && surface !== 'discord' && surface !== 'slack') {
     throw new Error(`Unsupported elanous agent session source: ${surface}`);
   }
   const finance = financeEnabled(cfg);

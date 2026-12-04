@@ -203,8 +203,10 @@ export function checkStandbyServicePlists(input: {
     if (input.controller?.plistExists) {
       exists = input.controller.plistExists(input.host, label);
     } else if (input.run) {
-      const path = standbyPlistPathFor(label);
-      const r = input.run(input.host, `test -f "${path}" && grep -q "ELANOUS_STATE_DIR" "${path}"`);
+      if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error(`invalid service label: ${label}`);
+      const plist = standbyPlistPathFor(label);
+      const unit = `$HOME/.config/systemd/user/${label}.service`;
+      const r = input.run(input.host, `case "$(uname -s)" in Linux) file="${unit}" ;; Darwin) file="${plist}" ;; *) echo "unsupported service platform" >&2; exit 1 ;; esac; test -f "$file" && grep -q "ELANOUS_STATE_DIR" "$file"`);
       exists = r.status === 0;
     }
     if (exists) present.push(label);

@@ -90,7 +90,7 @@ export function registerFleetCommands(program: Command): void {
   fleetCmd
     .command('batch')
     .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
-    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?} or one goal per line («-» = stdin)')
+    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?} (pr = the open PR the goal repairs on its own branch) or one goal per line («-» = stdin)')
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
     .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
     .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
@@ -150,8 +150,37 @@ export function registerFleetCommands(program: Command): void {
             }
           }
           const { hostname } = await import('node:os');
-          result = await batch.runFleetBatch({ ...common, fleet, owner: 'cli', signal: abort.signal,
-            ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` });
+          // FLEET-GOAL-AUTO-DECOMPOSE — every goal walks graphs/work/goal-decompose.yaml first (where the batch runs here):
+          // small / sub-cell → launched below · big → split and run as sub-cells · open questions → a decision card, no launch.
+          const dec = await import('../worker/fleet-decompose.js');
+          const decPolicy = dec.loadFleetDecomposePolicy();
+          const split = batch.planFleetBatch(common).placement.mode === 'local' && opts.kind === 'child-harness'
+            ? await (async () => {
+              const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
+              const { runGoalDecompose } = await import('../worker/fleet-decompose-graph.js');
+              const { liveFleetDecomposePorts } = await import('../worker/fleet-decompose-live.js');
+              const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, batchArgs: ['--repo', repo], signal: abort.signal });
+              return decomposeBatchGoals(goals, (g, onRouted) => runGoalDecompose(g, ports, { onRouted }));
+            })()
+            : null;
+          const launchGoals = split ? await split.launch : goals;
+          const [launched, handled] = await Promise.all([
+            launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, owner: 'cli', signal: abort.signal,
+              ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
+            split ? split.done : null,
+          ]);
+          const envelopes = [...(handled?.handled ?? []), ...(launched?.envelopes ?? [])];
+          const plan = launched?.plan ?? batch.planFleetBatch({ ...common, goals: [] });
+          result = { plan, envelopes, maxConcurrent: launched?.maxConcurrent ?? 0, worktreesLeft: launched?.worktreesLeft ?? 0,
+            summary: `${launched?.summary ?? 'batch: nothing launched as is'}${handled?.handled.length ? ` · decompose: ${handled.handled.map((e) => `${e.id} ${e.lane.replace('decompose:', '')}`).join(' · ')}` : ''}` };
+          // the outcomes ledger the size node reads (past failures per cell)
+          const { appendOutcomeRows } = await import('../worker/fleet-decompose-live.js');
+          const byId = new Map(goals.map((g, i) => [g.id?.trim() || `g${i + 1}`, g] as const));
+          appendOutcomeRows(decPolicy, envelopes.flatMap((e) => {
+            const g = byId.get(e.id);
+            return g?.cellId && !e.lane.startsWith('decompose:') && (e.state === 'done' || e.state === 'failed' || e.state === 'timeout' || e.state === 'stopped')
+              ? [{ cell: g.cellId, state: e.state, summary: e.summary, ...(g.parent ? { parent: g.parent } : {}) }] : [];
+          }));
         } finally { process.off('SIGINT', onSig); store.close(); }
       }
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
@@ -166,18 +195,19 @@ export function registerFleetCommands(program: Command): void {
     });
 }
 
-/** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?} (or strings), else one goal per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string }[] {
+/** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?} (or strings), else one goal per non-empty line (# = comment). */
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown };
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
       return [{ goal: o.goal, ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
-        ...(cell ? { cellId: cell } : {}) }];
+        ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
+        ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}) }];
     });
   }
   return t.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((goal) => ({ goal }));

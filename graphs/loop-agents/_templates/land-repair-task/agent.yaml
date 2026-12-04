@@ -30,6 +30,8 @@ policies:
   wall_min: 90                 # one instance's wall budget
   ticks_max: 40                # supervise ticks of one instance
   organs_max: 8                # organs grown by one instance
+  transient_retries: 2
+  transient_retry_interval_sec: 10
   climb_after: 1               # failures of one organ before the next is grown
   max_failures: 4              # self-destruct after this many failures
   recall_top_k: 6
@@ -57,6 +59,7 @@ task:
   secret_scope: [github-token]
   memory_scope: { area_key: [repo, host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
   pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  transient_retry: { max_retries: $policies.transient_retries, interval_sec: $policies.transient_retry_interval_sec }
   self_destruct: { max_failures: $policies.max_failures }
   tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
   cap: L2

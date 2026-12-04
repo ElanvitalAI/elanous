@@ -15,7 +15,7 @@ import type { ToolRuntime, ToolRuntimeContext } from './types.js';
 
 export const SIDE_SHELL_TOOL_NAME = 'SideShell';
 // The wire contract of the els `side-shell` op (src/els/side-shell.ts SIDE_SHELL_ACTIONS) — written out, not imported.
-export const SIDE_SHELL_TOOL_ACTIONS = ['run', 'read', 'wait', 'cwd', 'stop', 'status', 'capture', 'mission', 'need', 'secret', 'script', 'record', 'snapshot'] as const;
+export const SIDE_SHELL_TOOL_ACTIONS = ['run', 'read', 'wait', 'cwd', 'stop', 'status', 'capture', 'mission', 'need', 'secret', 'script', 'record', 'snapshot', 'diagnose'] as const;
 type Action = (typeof SIDE_SHELL_TOOL_ACTIONS)[number];
 
 export interface SideShellAnswer { readonly exitCode: number; readonly message: string }
@@ -57,6 +57,7 @@ export function sideShellRequest(args: unknown): Record<string, unknown> | strin
     ...(action === 'script' && typeof a.body === 'string' ? { body: a.body } : {}),
     ...(action === 'script' && str(a.description) ? { description: str(a.description) } : {}),
     ...(action === 'run' ? { text: str(a.command) || str(a.text) } : {}),
+    ...(action === 'diagnose' && a.attach === true ? { attach: true } : {}),
     ...(action === 'capture' && str(a.text) ? { text: str(a.text) } : {}),
     ...(action === 'capture' && ['text', 'last', 'screen'].includes(what) ? { what } : {}),
     ...(action === 'capture' && str(a.title) ? { title: str(a.title) } : {}),
@@ -197,7 +198,9 @@ export function buildSideShellTool(): LLMToolSpec {
       + 'secret (name from the eln secret store → $ENV set in the shell, never shown; use it in a header, never echo it) → run/read to work and observe '
       + '(git clone --depth 1 into the mission folder; curl POST to api.firecrawl.dev / api.tavily.com is a read) → script sub:"save" (name, body, description) for anything you will repeat, '
       + 'script sub:"list" to reuse one (bash <path>) → record sub:"start"/"stop" (an asciicast, mp4 when ffmpeg is there) · snapshot (an SVG of the screen) → '
-      + 'mission sub:"end" (summary) attaches the summary and the recording to this tab in one go. A mission has a budget (commands · minutes · network); past it the next line asks the person.',
+      + 'mission sub:"end" (summary) attaches the summary and the recording to this tab in one go. A mission has a budget (commands · minutes · network); past it the next line asks the person. '
+      + 'diagnose: read the last command block on the screen — when it failed (command not found · permission · merge conflict · test failure …) it answers the reason and ONE next command to run; '
+      + 'attach:true also writes the evidence (last block) as an artifact into the input line of this tab. Use it right after a run that failed.',
     parameters: {
       type: 'object',
       properties: {

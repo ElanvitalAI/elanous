@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-SAME-REFUSAL-STOP
+    module: src/ux-sim/sim-world/elan/elan-same-refusal-stop.ts

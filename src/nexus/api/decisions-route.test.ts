@@ -119,6 +119,8 @@ test('GET is owner-only, open-only, and returns full decision card material', as
   expect(item.scqa).toEqual(first.scqa);
   expect(item.scqa).toMatchObject({ s: '가'.repeat(220), c: '결정이 필요하다', q: '어느 쪽인가?', a: '지금 정한다' });
   expect(item.irreversible).toBe(true);
+  // DESKTOP-HITL-CARD: a money decision is first class on every surface; no Elan ask behind it.
+  expect([item.tier, item.surfaces, item.ask]).toEqual(['first_class', { badge: true, os: true, push: true, telegram: true }, undefined]);
   expect(body.decisions.find(row => row.id === second.id)).toMatchObject({ irreversible: false, crossCheckSkipped: '시간 부족' });
   expect(debug.events(20)).toContainEqual(expect.objectContaining({ category: 'decisions.api', event: 'listed', data: expect.objectContaining({ count: 2 }) }));
   expect((await dispatch(ledger, '/v1/decisions?status=decided', { headers: auth }))?.status).toBe(400);

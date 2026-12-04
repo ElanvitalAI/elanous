@@ -6,7 +6,8 @@
 // Data = GET /v1/desktop/home (one read) ⊕ /v1/usage ⊕ /v1/projects ⊕ the session store. Numbers = the menu-tree policy.
 // Colours = theme tokens only (STATUS_COLOR → --status-*). Read once on arrival and on focus — no polling loop.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DesktopHealthDoctor, requestDesktopDoctor, type DoctorState } from '@/lib/desktop-health-doctor';
 import { ArrowUp } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
@@ -23,6 +24,7 @@ import {
   sinceLabel,
   summaryLine,
   workingNow,
+  workSession,
   type HomeBody,
   type RouteProject,
   type RouteSession,
@@ -32,7 +34,10 @@ import {
 const HOME = DESKTOP_MENU_TREE.home;
 
 export function DesktopHome() {
-  const { client } = useDaemon();
+  const { client, config, daemonAvailable, setSessionId } = useDaemon();
+  const [doctorState, setDoctorState] = useState<DoctorState>('healthy');
+  const wasAvailable = useRef(false);
+  const doctor = useMemo(() => new DesktopHealthDoctor(requestDesktopDoctor, setDoctorState), []);
   const [body, setBody] = useState<HomeBody | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageRow[] | null>(null);
@@ -50,12 +55,12 @@ export function DesktopHome() {
       client.fetchJson<HomeBody>('/v1/desktop/home'),
       client.fetchJson<{ ok?: boolean; rows?: UsageRow[] }>('/v1/usage'),
       client.fetchJson<{ projects?: RouteProject[] }>('/v1/projects'),
-      client.fetchJson<{ sessions?: { projectId?: string; updatedAt: string }[] }>('/v1/sessions/store'),
+      client.fetchJson<{ sessions?: { id: string; projectId?: string; updatedAt: string }[] }>('/v1/sessions/store'),
     ]);
     if (home.status === 'fulfilled') { setBody(home.value); setLoadError(null); } else { setBody(null); setLoadError(String(home.reason)); }
     setUsage(use.status === 'fulfilled' && use.value.ok !== false ? use.value.rows ?? [] : null);
     if (proj.status === 'fulfilled') setProjects(Array.isArray(proj.value.projects) ? proj.value.projects : []);
-    if (store.status === 'fulfilled') setSessions((store.value.sessions ?? []).map((s) => ({ ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })));
+    setSessions(store.status === 'fulfilled' ? (store.value.sessions ?? []).map((s) => ({ id: s.id, ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })) : []);
   }, [client]);
 
   useEffect(() => {
@@ -65,7 +70,19 @@ export function DesktopHome() {
     return () => window.removeEventListener('focus', onFocus);
   }, [load]);
 
-  const health = useMemo(() => healthStrip(body, usage, HOME.lowSubscriptionPercent), [body, usage]);
+  useEffect(() => {
+    if (!config.baseUrl || daemonAvailable === undefined) return;
+    if (daemonAvailable) {
+      wasAvailable.current = true;
+      doctor.healthy();
+    } else if (wasAvailable.current) {
+      void doctor.unreachable();
+    }
+  }, [config.baseUrl, daemonAvailable, doctor]);
+
+  useEffect(() => { if (doctorState === 'recovered') void load(); }, [doctorState, load]);
+
+  const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent), [body, usage, doctorState]);
   const working = body ? workingNow(body) : [];
   const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs);
 
@@ -81,7 +98,7 @@ export function DesktopHome() {
 
   const send = () => {
     const message = text.trim();
-    if (!message) return;
+    if (!message || (picked != null && !projects.some((project) => project.id === picked))) return;
     writeSharePrefill(message);
     debugLog('desktop.home.send', { project: hint.projectId, reason: hint.reason });
     window.location.assign(hint.projectId ? `/app/chat/?project=${encodeURIComponent(hint.projectId)}` : '/app/chat/');
@@ -100,6 +117,16 @@ export function DesktopHome() {
   };
 
   const cards = body?.needsYou.items ?? [];
+  useEffect(() => {
+    const focusDecision = () => {
+      const id = window.location.hash.slice(1);
+      if (!id.startsWith('decision-')) return;
+      document.getElementById(decodeURIComponent(id))?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    };
+    focusDecision();
+    window.addEventListener('hashchange', focusDecision);
+    return () => window.removeEventListener('hashchange', focusDecision);
+  }, [body]);
   return (
     <div data-elanous-desktop-home className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-10">
       <header>
@@ -114,7 +141,7 @@ export function DesktopHome() {
           <textarea aria-label="Ask, build, or run anything" value={text} rows={2} onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }}
             placeholder="Ask, build, or run anything…" className="min-h-[3rem] flex-1 resize-none bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
-          <button type="button" aria-label="Send" disabled={!text.trim()} onClick={send}
+          <button type="button" aria-label="Send" disabled={!text.trim() || (picked != null && !projects.some((project) => project.id === picked))} onClick={send}
             className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-40"><ArrowUp className="h-4 w-4" /></button>
         </div>
         <div data-elanous-home-route className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -123,6 +150,7 @@ export function DesktopHome() {
             onChange={(event) => setPicked(event.target.value === '' ? null : event.target.value)}
             className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground">
             <option value="">Chat</option>
+            {picked != null && !projects.some((project) => project.id === picked) && <option value={picked} disabled>Unavailable project</option>}
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
           <span>— {hint.reason}</span>
@@ -132,14 +160,21 @@ export function DesktopHome() {
 
       <section aria-label="Needs you" data-elanous-home-needs>
         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs you</h2>
+        {doctorState === 'checking' && <p role="status" className="mb-2 text-sm text-muted-foreground">Checking the Elanous background service…</p>}
+        {doctorState === 'needs-you' && (
+          <div data-elanous-doctor-card role="alert" className="mb-2 rounded-[10px] border border-border bg-card p-3">
+            <p className="text-sm font-medium">Elanous could not restore its connection</p>
+            <p className="mt-1 text-xs text-muted-foreground">Restart Elanous or check the background service, then reopen Home.</p>
+          </div>
+        )}
         {!body ? null : !body.needsYou.ok ? (
           <p className="text-sm text-muted-foreground">Decisions could not load.</p>
         ) : cards.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing needs you.</p>
+          doctorState === 'needs-you' ? null : <p className="text-sm text-muted-foreground">Nothing needs you.</p>
         ) : (
           <ul className="space-y-2">
             {cards.slice(0, HOME.needsYouMax).map((item) => (
-              <li key={item.id} data-elanous-home-card className="rounded-[10px] border border-border bg-card p-3">
+              <li key={item.id} id={`decision-${item.id}`} data-elanous-home-card className="rounded-[10px] border border-border bg-card p-3">
                 <div className="flex items-start gap-2">
                   <span className="mt-1.5"><StatusDot status="need" /></span>
                   <div className="min-w-0 flex-1">
@@ -168,13 +203,20 @@ export function DesktopHome() {
         {!body ? null : !body.working.workers.ok && !body.working.elans.ok ? (
           <p className="text-sm text-muted-foreground">Workers and Elans could not load.</p>
         ) : working.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No tasks yet.</p>
+          <p className="text-sm text-muted-foreground">{!body.working.workers.ok || !body.working.elans.ok ? 'Some activity could not be loaded.' : 'No tasks yet.'}</p>
         ) : (
           <ul className="divide-y divide-border rounded-[10px] border border-border bg-card">
             {working.slice(0, HOME.workingMax).map((item) => (
               <li key={`${item.kind}:${item.id}`} className="flex items-center gap-2 px-3 py-2 text-[13.5px]">
                 <StatusDot status={item.needsYou ? 'need' : 'running'} />
-                <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                {workSession(item, sessions) ? (
+                  <button type="button" className="min-w-0 flex-1 truncate text-left underline-offset-2 hover:underline focus-visible:underline" onClick={() => {
+                    const id = workSession(item, sessions);
+                    if (!id) return;
+                    setSessionId(id);
+                    window.location.assign('/app/chat/');
+                  }}>{item.title}</button>
+                ) : <span className="min-w-0 flex-1 truncate">{item.title}</span>}
                 <span className="shrink-0 text-xs text-muted-foreground">{item.step}</span>
                 <span className="shrink-0 rounded border border-border px-1.5 text-[11px] text-muted-foreground">{item.body}</span>
                 <span className="w-10 shrink-0 text-right text-xs text-muted-foreground">{sinceLabel(item.since, now)}</span>

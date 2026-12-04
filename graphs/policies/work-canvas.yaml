@@ -74,11 +74,14 @@ artifacts:
     zip: application/zip
 
 board:
-  # The four columns, left to right. A card's column comes from its status (the first row whose status matches).
+  # The five columns, left to right. A card's column comes from its status (the first row whose status matches).
+  # Needs you (DESKTOP-HITL-CARD · graphs/policies/desktop-hitl-card.yaml) holds only the units waiting on the person — each
+  # one decision, keyed by its decision-ledger id.
   columns:
     - { id: todo, label: To do, status: [waiting] }
     - { id: doing, label: Doing, status: [running] }
-    - { id: review, label: Review · Needs you, status: [needs-you, failed, verifying] }
+    - { id: review, label: Review, status: [failed, verifying] }
+    - { id: needs, label: Needs you, status: [needs-you] }
     - { id: done, label: Done, status: [done] }
   # Node kind badge (organ-event@1 nodeKind: llm · code · decision · verify · human · unit · autopsy). When the event has
   # no nodeKind, the node's `tool` from organ.formed decides: a tool that is itself a kind word is the kind (the KD run

@@ -9,7 +9,7 @@
 // result and is never rewritten, so every later request replays the same bytes (cache-stable prefix). A prune is
 // committed only when it reclaims enough, and does not run again until the request has regrown by that much.
 
-import type { ContentBlock, LLMMessage } from '../llm.js';
+import type { ContentBlock, LLMMessage } from '../llm/types.js';
 import { estimateMessagesTokens } from '../tokens.js';
 
 /** Placeholder head — a result that already starts with it is frozen and never pruned again. */

@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: GRAPH-SCRIPT-LOGIC-RATCHET
+    module: src/ux-sim/sim-world/graph/graph-script-logic-ratchet.ts

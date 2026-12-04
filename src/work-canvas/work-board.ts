@@ -2,6 +2,9 @@
 //   columns   To do · Doing · Review · Needs you · Done (graphs/policies/work-canvas.yaml board.columns)
 //   cards     one per work unit (organ.formed nodes ⊕ any node that starts without being declared)
 //   owner     the department's Elan (organ.formed depts · member.joined) — or the person while a human.needed is open
+//   Needs you a waiting ask is one decision (DESKTOP-HITL-CARD · src/work-canvas/hitl.ts): its card carries the decision
+//             (id · options · default · deadline · tier) and is keyed by the decision id when the ask has one — the same id
+//             the inline tile card, the rail badge, the OS notification, the phone push and Telegram show
 //   kind      the event's nodeKind, else the node's tool through board.toolKind (marked derived), else unit (derived)
 // Only the latest generation (gen) of the organ is shown: a re-formed organ starts a new board.
 
@@ -19,8 +22,21 @@ export interface BoardOwner {
 
 export interface BoardCardLog { readonly seq: number; readonly at: string; readonly type: string; readonly text: string }
 
-export interface BoardCard {
+export interface BoardDecision {
   readonly id: string;
+  readonly options: readonly { readonly key: string; readonly label: string }[];
+  readonly default: string | null;
+  readonly dueAt: string | null;
+  readonly tier: string | null;
+}
+
+export interface BoardCard {
+  /** The work unit id — or, while the unit waits on a decision, that decision's id (one decision, one id everywhere). */
+  readonly id: string;
+  /** The work unit (organ node) this card is. */
+  readonly node: string;
+  /** The open decision while status = needs-you and the ask was raised in the decision ledger. */
+  readonly decision: BoardDecision | null;
   readonly label: string;
   readonly dept: string | null;
   readonly owner: BoardOwner;
@@ -63,11 +79,26 @@ export interface WorkBoard {
 
 interface Mutable {
   id: string; label: string; dept: string | null; tool: string | null; kind: NodeKind | null; declared: boolean;
-  status: CardStatus; startedAt: string | null; endedAt: string | null; note: string | null; ask: string | null; askWho: string | null;
+  status: CardStatus; startedAt: string | null; endedAt: string | null; note: string | null; ask: string | null; askWho: string | null; decision: BoardDecision | null;
   deps: string[]; inputs: { from: string; text: string; artifact: string | null }[]; artifacts: string[]; log: BoardCardLog[]; lastSeq: number;
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+/** The decision a `human.needed` line carries (stamped by the store · src/work-canvas/hitl.ts), or null. */
+function decisionOf(e: OrganEvent): BoardDecision | null {
+  const id = str(e.decisionId);
+  if (!id) return null;
+  const options = Array.isArray(e.options)
+    ? (e.options as unknown[]).flatMap((o) => {
+      const r = o && typeof o === 'object' ? (o as Record<string, unknown>) : null;
+      const key = str(r?.key);
+      const label = str(r?.label);
+      return key && label ? [{ key, label }] : [];
+    })
+    : [];
+  return { id, options, default: str(e.default), dueAt: str(e.dueAt), tier: str(e.tier) };
+}
 
 export function latestGeneration(events: readonly OrganEvent[]): number {
   return events.reduce((g, e) => Math.max(g, e.gen ?? 1), 0) || 1;
@@ -90,7 +121,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
   const node = (id: string, dept: string | null): Mutable => {
     let n = nodes.get(id);
     if (!n) {
-      n = { id, label: id, dept, tool: null, kind: null, declared: false, status: 'waiting', startedAt: null, endedAt: null, note: null, ask: null, askWho: null, deps: [], inputs: [], artifacts: [], log: [], lastSeq: 0 };
+      n = { id, label: id, dept, tool: null, kind: null, declared: false, status: 'waiting', startedAt: null, endedAt: null, note: null, ask: null, askWho: null, decision: null, deps: [], inputs: [], artifacts: [], log: [], lastSeq: 0 };
       nodes.set(id, n);
     }
     if (!n.dept && dept) n.dept = dept;
@@ -169,6 +200,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
         n.endedAt = e.at;
         n.note = str(e.note) ?? n.note;
         n.ask = null;
+        n.decision = null;
         log(n, e, str(e.note) ?? 'done');
         break;
       }
@@ -189,6 +221,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
         n.startedAt ??= e.at;
         n.ask = str(e.ask) ?? str(e.say) ?? 'Waiting for you';
         n.askWho = str(e.who);
+        n.decision = decisionOf(e);
         if (!n.kind && !n.declared) n.kind = 'human';
         log(n, e, n.ask);
         break;
@@ -196,8 +229,11 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
       case 'human.replied': {
         if (!nodeId) break;
         const n = node(nodeId, dept);
-        if (n.status === 'needs-you') n.status = 'running';
+        // A step that only asked the person is done once answered; an Elan's own step resumes.
+        if (n.status === 'needs-you') n.status = n.kind === 'human' && !n.declared ? 'done' : 'running';
+        if (n.status === 'done') n.endedAt = e.at;
         n.ask = null;
+        n.decision = null;
         log(n, e, str(e.text) ? `${str(e.who) ?? 'person'}: ${str(e.text)}` : 'answered');
         break;
       }
@@ -258,7 +294,9 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
     const start = n.startedAt ? Date.parse(n.startedAt) : NaN;
     const end = n.endedAt ? Date.parse(n.endedAt) : nowMs;
     return {
-      id: n.id,
+      id: status === 'needs-you' && n.decision ? n.decision.id : n.id,
+      node: n.id,
+      decision: status === 'needs-you' ? n.decision : null,
       label: n.label,
       dept: n.dept,
       owner,

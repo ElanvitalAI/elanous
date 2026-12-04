@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { resolveCallerIdentity, type AllocEnv } from '../../allocation/identity.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { currentRateWindow, liveRateLimitFetch, markExhausted, rateGate, readRateWindowFile, type RateWindow, type RateWindowPolicy } from './rate-window.js';
 
 export interface GhGovernorPolicy {
   readonly snapshot: {
@@ -38,6 +39,8 @@ export interface GhGovernorPolicy {
   };
   /** Reserved lanes: an actor listed here is metered against its lane only — never the seat ceiling or the actor cap. */
   readonly lanes: readonly GhBudgetLane[];
+  /** GH-QUOTA-BURN-1204: GitHub's own counter (rate-window.ts) · absent = no counter gate (older policy files). */
+  readonly rateWindow?: RateWindowPolicy;
 }
 export interface GhBudgetLane { readonly name: string; readonly actors: readonly string[]; readonly graphqlPerHour: number }
 
@@ -112,6 +115,11 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       prRefPrefix: prRefPrefix(),
     },
     lanes,
+    ...(v?.rate_window ? { rateWindow: {
+      refreshSec: num('rate_window', 'refresh_sec'), restReadFloor: num('rate_window', 'rest_read_floor', 0),
+      graphqlReadFloor: num('rate_window', 'graphql_read_floor', 0),
+      ...(v?.rate_window?.rest_pace_burst !== undefined ? { restPaceBurst: num('rate_window', 'rest_pace_burst', 0) } : {}),
+    } } : {}),
   };
 }
 
@@ -167,6 +175,8 @@ export function classifyGhCall(args: readonly string[]): GhCallClass {
     return { kind: 'rest', write, label: 'api rest' };
   }
   const sub = args[1] && !args[1].startsWith('-') ? args[1] : '';
+  // GH-QUOTA-BURN-1204: `gh pr diff` is REST (GET /repos/…/pulls/N with a diff media type), not GraphQL — measured with GH_DEBUG=api.
+  if (top === 'pr' && sub === 'diff') return { kind: 'rest', write: false, label: 'pr diff' };
   return { kind: GRAPHQL_TOP.has(top) ? 'graphql' : 'rest', write: !READ_SUB.has(sub), label: `${top}${sub ? ` ${sub}` : ''}` };
 }
 
@@ -194,6 +204,10 @@ export interface GovernorDeps {
   /** The caller's actor — the budget key (GH-BUDGET-PER-ACTOR · governorActor). Absent = the seat itself (`seat:<SEAT>`). */
   readonly actor?: string;
   readonly policy: GhGovernorPolicy;
+  /** GH-QUOTA-BURN-1204: GitHub's own counter now (rate-window.ts) · absent = no counter gate (tests · older callers). */
+  readonly rateWindow?: () => RateWindow | null;
+  /** GH-QUOTA-BURN-1204: re-read GitHub's counter now (after a primary hit: the true reset time) · absent = keep the marked window. */
+  readonly refreshRateWindow?: () => void;
 }
 
 export interface Cooldown {
@@ -373,7 +387,15 @@ export function governorSeat(env: AllocEnv = process.env, cwd: string = process.
 export function liveGhGovernorDeps(): GovernorDeps | null {
   const policy = liveGhGovernorPolicy();
   if (!policy) return null;
-  try { return { stateRoot: effectiveInstanceRoot(), now: Date.now, seat: governorSeat(), actor: governorActor(), policy }; } catch { return null; }
+  try {
+    const stateRoot = effectiveInstanceRoot();
+    const rw = policy.rateWindow;
+    // The doors only READ the window file (no extra GitHub call per gh call); the open-PR snapshot reader (open-pr-pages.ts) and a
+    // primary hit refresh it.
+    return { stateRoot, now: Date.now, seat: governorSeat(), actor: governorActor(), policy,
+      ...(rw ? { rateWindow: () => readRateWindowFile(stateRoot),
+        refreshRateWindow: () => { currentRateWindow(stateRoot, Date.now(), rw, liveRateLimitFetch, true); } } : {}) };
+  } catch { return null; }
 }
 
 // ── The door's decision ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -397,6 +419,17 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   if (cool) {
     appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
     return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · GitHub cooldown until ${clock(cool.until)} (${Math.ceil((cool.until - d.now()) / 1000)}s left · ${cool.reason || 'rate limit'} · set by ${cool.seat} at ${clock(cool.at)}) — 재시도 금지, 만료 뒤 다시 · 대안: ${GIT_ALTERNATIVES}` };
+  }
+  // GH-QUOTA-BURN-1204: GitHub's own counter first — an exhausted kind holds every call (read and write) until its reset; at the
+  // read floor reads hold and writes keep the rest. Every caller (lane · seat · unattributed) obeys: the account is one.
+  if (d.rateWindow && d.policy.rateWindow) {
+    let w: RateWindow | null = null;
+    try { w = d.rateWindow(); } catch { w = null; }
+    const gate = rateGate(w, c.kind, c.write, d.now(), d.policy.rateWindow);
+    if (gate.hold) {
+      appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: gate.outcome });
+      return { allow: false, outcome: gate.outcome, message: `[gh-governor] HOLD ${c.label} · ${gate.what} · 대안: ${GIT_ALTERNATIVES}` };
+    }
   }
   // An unattributed caller (daemon · no seat) is metered, never refused — the allocation identity rule (allocation/identity.ts) —
   // unless it is a reserved-lane actor (it then has its own lane number). A lane actor is never refused by a seat or actor cap.
@@ -448,6 +481,15 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
   appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : 'fail' });
   if (c.kind === 'graphql') {
     try { writeBudgetSnapshot(d); } catch { /* snapshot must never fail a gh call */ }
+  }
+  // GH-QUOTA-BURN-1204: a PRIMARY limit (the hourly quota, not the burst limit) holds only its own kind until GitHub's reset —
+  // a 2-minute global cooldown would block the other kind and then let every caller walk back into the empty quota.
+  if (hit && !hit.secondary && d.rateWindow && d.policy.rateWindow) {
+    try {
+      markExhausted(d.stateRoot, c.kind === 'rest' ? 'core' : 'graphql', d.now());
+      try { d.refreshRateWindow?.(); } catch { /* the marked window stands */ }
+      return null;
+    } catch { /* fall back to the cooldown */ }
   }
   return hit ? noteRateLimit(d, hit, c.label) : null;
 }

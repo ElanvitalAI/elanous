@@ -1,4 +1,4 @@
-import type { LLMProvider } from '../llm.js';
+import type { LLMProvider } from '../llm/types.js';
 
 export interface ProviderProbeResult {
   success: boolean;

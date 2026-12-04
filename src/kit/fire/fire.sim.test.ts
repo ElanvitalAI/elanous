@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { guardianDef, resetGuardianDef } from '../../guardian-agent/def.js';
 import { fireReceiptsPath, judgeFires, readFireState, fireStatePath, runFire, type FireRow, type FireSpec } from './index.js';
-import { agentVoiceSteps, parseLoopVoice, voiceRouteChain, voiceStepSelect } from '../../loop-agent/role-llm.js';
+import { agentVoiceLlm, parseLoopVoice, voiceStepSelect } from '../../loop-agent/role-llm.js';
 import { DEFAULT_LLM } from '../resource-facts/defaults.js';
 
 const REPO = join(import.meta.dir, '../../..');
@@ -81,9 +81,15 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
   test('(d) S7 apex order sol → terra → opus → grok · codex window full → Claude ACP first · every step blocked → rung 1 only ⊕ one OP card', async () => {
     const uses = parse(readFileSync(join(REPO, 'graphs/policies/llm/uses.yaml'), 'utf8')) as { uses: Record<string, unknown> };
     const policy = parseLoopVoice(uses.uses['loop-voice']);
-    const pick = agentVoiceSteps('guardian', 'apex', policy);
-    expect(pick.steps).toEqual(['route:sol-default@subscription_only', 'route:terra-default@subscription_only', 'route:claude-acp', 'route:grok']);
-    const chain = voiceRouteChain(null, pick.steps, DEFAULT_LLM.routes);
+    // Resolve the grade from the shipped, parsed guardian manifest, not a synthetic card.
+    const declaredGrade = neuron().brain?.grade;
+    expect(declaredGrade).toBe('apex');
+    const { chain, grade } = agentVoiceLlm(
+      { id: 'guardian', voice: { role: 'coordinator', model: declaredGrade! } },
+      { site: 'test:guardian-s7', declaredModelOnly: true, purpose: 'brain' },
+      undefined, policy, DEFAULT_LLM.routes,
+    );
+    expect(grade).toBe('apex-judge');
     expect(chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'claude-acp', 'grok']);
     const full = { levels: { default: 'L3' }, at: at(0).toISOString() };
     const levels = ['L0', 'L1', 'L2', 'L3', 'L4'];

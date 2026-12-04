@@ -17,6 +17,7 @@
 
 import { classifyInputLine, type ControlOutcome } from './control.js';
 import type { ElsResult } from './core.js';
+import { diagnoseLastBlock } from '../kit/pty-intel/diagnose.js';
 import type { ElnAttachResult } from './eln-attach.js';
 import { budgetHold, missionLineVerdict, missionSummary, noteScriptUse, redactSecrets, savedScriptAt, scriptRuns, serveMissionAction, type MissionPorts, type MissionRequest, type MissionState, type SideLineContext, type SideLineVerdict } from './side-mission.js';
 import type { SideShellAskRule, SideShellPolicy } from './side-shell-policy.js';
@@ -25,7 +26,7 @@ import type { SideShellAskRule, SideShellPolicy } from './side-shell-policy.js';
 export const SIDE_SHELL_WS = 'els-side';
 export const SIDE_SHELL_TITLE = 'side-shell';
 
-export const SIDE_SHELL_ACTIONS = ['status', 'run', 'read', 'wait', 'cwd', 'stop', 'capture', 'ensure', 'mission', 'need', 'secret', 'script', 'record', 'snapshot'] as const;
+export const SIDE_SHELL_ACTIONS = ['status', 'run', 'read', 'wait', 'cwd', 'stop', 'capture', 'ensure', 'mission', 'need', 'secret', 'script', 'record', 'snapshot', 'diagnose'] as const;
 export type SideShellAction = (typeof SIDE_SHELL_ACTIONS)[number];
 export const CAPTURE_KINDS = ['text', 'selection', 'last', 'screen'] as const;
 export type CaptureKind = (typeof CAPTURE_KINDS)[number];
@@ -494,6 +495,35 @@ export async function serveSideShell(ports: SideShellPorts, states: SideShellSta
     }
     case 'capture':
       return capture(ports, shellState, request, caller, ensured);
+    case 'diagnose': {
+      // DESKTOP-PTY-INTEL-1 (로드맵 87행) — 오른쪽 셸에서 실패한 명령을 읽고 원인·다음 명령 한 줄씩. 화면에서 마지막
+      // 명령 블록을 찾고(기존 lastCommandBlock) 진단은 순수 모듈(src/kit/pty-intel/diagnose.ts)이 한다. 실패면 증거
+      // 산출(«녹화 → 증거»)을 capture 첨부로 남긴다 — record start|stop · capture attach 는 이 op 에 이미 있다.
+      const got = await history(ports, pane, Math.min(policy.readMaxLines, 120));
+      const block = lastCommandBlock(got.lines, got.cursorAt, got.cursorCol ?? 0);
+      // The evidence is the command's own block (lastCommandBlock already ends it at the cursor row) — not the whole
+      // screen, so an earlier command's trail cannot be mistaken for this failure's cause.
+      const evidence = plainOutput(block.block.join('\n'));
+      const diagnosis = diagnoseLastBlock({ command: block.command ?? '', output: evidence });
+      if (!diagnosis) return answer(0, { ok: true, pane, found: false, message: 'the side shell shows no command block yet' });
+      const cleaned = clean(diagnosis.evidence);
+      if (diagnosis.ok) return answer(0, { ok: true, pane, found: true, last: true, command: clean(diagnosis.command), exit: 0, output: cleaned });
+      const at = ports.now();
+      let path: string | undefined;
+      try {
+        path = ports.save(artifactName(at, `diagnosis ${diagnosis.command}`), artifactBody({
+          what: 'last', title: `Failed: ${diagnosis.command}`, text: cleaned, at, ...(ensured.cwd ? { cwd: ensured.cwd } : {}), command: clean(diagnosis.command),
+        }));
+      } catch { path = undefined; }
+      const attach: string | undefined = request.attach === true ? (caller.human ? undefined : caller.pane) : undefined;
+      if (attach && path) {
+        const done = await ports.attach(attach, [path]);
+        return answer(done.ok ? 0 : 1, { ok: true, pane, found: true, last: true, failed: true, command: clean(diagnosis.command), exit: 'non-zero',
+          reason: diagnosis.reason, next: diagnosis.next, output: cleaned, ...(path ? { path } : {}), ...(done.ok ? {} : { attached: done }) });
+      }
+      return answer(0, { ok: true, pane, found: true, last: true, failed: true, command: clean(diagnosis.command), exit: 'non-zero',
+        reason: diagnosis.reason, next: diagnosis.next, output: cleaned, ...(path ? { path } : {}) });
+    }
   }
   return fail(2, 'side shell: unknown action');
 }

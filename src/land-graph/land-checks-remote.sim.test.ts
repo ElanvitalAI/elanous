@@ -65,7 +65,9 @@ test('slotVerdict: free RAM and the per-host cap decide', () => {
   expect(slotVerdict('tsc', probeOut(125, 21, 7, 0), SLOTS.slots)).toEqual({ ok: false, why: 'mem available 21 GB < 9 + 16 reserve', cap: 12, running: 7 });
   expect(slotVerdict('tsc', probeOut(125, 60, 12, 0), SLOTS.slots).why).toBe('slots full: 12 tsc ⊕ 0 isolation ≈ 108 GB of 109 GB');
   expect(slotVerdict('isolation', probeOut(64, 40, 0, 2), SLOTS.slots)).toEqual({ ok: true, why: 'slot 3/16', cap: 16, running: 2 });
-  expect(slotVerdict('tsc', 'sysctl: unknown oid\n', SLOTS.slots)).toEqual({ ok: true, why: 'slots unmeasured', cap: null, running: null });
+  for (const output of ['', 'sysctl: unknown oid\n', '100\n50\n', '100\n50\n-1\n0', '100\n101\n0\n0']) {
+    expect(slotVerdict('tsc', output, SLOTS.slots)).toEqual({ ok: false, why: 'slots unmeasured', cap: null, running: null });
+  }
 });
 
 function overloadWorld(mem: Record<string, string>) {
@@ -97,6 +99,33 @@ test('six concurrent lands against two hosts: each host holds at most its RAM ca
   expect(results.map(r => r.host || r.line.split(' ').at(-1))).toEqual(['gcp4', 'aws1', 'reason=no-free-slot', 'reason=no-free-slot', 'reason=no-free-slot', 'reason=no-free-slot']);
   expect(running).toEqual({ gcp4: 11, aws1: 1 });
   expect(results.slice(2).every(r => r.rc === 2)).toBe(true);
+});
+
+test('fresh memory facts route a low-RAM host away even when its CPU is idle', () => {
+  const policy = { ...POL, minMemAvailGb: 12 };
+  const hosts = rankHostsByCapacity([
+    { host: 'gcp4', ncpu: 32, load1: 2, loadAt: at, memAvailGb: 8 },
+    { host: 'aws1', ncpu: 16, load1: 6, loadAt: at, memAvailGb: 40 },
+    { host: 'gcp1', ncpu: 64, load1: 0, loadAt: at, memAvailGb: 100, hq: true },
+  ], policy, NOW);
+  expect(hosts.ordered).toEqual(['aws1']);
+  expect(hosts.skipped).toContainEqual({ host: 'gcp4', why: 'free RAM 8 GB < 12 GB' });
+  expect(hosts.skipped).toContainEqual({ host: 'gcp1', why: 'hq' });
+});
+
+test('failed host probes skip the hosts and cannot produce a passing remote check', () => {
+  const w = world(new Set());
+  w.io.probe = () => ({ status: 255, stdout: '' });
+  const result = runRemoteCheck('isolation', { pr: '42400', head: HEAD, main: MAIN, tree: '/repo', hosts: ['gcp4', 'aws1'] }, w.io, SLOTS);
+  expect([result.status, result.rc, w.ssh]).toEqual(['unmeasured', 2, []]);
+  expect(result.tried).toEqual([{ host: 'gcp4', status: 'skipped', why: 'probe exit 255' }, { host: 'aws1', status: 'skipped', why: 'probe exit 255' }]);
+});
+
+test('remote isolation gate failure is a failure, not a host fallback', () => {
+  const w = world(new Set());
+  w.io.ssh = host => { w.ssh.push(`isolation@${host}`); return { status: 1, stdout: 'ISOLATION_PREFLIGHT result=failed\n', stderr: '' }; };
+  const result = runRemoteCheck('isolation', { pr: '42400', head: HEAD, main: MAIN, tree: '/repo', hosts: ['gcp4', 'aws1'] }, w.io, RUN);
+  expect([result.status, result.rc, w.ssh]).toEqual(['failed', 1, ['isolation@gcp4']]);
 });
 
 test('every host down → unmeasured rc 2 (the land retries next tick) — no local fallback onto HQ', () => {

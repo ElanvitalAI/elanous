@@ -1,10 +1,7 @@
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // LLM tool descriptors + dispatchers — Phase CE2.
 //
-// Three tools: Read, Edit, Write. Descriptors follow the spec of
-// claude-code-fork's FileEdit/FileRead/FileWrite verbatim where it
-// matters (schema shape + read-before-edit language) so LLMs trained
-// on or exposed to that UX hit the same patterns.
+// Three tools: Read, Edit, Write.
 //
 // Each dispatcher takes the raw tool args (as the LLM emitted them),
 // validates + coerces, calls the apply.ts helpers, and returns a
@@ -53,9 +50,9 @@ export function buildReadTool(): LLMToolSpec {
   return {
     name: 'Read',
     description:
-      'Read a file from disk and record that the file has been read this turn, enabling Edit/Write on it. '
-      + 'Use offset/limit for very large files — note that partial reads block subsequent Edit calls (you '
-      + 'need a full re-Read before editing). Returns the file content as text.',
+      'Open a file and return its text. Reading a file here records it as seen during this turn, which is what later '
+      + 'permits Edit or Write on the same path. For a long file you may pass a starting line (offset) and a line count (limit) '
+      + 'to take it in pieces — but a partial read does not count as having seen the whole file: read it in full again before you edit it.',
     parameters: {
       type: 'object',
       properties: {
@@ -90,14 +87,14 @@ export function buildEditTool(): LLMToolSpec {
   return {
     name: 'Edit',
     description:
-      'Performs exact string replacements in a file. Supports batching multiple edits in one call.\n\n'
-      + 'Usage:\n'
-      + '- You MUST use Read on the file at least once in this conversation before Edit. Edit will error otherwise.\n'
-      + '- `old_string` must uniquely identify the text to replace. If it appears more than once, either include more surrounding context to make it unique, or set `replace_all: true`.\n'
-      + '- When editing text from Read output, preserve the exact indentation as it appears after the line-number prefix. The prefix format is `NNN<tab>`; everything after that tab is the real content.\n'
-      + '- ALWAYS prefer editing existing files over creating new ones. NEVER write new files unless explicitly required.\n'
-      + '- Edits apply in order; the first failure stops the batch and reports its editIndex.\n'
-      + '- AU3: If the intent behind the edit is ambiguous (multiple valid approaches, unclear which function to modify, or destructive replace that the user did not explicitly request), call AskUserQuestion FIRST. One question beats a long rollback.',
+      'Swap exact pieces of text inside an existing file. Pass one or more substitutions in `edits`; they run in order and the batch '
+      + 'halts at the first one that fails, reporting which entry it was. How to use it well:\n'
+      + '- Read the file in this conversation first; an Edit on a file you have not read is rejected with an error.\n'
+      + '- Each `old_string` has to pin down a single spot in the file. If the text shows up more than once, widen it with surrounding lines, or set `replace_all` when every copy should change.\n'
+      + '- Read output prefixes each line with its number and a tab; that prefix is not part of the file. Copy the indentation that follows it exactly.\n'
+      + '- Prefer changing a file that already exists over creating a new one.\n'
+      + '- When the intent is unclear (several reasonable approaches, an ambiguous target function, or a destructive replacement nobody asked for) '
+      + 'or the change would be costly to undo, ask the user with the question tool before editing.',
     parameters: {
       type: 'object',
       properties: {
@@ -190,13 +187,13 @@ export function buildWriteTool(): LLMToolSpec {
   return {
     name: 'Write',
     description:
-      'Create a new file or overwrite an existing one with the given content.\n\n'
-      + 'Usage:\n'
-      + '- For existing files, you MUST Read them first (same invariant as Edit). This confirms you know what you are overwriting.\n'
-      + '- Prefer Edit for partial changes to existing files; use Write for: brand-new files, OR full rewrites where dozens of small edits would be clearer as one replacement.\n'
-      + '- NEVER create documentation files (*.md) or README unless explicitly requested.\n'
-      + '- The content should be the COMPLETE file contents, not a diff.\n'
-      + '- AU3: A Write that OVERWRITES a non-empty user-authored file is destructive. If the user did not explicitly ask for a rewrite, call AskUserQuestion first and offer: (a) Edit in place, (b) Write new file alongside, (c) Overwrite. Defaulting to overwrite silently is the most common regret.',
+      'Create a file, or replace everything in an existing one, with the text you pass as `content`. Notes:\n'
+      + '- An existing file must have been read in this conversation first — the same rule Edit follows.\n'
+      + '- For targeted changes use Edit. Reach for Write when the file is new, or when swapping the whole body is cleaner than a string of small edits.\n'
+      + '- Do not produce documentation or README files unless the user asked for them.\n'
+      + '- `content` is the finished file from top to bottom, not a diff or a fragment.\n'
+      + '- Replacing a non-empty file the user wrote, without being asked to, destroys their work: first ask with the question tool whether to '
+      + '(a) edit it in place, (b) write a new file next to it, or (c) overwrite it.',
     parameters: {
       type: 'object',
       properties: {

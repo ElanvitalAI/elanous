@@ -10,7 +10,7 @@
 
 export interface InputSettings {
   /** How long (ms) a chord leader stays armed before auto-disarming.
-   *  Default 700 ms matches claude-code-fork's CHORD_TIMEOUT_MS and
+   *  Default 700 ms is in line with Claude Code's chord behaviour and
    *  the tmux default escape-time range. Acceptable range [50, 5000]. */
   chordWindowMs: number;
 }

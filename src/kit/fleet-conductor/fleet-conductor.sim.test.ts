@@ -1,0 +1,207 @@
+// FLEET-CONDUCTOR-AS-ELAN — focused tests: the pure verbs against the shipped policy (literal expectations) ⊕ the fleet scene
+// (graph file walked over the real node bodies with fake ports · src/ux-sim/sim-world/fleet/fleet-conductor-as-elan.ts).
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-as-elan.js';
+import { simWorldScenarios as boardLaunchScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-board-launch.js';
+import { simWorldScenarios as lookaheadScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-lookahead.js';
+import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/fleet/fleet-yield-capacity-mix.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodeRoute, readLedger, type ConductorPorts } from './graph-nodes.js';
+import {
+  capacityAskOf, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
+  branchOf, childResultOf, graphOpenedPrOf, classifyEnvelope, fleetCheckoutScript, evidenceDone, nextPregateHost, parseBatchOut, pickCandidates, pregateVerdict, routeCandidate, verifyGoal, writeGoal,
+} from './index.js';
+
+const policy = loadFleetConductorPolicy();
+
+describe('fleet conductor verbs', () => {
+  test('candidates: wanted priority ⊕ status · no evidence · not skipped · not taken · P0 first · land repair before a scene', () => {
+    const items = [
+      { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
+      { id: 'X-P0', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'DOCS-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'see eln sim run ops/X-EV' },
+      { id: 'X-TAKEN', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'X-GREEN', priority: 'P0', status: 'green', doneCriterion: '' },
+      { id: 'LAND-REPAIR-42432', priority: 'P0', status: 'yellow', doneCriterion: '' },
+    ];
+    const c = pickCandidates('0.4.5', items, new Set(['X-TAKEN']), policy, 10);
+    expect(c.map(x => [x.id, x.kind, x.world])).toEqual([['LAND-REPAIR-42432', 'land-repair', 'land'], ['X-P0', 'implement', 'ops'], ['X-P1', 'implement', 'ops']]);
+  });
+
+  test('route: organ live → decompose · RFC → human · else goal', () => {
+    expect(routeCandidate({ id: 'ELAN-ORGAN-LIVE-STARTELAN', title: 't', done: '' }, policy).route).toBe('decompose');
+    expect(routeCandidate({ id: 'OP-X', title: 'pick the RFC', done: '' }, policy).route).toBe('human');
+    expect(routeCandidate({ id: 'OP-Y', title: 'small fix', done: '' }, policy).route).toBe('goal');
+  });
+
+  test('write ⊕ verify: a filled template passes the contract · a broken goal names what is missing', () => {
+    const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops' };
+    const goal = writeGoal(cand, 'Make it so.', policy);
+    expect(branchOf(cand)).toBe('fleet/sim-scene-op-y');
+    expect(goal).toContain('git checkout -B fleet/sim-scene-op-y origin/main');
+    expect(goal).toContain('Task: Make it so.');
+    expect(verifyGoal('OP-Y', goal, policy)).toEqual([]);
+    expect(verifyGoal('OP-Y', 'just do it {{brief}}', policy)).toEqual([
+      'missing «CHILD_RESULT OP-Y pr=»', 'missing «Co-authored-by: fleet-batch»', 'missing «Run FOCUSED tests only»',
+      'missing «do not hand it to background subagents»', 'unfilled {{brief}}',
+    ]);
+  });
+
+  test('harvest: batch out ⊕ CHILD_RESULT', () => {
+    expect(parseBatchOut('noise\n{"plan":{"slots":{"slots":0}},"envelopes":[]}')).toEqual({ slots: 0, envelopes: [] });
+    expect(parseBatchOut('not json')).toBeNull();
+    expect(parseBatchOut(DEAD_BATCH_OUT)).toEqual({ slots: 0, envelopes: [] });   // a batch that died before writing = nothing ran
+    expect(childResultOf('x CHILD_RESULT OP-Y pr=42 head=abcdef123456 expect=green evidence=eln sim run ops/OP-Y --cell OP-Y ok'))
+      .toEqual({ id: 'OP-Y', pr: 42, head: 'abcdef123456', world: 'ops', cell: 'OP-Y' });
+    expect(childResultOf('CHILD_RESULT LAND-REPAIR-1 pr=none tests=0/0 superseded')).toEqual({ id: 'LAND-REPAIR-1', pr: null, head: null, world: null, cell: null });
+    // FLEET-HARVEST-GRAPH-PR — the live 12-04 gcp4 envelope: the graph opened #42746, no CHILD_RESULT line
+    const opened = 'graph pr-opened · engine graph · run run-77540ada · graph-run si-run-77540ada · kinds agent 3 · gate 4 · git 2 · judge 2 · pr https://github.com/joosung80/elanous-agent/pull/42746';
+    expect(childResultOf(opened)).toBeNull();
+    expect(graphOpenedPrOf(opened, { id: 'HAND-PLUGIN-SCOUT', world: 'hands' }, true))
+      .toEqual({ id: 'HAND-PLUGIN-SCOUT', pr: 42746, head: null, world: 'hands', cell: 'HAND-PLUGIN-SCOUT' });
+    expect(graphOpenedPrOf(opened, { id: 'LAND-REPAIR-9', world: '' }, false)).toEqual({ id: 'LAND-REPAIR-9', pr: 42746, head: null, world: null, cell: null });
+    expect(graphOpenedPrOf('incomplete blocked · terminal aborted (failed) · pr https://github.com/o/r/pull/7', { id: 'X', world: 'ops' }, true)).toBeNull();
+    expect(graphOpenedPrOf('graph pr-opened · no url', { id: 'X', world: 'ops' }, true)).toBeNull();
+  });
+
+  test('autopsy classes', () => {
+    expect(classifyEnvelope('blocked · tool budget', policy)).toEqual({ cls: 'tool-budget', action: 'retry', organ: 'CHILD-HARNESS-TOOLCAP-AS-INTERIM' });
+    expect(classifyEnvelope('blocked: needs a decision', policy)).toEqual({ cls: 'blocked', action: 'human', organ: null });
+    expect(classifyEnvelope('segfault', policy)).toEqual({ cls: 'unclassified', action: 'human', organ: null });
+    // FLEET-AUTOPSY-RECARD — the live 12-04 envelope tails (every failed one starts «incomplete blocked»)
+    expect(classifyEnvelope('incomplete blocked · terminal aborted (failed) · turns 1 · kinds agent 1 · gate 1 · [llm] 구독 우선', policy).cls).toBe('aborted');
+    expect(classifyEnvelope('incomplete blocked · terminal parked (failed) · goal-elaboration needs-human: goal-elaboration-ungrounded-path (attempts: 2)', policy).cls).toBe('ungrounded');
+    expect(classifyEnvelope('incomplete blocked · terminal parked (failed) · goal-elaboration needs-human: goal-elaboration-fixed-layer-conflict (attempts: 2)', policy).cls).toBe('goal-conflict');
+    expect(classifyEnvelope('incomplete blocked · terminal gate-failed (failed) · kinds agent 8 · gate 5 · gate failed after 3 rework round(s)', policy))
+      .toEqual({ cls: 'unclassified', action: 'human', organ: null });
+    expect(classifyEnvelope('incomplete blocked · terminal gate-failed (failed) · kinds agent 6 · gate 4 · blocked-by-baseline', policy).cls).toBe('blocked');
+    // FLEET-AUTOPSY-NO-COMMIT — the live 12-04 minih repair tail: the PR branch never moved → retried, not a human card
+    expect(classifyEnvelope('incomplete blocked · repair: no commit reached claude-op/compact-chrome-english (run: terminal gate-failed (failed)) · turns 1 · last reply: CHILD_RESULT LAND-REPAIR-42628 pr=none head=f35c96b4cf46 repair: no commit reached claude-op/compact-chrome-english', policy))
+      .toEqual({ cls: 'no-commit', action: 'retry', organ: null });
+  });
+
+  test('re-card: a carded goal whose failure the current policy retries is routed again (rewritten) · at most batch_goals_max · P0 first', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fleet-recard-'));
+    try {
+      const row = (id: string, priority: string, summary: string, cls: string, attempts: number) => ({
+        id, version: '0.4.5', kind: 'land-repair', world: 'land', priority, title: 't', done: 'd', route: 'goal', why: 'blocked',
+        status: 'carded', attempts, at: '2026-12-04T05:00:00.000Z', triedHosts: ['h'], goal: 'old text', brain: 'llm', summary, cls,
+      });
+      const aborted = 'incomplete blocked · terminal aborted (failed) · turns 1';
+      const goals: Record<string, ReturnType<typeof row>> = {};
+      for (let i = 0; i < 7; i++) goals[`LAND-REPAIR-${100 + i}`] = row(`LAND-REPAIR-${100 + i}`, 'P1', aborted, 'blocked', 0);
+      goals['LAND-REPAIR-200'] = row('LAND-REPAIR-200', 'P0', 'incomplete blocked · terminal parked (failed) · goal-elaboration-ungrounded-path', 'blocked', 0);
+      goals['LAND-REPAIR-300'] = row('LAND-REPAIR-300', 'P0', 'incomplete blocked · gate failed after 3 rework round(s)', 'blocked', 0);
+      goals['LAND-REPAIR-400'] = row('LAND-REPAIR-400', 'P0', aborted, 'aborted', 2);
+      goals['LAND-REPAIR-500'] = row('LAND-REPAIR-500', 'P0', aborted, 'blocked', 3);
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+      const d = { now: new Date('2026-12-04T09:00:00.000Z'), dir, runId: 'r1', policy, ports: {} as ConductorPorts };
+      const out = nodeRoute(d);
+      expect(out.outcome).toBe('goals');
+      expect(out.recarded).toEqual(['LAND-REPAIR-200', 'LAND-REPAIR-100', 'LAND-REPAIR-101', 'LAND-REPAIR-102', 'LAND-REPAIR-103', 'LAND-REPAIR-104']);
+      const l = readLedger({ dir });
+      expect(l.goals['LAND-REPAIR-200']).toMatchObject({ status: 'routed', cls: 'ungrounded', attempts: 1, why: 'recarded: ungrounded' });
+      expect(l.goals['LAND-REPAIR-200']!.goal).toBeUndefined();
+      expect(l.goals['LAND-REPAIR-105']!.status).toBe('carded');      // past this tick's batch_goals_max (6) — next tick
+      expect(l.goals['LAND-REPAIR-300']!.status).toBe('carded');      // still a person's (unclassified → human)
+      expect(l.goals['LAND-REPAIR-400']!.status).toBe('carded');      // already carded under this class — retries spent
+      expect(l.goals['LAND-REPAIR-500']!.status).toBe('carded');      // attempts used up
+      expect(readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x).kind)).toEqual(Array(6).fill('recarded'));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('pregate verdicts ⊕ next host ⊕ evidence line', () => {
+    expect(pregateVerdict(0, '{"status":"LIGHT_PASS_NOT_FULL_GATE","head":"abc"}', policy).verdict).toBe('pass');
+    expect(pregateVerdict(1, '{"status":"RED","head":"abc"}', policy).verdict).toBe('red');
+    expect(pregateVerdict(124, 'killed', policy).verdict).toBe('timeout');
+    expect(pregateVerdict(3, 'PREGATE_INFLIGHT_REFUSED', policy).verdict).toBe('requeue');
+    expect(nextPregateHost(['g1', 'g2'], ['g1'], {}, policy)).toBe('g2');
+    expect(nextPregateHost(['g1', 'g2'], [], { g1: 1 }, policy)).toBe('g2');
+    expect(nextPregateHost(['g1'], ['g1'], {}, policy)).toBeNull();
+    expect(evidenceDone('old', 'C', 'w', 7, policy)).toBe('old · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)');
+    expect(evidenceDone('x eln sim run w/C --cell C', 'C', 'w', 7, policy)).toBeNull();
+  });
+});
+
+describe('fleet scene FLEET-CONDUCTOR-AS-ELAN', () => {
+  test('the graph walk meets every done-when line', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-conductor-'));
+    try {
+      const events: unknown[] = [];
+      const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v); } } } as unknown as SimWorldScenarioContext;
+      const out = await simWorldScenarios[0]!.run(ctx);
+      expect(out).toEqual({ ok: true });
+      expect(events.length).toBe(13);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('fleet scene FLEET-CONDUCTOR-BOARD-LAUNCH', () => {
+  test('policy: the host checkout is made from the HQ repo, else a clone — never a fixed absolute path', () => {
+    expect(policy.placement.remoteRepo).toBe('~/fleet-repo');
+    expect(fleetCheckoutScript(policy)).toContain(`if [ ! -e "$HOME"/'fleet-repo'/.git ]; then`);
+    expect(fleetCheckoutScript(policy)).toContain(`worktree add -q --detach "$HOME"/'fleet-repo' origin/main`);
+    expect(fleetCheckoutScript(policy)).not.toContain('/Users/');
+  });
+
+  test('unreadable board names its error · failed launch moves to the next host · missing checkout is made', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-conductor-bl-'));
+    try {
+      const events: Array<{ ok: boolean; reason: string }> = [];
+      const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v as { ok: boolean; reason: string }); } } } as unknown as SimWorldScenarioContext;
+      const out = await boardLaunchScenarios[0]!.run(ctx);
+      expect(events.filter(e => !e.ok).map(e => e.reason)).toEqual([]);
+      expect(out).toEqual({ ok: true });
+      expect(events.length).toBe(10);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('fleet scene FLEET-YIELD-CAPACITY-MIX', () => {
+  test('pure verbs: feature want · mixed batch · room why · capacity ask · merged verdict', () => {
+    expect(featureWant({ deficit: 15, hostsTotal: 3, queuedFeatures: 7 }, policy)).toBe(2);
+    expect(featureWant({ deficit: 0, hostsTotal: 3, queuedFeatures: 0 }, policy)).toBe(0);
+    expect(featureWant({ deficit: null, hostsTotal: 3, queuedFeatures: 0 }, policy)).toBe(0);
+    expect(mixBatch(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'f1'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'f1']);
+    expect(mixBatch(['r1', 'r2'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2']);
+    expect(roomWhy({ hosts: [], busy: [], queued: 0, room: 0 }, policy, new Date('2026-12-04T13:00:00Z'))).toBe('no host for ta-launch in the resource facts · waiting 0 goals');
+    expect(capacityAskOf({ deficit: 15, freeHosts: 0, waiting: 44 }, policy, new Date('2026-12-04T13:00:00Z')))
+      .toEqual({ extra: 3, why: 'fleet-conductor ta-launch 0 free · 44 goals waiting · lands deficit 15/h', until: '2026-12-04T14:00:00.000Z' });
+    expect(capacityAskOf({ deficit: 15, freeHosts: 1, waiting: 44 }, policy, new Date())).toBeNull();
+    expect(capacityAskOf({ deficit: 0, freeHosts: 0, waiting: 44 }, policy, new Date())).toBeNull();
+    expect(mergeCapacityAsk({ extra: 5 }, { extra: 3, why: 'w', until: 'u' })).toBeNull();
+    expect(mergeCapacityAsk({ extra: 1 }, { extra: 3, why: 'w', until: 'u' })).toEqual({ extra: 3, why: 'w', until: 'u' });
+    expect(pregateVerdict(3, 'PREGATE_PR_NOT_OPEN pr=42746 state=MERGED', policy).verdict).toBe('merged');
+    expect(pregateVerdict(3, 'PREGATE_PR_NOT_OPEN pr=42747 state=CLOSED', policy).verdict).toBe('closed');
+  });
+
+  test('the scene meets every done-when line', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-conductor-yield-'));
+    try {
+      const events: Array<{ ok: boolean; reason: string }> = [];
+      const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v as { ok: boolean; reason: string }); } } } as unknown as SimWorldScenarioContext;
+      const out = await yieldScenarios[0]!.run(ctx);
+      expect(events.filter(e => !e.ok).map(e => e.reason)).toEqual([]);
+      expect(out).toEqual({ ok: true });
+      expect(events.length).toBe(9);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('fleet scene FLEET-LOOKAHEAD-BOARDS', () => {
+  test('release-line boards · implement goals · field eligibility · target-sized ticks', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-conductor-la-'));
+    try {
+      const events: Array<{ ok: boolean; reason: string }> = [];
+      const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v as { ok: boolean; reason: string }); } } } as unknown as SimWorldScenarioContext;
+      const out = await lookaheadScenarios[0]!.run(ctx);
+      expect(events.filter(e => !e.ok).map(e => e.reason)).toEqual([]);
+      expect(out).toEqual({ ok: true });
+      expect(events.length).toBe(6);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

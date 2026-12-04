@@ -1,0 +1,7 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-BODY-NO-GIT
+    module: src/ux-sim/sim-world/elan/elan-body-no-git.ts
+  - id: DOOR-PERMANENT-REFUSAL
+    module: src/ux-sim/sim-world/elan/elan-body-no-git.ts

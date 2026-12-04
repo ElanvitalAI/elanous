@@ -3,12 +3,10 @@
 // quotaPolicy + revision/phase) travel in the Pod config-snapshot envelope and cause a Pod child (with
 // `ELANOUS_SUBSTRATE=pod` and ZERO image policy-pack reads) to follow host demotions, skips, thresholds, and credits.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { UserConfig } from '../../user-config/types.js';
 import { loadLlmAccountPack, resetLlmAccountPackCache } from '../../kit/resource-facts/llm-accounts.js';
-import { llmAccountsViewYaml } from '../../kit/resource-facts/llm-pack.js';
 import {
   decidedPodAccountPolicy,
   resetAppliedBeats,
@@ -17,6 +15,9 @@ import {
 import { setOverride } from '../../kit/resource-facts/llm-override.js';
 import { recordLlmPolicyEvent } from '../../resource-ledger/resource-ledger.js';
 import { decideCodexRotation, type RotationCandidate } from '../../oauth/codex-account-rotation.js';
+import { resolveCodexAccountForRun, _resetCodexRotationPinForTesting, _setRotationConfigReaderForTesting, _setCodexAccountOutboundSenderForTesting } from '../../oauth/codex-account-store.js';
+import { saveTokens } from '../../oauth/store.js';
+import { writeQuotaSignal } from '../../budget/codex-reset-credit-state.js';
 import { readCodexCreditAccounts } from '../../oauth/codex-credit-accounts.js';
 import { resolveCodexQuotaPolicy } from '../../oauth/codex-quota-policy.js';
 import { buildPodConfigSnapshot, verifyPodConfigSnapshotEnvelope } from './pod-config-snapshot.js';
@@ -28,6 +29,8 @@ const ENV_KEYS = [
   'ELANOUS_CODEX_QUOTA_POLICY',
   'ELANOUS_STATE_DIR',
   'ELANOUS_SUBSTRATE',
+  'CODEX_HOME',
+  'ELANOUS_CODEX_ACCOUNT',
 ] as const;
 
 let tempDir = '';
@@ -48,8 +51,17 @@ function writeHostState(phase: string, levels: Record<string, string>, at: strin
 
 beforeEach(() => {
   for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
-  tempDir = mkdtempSync(join(tmpdir(), 'llm-policy-pod-snapshot-'));
-  writeFileSync(join(tempDir, 'pack.yaml'), llmAccountsViewYaml(), 'utf8');
+  // TMPDIR may point inside ~/.elanous; the ledger's test guard correctly refuses writes there.
+  tempDir = mkdtempSync(join('/tmp', 'llm-policy-pod-snapshot-'));
+  writeFileSync(join(tempDir, 'pack.yaml'), `version: 1
+providers:
+  openai-codex:
+    order: [default, team, third]
+    accounts:
+      default: { subscription_cap_percent: 95, credits: false }
+      team: { subscription_cap_percent: 95, credits: false }
+      third: { subscription_cap_percent: 95, credits: false }
+`, 'utf8');
   process.env.LLM_ACCOUNT_POLICY_PACK = join(tempDir, 'pack.yaml');
   process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(tempDir, 'overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(tempDir, 'events.jsonl');
@@ -62,6 +74,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetCodexRotationPinForTesting();
+  _setRotationConfigReaderForTesting(null);
+  _setCodexAccountOutboundSenderForTesting(null);
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -95,8 +110,8 @@ describe('LLM-POLICY-POD-SNAPSHOT', () => {
         'openai-codex:team': 'L0',
         'openai-codex:third': 'L0',
       }, '2026-12-02T01:00:00.000Z');
-      setOverride({ by: 'OP', scope: 'openai-codex:default', action: 'skip', why: `seed-${seed}-skip-default` });
-      setOverride({ by: 'OP', scope: 'openai-codex:team', action: 'demote', why: `seed-${seed}-demote-team` });
+      expect(setOverride({ by: 'OP', scope: 'openai-codex:default', action: 'skip', why: `seed-${seed}-skip-default` })).toHaveProperty('event');
+      expect(setOverride({ by: 'OP', scope: 'openai-codex:team', action: 'demote', why: `seed-${seed}-demote-team` })).toHaveProperty('event');
       resetLlmAccountPackCache();
       resetLlmDecisionCache();
 
@@ -135,10 +150,12 @@ describe('LLM-POLICY-POD-SNAPSHOT', () => {
       const verification = verifyPodConfigSnapshotEnvelope(snapshot.envelopeJson, snapshot.configJson);
       expect(verification.ok).toBe(true);
       expect(verification.policy?.revision).toBe(hostDecision!.revision);
-      expect(verification.policy?.phase).toBe(hostDecision!.phase);
-      expect(verification.policy?.routeOrder).toEqual([...hostDecision!.routeOrder]);
-      expect(verification.policy?.skipped).toEqual([...hostDecision!.skipped]);
-      expect(verification.policy?.rotateAtPercent).toEqual(hostDecision!.rotateAtPercent);
+      expect(verification.policy?.phase).toBe('normal');
+      expect(verification.policy?.routeOrder).toEqual(['third', 'team']);
+      expect(verification.policy?.skipped).toEqual(['default']);
+      expect(verification.policy?.rotateAtPercent).toEqual({ default: 0, team: 95, third: 80 });
+      expect(verification.policy?.creditAccounts).toEqual([]);
+      expect(verification.policy?.quotaPolicy).toBe('fallback');
       expect(snapshot.envelopeJson).not.toMatch(/secret-never-copy|apiKey/i);
       expect(snapshot.sources['llm.codexAccountOrder']).toBe('host-resource-facts');
       expect(snapshot.sources['llm.codexQuotaPolicy']).toBe('host-resource-facts');
@@ -196,6 +213,42 @@ describe('LLM-POLICY-POD-SNAPSHOT', () => {
       });
       expect(fromCappedThird.reason).toBe('rotated');
       expect(fromCappedThird.to?.name).toBe('team');
+
+      // Unknown usage must not make the host-skipped account eligible again.
+      const unknownSkipped = decideCodexRotation({
+        enabled: true,
+        explicit: false,
+        current: { name: 'third', storeKey: 'openai-codex:third', home: '/creds/codex-third', source: 'default' },
+        currentUsedPercent: 80,
+        currentReached: undefined,
+        resetCreditAvailability: 'unavailable',
+        candidates: [{ ...candidates[0]!, usedPercent: undefined }, candidates[1]!, { ...candidates[2]!, usedPercent: 80 }],
+        accountOrder: podConfig.llm?.codexAccountOrder,
+        thresholdPercentByAccount: podConfig.llm?.codexAccountRotationThresholdPercentByAccount,
+      });
+      expect(unknownSkipped.reason).toBe('rotated');
+      expect(unknownSkipped.to?.name).toBe('team');
+
+      // Exercise the actual Pod child resolver with an extra account absent from the host route.
+      const storePath = join(tempDir, 'auth.json');
+      const tokens = { accessToken: 'fixture', refreshToken: 'fixture', expiresAt: Date.now() + 3600000 };
+      for (const [name, used] of [['default', 5], ['team', 10], ['third', 15], ['aardvark', 1]] as const) {
+        const home = join(tempDir, `home-${name}`);
+        mkdirSync(home, { recursive: true });
+        saveTokens(name === 'default' ? 'openai-codex' : `openai-codex:${name}`, tokens, { authMode: 'chatgpt', codexHome: home, mirrorCodex: false }, storePath);
+        writeQuotaSignal(undefined, used, home);
+      }
+      process.env.CODEX_HOME = join(tempDir, 'home-default');
+      delete process.env.ELANOUS_CODEX_ACCOUNT;
+      _setRotationConfigReaderForTesting(() => podConfig);
+      _setCodexAccountOutboundSenderForTesting(() => true);
+      const resolved = resolveCodexAccountForRun({ ...process.env, ELANOUS_RUN_ID: `pod-seed-${seed}` }, { storePath, counterPath: join(tempDir, 'counter.json') });
+      expect(resolved.name).toBe('third');
+      if (seed === 2) {
+        _resetCodexRotationPinForTesting();
+        const hostResolved = resolveCodexAccountForRun({ ...process.env, ELANOUS_SUBSTRATE: 'host', ELANOUS_RUN_ID: 'pod-seed-2' }, { storePath, counterPath: join(tempDir, 'host-counter.json') });
+        expect(hostResolved.name).toBe('team');
+      }
 
       // (c) Quota policy and credit allowlist inside Pod match host decision (`fallback` + empty credit list).
       expect(resolveCodexQuotaPolicy(podConfig.llm)).toEqual({ policy: 'fallback', source: 'config' });

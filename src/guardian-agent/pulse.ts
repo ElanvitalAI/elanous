@@ -23,7 +23,7 @@ import { reconcileOpenRouterBalanceIncident } from '../kit/or-balance/index.js';
 import { runResourceCheck, type ActResult, type Row, type RunResult } from '../loop-agent/v3/resource-check.js';
 import { liveApprovalFacts, reconcileGuardianEnvHands, type GuardianApprovalFact, type GuardianEnvHandsReport, type HandRoutesTable } from '../kit/mail-route/index.js';
 import type { MsgStore } from '../msg/msg-store.js';
-import { evaluateStandbyBaseline, type StandbyBaselineItem, type StandbyBaselineProbe, type StandbyBaselineVerdict } from '../kit/hq-standby/baseline.js';
+import { evaluateStandbyBaseline, type StandbyBaselineItem, type StandbyBaselineProbe, type StandbyBaselineVerdict, standbyProbeFailedVerdict } from '../kit/hq-standby/baseline.js';
 import { withVoiceDoor } from '../kit/mail-door/voice-door.js';
 import * as organs from '../kit/res-organs/index.js';
 import { handsUnknown } from '../worker/census.js';
@@ -183,11 +183,12 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   if (changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   let kpi: KpiRow[] = prev?.kpi ?? [];
   // HQ-STANDBY-ALWAYS-READY: fold standby HQ host-baseline checks into every pulse (with bounded auto-remediation).
-  let standbyBaseline: StandbyBaselineVerdict | undefined;
+  let standbyBaseline: StandbyBaselineVerdict | undefined = d.standbyBaseline
+    ? undefined : standbyProbeFailedVerdict('standby-host', 'baseline probe not configured');
   if (d.standbyBaseline) {
     try {
       let probe = d.standbyBaseline();
-      if (probe) {
+      if (!probe) { standbyBaseline = standbyProbeFailedVerdict("standby-host", "probe returned null"); } else {
         let verdict = evaluateStandbyBaseline(probe);
         if (!verdict.ready && level !== 'off' && level !== 'shadow' && d.remediateStandbyItem) {
           let attempted = false;
@@ -202,6 +203,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
             if (refreshed) {
               probe = refreshed;
               verdict = evaluateStandbyBaseline(refreshed);
+            } else {
+              verdict = standbyProbeFailedVerdict(probe.host, 're-probe returned null');
             }
           }
         }
@@ -211,7 +214,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
           d.post(verdict.incidentKey, l0, `[수호자 · ${verdict.incidentKey}] ${verdict.situationLine}${details ? ` — ${details}` : ''}`);
         }
       }
-    } catch { /* standby probe failure never stops the resident pulse */ }
+    } catch (err) { standbyBaseline = standbyProbeFailedVerdict("standby-host", String((err as Error)?.message ?? err).slice(0, 120)); /* probe failure keeps the board row non-green without stopping the pulse */ }
   }
   const report = (spawned: string[], reaped: string[], route: string | null): PulseReport => ({
     at, level, changes, spawned, reaped, kpi, route,

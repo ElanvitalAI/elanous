@@ -28,6 +28,7 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     never_auto: ["패턴 kill (pkill · killall)","상주 launchd 서비스(KeepAlive · RunAtLoad · 주기 job) 내리기","더러운 worktree 또는 가지 삭제","stash drop","crontab 편집 (지난 줄은 보고만 → RES)","원격 호스트 프로세스 (수호자 reaper 몫)"]
     max_per_tick: 3
     cooldown_min: 30
+  workers: { kind: [pane-agent, cli, shell, inline-agent], state: [orphan], door: stop, act: reap, after_min: 0 }
   heartbeat_every_min: 1440
   escalate_after_min: 120
   policies:

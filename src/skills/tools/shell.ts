@@ -41,7 +41,7 @@ import { clampShellTimeoutMs } from '../../tool-runtime/shell-watchdog.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '../../turn-capsule/contract.js';
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
-import { triageShellIsolation } from '../../shell-runner/isolation-triage.js';
+import { commandRequiresSecretIsolation, runInlineIsolatedSecretCommand, triageShellIsolation, type SecretLeaseVault } from '../../shell-runner/isolation-triage.js';
 import { prepareRunnerRunShell } from '../../shell-runner/prepare-runshell.js';
 import { resolve } from 'node:path';
 import { scriptCommandPolicy, runShellScript } from './run-shell-script.js';
@@ -793,7 +793,9 @@ export async function dispatchRunShell(
     /** RSEM-RAW-RECEIPT (OP #126921 · MOB-1 #126930) — 내부 script-step 재귀 호출임을 표시.
      * 마스킹 출구를 건너뛰어 runShellScript 가 원문 stdout로 지문·bytes·JSON.parse 하게 한다.
      * 모델 경계 마스킹은 외측 script 결과 반환 시 단일 출구(script 결과 반환 직후)에서 1회. */
-    rawInternal?: boolean; tolerateCheckInboxFailure?: boolean } = {},
+    rawInternal?: boolean; tolerateCheckInboxFailure?: boolean;
+    /** WORKER-UNIFY §S-K: optional single-command vault lease for inline-isolated secret commands. */
+    secretVault?: SecretLeaseVault; secretScope?: string } = {},
 ): Promise<RunShellDispatchResult> {
   assertRunShellEntry(rawArgs);
   if (rawArgs.recipeId !== undefined) {
@@ -862,8 +864,19 @@ export async function dispatchRunShell(
     logShellDispatch('cd.rejected', { reason: 'argv-state-does-not-persist' }, argsTrace);
     return rejectedCdResult();
   }
-  // §6-4 triage: pure decider; only an unknown explicit `isolation` is refused, everything else is unchanged.
-  const triage = triageShellIsolation({ mode, sandbox, network, isolation: rawArgs.isolation }, process.env);
+  // §6-4 triage: pure decider shared with els shell tabs; refuses unknown explicit `isolation`.
+  const explicitEnv = rawArgs.env && typeof rawArgs.env === 'object' && !Array.isArray(rawArgs.env)
+    ? Object.fromEntries(Object.entries(rawArgs.env as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>
+    : undefined;
+  const triage = triageShellIsolation({
+    command,
+    mode,
+    sandbox,
+    network,
+    isolation: rawArgs.isolation,
+    ...(explicitEnv ? { env: explicitEnv } : {}),
+    ...(typeof rawArgs.requiresSecret === 'boolean' ? { requiresSecret: rawArgs.requiresSecret } : {}),
+  }, process.env);
   if (!triage.allowed) {
     logShellDispatch('isolation.rejected', { reason: triage.reason }, argsTrace);
     throw new Error(`RunShell rejected: ${triage.reason}`);
@@ -890,9 +903,18 @@ export async function dispatchRunShell(
   try { searchPlan = planRunShellSearch(searchView, resolve(effectiveCwd)); } catch { searchPlan = null; }
   const spawnCommand = searchPlan?.addedRoots.length ? [...command, ...searchPlan.argv.slice(searchView.length)] : command;
 
+  const requiresSecretRun =
+    rawArgs.requiresSecret === true ||
+    commandRequiresSecretIsolation(command) ||
+    opts.secretVault !== undefined;
+  if (requiresSecretRun && mode === 'bg') {
+    logShellDispatch('isolation.rejected', { reason: 'secret-command-cannot-run-bg' }, argsTrace);
+    throw new Error('RunShell rejected: secret-bearing command requires inline-isolated execution, not bg mode');
+  }
+
   // Explicit inline/bg uses the file-backed runner when its deps are installed;
-  // omitted mode and uninitialized hosts keep the legacy argv path.
-  const deps = mode ? getShellRunnerDeps() : null;
+  // omitted mode, uninitialized hosts, and secret-bearing inline-isolated runs keep the single-command runtime path.
+  const deps = mode && !requiresSecretRun ? getShellRunnerDeps() : null;
   // A bg handle returns immediately, so only blocking paths can hold the turn.
   // Note `mode:'bg'` without runner deps falls through to the blocking legacy path.
   const longSleep = mode === 'bg' && deps ? null : detectLongSleep(command, longSleepWarnSeconds());
@@ -943,19 +965,62 @@ export async function dispatchRunShell(
     return withLongSleepWarning(result, longSleep, bgAvailable, resumeHint);
   }
 
-  const result = await runShell({
-    command: spawnCommand,
-    cwd,
-    timeoutMs,
-    ...(opts.scriptGitRead ? { env: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}),
-    approval,
-    sandbox,
-    network,
-    envPolicy: 'allowlist',
-    signal: opts.signal,
-    runShellSessionId: opts.sessionId,
-    ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
-  }, opts.priorHumanApproval === true);
+  let result: ShellResult;
+  if (requiresSecretRun) {
+    let shellResult: ShellResult | undefined;
+    const secretResult = await runInlineIsolatedSecretCommand({
+      command: spawnCommand,
+      scope: opts.secretScope ?? `runshell:${command[0] ?? 'cmd'}`,
+      parentEnv: process.env,
+      vault: opts.secretVault ?? { lease: () => ({ env: {}, revoke: () => {} }) },
+      env: {
+        ...(explicitEnv ?? {}),
+        ...(opts.scriptGitRead ? { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } : {}),
+      },
+      sandbox,
+      network,
+      exec: async (_cmd, childEnv) => {
+        shellResult = await runShell({
+          command: spawnCommand,
+          cwd,
+          timeoutMs,
+          env: { ...childEnv },
+          approval,
+          sandbox,
+          network,
+          envPolicy: 'exact',
+          signal: opts.signal,
+          runShellSessionId: opts.sessionId,
+          ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+        }, opts.priorHumanApproval === true);
+        return {
+          exitCode: shellResult.exitCode ?? 1,
+          stdout: shellResult.stdout,
+          stderr: shellResult.stderr,
+        };
+      },
+    });
+    const base = shellResult!;
+    result = {
+      ...base,
+      stdout: secretResult.stdout,
+      stderr: secretResult.stderr,
+    };
+  } else {
+    result = await runShell({
+      command: spawnCommand,
+      cwd,
+      timeoutMs,
+      ...(opts.scriptGitRead ? { env: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}),
+      approval,
+      sandbox,
+      network,
+      envPolicy: 'allowlist',
+      signal: opts.signal,
+      runShellSessionId: opts.sessionId,
+      ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+    }, opts.priorHumanApproval === true);
+  }
 
   logShellDispatch(`legacy.${result.outcome}`, { cwd: effectiveCwd, cwdSource }, argsTrace);
   const summary = result.watchdog ? `${result.watchdog.text}\n${formatSummary(result)}` : formatSummary(result);

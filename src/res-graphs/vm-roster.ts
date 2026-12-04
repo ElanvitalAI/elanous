@@ -13,6 +13,7 @@
  *            stage ≠ live: shadow receipt only. A protected host is refused here too (two layers).
  *   report   «클라우드 오늘 $N (VM별)» from the samples · over daily_cost_cap_usd = one incident a day · last-report.json (graph goal)
  */
+import { liveStepdownHold } from './od-stop-door.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,6 +140,8 @@ export function costLine(samples: ReadonlyArray<{ ts: string; host: string; hour
 // ── graph nodes ─────────────────────────────────────────────────────────────────────────────────────────────────
 type ActResult = { status: number | null; stdout: string; stderr: string };
 export interface RosterDeps {
+  /** OD-STOP-ONE-DOOR seam — absent = the live step-down ledger */
+  stepdownHold?: (resRoot: string, host: string) => string | null;
   now: Date; live: boolean; root: string; seatState: string; leases: () => Lease[];
   actuate: (step: string, host: string, tag: string) => ActResult;
   incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string } | null;
@@ -213,6 +216,9 @@ export function rosterStop(d: RosterDeps): Out {
   for (const x of actable) {
     if (x.act === 'warn') { raise(`vm-roster-warn:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why}`); results.push({ host: x.host, kind: x.kind, result: 'warned' }); continue; }
     if (d.policy.protect.includes(x.host)) { results.push({ host: x.host, kind: x.kind, result: 'refused-protect' }); continue; }
+    // OD-STOP-ONE-DOOR: the guardian step-down is the stop door for the on-demand workers it keeps — say so, never stop
+    const held = (d.stepdownHold ?? liveStepdownHold)(d.root, x.host);
+    if (held) { raise(`vm-roster-held:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why} → not stopped: ${held}`); results.push({ host: x.host, kind: x.kind, result: 'held-by-stepdown' }); continue; }
     const r = d.actuate('roster-stop', x.host, `vm-roster:${x.kind}`);
     const result = r.status === 0 ? 'stopped' : `stop-failed(exit ${r.status}) ${(r.stderr || r.stdout).trim().slice(-120)}`;
     line(join(dir(d), 'BOARD.txt'), `${d.now.toISOString()} ☁️ 클라우드 자동 정지 ${x.host} — ${x.why} → ${result}`);

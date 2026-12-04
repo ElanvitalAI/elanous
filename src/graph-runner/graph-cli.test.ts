@@ -367,7 +367,7 @@ test('graph YAML triggers.schedule fires through the workflow scheduler into gra
   }
 }, 30000);
 
-test('graph triggers.webhook fires one graph tick', async () => {
+test('graph triggers.webhook fails closed and directs callers to HOOK-IN', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'graph-cli-webhook-'));
   dirs.push(dir);
   const stateRoot = join(dir, 'state');
@@ -375,35 +375,14 @@ test('graph triggers.webhook fires one graph tick', async () => {
   const executed = join(dir, 'executed');
   writeFileSync(join(dir, 'recipes.yaml'), `a:\n  command: "printf x >> '${executed}'"\n`);
   writeFileSync(graph, `graph_id: cli-webhook\nversion: 1\nentry_node: a\nterminal_nodes: [done]\ntriggers:\n  webhook: { method: POST, path: /hooks/graph }\nnodes:\n  - { node_id: a, kind: agent, recipe: 'cmd:a', max_visits: 1, notify: false }\n  - { node_id: done, kind: gate, max_visits: 1 }\nedges:\n  - { from: a, to: done }\n`);
-  const controller = new AbortController();
-  let out = '';
-  const child = simCli(['--test', stateRoot, 'graph', 'tick', 'graph.yaml', '--webhook'], {
-    mode: 'spawn', allowPaths: [['graph', 'tick']], stateRoot, cwd: dir, timeoutMs: 30_000, signal: controller.signal,
-    onStdout: (chunk) => { out += chunk; },
+  const result = await simCli(['--test', stateRoot, 'graph', 'tick', 'graph.yaml', '--webhook'], {
+    mode: 'spawn', allowPaths: [['graph', 'tick']], stateRoot, cwd: dir, timeoutMs: 30_000,
   });
-  try {
-    const deadline = Date.now() + 20_000;
-    while (!/http:\/\/127\.0\.0\.1:\d+/.test(out) && Date.now() < deadline) {
-      await Bun.sleep(100);
-    }
-    const base = out.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
-    expect(base).toBeDefined();
-    expect(existsSync(executed)).toBe(false);
-    const missing = await fetch(`${base}/hooks/other`, { method: 'POST', body: '{}' });
-    expect(missing.status).toBe(404);
-    expect(existsSync(executed)).toBe(false);
-    const hit = await fetch(`${base}/hooks/graph`, { method: 'POST', body: '{}' });
-    expect(hit.status).toBe(202);
-    const body = await hit.json() as { ok: boolean; runId: string; workflow: string };
-    expect(body).toMatchObject({ ok: true, workflow: 'graph:cli-webhook' });
-    expect(typeof body.runId).toBe('string');
-    expect(readFileSync(executed, 'utf8')).toBe('x');
-    const runs = readdirSync(join(stateRoot, 'graph-runs', 'cli-webhook')).filter(name => name.endsWith('.json'));
-    expect(runs).toEqual([`${body.runId}.json`]);
-  } finally {
-    controller.abort();
-    await child;
-  }
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain('graph tick: webhook-router graph webhook path retired (TRIGGER-WEBHOOK-ONE-DOOR): route plugin graph webhooks through els HOOK-IN (POST /els/v1/hook/<name>)');
+  expect(result.stdout).not.toContain('graph webhook:');
+  expect(existsSync(executed)).toBe(false);
+  expect(existsSync(join(stateRoot, 'graph-runs', 'cli-webhook'))).toBe(false);
 }, 30000);
 
 test('a scheduled mine graph refuses a later peer edit without killing its schedule', async () => {

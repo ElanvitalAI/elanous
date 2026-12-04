@@ -16,7 +16,7 @@
 #   state       → cloud-vm.sh status <host> (read-only · the 6th column is the cloud state) · GUARDIAN-VM-AUTOSCALE-ONOFF verify
 #   image       → TODO actuator (golden image snapshot) — exits 3 until an image API is wired
 set -u
-export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin   # /snap/bin = gcloud on a Linux HQ (12-04: without it the gcp roster probe failed and the VM budget pace missed every GCP VM)
 step=${1:?step}; host=${2:?host}; lease=${3:-manual}
 SS=${ELANOUS_SEAT_STATE:-$HOME/elanous-hq/seat-state}
 ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$@"; }

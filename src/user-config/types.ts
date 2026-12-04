@@ -8,6 +8,7 @@ import type { StreamingMode } from "../session/streaming/stream-compositor.js";
 import type { ModelTier } from "../model-tier/types.js";
 import type { RubricAxis } from "../release-loop/rubric-types.js";
 import type { BashApprovalMode } from './shell.js';
+import type { ModelRole } from './model-roles.js';
 
 // ── SkillRouter (existing) ───────────────────────────────────────────
 
@@ -203,7 +204,7 @@ export interface LLMConfig {
     maxIterations?: number;
   };
   /** LLM-judge memory recall(2026-07-19 · 대표 지시 기본 ON). 세션 턴의 기억 주입이 키워드
-   *  매칭 대신 경량 LLM 의미판정(WSD·claude-code findRelevantMemories 이식)으로 관련 기억을
+   *  매칭 대신 경량 LLM 의미판정(WSD·자체 구현 · Claude Code UX 동작을 본뜸)으로 관련 기억을
    *  고른다. **미설정=ON**(judge 실패 시 키워드 fallback·fail-soft 라 항상 켜도 안전). 끄려면
    *  `enabled: false`. model 미지정 시 luna(경량). `elanous config set llm.memoryJudge.enabled false`. */
   memoryJudge?: {
@@ -259,7 +260,7 @@ export interface LLMConfig {
    *  codex/gemini caps stay tight even in exhaustive mode — their
    *  re-read pathology is real and the docs/HANDOFF measurements show
    *  hard cap is the only reliable brake. claude family swings widest
-   *  because Opus self-regulates well (claude-code-fork pattern). */
+   *  because Opus self-regulates well (as seen in Claude Code's UX). */
   answerPriority?: 'cost' | 'balanced' | 'quality' | 'exhaustive';
   /** Per-family tool-loop budget override. When a field is set it
 	   *  wins over the `answerPriority` mapping; null/0 means "unlimited"
@@ -1209,6 +1210,8 @@ interface McpServerSpecBase {
   id: string;
   /** When false, skip spawn at boot. Defaults to true. */
   enabled?: boolean;
+  /** Allowed Node.js platforms; omitted means all platforms. */
+  os?: NodeJS.Platform[];
   /** Per-server `start()` and `tools/list` deadline in milliseconds. */
   handshakeTimeoutMs?: number;
   /** Explicitly pre-authorized outbound tools for this stable server id.
@@ -1308,35 +1311,11 @@ export interface BackgroundReasoningConfig {
   llm?: BackgroundReasoningLlmConfig;
 }
 
-// ── LSP (Phase L4 of 내부 문서 `ROADMAP-lsp-integration`) ────────────────
-//
-// Multi-language LSP tool surface — typescript-language-server handles
-// TS/JS out of the box; pyright and rust-analyzer entries add Python
-// and Rust when the user installs the respective binaries. Per-language
-// `{ command, args, extensions }` tuples let users override paths,
-// flags, or file extensions without touching code.
-//
-// `enabled: false` at the top level kills the whole tool. Setting a
-// language to `false` keeps the others working while hiding that one
-// from dispatch. idleTimeoutMs is the LSP server pool's reap cadence —
-// default matches the 10-minute value from L3's pool.ts.
-
-export interface LspLanguageConfig {
-  command: string;
-  args?: readonly string[];
-  /** Lower-cased extensions without the leading dot. */
-  extensions: readonly string[];
-}
-
+// Per-language disable switches are independent of the retired server defaults.
 export interface LspConfig {
-  enabled: boolean;
-  typescript: LspLanguageConfig | false;
-  python:     LspLanguageConfig | false;
-  rust:       LspLanguageConfig | false;
-  idleTimeoutMs: number;
-  /** Which language serves workspaceSymbol when no filePath anchor is
-   *  available. Defaults to 'typescript'. */
-  workspaceSymbolLanguage: 'typescript' | 'python' | 'rust';
+  typescript?: false;
+  python?: false;
+  rust?: false;
 }
 
 // ── Voice (2026-04-30) ─────────────────────────────────────────────
@@ -1616,12 +1595,8 @@ export interface AutoReviewConfig {
   };
 }
 
-export type ModelRole = 'implement' | 'review' | 'research' | 'planning' | 'audit' | 'classify' | 'graph-grow' | 'coordinator' | 'guardian';
-
-/** Usage-row role: a ModelRole, or the general (non-research) core-turn role `main` (OP #124624). */
-export type UsageRole = ModelRole | 'main';
-
-export type AgentModelRole = 'coordinator' | 'guardian';
+// ModelRole · UsageRole · AgentModelRole live in the leaf model-roles.ts so llm.ts can name them without this file (CHAIN-CUT-4).
+export type { AgentModelRole, ModelRole, UsageRole } from './model-roles.js';
 
 export interface RoleModelConfig {
   implement?: string;

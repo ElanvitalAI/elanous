@@ -9,7 +9,7 @@ A plugin is a folder of skills — and, for elanous, graphs — that you install
 | `elanous-basics` | Research and everyday skills: web search and crawling (`omni-crawl`), link digests (`omni-digest`), project onboarding (`project-onboarding`), a grilling interviewer (`grill-me`), photo OCR intake (`photo-intake-ocr`), Gmail and Calendar for your own account, plus Drive and Sheets reads (`google-workspace`) | Free |
 | `elanous-media` | Video skills: building videos (`video-builder`) and word-timed motion B-roll (`motion-broll`) | Free |
 | `video-broll` | The first plugin with a graph: cut word-timed motion B-roll into a talking-head video (align words → plan density → author clips with a coding agent → composite → check) | Free |
-| `elanous-hwp` | Korean HWP/HWPX documents: read to Markdown (`hwp-read`), write from templates (`hwp-write`), fill existing forms (`hwp-fill`), plus `to-md`/`from-md` step kinds for graphs | Free |
+| `hangul-docs` | Hangul Docs (HWP · HWPX): read `.hwp`/`.hwpx` to Markdown with tables as JSON and CSV, create `.hwpx` or `.hwp` from Markdown in Korean official layouts, fill existing forms keeping their formatting, convert HWP ⇄ HWPX (`hangul-docs` skill, plus `read`/`create`/`fill`/`convert` step kinds for graphs). Replaces `elanous-hwp` | Free |
 | `job-coach` | Career coaching from an interview: job candidates matched to Korea's NCS competency units, researched courses and a report — a personal mode and an enterprise HRD mode | Free |
 | `elanous-markets` | Market research and asset analysis skills | Listed only — not published yet |
 | [`elanous-essentials`](essential-skills.md) | Five essential skills: `youtube-master`, `omni-crawl`, `omni-digest`, `diagram-master`, `lecture-note-digitizer` — [read the guide](essential-skills.md) | Listed only — not published yet |
@@ -101,3 +101,22 @@ Every marketplace ships `index.sig` next to its `marketplace.json`: an Ed25519 s
 ## For developers
 
 To build and publish your own plugin, see [Build a plugin](build-a-plugin.md).
+
+## Install, check, then try
+
+If you are adding a plugin from a local checkout, first review its `plugin.yaml` manifest and the files it references. A plugin that packages a loop agent uses a `loopAgent` pointer in that manifest to name the agent definition. Installing is a consent boundary: the installer presents declared capabilities for approval, and `--yes` skips that review prompt.
+
+```bash
+elanous plugin add ./path/to/plugin
+elanous plugin list
+```
+
+For an official marketplace package, use its published name instead (for example `elanous plugin add elanous-basics@elanous`). Check the package's capabilities and any required connection settings before approving. Do not paste a secret into a command-line argument; use the plugin credential flow documented above.
+
+To test a graph supplied by the plugin without executing its steps, use the graph dry-run from the directory containing that graph:
+
+```bash
+elanous graph run path/to/plugin/graph.yaml --dry-run
+```
+
+A dry run is a preview of graph execution, not a test of external credentials or service behavior. For plugins that package a loop agent, inspect the agent YAML and its declared rights as well; see [Agent definitions and auditing](loop-agents.md#agent-definitions-and-auditing). When you are finished, remove the plugin with `elanous plugin remove <name>`.

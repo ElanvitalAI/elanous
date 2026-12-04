@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-STALE-SOCKET-TAKEOVER": {
+      "expect": "red",
+      "reason": "Live socket owner must be safely taken over or refused without a service restart loop.",
+      "redReason": "live owner refusal exits nonzero and can restart-loop"
+    }
+  }
+}

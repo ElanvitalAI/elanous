@@ -53,7 +53,7 @@ policies:
 task:
   done_when: ["probe:artifact"]
   budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
-  organs: { ladder: [subagent, child-harness], start: subagent, climb_after_failures: $policies.climb_after }
+  organs: { ladder: [subagent, child-harness], start: subagent, climb_after_failures: $policies.climb_after, deliverable: document }
   secret_scope: []
   memory_scope: { area_key: [repo], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
   pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }

@@ -10,7 +10,7 @@ import { readPendingQuestions } from '../ask-user-question/pending-questions.js'
 import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type HumanProof } from './decision-ledger.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from './approval-signer.js';
 
-export type CardPlatform = 'telegram' | 'discord' | 'webpush';
+export type CardPlatform = 'telegram' | 'discord' | 'slack' | 'webpush';
 export interface CardButton { label: string; data: string }
 export interface CardView { text: string; buttons: CardButton[][] }
 export interface CardRef { chat: string; message: string }
@@ -420,7 +420,7 @@ export class DecisionCardService {
 export function raiserReplyText(e: DecisionEntry, via: CardPlatform): string {
   const option = e.options.find((o) => o.key === e.choice);
   const at = e.decidedAt ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', dateStyle: 'short', timeStyle: 'short' }).format(new Date(e.decidedAt)) : '';
-  return `**[대표]** ${at} KST → ${e.raisedBy.agent} · 결정 ${e.id} «${e.title}» = ${e.choice?.toUpperCase()}) ${option?.label ?? ''}${e.note ? ` · 메모: ${e.note}` : ''} (${via === 'telegram' ? '텔레그램' : '디스코드'})`;
+  return `**[대표]** ${at} KST → ${e.raisedBy.agent} · 결정 ${e.id} «${e.title}» = ${e.choice?.toUpperCase()}) ${option?.label ?? ''}${e.note ? ` · 메모: ${e.note}` : ''} (${via === 'telegram' ? '텔레그램' : via === 'slack' ? '슬랙' : '디스코드'})`;
 }
 
 export function ghPrReplier(target: string, run: (args: string[], stdin: string) => Promise<number> = runGh): (e: DecisionEntry, via: CardPlatform) => Promise<void> {

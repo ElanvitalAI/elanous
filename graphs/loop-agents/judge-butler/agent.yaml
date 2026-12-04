@@ -15,7 +15,7 @@ manifest:
   requires:
     executor: loop-agent@3.1
     kits: [kpi]
-    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.dispatch, risk-report.respond]
+    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.ready, loop-scale-out.dispatch, risk-report.respond]
     facts: []
   provides:
     agent: judge-butler
@@ -160,15 +160,16 @@ body:
     - { node_id: reflect, kind: reflect, optional: true }        # did the HOLD owner act on my last proposals?
     - { node_id: plan, kind: plan, optional: true }              # mail the owner · go to the L0 at once · fold into the digest
     - { node_id: learn, kind: learn-knowhow, optional: true }
-    # JUDGE-SCALE-OUT-WIRE (대표 12-01 17:3x): the scale-out dispatch runs after the tick on ok AND fail/error — a failed butler tick
-    # (retry-wait) no longer stops the scale-out with it (the shared door walks the body · kind-runners.ts runAgentBody; the door
-    # still exits non-zero when the tick failed). Numbers = scale: below · host room / budget / review cap = GUARDIAN.
+    # The readiness node checks the queue age after tick ok or failure; unfinished dispatches also enter recovery.
+    # Numbers come from scale: · host room / budget / review cap come from GUARDIAN.
+    - { node_id: scale-ready, kind: loop-scale-out.ready, max_visits: 1 }
     - { node_id: scale, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: done, kind: gate }
     - { node_id: failed, kind: gate }
   edges:
-    - { from: tick, on: outcome, map: { ok: scale, fail: scale, error: scale } }
+    - { from: tick, on: outcome, map: { ok: scale-ready, fail: scale-ready, error: scale-ready } }
+    - { from: scale-ready, on: outcome, map: { ok: scale, wait: risk-respond, error: failed } }
     - { from: scale, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:                            # for one HOLD-narrowing proposal (security-4 · L0 escalations · ✋ answers are never planned)

@@ -33,7 +33,9 @@ function fixture(approval = false) {
   writeFileSync(join(plugin, 'plugin.ts'), 'export default {}');
   writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({
     id: 'fixture-provider', name: 'fixture-provider', version: '1.0.0', main: './plugin.ts',
-    extensions: { 'ai.elanous': { graphs: ['graph/read.yaml'], graphProviders: {
+    extensions: { 'ai.elanous': { graphs: ['graph/read.yaml'], capabilities: ['store'],
+      graphManifests: { 'absorb-suggest-list': { purpose: 'Read member suggestions', allow: { recipes: [] }, hitl: approval ? ['approval'] : [] } },
+      graphProviders: {
       'graph/read.yaml': { module: modulePath, factory: 'createAbsorbReadMemberRegistry' },
     } } },
   }));

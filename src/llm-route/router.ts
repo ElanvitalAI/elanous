@@ -319,6 +319,8 @@ export interface RouterPorts {
   refreshCredential?(route: string, def: RouteDef): boolean;
   /** LLM-ACCOUNT-POLICY-YAML — the account decision's veto for a route (null = allowed). */
   veto?(def: RouteDef): string | null;
+  /** GUARDIAN-BRAIN-ROUTER — the brain door's receptor: a route failure is also a brain-observed fact on this host. */
+  receptor?(route: string, error: string): void;
 }
 
 export interface Decision extends Pick { readonly refreshed: boolean; readonly alarmSent: boolean }
@@ -362,6 +364,7 @@ export function reportResult(ports: RouterPorts, route: string, result: { ok: tr
   }
   const cls = classifyFailure(result.error);
   state = { ...state, health: markFail(state.health, route, { at, class: cls, error: result.error, ...(result.ref ? { ref: result.ref } : {}) }) };
+  ports.receptor?.(route, result.error);
   const plan = planRepair(state.health, ports.policy, route, cls, nowMs);
   const def = ports.policy.routes[route];
   let repair: FailureReport['repair'] = null; let cardSent = false;

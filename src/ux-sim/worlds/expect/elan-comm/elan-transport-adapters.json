@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-comm/ELAN-TRANSPORT-ADAPTERS": {
+      "expect": "red",
+      "reason": "The organ store has no four-body transport adapter entry point yet; bind the scene seam when the product API lands.",
+      "redReason": "four body transport adapters with send and receive are not implemented"
+    }
+  }
+}

@@ -8,7 +8,7 @@ import { ensureCliSession } from '../../../session/chat.js';
 import { loadSession } from '../../../session/index.js';
 import { getUserConfig } from '../../../user-config.js';
 import { runRepl } from '../../../repl/index.js';
-import type { LLMProvider } from '../../../llm.js';
+import type { LLMProvider } from '../../../llm/types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'S3-TURN', title: 'background Agent completion reaches the next real REPL turn',

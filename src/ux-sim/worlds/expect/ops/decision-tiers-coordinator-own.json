@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DECISION-TIERS-COORDINATOR-OWN": {
+      "expect": "red",
+      "reason": "The fed KPI must expose first-class decision latency p95 and ownerless signals.",
+      "redReason": "fed kpi does not report first-class latency p95 and ownerless signals"
+    }
+  }
+}

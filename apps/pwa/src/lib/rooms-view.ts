@@ -26,6 +26,22 @@ export function threadReplyCounts(messages: readonly RoomMessageView[]): Map<str
   return counts;
 }
 
+/** Keep unread messages unread while this room is open in a background tab. */
+export function trackVisibleRoomReads(
+  visibility: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>,
+  markRead: (seq: number) => void,
+): { observe: (seq: number) => void; dispose: () => void } {
+  let latest = 0;
+  const flush = () => {
+    if (visibility.visibilityState === 'visible' && latest > 0) markRead(latest);
+  };
+  visibility.addEventListener('visibilitychange', flush);
+  return {
+    observe(seq) { latest = Math.max(latest, seq); flush(); },
+    dispose() { visibility.removeEventListener('visibilitychange', flush); },
+  };
+}
+
 // ── ROOMS-SLACK-LIKE ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Local calendar day of a timestamp (day separators). */

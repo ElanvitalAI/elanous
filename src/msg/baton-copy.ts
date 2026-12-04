@@ -4,7 +4,7 @@
 // Boundary-clean: reads baton.json directly via node:fs with zero src/els/ imports (respects src/els/boundary.test.ts).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MessageEnvelope } from './msg-store.js';
+import type { MessageEnvelope } from './msg-envelope.js';
 
 export const BATON_COPY_REF_PREFIX = 'baton-copy-of:';
 const SEAT_RE = /^[A-Z][A-Z0-9_-]{0,63}$/;

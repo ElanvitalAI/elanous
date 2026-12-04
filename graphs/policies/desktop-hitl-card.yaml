@@ -1,0 +1,63 @@
+# DESKTOP-HITL-CARD (0.4.6 P0 UX · 대표 12-04 05:37 «엘란 무대를 지금 시작») — one decision, three surfaces, one answer closes all.
+# S: an Elan in an organ run stops on `human.needed` (organ-event@1). The Work board showed it in «Review · Needs you», Rooms
+#    cards (#42324) only kept a decision id, and the decision ledger, Telegram and phone push never heard of an Elan's ask.
+# C: the person saw the same question in up to four places with no shared identity — answering one left the others open,
+#    and every ask pushed equally loud whatever its weight.
+# Q: how does one ask become exactly one decision that every surface shows by the same id, closes together, and notifies
+#    only as loudly as its tier deserves?
+# A: this file — the Work store raises one decision-ledger entry per ask (refs `organ-ask:<organ>:<gen>:<node>:<seq>`), the
+#    board keys the Needs you card by that decision id, an answer anywhere (Work card · Rooms card · Telegram · phone)
+#    decides the ledger, and the store appends `human.replied` so the Elan resumes. Notification strength = the tier row.
+# Read by src/work-canvas/hitl.ts (daemon) and mirrored by apps/pwa/src/lib/hitl-card.ts (the page) — a malformed file
+# throws at load (no fallback numbers in code).
+version: 1
+
+# Tier → which surfaces carry the decision. The inline tile card and the Work «Needs you» column always show an open
+# decision; these switches are the extra, louder surfaces. Tier names = graphs/policies/decision-routing.yaml tiers.
+#   badge     the rail badge (left rail «Work») and the right-panel Work tab count
+#   os        an OS notification while the desktop app / browser tab is not focused
+#   push      the phone PWA web push (the webpush decision transport)
+#   telegram  the Telegram decision card (fallback when the phone is away)
+tiers:
+  auto:        { badge: false, os: false, push: false, telegram: false }
+  delegated:   { badge: true,  os: false, push: false, telegram: false }
+  first_class: { badge: true,  os: true,  push: true,  telegram: true }
+
+# A decision with no `tier:<name>` ref (every decision raised before this cell — seat cards, release proofs) keeps today's
+# behaviour: it is first class. An Elan ask with no `tier` field gets ask_default_tier.
+untagged_tier: first_class
+ask_default_tier: delegated
+# Ledger categories that are always first class, whatever the ask says (decision-routing.yaml first_class.crown_categories).
+first_class_categories: [money, security, secret, irreversible, publish]
+
+ask:
+  # An ask without its own options gets these (2–3 closed choices — the decision ledger keys are single letters a, b, c).
+  default_options:
+    - { key: a, label: Go ahead, consequence: The Elan continues with its plan }
+    - { key: b, label: Hold, consequence: The Elan waits and the organ keeps the unit open }
+  # The option the card marks as the default when the ask names none (must be one of the option keys).
+  default_choice: a
+  # Deadline when the ask gives none: this many minutes after the ask (per tier; auto never raises a card).
+  due_min:
+    delegated: 30
+    first_class: 30
+  # Ledger category of an ask that names none.
+  category: other
+  # One option label at most this many characters (Rooms cards cut at 40 — graphs/policies/rooms.yaml cardLabelMaxChars).
+  label_max_chars: 40
+  # At most this many options on one card.
+  options_max: 3
+
+sync:
+  # The daemon checks open asks against the ledger this often (an answer on Telegram or the phone closes the Work card and
+  # resumes the Elan within this window even when no page is open).
+  every_ms: 5000
+  # Organs scanned per sync (most recent first).
+  organs_max: 50
+
+page:
+  # The page refreshes open decisions (rail badge · OS notification) this often while visible / hidden.
+  poll_visible_ms: 10000
+  poll_hidden_ms: 30000
+  # The amber pulse of an open card: one breath every this many ms (prefers-reduced-motion = no pulse).
+  pulse_ms: 1600

@@ -328,3 +328,12 @@ test('S5 sim-world WORKER-S5-MISSION-LIFECYCLE passes for seeds 1..5 across --en
     }
   }
 }, 30_000); // Source: device.test.ts inline sim-world timeout budget for loaded gate host.
+
+test('claude stream-json nested tool_use / tool_result become tool start / end (the raw line stays an output event)', () => {
+  const start = '{"type":"assistant","message":{"content":[{"type":"text","text":"writing"},{"type":"tool_use","id":"t1","name":"Write","input":{}}]}}';
+  const end = '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}';
+  const text = '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}';
+  expect(parseMissionStreamWorkerEvents(start, 'stdout').map((e) => (e.kind === 'tool' ? `tool:${e.name}:${e.phase}` : e.kind))).toEqual(['tool:Write:start', 'output']);
+  expect(parseMissionStreamWorkerEvents(end, 'stdout').map((e) => (e.kind === 'tool' ? `tool:${e.name}:${e.phase}` : e.kind))).toEqual(['tool:tool:end', 'output']);
+  expect(parseMissionStreamWorkerEvents(text, 'stdout').map((e) => e.kind)).toEqual(['output']);
+});

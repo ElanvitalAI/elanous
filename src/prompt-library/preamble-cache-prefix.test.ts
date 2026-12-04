@@ -31,11 +31,11 @@ function preambleText(opts: Record<string, unknown> = {}, throughTree = false): 
 }
 
 const VARIANTS: Array<[string, Record<string, unknown>]> = [
-  ['modelFamily=claude', { modelFamily: 'claude' }],
+  ['modelFamily=gemini', { modelFamily: 'gemini' }],
   ['modelFamily=codex', { modelFamily: 'codex' }],
   ['enabledTools 하나', { enabledTools: ['Read'] }],
   ['enabledTools 둘', { enabledTools: ['Read', 'Bash'] }],
-  ['둘 다', { modelFamily: 'claude', enabledTools: ['Read', 'Bash'] }],
+  ['둘 다', { modelFamily: 'gemini', enabledTools: ['Read', 'Bash'] }],
 ];
 
 describe('sub-agent 프리앰블 — 자식마다 달라지는 것은 «뒤»에 붙는다(캐시 접두 보존)', () => {
@@ -67,7 +67,7 @@ describe('sub-agent 프리앰블 — 자식마다 달라지는 것은 «뒤»에
         expect(variant).not.toBe(preambleText({ enabledTools: opts.enabledTools }));
       }
       if (opts.enabledTools) {
-        expect(variant).toContain('# Session-specific guidance');
+        expect(variant).toContain('# Notes on the tools in this session');
         expect(variant).not.toContain('## Chat without tools');
       }
     }

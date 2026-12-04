@@ -1,0 +1,23 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-TRAIN-V2-FLAKY-VS-REAL
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-AUTOPSY-LESSON
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-SECURITY-REVIEW
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-ARG-SHRINK
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-ARG-HOST
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-SPECULATIVE-KEPT
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-SPECULATIVE-INVALIDATED
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-PREEMPTED-SHARD
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-V2-QUEUE-VS-V1
+    module: src/ux-sim/sim-world/land/land-train-v2.ts

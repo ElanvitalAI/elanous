@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-LEDGER-STALE-CLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "A dead holder releases its claim before the wall budget expires (pid liveness · lease); a live holder keeps it."
+    }
+  }
+}

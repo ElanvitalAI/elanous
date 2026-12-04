@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-VIEW-NO-GARBAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Rail reconcile leaves 0 old-install loop views and one per agent; open twice keeps one pane; a live unclaimed holder is reaped on Linux while young, reused-pid and claimed residue stay. Does not drive the els server close path or measure CPU."
+    }
+  }
+}

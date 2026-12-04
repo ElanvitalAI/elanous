@@ -289,7 +289,19 @@ export function churnTop(policy: RegistryPolicy, cwd = process.cwd()): string[] 
     return kit.sharedRead(`churn-top:${cwd}:${policy.autoWindowDays}:${policy.autoTop}`, { ttlMs: kit.gitReadTtlMs('churn_top') }, compute);
   } catch { return compute(); }
 }
-export const isRegistryFile = (path: string, list: readonly string[] = registryFiles()): boolean => list.includes(path);
+/** registry_files.patterns — globs of keyed registries (sim packs · scenario lists) that merge by key like `paths` (never churn-hot by themselves). */
+let patternCache: RegExp[] | null = null;
+export function registryPatterns(policyText?: string): RegExp[] {
+  if (policyText === undefined && patternCache) return patternCache;
+  let text = policyText;
+  if (text === undefined) { try { text = readFileSync(REGISTRY_POLICY_PATH, 'utf8'); } catch { text = ''; } }
+  let globs: string[] = [];
+  try { const r = (parseYaml(text) as Record<string, any>)?.registry_files?.patterns; globs = Array.isArray(r) ? r.map(String) : []; } catch { globs = []; }
+  const res = globs.map((g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '(?:.*/)?')}$`));
+  if (policyText === undefined) patternCache = res;
+  return res;
+}
+export const isRegistryFile = (path: string, list: readonly string[] = registryFiles()): boolean => list.includes(path) || registryPatterns().some((re) => re.test(path));
 let hotCache: { hot: string[]; registries: string[] } | null = null;
 /** Hot files (③ prediction · ④ record): the registry list ⊕ the whole 7-day churn top (code files too) · registries = the
  *  subset that merges by key. Once per process (git log) · fail-open to the policy paths. */

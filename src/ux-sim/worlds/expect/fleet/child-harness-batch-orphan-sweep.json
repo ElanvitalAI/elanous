@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-BATCH-ORPHAN-SWEEP": {
+      "expect": "red",
+      "reason": "A restarted fleet has no recovery binding for previously spawned child capsules.",
+      "redReason": "restart does not mark the orphan child registry row terminal"
+    }
+  }
+}

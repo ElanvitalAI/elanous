@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SINGLE-MACHINE-FIRST-PROFILE": {
+      "expect": "red",
+      "reason": "The named 16 GB single-PC simulation world has not been registered; guide and memory checks run independently.",
+      "redReason": "single-pc-16g sim world is not registered"
+    }
+  }
+}

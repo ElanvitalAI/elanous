@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-PROMOTE-PREFLIGHT-FIRST": {
+      "expect": "red",
+      "reason": "Linux target service preflight must recognize the four systemd user units.",
+      "redReason": "Linux systemd user units are checked as launchd plists"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import { mockSeatPtySequence } from "../src/ux-sim/mock-seat-pty-sequence.js";
 import { requestEls } from "../src/els/client.js";
-import { elsSocketPath } from "../src/els/server.js";
+import { elsSocketPath } from "../src/els/protocol.js";
 // Run in a disposable checkout on a test host. The 30 samples are a shell
 // echo through an isolated ELS PTY, not a measure of physical display latency.
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";

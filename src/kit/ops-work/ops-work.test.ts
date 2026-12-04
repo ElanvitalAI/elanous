@@ -14,6 +14,8 @@ import { lintOpsHeader, liaisonActorKinds, listOpsWork, loadOpsWorkPolicy, opsAr
 import { liveShell, readStepContext, runOpsStep, type ShellPort, type ShellResult } from './step.js';
 import { readArgLedger, superviseOpsRun } from './supervise.js';
 import { censusTick, collectSightings, proposedOwner, registeredPaths } from './census.js';
+import { rankHostsByCapacity } from '../../land-graph/land-check-hosts.js';
+import { runRemoteCheck, type RemoteIo } from '../../land-graph/land-checks-remote.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const graph = (id: string) => join(REPO, 'graphs', 'ops', `${id}.yaml`);
@@ -54,6 +56,49 @@ function runDeps(u: ReturnType<typeof universe>, w: ReturnType<typeof world>) {
     return { stdout: `${JSON.stringify(r)}\n`, stderr: '', exitCode: 0 };
   } } as never;
 }
+test.each(['none', 'tsc', 'isolation'] as const)('direct land graph: capacity-selected checks, failure=%s', async (failure) => {
+  const u = universe(); const w = world({ 'batch-receipt': [{ rc: 3 }] });
+  const now = Date.parse('2026-12-04T00:30:00Z'); const at = '2026-12-04T00:26:00Z';
+  const hosts = rankHostsByCapacity([
+    { host: 'mbp', ncpu: 12, load1: 5, loadAt: at, health: 'healthy' },
+    { host: 'gcp4', ncpu: 32, load1: 2, loadAt: at, health: 'healthy' },
+    { host: 'hq', ncpu: 64, load1: 1, loadAt: at, health: 'healthy', hq: true },
+  ], { minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15 }, now).ordered;
+  expect(hosts).toEqual(['gcp4', 'mbp']);
+  const events: string[] = []; const head = 'a'.repeat(40); const main = 'b'.repeat(40);
+  const io: RemoteIo = {
+    createBundle: () => '/tmp/sim/check.bundle', copy: () => true, removeLocal: () => {}, now: () => now,
+    probe: host => { events.push(`probe@${host}`); return { status: 0, stdout: host === 'gcp4' ? '131072000\n104857600\n0\n0' : '33554432\n26214400\n0\n0' }; },
+    ssh: (host, _args, script) => { const kind = script.endsWith('isolation-remote.sh') ? 'isolation' : 'tsc'; events.push(`${kind}@${host}`); const failed = failure === kind; return { status: failed ? 1 : 0, stdout: `${kind.toUpperCase()}_PREFLIGHT result=${failed ? 'failed' : 'passed'} main=${main} head=${head}\n`, stderr: '' }; },
+  };
+  const base = w.shell;
+  w.shell = async (body, opts) => {
+    const node = String(opts.env.OPS_NODE);
+    if (node === 'tsc-preflight' || node === 'isolation') {
+      expect(body).toContain('land-checks-remote.ts');
+      const kind = node === 'tsc-preflight' ? 'tsc' : 'isolation';
+      const result = runRemoteCheck(kind, { pr: '42400', head, main, tree: '/repo', hosts }, io, {
+        sshConnectTimeoutSec: 10, copyTimeoutSec: 60, timeoutSec: { tsc: 900, isolation: 900 },
+        slots: { memReserveGb: 16, memGb: { tsc: 9, isolation: 3 } },
+      });
+      return { rc: result.rc, stdout: result.line, stderr: '', timedOut: false };
+    }
+    if (node === 'merge') { expect(body).toContain('src/land-guard/direct-land-git.ts merge'); events.push('merge@hq'); }
+    return base(body, opts);
+  };
+  const r = await runGraph(graph('direct-land'), { quiet: true, input: { pr: '42400', title: 'sim', head }, deps: runDeps(u, w) });
+  if (failure === 'none') {
+    expect(r.status).toBe('done');
+    expect(r.path).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge', 'done']);
+    expect(events).toEqual(['probe@gcp4', 'tsc@gcp4', 'probe@gcp4', 'isolation@gcp4', 'merge@hq']);
+  } else {
+    expect(r.path).not.toContain('merge');
+    expect(events).toEqual(failure === 'tsc'
+      ? ['probe@gcp4', 'tsc@gcp4']
+      : ['probe@gcp4', 'tsc@gcp4', 'probe@gcp4', 'isolation@gcp4']);
+  }
+});
+
 const ledgerRows = (u: ReturnType<typeof universe>, id: string) =>
   readFileSync(join(u.root, 'ops-graphs', `${id}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
 

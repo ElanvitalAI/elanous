@@ -11,6 +11,9 @@ unm(){ echo "TSC_PREFLIGHT result=unmeasured reason=$*"; exit 2; }
 cleanup(){ git -C "$SRC" worktree remove --force "$WT" >/dev/null 2>&1; git -C "$SRC" worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMP" "$WT" "$BT"; [ "$BUNDLE" != - ] && rm -f "$BUNDLE"; git -C "$SRC" worktree prune >/dev/null 2>&1; }
 trap cleanup EXIT
 cd "$SRC" || unm "no-source-tree:$SRC"
+# mirror-fresh (12-04 07:5x · gcp3/gcp4 mirror had no sync job, main 2 days old): when origin is a local mirror, pull main into it
+# from the mirror's own upstream first, so the host judges on today's main (the bundle also carries main · belt and braces).
+MIR=$(git remote get-url origin 2>/dev/null); [ -d "$MIR" ] && timeout 120 git -C "$MIR" fetch -q origin "+refs/heads/main:refs/heads/main" 2>/dev/null || true
 git fetch -q origin main 2>/dev/null || true
 # The bundle carries the PR head AND the land's main (a host's origin can be a lagging mirror) — import it before judging.
 if [ "$BUNDLE" != - ] && { ! git cat-file -e "${MAIN}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; }; then
@@ -46,9 +49,13 @@ norm(){  # ci-typecheck-main-delta.sh 와 같은 awk(줄·열 drift 만 무시)
     END { flush() }' "$1" | LC_ALL=C sort
 }
 run_tsc(){  # $1 tree $2 log → rc 0/1/2 (그 밖은 미측정)
-  # 12-03 Claude OP: gcp4(44GB) OOM — 전체 tsc(~9GB)도 호스트 heavy-slot tsc 상한을 탄다(있을 때만 · 없으면 그대로)
-  local rc hs=$HOME/elanous-hq/seat-state/K-EAST/tools/heavy-slot.py; local -a gate=(); [ -f "$hs" ] && gate=(python3 "$hs" --class tsc --)
-  if (cd "$1" && NODE_OPTIONS='--max-old-space-size=12288' "${gate[@]}" bunx tsc --noEmit --pretty false) >"$2" 2>&1; then rc=0; else rc=$?; fi
+  # The integration tree may predate radius; use the host checkout's current
+  # slot runner, not the old optional heavy-slot ledger. Never run unaccounted.
+  local rc runner="$SRC/scripts/land/tsc-radius.ts"
+  if [ ! -f "$runner" ] || [ ! -f "$SRC/graphs/policies/tsc-radius.yaml" ]; then
+    echo 'TSC_SLOT refused reason=host-slot-runner-unavailable' >"$2"; echo 75; return
+  fi
+  if (cd "$1" && NODE_OPTIONS='--max-old-space-size=12288' bun "$runner" slot --kind land-full --owner "land-legacy:$PR" -- bunx tsc --noEmit --pretty false) >"$2" 2>&1; then rc=0; else rc=$?; fi
   echo $rc
 }
 

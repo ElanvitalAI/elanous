@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { applyMention, cardsToRefresh, dmPeer, hasEnterpriseSpace, keepNamed, mentionCandidates, mentionName, mentionQuery, roomsApi, roomsErrorText, senderLabel } from './rooms-client';
-import { dayLabel, firstUnreadSeq, groupRoomMessages, lastOwnMessage, mergeChanged, quickSwitch, reactionChips, threadReplyCounts } from './rooms-view';
+import { dayLabel, firstUnreadSeq, groupRoomMessages, lastOwnMessage, mergeChanged, quickSwitch, reactionChips, threadReplyCounts, trackVisibleRoomReads } from './rooms-view';
 
 // ROOMS-PWA-VIEW — expectations are literals (rule 11).
 const catalog = { agents: [{ address: 'agent:codex', label: 'Codex', runtime: 'cli' }, { address: 'agent:claude', label: 'Claude', runtime: 'cli' }], families: ['elan:', 'seat:', 'hand:'] };
@@ -53,6 +53,31 @@ describe('decision cards', () => {
     expect(cardsToRefresh([line], [card], {}).map((m) => m.id)).toEqual(['c1']);
     expect(cardsToRefresh([line], [card], { c1: { choice: 'approve' } })).toEqual([]);
     expect(cardsToRefresh([{ ...line, replyTo: 'other' }], [card], {})).toEqual([]);
+  });
+});
+
+describe('room read visibility', () => {
+  test('background messages stay unread until visible; room cleanup removes the listener', () => {
+    class Visibility extends EventTarget {
+      visibilityState: DocumentVisibilityState = 'hidden';
+    }
+    const visibility = new Visibility();
+    const marked: number[] = [];
+    const reads = trackVisibleRoomReads(visibility as Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, (seq) => marked.push(seq));
+    reads.observe(2);
+    reads.observe(5);
+    expect(marked).toEqual([]);
+    visibility.visibilityState = 'visible';
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    expect(marked).toEqual([5]);
+    reads.observe(6);
+    expect(marked).toEqual([5, 6]);
+    visibility.visibilityState = 'hidden';
+    reads.observe(7);
+    reads.dispose();
+    visibility.visibilityState = 'visible';
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    expect(marked).toEqual([5, 6]);
   });
 });
 

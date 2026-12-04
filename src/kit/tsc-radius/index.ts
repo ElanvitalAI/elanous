@@ -23,6 +23,7 @@ export interface TscRadiusPolicy {
   baseCache: { dir: string; lockWaitSec: number; keepHours: number };
   slots: { dir: string; memReserveGb: number; lockStaleSec: number; pollSec: number; waitSec: number; gb: Record<SlotKind, number>; gbTsgo: Record<SlotKind, number>; leaseSec: Record<SlotKind, number> };
   compiler: { tsgoPackage: string; tsgoVersion: string };
+  dts: { dir: string; lockWaitSec: number; keep: number; keepHours: number; maxReuseCommits: number; maxReuseChanged: number };
 }
 
 function record(value: unknown, key: string): Record<string, unknown> {
@@ -74,6 +75,14 @@ export function parseTscRadiusPolicy(source: string): TscRadiusPolicy {
       gbTsgo: perKind(s.gb_tsgo, 'slots.gb_tsgo'),
       leaseSec: perKind(s.lease_sec, 'slots.lease_sec'),
     },
+    dts: (() => {
+      const d = record(doc.dts, 'dts');
+      return {
+        dir: text(d.dir, 'dts.dir'), lockWaitSec: positive(d.lock_wait_sec, 'dts.lock_wait_sec'), keep: positive(d.keep, 'dts.keep'),
+        keepHours: positive(d.keep_hours, 'dts.keep_hours'), maxReuseCommits: positive(d.max_reuse_commits, 'dts.max_reuse_commits'),
+        maxReuseChanged: positive(d.max_reuse_changed, 'dts.max_reuse_changed'),
+      };
+    })(),
     compiler: (() => {
       const c = record(doc.compiler, 'compiler');
       const version = text(c.tsgo_version, 'compiler.tsgo_version');
@@ -222,13 +231,22 @@ export function writeBaseCacheOk(body: string, rc: number): string {
 
 // ── slot ledger ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface SlotEntry { id: string; pid: number; kind: SlotKind; gb: number; startedAt: number; owner: string }
+export interface SlotEntry { id: string; pid: number; kind: SlotKind; gb: number; startedAt: number; owner: string; processIdentity?: string; retainOnOwnerDeath?: true }
 export interface HostMemory { totalGb: number; availableGb: number }
 export type SlotVerdict = { ok: true; why: string; capGb: number; usedGb: number } | { ok: false; why: string; capGb: number; usedGb: number };
 
-/** Pure. Entries whose pid is gone or whose lease ran out are dead — they hold no slot. */
-export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots']): SlotEntry[] {
-  return entries.filter((e) => alive(e.pid) && now - e.startedAt < policy.leaseSec[e.kind] * 1000);
+/** Legacy ports use lease expiry; identity-aware ports retain uncertain holders and reclaim only a proven reused PID. */
+export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots'], identity?: (pid: number) => string | undefined): SlotEntry[] {
+  return entries.filter((e) => {
+    // A dead or reused launcher PID says nothing about surviving compiler descendants.
+    // Protected entries require explicit release, or operator recovery after verifying the whole process tree.
+    if (e.retainOnOwnerDeath) return true;
+    if (!alive(e.pid)) return false;
+    if (now - e.startedAt < policy.leaseSec[e.kind] * 1000) return true;
+    if (!identity) return false;
+    const current = identity(e.pid);
+    return !e.processIdentity || !current || current === e.processIdentity;
+  });
 }
 
 /**
@@ -246,8 +264,11 @@ export function admitSlot(kind: SlotKind, live: readonly SlotEntry[], mem: HostM
 export interface SlotPorts {
   now(): number;
   alive(pid: number): boolean;
+  identity?(pid: number): string | undefined;
+  /** Real compiler launchers can outlive their parent; retain their reservation after parent death. */
+  retainOnOwnerDeath?: true;
   memory(): HostMemory;
-  /** Exclusive ledger lock: true = held. Stale locks (holder died) are broken by the port per `lock_stale_sec`. */
+  /** Exclusive ledger lock: true = held. Live ports require fenced operator recovery of stale locks. */
   lock(): boolean;
   unlock(): void;
   read(): SlotEntry[];
@@ -271,10 +292,10 @@ export function acquireSlot(kind: SlotKind, holder: { pid: number; owner: string
     if (ports.lock()) {
       try {
         const now = ports.now();
-        const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy);
+        const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy, ports.identity);
         const verdict = admitSlot(kind, live, ports.memory(), policy, need);
         if (verdict.ok) {
-          const entry: SlotEntry = { id: `${holder.pid}-${now}-${++slotSeq}`, pid: holder.pid, kind, gb: need, startedAt: now, owner: holder.owner };
+          const entry: SlotEntry = { id: `${holder.pid}-${now}-${++slotSeq}`, pid: holder.pid, kind, gb: need, startedAt: now, owner: holder.owner, processIdentity: ports.identity?.(holder.pid), retainOnOwnerDeath: ports.retainOnOwnerDeath };
           ports.write([...live, entry]);
           ports.log(`TSC_SLOT acquired kind=${kind} owner=${holder.owner} ${verdict.why} waited=${Math.round((now - started) / 1000)}s`);
           return { ok: true, entry, waitedMs: now - started };
@@ -296,8 +317,8 @@ export function acquireSlot(kind: SlotKind, holder: { pid: number; owner: string
 export function releaseSlot(entry: SlotEntry, ports: SlotPorts, policy: TscRadiusPolicy['slots']): void {
   const deadline = ports.now() + policy.lockStaleSec * 1000;
   while (!ports.lock()) {
-    // Never leave without releasing while the lock can still be had — a leaked entry would hold its GB until its lease ends.
-    if (ports.now() >= deadline) { ports.log(`TSC_SLOT release-skipped id=${entry.id} (lock busy · lease ${policy.leaseSec[entry.kind]}s frees it)`); return; }
+    // Protected entries require operator recovery if the release cannot take the lock.
+    if (ports.now() >= deadline) { ports.log(`TSC_SLOT release-skipped id=${entry.id} (lock busy · ${entry.retainOnOwnerDeath ? 'operator recovery required' : 'retained until holder exits'})`); return; }
     ports.sleep(200);
   }
   try { ports.write(ports.read().filter((e) => e.id !== entry.id)); }

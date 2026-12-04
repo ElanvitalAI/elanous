@@ -1,7 +1,7 @@
 // LOOP-AGENT v3 — run a v2-shell supervisor from its agent.yaml (YAML-SUPERVISORS-DEF · 대표 11-27 12:0x).
 // The agent.yaml is the definition: its policies override every number of the v2 card and are in force for the tick
 // (`pv()` in the body), its body graph is the order of the tick steps, its supervisor is an org duty. No agent.yaml → the
-// v2 card as before. A refused agent.yaml → the v2 card AND one deduped L0 card with the lint errors (never silent).
+// v2 card as before. A refused agent.yaml posts one deduped L0 card; unsupported subgraph calls also stop the tick.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { goalYamlParity } from './card-gen.js';
@@ -11,6 +11,7 @@ import { tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickG
 import { lintAgentDir, refusalReport, supervisorSeat, type AgentMemoryConfig, type AgentSoul, type CompiledAgent, type LintResult } from './agent-yaml.js';
 import { smartConfig } from './smart.js';
 import { nodeKind } from './node-kinds.js';
+import { createWorkerWatchBody, liveWorkerWatchDeps, type WorkerWatchDeps } from './worker-watch-kind.js';
 
 /** `opts.parity` (lint CLI · rail · OP world card): also refuse a goal.yaml that is not what agent.yaml generates. The tick
  *  path leaves it off — agent.yaml is the truth; a stale fallback card must not stop the agent (it is a lint failure). */
@@ -25,6 +26,11 @@ export function lintSupervisor(id: string, root = cardsRoot(), opts: { parity?: 
 
 /** agent.yaml body → the tick graph (node kinds with a v2-shell step · `gate` = terminal/join). */
 export function graphOf(c: CompiledAgent): TickGraph {
+  // Do not turn a subgraph into a successful no-op gate if a caller bypasses lint.
+  // Remove only when the tick executor actually delegates to the graph runner.
+  if (c.body.nodes.some(n => n.kind === 'subgraph')) {
+    throw new Error('subgraph calls are not supported by the supervisor tick executor');
+  }
   return {
     entry: c.body.entry, terminal: c.body.terminal,
     nodes: c.body.nodes.map(n => ({ node_id: n.node_id, step: (nodeKind(n.kind)?.step ?? 'gate') as TickStep | 'gate', kind: n.kind, ...(n.max_visits !== undefined ? { max_visits: n.max_visits } : {}) })),
@@ -54,7 +60,8 @@ export function cardFromCompiled(card: AgentCard, c: CompiledAgent, orgPath?: st
 }
 
 export interface SupervisorDef {
-  readonly card: AgentCard; readonly graph?: TickGraph; readonly policies?: Readonly<Record<string, number>>; readonly refused?: { key: string; to: string; body: string };
+  readonly workers?: import('./worker-watch-kind.js').WorkersTarget;
+  readonly card: AgentCard; readonly graph?: TickGraph; readonly policies?: Readonly<Record<string, number>>; readonly refused?: { key: string; to: string; body: string }; readonly unsafeFallback?: boolean;
   /** LOOP-AGENT-V3-SMART-2: the hook nodes the shell runs (null = the agent.yaml declares none) · the soul block voice loads. */
   readonly smart?: ShellSmart | null; readonly soul?: AgentSoul;
   /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract declared under agent.yaml memory:. */
@@ -78,13 +85,18 @@ export function phaseCard(card: AgentCard, policies: Readonly<Record<string, num
   };
 }
 
-/** What `eln loop agent <id> tick|voice` runs: the agent.yaml when present and clean, else the v2 card (+ a refusal card). */
+/** Resolve agent.yaml when clean; otherwise post a refusal and use the v2 card unless subgraph execution is unsupported. */
 export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: string): SupervisorDef {
   const r = lintSupervisor(card.id, root);
   if (!r.present) return { card };
-  if (!r.ok || !r.compiled) return { card, refused: refusalReport(card.id, r.errors, card.supervisor) };
+  if (!r.ok || !r.compiled) {
+    const unsafeFallback = r.errors.some(error => error.includes('subgraph calls are not supported by the supervisor tick executor'));
+    const refused = refusalReport(card.id, r.errors, card.supervisor);
+    return { card, refused: unsafeFallback ? { ...refused, body: refused.body.replace('정의 전 기본 몸으로만 돈다', '기본 몸으로도 돌지 않는다') } : refused, unsafeFallback };
+  }
   const cfg = smartConfig(r.compiled);
   return {
+    ...(r.compiled.workers ? { workers: r.compiled.workers } : {}),
     card: cardFromCompiled(card, r.compiled, orgPath),
     graph: graphOf(r.compiled),
     policies: r.compiled.policies,
@@ -97,11 +109,17 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
 }
 
 /** The tick entry the trigger runs (`eln loop agent <id> tick`): resolve the definition → a refused agent.yaml posts its one
- *  deduped L0 card through the runtime's post port → tick (v3 graph ⊕ policies when clean, else the v2 card). The CLI and
+ *  deduped L0 card through the runtime's post port → tick (v3 graph ⊕ policies when clean, otherwise the v2 card unless unsafe). The CLI and
  *  the sims call this one function, so «one L0 card on refusal» is proven on the real path (Terra #40447 r2). */
-export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string, nodeRunners?: Readonly<Record<string, import('../runtime.js').TickNodeRunner>>): Promise<{ def: SupervisorDef; report: TickReport }> {
+export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string, nodeRunners?: Readonly<Record<string, import('../runtime.js').TickNodeRunner>>, workerWatch?: WorkerWatchDeps): Promise<{ def: SupervisorDef; report: TickReport }> {
   const def = supervisorDef(card, root, orgPath);
-  if (def.refused) ports.post(def.refused.key, def.refused.to, def.refused.body, 'request');
+  if (def.refused) {
+    ports.post(def.refused.key, def.refused.to, def.refused.body, 'request');
+    // An unsupported subgraph must not fall back to a different executable v2 body.
+    if (def.unsafeFallback) {
+      throw new Error('supervisor tick refused: subgraph execution is not supported');
+    }
+  }
   // OP-PHASE-LEDGER: a subscriber (agent.yaml `phase:`) ticks with its phase knobs overlaid and leaves one observed ⊕ capacity row
   // (kit/op-phase · fail-open: a non-subscriber or any error = its own policies, no row). Sims pass their own root → off.
   const phase = def.policies && root === cardsRoot() && process.env.ELANOUS_PHASE_OFF !== '1'
@@ -114,7 +132,8 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
     ? (require('../../kit/elan-resident/index.js') as typeof import('../../kit/elan-resident/index.js')).withElanOrgans(body, def.elan,
       ports.elanOrgans([def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${tickCard.goal}`].filter(Boolean).join('\n')))
     : body;
-  const report = await tickAgent(tickCard, elanBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
+  const watchBody = def.workers ? createWorkerWatchBody(elanBody, def.workers, workerWatch ?? liveWorkerWatchDeps(tickCard, ports, (await import('../live.js')).liveStateRoot())) : elanBody;
+  const report = await tickAgent(tickCard, watchBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
   phase?.finish();
   return { def, report };
 }

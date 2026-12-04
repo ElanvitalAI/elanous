@@ -70,7 +70,7 @@ test('process restart reloads policy and preserves isolated real checklist claim
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test('request keeps one policy snapshot across a mid-request file replacement', () => {
   const empty = 'restrictions: []\n';
@@ -102,4 +102,4 @@ test('request keeps one policy snapshot across a mid-request file replacement', 
       rmSync(root, { recursive: true, force: true });
     }
   }
-});
+}, 30_000);

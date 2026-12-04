@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchEdit } from './edit.js';
 import { dispatchWrite } from './write.js';
 import { __resetSessionWorkingDir, setSessionCwd } from '../../session/working-dir.js';
 import { HARNESS_BOUNDARY_ENV, HARNESS_SPACE_ENV } from '../../harness/harness-space.js';
+import { __setProtectedZonesPolicyForTesting, loadProtectedZonesPolicy } from '../../harness/protected-zones.js';
 
 let root = '';
 let boundary = '';
@@ -78,18 +79,28 @@ describe('Write and Edit isolated write boundaries', () => {
     expect(readFileSync(target, 'utf8')).toBe('after');
   });
 
-  test('harness fallback rejects writes outside its boundary when the session boundary is inactive', async () => {
-    setSessionCwd(boundary, 'tool');
+  // HARNESS-PROTECTED-ZONES (대표 12-04 15:28 «격리 폴더 역시 문제»): a harness child writes anywhere but a protected zone.
+  test('a harness child writes an ordinary outside folder, and is refused only inside a protected zone', async () => {
+    setSessionCwd(boundary, 'tool', { boundary: true });
     process.env[HARNESS_SPACE_ENV] = 'self-implement';
     process.env[HARNESS_BOUNDARY_ENV] = boundary;
-    const writeTarget = join(outside, 'fallback-parent', 'write.txt');
-    mkdirSync(outside);
-    const editTarget = join(outside, 'edit.txt');
-    writeFileSync(editTarget, 'before', 'utf8');
+    const zone = join(outside, 'zone');
+    __setProtectedZonesPolicyForTesting({ ...loadProtectedZonesPolicy(), zones: [{ id: 'test-zone', kind: 'path', paths: [`${realpathSync(root)}/outside/zone/**`], hint: 'test zone' }] });
+    try {
+      const ordinary = join(outside, 'docs', 'note.md');
+      expect(await dispatchWrite({ file_path: ordinary, content: 'before' })).toMatchObject({ path: ordinary, created: true });
+      expect(await dispatchEdit({ file_path: ordinary, old_string: 'before', new_string: 'after' })).toMatchObject({ replacements: 1 });
+      expect(readFileSync(ordinary, 'utf8')).toBe('after');
 
-    await expect(dispatchWrite({ file_path: writeTarget, content: 'blocked' })).rejects.toThrow(/격리 경계 밖 쓰기 거부/);
-    await expect(dispatchEdit({ file_path: editTarget, old_string: 'before', new_string: 'after' })).rejects.toThrow(/격리 경계 밖 쓰기 거부/);
-    expect(existsSync(join(outside, 'fallback-parent'))).toBe(false);
-    expect(readFileSync(editTarget, 'utf8')).toBe('before');
+      mkdirSync(zone, { recursive: true });
+      const editTarget = join(zone, 'edit.txt');
+      writeFileSync(editTarget, 'before', 'utf8');
+      await expect(dispatchWrite({ file_path: join(zone, 'fallback-parent', 'write.txt'), content: 'blocked' })).rejects.toThrow(/보호 구역 쓰기 거부\(test-zone/);
+      await expect(dispatchEdit({ file_path: editTarget, old_string: 'before', new_string: 'after' })).rejects.toThrow(/보호 구역 쓰기 거부\(test-zone/);
+      expect(existsSync(join(zone, 'fallback-parent'))).toBe(false);
+      expect(readFileSync(editTarget, 'utf8')).toBe('before');
+    } finally {
+      __setProtectedZonesPolicyForTesting(null);
+    }
   });
 });

@@ -1,0 +1,133 @@
+# LAND-TRAIN v2 (0.4.5 P0 · 대표 12-04 05:57 «빠르게 묶음 착지로» · 06:43 «열차 그래프 v2 도 바로 시작» — every node kind ⊕ an adaptive layer)
+# The official landing route's train: GREEN PRs (same-head pregate receipt = admission ticket) ride one combined check and land
+# back to back. One run = the given queue, until every car has landed, been isolated as a culprit, or been sent back.
+#
+#   intake → adapt (train manager: run-ledger signals → policy knobs · graphs/land/train-situations.yaml)
+#     → review (security-4 cars without a clear review: `eln self review` · PASS / FAIL without a security-4 defect board ·
+#               a real security-4 defect → stacked-fix request · HOLD · no verdict → the human list)
+#     → route ─idle→ idle
+#         └→ compose → build (merge-tree · a speculated next train is reused when main moved to exactly the landed train)
+#              → check (map-reduce: ratchet · tsc · isolation shards on pool hosts · a preempted spot shard = unmeasured ·
+#                       the next train's check starts at once on «main ⊕ this train» — speculative pipelining)
+#              → verdict ─green→ land (single writer · queue order) ─refused→ autopsy · ─ok→ next
+#                        ─unmeasured→ unmeasured → next
+#                        ─red · 1 car→ red-evidence ─main-red→ next
+#                                        └→ classify-red (LLM brain: retry · hold · culprit) ─no brain / low confidence→ heuristic
+#                                             retry → recheck · hold → hold · culprit → culprit → autopsy
+#                        ─red→ isolate (ownership first · riskiest eject · halves) → next
+#     autopsy (autopsy@1 subgraph) → lesson (one LANDING-KNOWHOW line ⊕ per-car / per-path refusal counts → carRisk) → next
+#   next ─more→ build · ─done→ verify → human-gate ─none→ done · ─hub / security car unresolved→ ask (human) → done
+#
+# Node kinds: observe (intake · red-evidence) · agent = in-process code (adapt · compose · recheck · hold · culprit · lesson ·
+# unmeasured · next · heuristic) · judge (review · isolate) · decision rule (route · verdict · human-gate) · decision llm
+# (classify-red) · git (build · land) · gate (check · verify) · subgraph (autopsy@1) · hitl (ask). Every handler =
+# src/land-graph/train/body.ts · numbers = graphs/policies/land-train.yaml ⊕ graphs/land/train-situations.yaml.
+graph_id: land-train
+version: 2
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
+entry_node: intake
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: intake, kind: observe, recipe: 'handler:land-train-intake', max_visits: 1 }
+  - { node_id: adapt, kind: agent, recipe: 'handler:land-train-adapt', max_visits: 1 }
+  - { node_id: review, kind: judge, recipe: 'handler:land-train-review', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [compose, idle]
+      rules:
+        - { when: 'boarding == 0', choice: idle, rationale: 'no GREEN car left to board' }
+      default_choice: compose
+  - { node_id: compose, kind: agent, recipe: 'handler:land-train-compose', max_visits: 1 }
+  - { node_id: build, kind: git, recipe: 'handler:land-train-build', max_visits: 128 }
+  - { node_id: check, kind: gate, recipe: 'handler:land-train-check', max_visits: 128 }
+  - node_id: verdict
+    kind: decision
+    recipe: none
+    max_visits: 128
+    decision:
+      mode: rule
+      choices: [land, red-evidence, isolate, unmeasured]
+      rules:
+        - { when: 'verdict == green', choice: land, rationale: 'combined check green — land every car in queue order' }
+        - { when: 'verdict == unmeasured', choice: unmeasured, rationale: 'the check never measured the train — not a verdict on any car' }
+        - { when: 'cars == 1', choice: red-evidence, rationale: 'red with one car — classify the failure before blaming it' }
+      default_choice: isolate
+  - { node_id: land, kind: git, recipe: 'handler:land-train-land', max_visits: 128 }
+  - { node_id: isolate, kind: judge, recipe: 'handler:land-train-isolate', max_visits: 128 }
+  - { node_id: red-evidence, kind: observe, recipe: 'handler:land-train-red-evidence', max_visits: 128 }
+  - node_id: classify-red
+    kind: decision
+    recipe: none
+    max_visits: 128
+    decision:
+      mode: llm
+      choices: [retry, hold, culprit]
+      prompt: >-
+        A land train's combined check (ratchet, tsc, isolation) is red with ONE pull request aboard. Decide whether the red is
+        the car's own failure or a flake. Read red-evidence: signature (failing check lines), named (files the failure names),
+        inside (named files the car changes), outside (named files it does not change), carFiles, hostLoad (1-minute load per
+        core of the check hosts, null = unknown), priorFlaky (earlier flaky holds of this car), priorRefusals, rechecked (it was
+        already re-checked once), hub (the car changes a hub). Choose retry when the failure looks like a timeout, host load or
+        a file outside the car's radius and it was not re-checked yet; culprit when the failure names the car's own files or a
+        type error it introduced; hold when you cannot tell (a hold goes back to the queue, a hub car goes to a person).
+  - { node_id: heuristic, kind: agent, recipe: 'handler:land-train-heuristic', max_visits: 128 }
+  - { node_id: recheck, kind: agent, recipe: 'handler:land-train-recheck', max_visits: 128 }
+  - { node_id: hold, kind: agent, recipe: 'handler:land-train-hold', max_visits: 128 }
+  - { node_id: culprit, kind: agent, recipe: 'handler:land-train-culprit', max_visits: 128 }
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 128
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: lesson, kind: agent, recipe: 'handler:land-train-lesson', max_visits: 128 }
+  - { node_id: unmeasured, kind: agent, recipe: 'handler:land-train-unmeasured', max_visits: 128 }
+  - { node_id: next, kind: agent, recipe: 'handler:land-train-next', max_visits: 512 }
+  - { node_id: verify, kind: gate, recipe: 'handler:land-train-verify', max_visits: 1 }
+  - node_id: human-gate
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [done, ask]
+      rules:
+        - { when: 'human == 0', choice: done, rationale: 'no hub or security car is left unresolved' }
+      default_choice: ask
+  - { node_id: ask, kind: hitl, recipe: 'approval:land-train-human', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: idle, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: intake, on: outcome, map: { ok: adapt, fail: failed } }
+  - { from: adapt, on: outcome, map: { ok: review, fail: failed } }
+  - { from: review, on: outcome, map: { ok: route, fail: failed } }
+  - { from: route, on: outcome, map: { compose: compose, idle: idle, failed: failed, hitl: failed } }
+  - { from: compose, on: outcome, map: { ok: build, fail: failed } }
+  - { from: build, on: outcome, map: { ok: check, empty: next, fail: failed } }
+  - { from: check, on: outcome, map: { ok: verdict, fail: failed } }
+  - { from: verdict, on: outcome, map: { land: land, red-evidence: red-evidence, isolate: isolate, unmeasured: unmeasured, failed: failed, hitl: failed } }
+  - { from: land, on: outcome, map: { ok: next, refused: autopsy, fail: failed } }
+  - { from: isolate, on: outcome, map: { ok: next, fail: failed } }
+  - { from: red-evidence, on: outcome, map: { ok: classify-red, main-red: next, fail: failed } }
+  - { from: classify-red, on: outcome, map: { retry: recheck, hold: hold, culprit: culprit, failed: heuristic, hitl: heuristic, fail: heuristic } }
+  - { from: heuristic, on: outcome, map: { retry: recheck, hold: hold, culprit: culprit, fail: failed } }
+  - { from: recheck, on: outcome, map: { ok: next, fail: failed } }
+  - { from: hold, on: outcome, map: { ok: next, fail: failed } }
+  - { from: culprit, on: outcome, map: { ok: autopsy, fail: failed } }
+  - from: autopsy
+    on: outcome
+    map: { recover: lesson, re-author: lesson, split: lesson, land-repair: lesson, needs-human: lesson, no-action: lesson }
+  - { from: lesson, on: outcome, map: { ok: next, fail: failed } }
+  - { from: unmeasured, on: outcome, map: { ok: next, fail: failed } }
+  - { from: next, on: outcome, map: { more: build, done: verify, fail: failed } }
+  - { from: verify, on: outcome, map: { ok: human-gate, fail: failed } }
+  - { from: human-gate, on: outcome, map: { done: done, ask: ask, failed: failed, hitl: ask } }
+  - { from: ask, on: outcome, map: { ok: done, fail: done, approved: done, rejected: done } }
+  - { from: idle, to: done }

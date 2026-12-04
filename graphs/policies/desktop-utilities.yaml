@@ -1,0 +1,62 @@
+# DESKTOP-UTILITIES-MENU (0.4.5 P0 · 대표 12-04 10:10 «데스크탑에 유틸 형태 메인메뉴도 있어야 합니다. 흡수, 메모(옵시디언) 등
+# 유틸리티로 추가해야 할 단위 서비스가 많아질 것이라서요»).
+# The one registry of the desktop's unit services. Every utility is one manifest below; the left rail's «Utilities»
+# section, the ⌘K palette, the Elanous application menu and the /utility page all read this list — adding a utility is
+# adding a manifest here, never a shell edit. Parsed and checked by src/maturity/desktop-utilities.ts (a malformed file
+# throws at load). Read by apps/pwa/src/lib/desktop-utilities.ts (webpack hands the text over) and
+# apps/desktop/src/menu-routes.ts (Bun's YAML import). Later a plugin manifest may contribute rows of the same shape.
+#
+# Manifest fields:
+#   id        stable key (lower-case, dashes) · the page is /utility?id=<id>
+#   title     English, shown to the user · summary = one English line under the title
+#   icon      one of the icon words in src/maturity/desktop-utilities.ts (UTILITY_ICONS)
+#   entry     what opens: { view: <built-in view> } (absorb · notes) or { route: /<app route> } (an existing screen)
+#   needs     what must hold first. An unmet need shows its setup step (never an error page):
+#               daemon                       the Elanous daemon answers
+#               { folder: <key>, label, hint }  a local folder the person picks once (remembered on this device)
+#   check     availability: a daemon GET that must answer 2xx before the utility is offered as ready (optional)
+#   visible · requires   same rule as desktop-menu-tree.yaml: an unverified utility is `visible: false` with
+#                        `requires: [advanced]` — it comes back only with Settings → Advanced.
+version: 1
+
+section:
+  label: Utilities
+
+# Numbers of the Notes view's daemon route (src/nexus/api/desktop-notes-route.ts).
+notes:
+  # The folder walk stops after this many notes (the reply says it was cut).
+  list_max: 5000
+  # A list or a search answers at most this many rows.
+  results_max: 300
+  # Search reads a note's text only when the note is at most this big, and at most this much text per search.
+  search_file_bytes_max: 1000000
+  search_total_bytes_max: 20000000
+  # A note written from the app is at most this big.
+  note_bytes_max: 5000000
+  # DESKTOP-NOTE-MARKDOWN-PREVIEW — a picture a note shows (![[image.png]] · ![](pics/a.png)) is served read-only from the
+  # folder when it has one of these extensions and is at most this big. Obsidian finds a bare name anywhere in the vault:
+  # the note's own folder first, then the folder's top, then the first match by name (the walk stops at list_max files).
+  asset_bytes_max: 15000000
+  asset_extensions: [png, jpg, jpeg, gif, webp, svg, bmp, avif]
+
+utilities:
+  - id: absorb
+    title: Absorb
+    summary: Drop links or text here. Elanous reads them and files what matters into your notes.
+    icon: inbox
+    entry: { view: absorb }
+    needs: [daemon]
+    # The same ledger `eln intake ingest` writes and `eln intake items` reads.
+    check: /v1/intake-ledger/items
+    visible: true
+    requires: []
+  - id: notes
+    title: Notes
+    summary: Your Obsidian vault — any plain folder of Markdown notes. Browse, search, open and write notes.
+    icon: notebook
+    entry: { view: notes }
+    needs:
+      - daemon
+      - { folder: vault, label: Vault folder, hint: Pick your Obsidian vault, or any folder of Markdown notes. Git is not needed. }
+    visible: true
+    requires: []

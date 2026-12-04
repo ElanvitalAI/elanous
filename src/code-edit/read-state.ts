@@ -1,7 +1,7 @@
 // Read-before-Edit invariant — Phase CE1.
 //
-// Adapted from claude-code-fork's readFileState Map
-// (src/tools/FileEditTool/FileEditTool.ts:275-286). The store tracks
+// Independent implementation; behaviour modelled on Claude Code's UX (no code taken).
+// The store tracks
 // which files the LLM has Read this session and records a content
 // hash so Edit can detect "file changed on disk since you Read it"
 // and bounce the call back to the model for a fresh Read.

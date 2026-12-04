@@ -2728,7 +2728,7 @@ import { makeChunkProducer } from './session/streaming/chunk-producer.js';
 import { getUserConfig } from './user-config/reader.js';
 import { runTurn } from './session/chat.js';
 import type { UserConfig } from './user-config/types.js';
-import type { ContentBlock } from './llm.js';
+import type { ContentBlock } from './llm/types.js';
 import { extractPdf, extractDocx, extractXlsx, readText } from './extractors.js';
 import { loadImageAsAttachment } from './image/utils.js';
 

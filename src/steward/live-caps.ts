@@ -5,7 +5,7 @@ import { resolveSeatStateRoot } from '../loops/msg-wake.js';
 import { declaredFederationSeatsStrict } from '../msg/seat-mail-trust.js';
 import { loadFederationLadderStrict } from '../msg/hand-raise-ladder.js';
 import { poolHands } from '../seat/hand-pool.js';
-import { federationPanesForPool } from '../cli/els-cli.js';
+import { federationPanesForPool } from '../els/federation-client.js';
 import { loadStewardCapsPolicy, stewardCaps, type StewardCaps } from './caps-policy.js';
 
 export function verifiedHandCount(seats: ReadonlySet<string> | null, ladder: Parameters<typeof poolHands>[1] | null, panes: readonly { seat?: unknown; status?: unknown }[] | null): number | null {

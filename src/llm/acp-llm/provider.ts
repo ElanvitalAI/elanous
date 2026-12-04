@@ -22,7 +22,7 @@
 //              peer advertises steering; goals are set through `acpLlmSteer`.
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm.js';
+import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm/types.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
 import { onUrgentSteer } from '../../session/urgent-steer.js';
@@ -82,6 +82,8 @@ export interface AcpCallMetrics {
   attempts: number;
   /** ACP-PARITY-EFFORT — the reasoning effort asked of a backend that takes it as a session option, and whether the peer took it (null = none asked / no option). */
   effort: { asked: string; applied: boolean } | null;
+  /** ACP-MCP-TOOL-LOSS — sessions opened without our tools and set aside before the prompt (each logged `mcp-tools-missing`). */
+  toolsReattached?: number;
 }
 
 type Item =
@@ -168,8 +170,28 @@ const parked = new Map<string, LiveTurn>();
 /** ACP session in use per eln session (steering · goal). */
 const steerable = new Map<string, { pool: AcpLlmPool; agent: PoolAgent; sessionId: string }>();
 
-function takeParked(backend: AcpLlmBackendId, messages: readonly LLMMessage[]): { turn: LiveTurn; results: Map<string, { text: string; isError: boolean }> } | null {
-  const last = messages.at(-1);
+/** Plain text of a user message that carries no tool results (a mid-turn interjection), or null when it carries any. */
+function interjectionText(m: LLMMessage): string | null {
+  if (m.role !== 'user') return null;
+  if (typeof m.content === 'string') return m.content;
+  if (m.content.some((b) => b.type === 'tool_result')) return null;
+  return m.content.map((b) => (b.type === 'text' ? b.text : '')).filter(Boolean).join('\n');
+}
+
+function takeParked(backend: AcpLlmBackendId, messages: readonly LLMMessage[]): { turn: LiveTurn; results: Map<string, { text: string; isError: boolean }>; after: string[] } | null {
+  // ACP-MCP-TOOL-LOSS — the tool loop may add the user's mid-turn input (mail, an urgent line) as its own user message after
+  // the tool results (src/llm.ts `drained-mid-turn`). Those messages still continue the parked turn: their text goes to the
+  // same session as the next prompt. Before, the results were not found, a fresh session was opened and the parked one
+  // stayed held for toolResultWaitMs — a ghost holding a worker, its later tool calls hanging (eln OP 12-04 05:58Z).
+  let end = messages.length;
+  const after: string[] = [];
+  while (end > 0) {
+    const t = interjectionText(messages[end - 1]!);
+    if (t === null) break;
+    if (t.trim()) after.unshift(t);
+    end--;
+  }
+  const last = messages[end - 1];
   if (!last || last.role !== 'user' || typeof last.content === 'string') return null;
   const results = new Map<string, { text: string; isError: boolean }>();
   for (const b of last.content) {
@@ -187,7 +209,14 @@ function takeParked(backend: AcpLlmBackendId, messages: readonly LLMMessage[]): 
   for (const id of turn.pending.keys()) parked.delete(id);
   if (turn.parkTimer) clearTimeout(turn.parkTimer);
   delete turn.parkTimer;
-  return { turn, results };
+  return { turn, results, after };
+}
+
+/** Parked turns of one eln session that a new, unrelated call of that session has left behind. */
+function parkedOf(backend: AcpLlmBackendId, elnSessionId: string): LiveTurn[] {
+  const out = new Set<LiveTurn>();
+  for (const t of parked.values()) if (t.backend === backend && t.elnSessionId === elnSessionId) out.add(t);
+  return [...out];
 }
 
 function peerCaps(agent: PoolAgent): PeerPromptCaps {
@@ -320,15 +349,20 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
   /** Park a turn that asked for tools: its worker stays held until the caller returns the results or the wait ends. */
   function park(turn: LiveTurn): void {
     for (const id of turn.pending.keys()) parked.set(id, turn);
-    turn.parkTimer = setTimeout(() => {
-      for (const id of turn.pending.keys()) parked.delete(id);
-      debug.log('llm.acp', 'tool-wait-expired', { backend: turn.backend, pending: turn.pending.size }, { level: 'warn' });
-      for (const call of turn.pending.values()) call.answer({ text: 'The caller did not return a result for this call.', isError: true });
-      turn.pending.clear();
-      void turn.lease.agent.cancel(turn.sessionId).catch(() => { /* gone */ });
-      finishTurn(turn, { healthy: true });
-    }, turn.pool.policy.toolResultWaitMs);
+    turn.parkTimer = setTimeout(() => endParked(turn, 'tool-wait-expired', 'The caller did not return a result for this call.'), turn.pool.policy.toolResultWaitMs);
     (turn.parkTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** End a parked turn now: its open calls get an error, the vendor turn is cancelled, the worker goes back. */
+  function endParked(turn: LiveTurn, event: 'tool-wait-expired' | 'parked-superseded', reason: string): void {
+    if (turn.parkTimer) clearTimeout(turn.parkTimer);
+    delete turn.parkTimer;
+    for (const id of turn.pending.keys()) parked.delete(id);
+    debug.log('llm.acp', event, { backend: turn.backend, pending: turn.pending.size, sessionId: turn.sessionId }, { level: 'warn' });
+    for (const call of turn.pending.values()) call.answer({ text: reason, isError: true });
+    turn.pending.clear();
+    void turn.lease.agent.cancel(turn.sessionId).catch(() => { /* gone */ });
+    finishTurn(turn, { healthy: true });
   }
 
   /** Give the worker back. A healthy, answered conversation keeps its session open for the next turn. */
@@ -357,11 +391,22 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     let route: BridgeRoute | null = null;
     try {
       const wantsTools = !!opts.tools?.length && opts.toolChoice !== 'none';
-      const transport = wantsTools ? pickMcpTransport(profile, lease.agent) : null;
+      let transport = wantsTools ? pickMcpTransport(profile, lease.agent) : null;
       metrics.tools = !wantsTools ? 'none' : transport ?? 'emulated';
-      const toolsKey = transport ? toolsKeyOf(opts) : '';
+      let toolsKey = transport ? toolsKeyOf(opts) : '';
       const system = mapMessagesToAcpPrompt(messages.filter((m) => m.role === 'system')).system;
-      const meta = buildSessionMeta(profile, system, transport ? ACP_LLM_MCP_SERVER_NAME : undefined);
+      let meta = buildSessionMeta(profile, system, transport ? ACP_LLM_MCP_SERVER_NAME : undefined);
+      /** ACP-MCP-TOOL-LOSS — did the session just opened on `r` get our tools? Only asked of a backend that reads the
+       *  list while it opens (`mcp.listsOnSessionOpen`); a miss is logged, never silent. */
+      const toolsAttached = async (r: BridgeRoute | null, sid: string, h: AcpCallMetrics['session']): Promise<boolean> => {
+        if (!r || !profile.mcp.listsOnSessionOpen) return true;
+        if (await r.waitListed(p.policy.mcpListGraceMs)) return true;
+        metrics.toolsReattached = (metrics.toolsReattached ?? 0) + 1;
+        debug.log('llm.acp', 'mcp-tools-missing', {
+          backend, how: h, sessionId: sid, seen: [...r.seen], reattach: metrics.toolsReattached, graceMs: p.policy.mcpListGraceMs,
+        }, { level: 'warn' });
+        return false;
+      };
       const caps = lease.agent.getCapabilities();
       let sessionId: string | undefined;
       let how: AcpCallMetrics['session'] = 'fresh';
@@ -386,6 +431,10 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
             else { await lease.agent.loadSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta }); how = 'load'; }
             sessionId = conv.sessionId;
           }
+          // A continued session on a new route that did not read our tools: start over on a fresh session (below).
+          if (sessionId && how !== 'same' && !(await toolsAttached(route, sessionId, how))) {
+            route?.close('tools were not attached'); route = null; sessionId = undefined; how = 'fresh';
+          }
         } catch (error) {
           // A session the vendor no longer has (expired, other machine): start over with the transcript.
           debug.log('llm.acp', 'continue-failed', { backend, how, message: redactSecretText((error as Error).message ?? String(error)).slice(0, 200) }, { level: 'warn' });
@@ -394,11 +443,28 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       }
       let model: string | undefined = parseAcpModelRef(opts.model)?.backend === backend ? parseAcpModelRef(opts.model)!.model : undefined;
       if (model) model = modelWithEffort(profile, model, opts.reasoningEffort);
-      if (!sessionId) {
+      const continued = !!sessionId;
+      for (let tries = 0; !sessionId; tries++) {
         route = await newRoute();
         const opened = await lease.openSession(meta, hashKey(model, meta), route ? [route.entry(transport!)] : []);
+        if (!(await toolsAttached(route, opened.sessionId, 'fresh'))) {
+          // The vendor started this session without our server: never prompt it (every call would be «No such tool»).
+          route?.close('tools were not attached'); route = null;
+          void lease.agent.closeSession(opened.sessionId).catch(() => { /* gone */ });
+          if (tries >= 1) {
+            // Twice in a row: the tools go as the JSON reply contract on a session without MCP — slower, never toolless.
+            transport = null; toolsKey = ''; metrics.tools = 'emulated';
+            meta = buildSessionMeta(profile, system, undefined);
+            debug.log('llm.acp', 'mcp-tools-emulated', { backend, reattach: metrics.toolsReattached ?? 0 }, { level: 'warn' });
+          }
+          continue;
+        }
+        if (metrics.toolsReattached) debug.log('llm.acp', 'mcp-tools-reattached', { backend, sessionId: opened.sessionId, reattach: metrics.toolsReattached });
         sessionId = opened.sessionId;
         metrics.warmSession = opened.warmSession;
+      }
+      if (!sessionId) throw new Error('ACP session was not opened'); // the loop above exits only with one
+      if (!continued) {
         if (model) {
           const picked = await lease.agent.selectSessionModel(sessionId, model);
           if (!picked) debug.log('llm.acp', 'model-not-offered', { backend, requested: model }, { level: 'warn' });
@@ -507,6 +573,11 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     let yielded = false;
     const onYield = (): void => { yielded = true; };
     const resumed = takeParked(backend, messages);
+    // A new call of the same eln session that does not continue its parked turn means that turn is over (the caller went
+    // on without it): free it now, not after toolResultWaitMs — a held worker made the next session wait 103 s (12-04 06:08Z).
+    if (!resumed && opts.sessionId) {
+      for (const stale of parkedOf(backend, opts.sessionId)) endParked(stale, 'parked-superseded', 'The conversation went on without this result.');
+    }
     for (let attempt = 1; attempt <= 2; attempt++) {
       metrics.attempts = attempt;
       let turn: LiveTurn | undefined;
@@ -524,6 +595,11 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
             call.answer(r);
           }
           turn.pending.clear();
+          // Input the caller added after the results reaches the same session as its next prompt.
+          if (resumed.after.length) {
+            turn.undelivered.push(...resumed.after);
+            debug.log('llm.acp', 'parked-with-input', { backend, messages: resumed.after.length, chars: resumed.after.join('').length });
+          }
           turn.route!.onCall = (call) => turn!.channel.push({ kind: 'tool', call });
           phase = 'prompt';
           unhook = hookCall(turn, opts);
@@ -598,7 +674,9 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
             tail.push({ type: 'tool_call', id: `acp_${randomUUID().slice(0, 12)}`, name: call.name, args: call.args });
           }
         }
-        const usage = readPromptUsage(final.usage, turn.model, final.stopReason);
+        const read = readPromptUsage(final.usage, turn.model, final.stopReason);
+        // ACP-PARITY-CACHE-FIELD: tag the brain (`acp:claude` · `acp:agy`) so `chat.cache.turn` and /cache name it, as a native turn does.
+        const usage = read ? { provider: `acp:${profile.id}` as const, ...read } : undefined;
         // The stream's usage event is the report (streamLLM hands it to onUsage, as for every native provider) — calling onUsage here too counted it twice.
         if (usage) tail.push({ type: 'usage', usage });
         tail.push({ type: 'finish', reason: parsed.kind === 'tool_calls' ? 'tool_calls' : acpFinishReason(final.stopReason) });
@@ -740,7 +818,7 @@ export async function readAcpSubscriptionUsage(
   const profile = ACP_LLM_BACKENDS[backend];
   const run = deps.run ?? (async (command: string, args: readonly string[]) => {
     const { execFile } = await import('node:child_process');
-    const { agyBackend, claudeBackend } = await import('../../agent-mission/driver.js');
+    const { agyBackend, claudeBackend } = await import('../../agent-mission/backends.js');
     const env = { ...process.env };
     // Subscription view only: an API key in the env would make the CLI report API billing instead.
     for (const key of [...(agyBackend.scrubEnv ?? []), ...(claudeBackend.scrubEnv ?? [])]) delete env[key];

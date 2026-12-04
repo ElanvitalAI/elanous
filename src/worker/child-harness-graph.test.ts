@@ -16,7 +16,7 @@ test('engine settings: a bad engine name, a missing graph block and a path-like 
     'drivers.child-harness.graph_engine.goal_file: a bare file name is required',
   ]);
   const ok = parseChildHarnessEngineSettings({ engines: { graph: 'graph' }, graph_engine: { graph: 'g.yaml', entrance: 'e', goal_file: 'goal.md' } });
-  expect(ok.settings).toEqual({ engines: { graph: 'graph' }, graph: 'g.yaml', entrance: 'e', goalFile: 'goal.md', doneArtifact: { graph: {}, agent: null } });
+  expect(ok.settings).toEqual({ engines: { graph: 'graph' }, graph: 'g.yaml', entrance: 'e', goalFile: 'goal.md', doneArtifact: { graph: {}, agent: null, runtime: {} }, deliverableRuntime: {} });
   expect(childHarnessEngineFor(ok.settings!, 'graph')).toBe('graph');
   expect(childHarnessEngineFor(ok.settings!, 'sh')).toBe('agent');
 });
@@ -61,6 +61,10 @@ test('done needs its artifact: not done / not required → unchanged · exists �
   expect(requireDoneArtifact({ ...done, state: 'blocked' }, 'pr', null, () => true).state).toBe('blocked');
   expect(requireDoneArtifact(done, null, null, () => false)).toEqual(done);
   expect(requireDoneArtifact(done, 'pr', '7', () => true).reason).toBe('ok · PR 7');
+  // a document body: the checked envelopes ride the reply the Elan's artifact judge reads; none → blocked
+  const env = requireDoneArtifact(done, 'envelope', null, () => true, () => ['mice.requirements']);
+  expect([env.state, env.reply.split('\n').at(-1)]).toEqual(['done', 'checked: elan-artifact@1 envelope(s) mice.requirements']);
+  expect(requireDoneArtifact(done, 'envelope', null, () => true, () => []).state).toBe('blocked');
   expect(requireDoneArtifact(done, 'pr', '7', () => null).reason).toBe('ok · PR 7 unverified');
   expect(requireDoneArtifact(done, 'pr', '7', () => false)).toMatchObject({ state: 'blocked', reason: 'done without artifact: PR 7 not found (ok)' });
   expect(requireDoneArtifact(done, 'pr', null, () => true)).toMatchObject({ state: 'blocked', reason: 'done without artifact: no PR named (ok)' });

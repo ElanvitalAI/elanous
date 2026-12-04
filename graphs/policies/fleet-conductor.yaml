@@ -1,0 +1,308 @@
+# FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04 «지휘자를 엘란으로 — 상주 · 그래프 · 시뮬 먼저 · 그다음 바로 live»)
+#
+# S: a Claude subagent «fleet conductor» ran the build fleet from scratch shell scripts (plannext.py · launch.sh · relaunch.sh ·
+#    parse.py · harvest.sh · pgq.sh · onpass.sh · setproof.sh · c3mon.sh): pick small goals from the release board, launch
+#    `eln fleet batch` capsules on remote hosts, read the envelopes, queue light pregates, and on LIGHT_PASS ready the PR and
+#    write the cell's evidence command onto the board.
+# C: the subagent ends every 30–60 min (conductor 1, 2, 3 … handovers) and its logic lived in throwaway scripts.
+# Q: where does that loop live so it never hands over and every number is visible?
+# A: the fleet-conductor graph (graphs/triggers/fleet-conductor.yaml · code nodes src/kit/fleet-conductor/) ticks under the
+#    trigger registry, owned by DSP. Every number and every word it matches on lives HERE. Live by default (대표 12-04 01:30
+#    «그림자 모드 만들지 말라») — safety = the contract check ⊕ head-unchanged ready ⊕ a one-line revert PR, never a mode switch.
+#    Hosts are not named here: placement and pregate hosts come from the resource facts by route purpose (RESOURCE-FACTS-RATCHET).
+schema: 1
+
+# ── board (read) ────────────────────────────────────────────────────────────────────────────────────────────────────
+board:
+  # boards = the release line, never a fixed list: the working board, then the next `lookahead` scheduled boards in release order
+  # (src/kit/fleet-conductor/release-line.ts — one call site → the RELEASE-LINE-SINGLE-SOURCE resolver `releaseBoards` · `eln release line`).
+  # Never a literal version in this file (test/release-line-literal-guard.test.ts) — a bump moves the boards by itself.
+  # Every board is read each tick; candidates merge priority first across boards (all P0 before any P1), then board order.
+  lookahead: 3
+  # how many goals one tick writes = min(room, deficit): room = free hand hosts × placement.batch_goals_max − goals still waiting;
+  # deficit = throughput-targets.yaml lands_per_hour − lands in the last hour (the throughput controller's row). At or over target
+  # (or unmeasured) the conductor still writes one batch's worth — never idle while there are cells.
+  goals_per_tick_max: 24
+  throughput_fresh_min: 90                  # a lands/h row older than this is «unmeasured»
+  # eligibility from the cell's own fields (never a cell-id list): a hand's claim younger than claim_fresh_min · an owner the
+  # fleet keeps away from (a hand seat · a Claude-OP-dedicated `OP/claude` cell) · non-code dispatch kinds · a blocked / moved cell.
+  eligible:
+    dispatch_kinds: [code]
+    unset_dispatch_kind: true               # older cells carry no dispatchKind — treated as code
+    skip_owner: '^(HAND-.*|.*/claude)$'
+    skip_dispositions: [block, move]
+    claim_fresh_min: 180
+  # read = in process through the reader `eln release checklist list` uses (never a child CLI — its 4 MB JSON overflowed the
+  # child-output buffer on 12-04 and every tick logged a bare board-unreadable) · set = the CLI below (a small reply).
+  set_argv: [eln, release, checklist, set]                       # + <cell> --version <v> --done <text>
+  env: { ELANOUS_TRACK: OP }
+  timeout_sec: 90
+  priorities: [P0, P1]                      # P0 first, then P1
+  statuses: [yellow]
+  evidence_marker: 'eln sim run'            # a cell whose done-criterion already names this has evidence → not a candidate
+  skip: ['WIN-', 'DOCS', 'QA-UP', 'BACKLOG', 'AINUC', 'MEMORY-BACKFILL', 'SIGN-UPDATE', 'LOWSPEC', 'SITUATION-CACHE-VERIFY',
+         'INCIDENT-MODE', 'UMBRELLA', 'WORKER-UNIFY-V2', 'FLEET-CONDUCTOR']   # id substrings never auto-goaled
+  # goal kind by id prefix (first match) · the rest = sim-scene (a done-when scene for a cell without evidence)
+  kinds:
+    - { prefix: 'LAND-REPAIR-', kind: land-repair, repairs_pr: true }   # id = LAND-REPAIR-<pr> · the capsule works on that PR's branch
+    - { prefix: 'MAIN-RED-', kind: main-red }
+    - { prefix: 'SIM-SCENE-', kind: sim-scene }                         # a cell that asks only for a done-when scene
+  # 12-04 대표 «현재가 막히는 것을 수정»: the default goal is the cell's own work — implement it to its done-when, with a sim scene
+  # as the evidence (before: every non-repair cell became «give cell X a sim scene», which lands nothing of value by itself).
+  default_kind: implement
+  # sim world by id substring (first match) — the world a sim-scene goal is filed under
+  worlds:
+    - [DESKTOP, desktop]
+    - [ENT-, enterprise]
+    - [MEMBER, enterprise]
+    - [FLEET, fleet]
+    - [HAND, hands]
+    - [ELAN, elan-organ]
+    - [GRAPH, graph]
+    - [HARNESS, harness]
+    - [CHILD, harness]
+    - [GUARDIAN, guardian]
+    - [HOST, guardian]
+    - [RES-, guardian]
+    - [MEMORY, memory]
+    - [JUD, judge]
+    - [REVIEW, judge]
+    - [LAND, land]
+    - [MAIL, mail]
+    - [INBOX, mail]
+    - [MSG, mail]
+    - [ELS, els]
+    - [SHELL, els]
+    - [RELEASE, release]
+    - [LLM, guardian]
+    - [ALLOC, guardian]
+    - [SEAT, ops]
+  default_world: ops
+
+# ── route (decision) ────────────────────────────────────────────────────────────────────────────────────────────────
+# First rule that matches wins · no match = goal. `id` = regex on the cell id · `text` = regex on title ⊕ done-criterion.
+route:
+  rules:
+    - { route: decompose, id: '^ELAN-ORGAN-LIVE', why: 'organ / live cell — one capsule cannot finish it; split into goals first' }
+    - { route: decompose, text: '(?i)umbrella|epic|여러 PR|우산', why: 'umbrella cell — split first' }
+    - { route: human, text: '(?i)RFC|설계 결정|needs design|owner decision', why: 'needs a design decision a person makes' }
+  default: goal
+
+# ── cards (human) ───────────────────────────────────────────────────────────────────────────────────────────────────
+cards:
+  from: DSP
+  to: OP
+
+# ── write (llm · brain layer only) ──────────────────────────────────────────────────────────────────────────────────
+write:
+  role: review                              # the authoring door's role (src/kit/authoring-llm · same as the goal author)
+  brief_lines_max: 4
+  instruction: >-
+    Rewrite this release-board cell as a concrete task statement for a coding agent, in English, 2 to 4 lines.
+    Say what must be true when it is done. No steps, no commands, no markdown.
+
+# ── verify (goal contract) ──────────────────────────────────────────────────────────────────────────────────────────
+verify:
+  # FLEET-AUTOPSY-RECARD: a land-repair goal no longer checks out a branch (the capsule starts on the PR head) — the trailer is the
+  # line every template carries instead.
+  must_contain: ['CHILD_RESULT {{id}} pr=', 'Co-authored-by: fleet-batch', 'Run FOCUSED tests only', 'do not hand it to background subagents']
+
+# ── capacity (read) ─────────────────────────────────────────────────────────────────────────────────────────────────
+# FLEET-YIELD-CAPACITY (12-04 22:0x: candidates.json said lands null · deficit null · freeHosts 0 · want 0 all evening — the
+# throughput-controller row it read had stopped, and «room 0» said nothing about why). Lands = main's first-parent «(#N)» count over
+# the last hour (src/fed-state/kpi.ts gitLandCount — the reading `eln fed kpi` and the KPI capacity controller use · null only when
+# git cannot answer; the old controller row is the fallback). The read node writes `capacity.why` (hosts · busy batches · waiting).
+capacity:
+  # no free hand host, goals waiting, lands under target → one ask on the spot path (kpi-capacity spot-ask.json · read by
+  # guardian-spot-workers, whose budget guards still decide) · never lowers a bigger fresh ask
+  ask:
+    max_extra: 3
+    ttl_min: 60
+
+# FLEET-YIELD-MIX (12-04: 37 of 44 waiting goals were LAND-REPAIR · batches 619–622 all repairs · 1 fleet PR landed today): under
+# the land target the queue keeps this share of one batch per hand host as new board cells (read on top of the room), and every batch
+# takes this share of new board work first — repairs fill the rest.
+mix:
+  feature_share: 0.5
+
+# ── place (one node · today the fleet batch path · later runFleetPool) ──────────────────────────────────────────────
+placement:
+  purpose: ta-launch                        # resource-facts route purpose (role hand) — no host names here
+  batch_goals_max: 6
+  retry_max: 3                              # a batch refused (no slots) is placed again, on the next host, up to this many times
+  # the llm-accounts route picks the pin. SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도»): on a host whose resource fact
+  # says `preemptible` (the guardian's spot row — never a host name) no codex login is pinned or copied; the same route is asked for
+  # `preemptible.provider` (llm/roles.yaml hand-hard filtered to OpenRouter: GLM · gemini) and the capsule's brain rides these two env
+  # names (kept by elan-workdir.yaml env.keep). The OpenRouter key reaches the host only as an `eln secret lease` (guardian onboard).
+  # Review and authoring stay where they are (terra / Claude ACP · GLM never there) — this pin is the implement capsule's brain only.
+  account:
+    env: ELANOUS_CODEX_ACCOUNT
+    use: implement
+    provider: openai-codex
+    preemptible: { provider: openrouter, provider_env: ELANOUS_LLM_PROVIDER, model_env: ELANOUS_LLM_MODEL }
+  remote_repo: '~/fleet-repo'               # fleet checkout outside the HQ work tree (HINTS 01:5x — the HQ heavy-typecheck refusal)
+  # a host without the checkout gets one on its first launch: a worktree of its HQ bare repo (the `eln hq seat` layout ·
+  # resource-facts DEFAULT_HQ_REPO_SEGMENTS) when it has one, else a clone of repo_url (12-04 a hand host had no ~/fleet-repo —
+  # every launch there died «cd: no such file or directory» and ended the placement).
+  repo_url: https://github.com/joosung80/elanous-agent.git
+  place_budget_sec: 600                     # a failed launch moves to the next host; no new host is started past this
+  remote_work: '~/fleet-work'
+  ssh_argv: [ssh, -n, -o, ConnectTimeout=15, -o, BatchMode=yes]
+  scp_argv: [scp, -q, -o, ConnectTimeout=15, -o, BatchMode=yes]
+  launch_timeout_sec: 300
+  spawn_max_buffer_bytes: 268435456 # large board/batch output; avoid spawnSync ENOBUFS
+  read_timeout_sec: 60
+
+# ── ship (a preemptible capsule's branch → HQ push ⊕ draft PR) ──────────────────────────────────────────────────────
+# SPOT-SHIP-VIA-HQ (12-04 live: spot capsule spot-aws-…-imux · batch fc-202612041328-1spot passed implement · gate · judge on the
+# OpenRouter brain, then its open-pr node died «gh: command not found» — the spot image has no gh and no GitHub login, and GitHub
+# credentials are never leased or copied between hosts). A capsule on a host whose resource fact says `preemptible` (the guardian's
+# spot row — never a host name) never pushes and never opens a PR: it is launched with `env` (the capsule then runs its no-PR graph
+# runtime and leaves its commit on a local branch · worker-fleet.yaml drivers.child-harness.ship_to_hq), its goal text loses the
+# push / `gh pr create` step (`goal_rewrite`), and the harvest node — on HQ, with HQ's own git remote and gh — fetches that branch
+# from the spot host's fleet checkout over ssh, pushes it (never forced) and opens the draft PR, then queues the pregate as for any
+# other capsule. A permanent host is untouched (its capsule still opens its own PR).
+ship:
+  env: { ELANOUS_CAPSULE_SHIP: hq }
+  # group 1 = the branch to ship, first match on the envelope summary. Line 1 = the capsule's own ship line (done · committed on a
+  # local branch). Line 2 = the self-implement open-pr step's «PR failed, worktree and branch kept» line (orchestrator openPrStep —
+  # reached only after implement · gate · judge passed): a capsule on an older build that still tried its own PR is shipped too.
+  branch_lines:
+    - 'CAPSULE_SHIP \S+ branch=(\S+)'
+    - 'draft PR 생성 실패\(worktree·branch 보존 · (\S+) · '
+  goal_rewrite:
+    - match: '; push `git push -u origin [^`]+`; `gh pr create [^`]+`'
+      replace: ' — commit only: this host has no GitHub access, so never `git push` and never run `gh`; the HQ conductor pushes your commit and opens the draft PR'
+    - { match: 'commit\+push what is verified', replace: 'commit what is verified (HQ ships it)' }
+  cwd: '{seatState}/../seats/OP'            # the HQ checkout the branch is fetched into (a ref under fetch_ref_prefix · its work tree untouched)
+  git_ssh: 'ssh -o ConnectTimeout=15 -o BatchMode=yes'
+  fetch_ref_prefix: refs/fleet-ship/
+  remote: origin
+  base: main
+  labels: ['elanous:keep']
+  title_prefix: 'fleet:'
+  retry_max: 3                              # a fetch / push / PR failure is tried again on the next ticks, then carded
+  timeout_sec: 300
+
+# ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
+# class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ
+# evidence row for the named cell, goal dropped) · human (a card) · next (drop, take the next goal). No match = unclassified → human.
+autopsy:
+  classes:
+    - { class: tool-budget, match: '(?i)tool budget|tool calls? (ran|run) out|tool-cap', action: retry, organ: CHILD-HARNESS-TOOLCAP-AS-INTERIM }
+    - { class: isolation-refusal, match: '(?i)HQ heavy|isolation|refus(ed|al).*(typecheck|tsc)', action: organ, organ: CHILD-HARNESS-PREGATE-FROM-HOST }
+    - { class: slots-refused, match: '(?i)no slots|slots?=0|host room', action: retry }
+    - { class: done-without-artifact, match: '(?i)진행 중|in progress|병렬로', action: retry, organ: CHILD-HARNESS-DONE-NEEDS-ARTIFACT }
+    # FLEET-AUTOPSY-RECARD (12-04 live: 51/52 envelopes «incomplete blocked · terminal aborted|parked …» all fell into `blocked`
+    # because that rule matched the status prefix every failed envelope carries). Real causes first; `blocked` = the child's own word.
+    #   aborted  = the child run ended aborted — 12-04: capsule boundary refused `gh` (fixed #42710) · Codex owner mirror missing on
+    #              the hand host (minih · mirror delivered 17:19) · no tool call at all. Retried (≤ placement.retry_max).
+    #   ungrounded = goal elaboration found PR-only paths against main — a repair now starts on the PR head (#42710). Retried.
+    #   goal-conflict = goal elaboration found the goal text contradicting itself (land-repair template vs the capsule repair note
+    #              — fixed below). Retried with the goal rewritten.
+    - { class: aborted, match: '(?i)terminal aborted', action: retry }
+    - { class: ungrounded, match: 'goal-elaboration-ungrounded-path', action: retry }
+    - { class: goal-conflict, match: 'goal-elaboration-(fixed-layer|scope)-conflict', action: retry }
+    #   no-commit = a repair capsule ended with the PR branch where it started (12-04 minih batch 614 · 6/6: Codex owner mirror
+    #              missing-file #42745 · PWA gate EACCES on a stale sealed deps store #42752). Host faults, both fixed — retried.
+    - { class: no-commit, match: 'repair: no commit reached', action: retry }
+    - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
+  default_action: human
+
+# ── pregate (light · on gate hosts by route purpose) ────────────────────────────────────────────────────────────────
+pregate:
+  purpose: pregate
+  script: '{seatState}/RES/tools/pregate.py'
+  cwd: '{seatState}/../seats/OP'            # a checkout the PR head can be fetched into
+  per_host: 1                               # light pregates running at once on one gate host
+  timeout_sec: 2400
+  timeout_exit: 124
+  requeue_exits: [2, 3]                     # window closed · in-flight duplicate → the next gate host
+  requeue_max: 3
+  pass_status: LIGHT_PASS_NOT_FULL_GATE
+  red_status: RED
+  # FLEET-PREGATE-MERGED-IS-DONE (12-04 #42746 merged, then requeued on 4 gate hosts): the «not open» line pregate.py prints
+  # (group 1 = the PR state) ends the row — a state listed here is done (the cell's evidence line is still written), any other closed.
+  not_open: 'PREGATE_PR_NOT_OPEN pr=\d+ state=([A-Z]+)'
+  done_states: [MERGED]
+
+# ── on pass / notify ────────────────────────────────────────────────────────────────────────────────────────────────
+pass:
+  evidence_line: '완료 증거 명령: eln sim run {{world}}/{{cell}} --cell {{cell}} (sim 장면 PR #{{pr}} · 착지 뒤 유효)'
+notify:
+  from: DSP
+  to: TRAIN-MANAGER
+
+# ── concurrency ─────────────────────────────────────────────────────────────────────────────────────────────────────
+lock:
+  stale_min: 30                             # a conductor lock older than this (or held by a dead pid) is taken over
+
+# ── goal templates ({{…}} = cell fields · the write node fills {{brief}}) ──────────────────────────────────────────
+templates:
+  sim-scene: |-
+    SIM-SCENE {{id}} — give board cell {{id}} ({{version}} · {{priority}}) a SimKit sim scene that states its done-when as literal expectations, so the cell has an evidence command.
+
+    Task: {{brief}}
+    Cell title: {{title}}
+    Cell done-when: {{done}}
+
+    SimKit (docs/conductor/SIMKIT.md — read §1 and §4 first):
+    1. `git fetch origin main && git checkout -B {{branch}} origin/main`.
+    2. `bun bin/elanous.mjs sim new {{world}}/{{id}} --title "<one line: what this scene proves>"` — creates the pack, expect and scene files.
+    3. Fill `run(ctx)`: drive the REAL code paths this cell is about against fake devices in `ctx.universeRoot`; record with `ctx.recorder`; compare against independent literals. One check per done-when line.
+    4. Expect row: behaviour on main → green (`greenSince`); not yet implemented → `expect: red` with the exact missing behaviour as `redReason` (it runs as xfail).
+    5. `bun bin/elanous.mjs sim run {{world}}/{{id}} --cell {{id}}` — exit 0 for green; a registered red exits 1 when its pack has no pass, which is expected.
+    6. Commit `test(sim): {{world}}/{{id}} — done-when scene for {{id}}` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · expect · raw sim lines · evidence command · `지도 갱신 메모: none`).
+    {{rules}}
+    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=<green|red> evidence=eln sim run {{world}}/{{id}} --cell {{id}} <one-line reason>`.
+  main-red: |-
+    {{id}} — a test fails on main itself ({{title}}). Make it green.
+
+    Task: {{brief}}
+    Cell done-when: {{done}}
+
+    1. `git fetch origin main && git checkout -B {{branch}} origin/main`.
+    2. Reproduce with `bun test <the failing file>` — record the raw `N pass / M fail` line and each failing name.
+    3. Per failing test: a real product bug → fix the product (smallest change); a stale test → update it to the intended behaviour with independent literals. Never skip, delete or loosen a test; never widen a timeout to hide a hang.
+    4. Commit `fix(<area>): … green on main — <root cause> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: before/after raw lines · Root cause · `지도 갱신 메모: none`).
+    {{rules}}
+    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> before=<pass>/<fail> after=<pass>/<fail> <root cause in one line>`.
+  implement: |-
+    {{id}} — implement board cell {{id}} ({{version}} · {{priority}}) to its done-when, with a SimKit sim scene as the evidence.
+
+    Task: {{brief}}
+    Cell title: {{title}}
+    Cell done-when: {{done}}
+
+    1. `git fetch origin main && git checkout -B {{branch}} origin/main`. Find where the behaviour lives (`rg`), read the nearby code and tests first. If main already does it, do not change code — write only the scene (step 3) and say so in the result line.
+    2. Make the smallest real change that makes every done-when line true (product code, not a shim). Keep it inside one area; if the cell needs several areas or a design decision, stop and end with `CHILD_RESULT {{id}} pr=none … needs-decompose <why>`.
+    3. Evidence: `bun bin/elanous.mjs sim new {{world}}/{{id}} --title "<one line>"` (docs/conductor/SIMKIT.md §1 §4) — `run(ctx)` drives the REAL code path against fake devices in `ctx.universeRoot` and checks each done-when line against independent literals; expect row `green`. `bun bin/elanous.mjs sim run {{world}}/{{id}} --cell {{id}}` must exit 0.
+    4. Commit `feat|fix(<area>): <what is now true> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · what changed · raw focused-test and sim lines · evidence command · `지도 갱신 메모: none`).
+    {{rules}}
+    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=green evidence=eln sim run {{world}}/{{id}} --cell {{id}} <one-line reason>`.
+  # FLEET-AUTOPSY-RECARD: no «check out its branch» / «push to the PR branch» here — the capsule repair note (worker-fleet.yaml
+  # repair_target) starts the child on the PR head and pushes for it; the old steps contradicted it (12-04: #42190 · #40781 parked
+  # goal-elaboration-fixed-layer-conflict).
+  land-repair: |-
+    {{id}} — repair the PR named by this cell so the landing train accepts it ({{title}}).
+
+    Task: {{brief}}
+    Cell done-when: {{done}}
+
+    The capsule note above names the PR, its branch and its head — your worktree already starts there.
+    1. Read why it was refused: `gh pr view <pr> --comments | tail -120` and `gh pr checks <pr>`.
+    2. Behind main or conflicting: `bun bin/elanous.mjs land smart-merge-graph <pr> --json` (it merges main, verifies and pushes the PR branch itself). A failing check with no conflict: fix that failure inside the PR's own scope.
+    3. Commit with the trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>` — the capsule pushes your commits to the PR branch.
+    If main already has the change: leave `gh pr comment <pr>` with the evidence, make no commit and report pr=none.
+    {{rules}}
+    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> tests=<pass>/<fail> <one-line reason>`.
+  rules: |-
+    Rules (read AGENTS.md and .rules/README.md first):
+    - No shadow mode: make the real change and the real push.
+    - Smallest correct change. No new CLI options/flags/switches. Brain layer only — no raw `claude -p` / `codex exec` in product code. Never touch src/dashboard. User-facing strings in English.
+    - Run FOCUSED tests only (`bun test <files>`); no full suite, no whole-repo tsc on this host. Expected values are independent literals.
+    - Before every push (a repair capsule: before your last commit): `git diff --check origin/main` · `git add -A` then `ELANOUS_GATE_BASE_SHA=$(git merge-base origin/main HEAD) bun test test/rules-contract.test.ts` (a «규칙 재검토» failure = append the printed review lines to `.rules/reviews/<fragment>.md`) · `bun run scripts/ci-typecheck-changed.ts --local` (a host refusal is not a blocker — note it and push).
+    - Never force-push, never `gh pr merge`, never pkill, never print secrets.
+    - Do the work in this session yourself — do not hand it to background subagents and end your turn while they run.
+    - If your tool calls run out: commit+push what is verified and end with an interim progress line — not «blocked».
+    - Pregate is run by the parent; do not run pregate.py here.

@@ -26,6 +26,7 @@ slots:
   gb_tsgo: { gate-full: 16, land-full: 14, pwa-env: 8, affected: 5, isolation: 3 }
   lease_sec: { gate-full: 1800, land-full: 1800, pwa-env: 1800, affected: 1200, isolation: 1200 }
 compiler: { tsgo_package: '@typescript/native-preview', tsgo_version: 7.0.0-dev.20260707.2 }
+dts: { dir: /tmp/d, lock_wait_sec: 60, keep: 6, keep_hours: 24, max_reuse_commits: 40, max_reuse_changed: 300 }
 `;
 const policy = parseTscRadiusPolicy(YAML);
 
@@ -112,10 +113,22 @@ test('admission: ledger GB and MemAvailable both bound it', () => {
   });
 });
 
-test('dead pid or expired lease holds no slot', () => {
+test('live holders retain slots beyond lease; dead holders are pruned', () => {
   const now = 2_000_000;
   const entries = [entry(10, 'land-full', 9, now - 10_000), entry(11, 'land-full', 9, now - 10_000), entry(12, 'affected', 6, now - 1_300_000)];
-  expect(liveEntries(entries, now, (pid) => pid !== 11, policy.slots).map((e) => e.pid)).toEqual([10]);
+  expect(liveEntries(entries, now, (pid) => pid !== 11, policy.slots, () => undefined).map((e) => e.pid)).toEqual([10, 12]);
+});
+
+test('expired but live slot still prevents admission until holder exits', () => {
+  const logs: string[] = [];
+  const state = { entries: [entry(1, 'gate-full', 40, 0)], locked: false, now: 2_000_000, mem: { totalGb: 64, availableGb: 50 } };
+  const ports = fakePorts(state, logs);
+  ports.identity = () => undefined; // Production identity-aware port conservatively retains unknown holders.
+  expect(acquireSlot('land-full', { pid: 99, owner: 'test' }, ports, policy.slots, 0).ok).toBe(false);
+  expect(state.entries.map(e => e.pid)).toEqual([1]);
+  ports.alive = () => false;
+  expect(acquireSlot('land-full', { pid: 99, owner: 'test' }, ports, policy.slots, 0).ok).toBe(true);
+  expect(state.entries.map(e => e.pid)).toEqual([99]);
 });
 
 function fakePorts(state: { entries: SlotEntry[]; locked: boolean; now: number; mem: { totalGb: number; availableGb: number } }, logs: string[]): SlotPorts {

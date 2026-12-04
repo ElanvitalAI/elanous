@@ -67,3 +67,15 @@ describe('VaultMarkdown mermaid 배선', () => {
     expect(isDarkColorScheme(undefined)).toBe(false);
   });
 });
+
+describe('VaultMarkdown [[wikilink]] (DESKTOP-NOTE-MARKDOWN-PREVIEW)', () => {
+  test('a [[link]] is a button (its wikilink: href survives the URL filter); unsafe schemes are still dropped', async () => {
+    const { vaultUrlTransform } = await import('./VaultMarkdown');
+    expect(vaultUrlTransform('wikilink:Other%20note')).toBe('wikilink:Other%20note');
+    expect(vaultUrlTransform('javascript:alert(1)')).toBe('');
+    expect(vaultUrlTransform('https://x.test/a')).toBe('https://x.test/a');
+    const html = renderToStaticMarkup(<VaultMarkdown markdown="See [[Other note]]." />);
+    expect(html).toMatch(/<button[^>]*>Other note<\/button>/);
+    expect(html).not.toContain('href=""');
+  });
+});

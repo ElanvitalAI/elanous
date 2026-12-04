@@ -16,6 +16,7 @@ import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { debug } from '../debug/log.js';
 import { resetLiveDetailCacheForTesting, writeLiveDetail } from '../live/detail-switch.js';
 import { saveTokens } from './store.js';
+import { recordCodexUnauthorized } from './codex-account-health.js';
 import {
   _resetCodexRotationPinForTesting,
   _setCodexAccountOutboundSenderForTesting,
@@ -70,6 +71,41 @@ function isolatedRoot(label: string): string {
 function tokens() {
   return { accessToken: 'a', refreshToken: 'r', expiresAt: null };
 }
+
+test('a rejected run-pinned default grant rotates to a healthy account', () => {
+  const root = isolatedRoot('codex-rejected-pin-');
+  const defaultHome = join(root, 'default');
+  const teamHome = join(root, 'team');
+  mkdirSync(defaultHome, { recursive: true });
+  mkdirSync(teamHome, { recursive: true });
+  const storePath = join(root, 'auth.json');
+  saveTokens('openai-codex', tokens(), { mirrorCodex: false, codexHome: defaultHome }, storePath);
+  const env = { CODEX_HOME: defaultHome, ELANOUS_RUN_ID: 'rejected-pin' } as NodeJS.ProcessEnv;
+  writeQuotaSignal(undefined, 10, defaultHome);
+  expect(resolveCodexAccountForRun(env, { storePath }).name).toBe('default');
+  saveTokens('openai-codex:team', tokens(), { mirrorCodex: false, codexHome: teamHome }, storePath);
+  writeQuotaSignal(undefined, 10, teamHome);
+  recordCodexUnauthorized(storePath, 'openai-codex', 'r');
+  expect(resolveCodexAccountForRun(env, { storePath }).name).toBe('team');
+});
+
+test('a replacement grant keeps a pinned account after the old grant was rejected', () => {
+  const root = isolatedRoot('codex-replaced-pin-');
+  const defaultHome = join(root, 'default');
+  const teamHome = join(root, 'team');
+  mkdirSync(defaultHome, { recursive: true });
+  mkdirSync(teamHome, { recursive: true });
+  const storePath = join(root, 'auth.json');
+  saveTokens('openai-codex', tokens(), { mirrorCodex: false, codexHome: defaultHome }, storePath);
+  const env = { CODEX_HOME: defaultHome, ELANOUS_RUN_ID: 'replaced-pin' } as NodeJS.ProcessEnv;
+  writeQuotaSignal(undefined, 10, defaultHome);
+  expect(resolveCodexAccountForRun(env, { storePath }).name).toBe('default');
+  saveTokens('openai-codex:team', tokens(), { mirrorCodex: false, codexHome: teamHome }, storePath);
+  writeQuotaSignal(undefined, 10, teamHome);
+  recordCodexUnauthorized(storePath, 'openai-codex', 'r');
+  saveTokens('openai-codex', { ...tokens(), refreshToken: 'replacement' }, { mirrorCodex: false, codexHome: defaultHome }, storePath);
+  expect(resolveCodexAccountForRun(env, { storePath }).name).toBe('default');
+});
 
 function stripStoredHome(storePath: string, storeKey: string): void {
   const parsed = JSON.parse(readFileSync(storePath, 'utf8')) as {

@@ -12,6 +12,7 @@ import { loadIncidentPolicy } from '../../land-graph/lane-order.js';
 import { caseId, reconcileIncidents, resolveOwner, coordinatorOf, type Refusal } from '../../land-graph/refusal-incident.js';
 import { readCases } from '../case-ledger/index.js';
 import { MsgStore } from '../../msg/msg-store.js';
+import { resolveJudgeRefusalOwner } from './index.js';
 import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import type { PrFacts } from '../../judge-butler/done-when.js';
@@ -50,6 +51,26 @@ describe('kit/writer-seat — one chain', () => {
     expect(live.fallback).toBe('DSP');
     expect(['hand-agy-1/x', 'hand-cc-2/y', 'hand15/z', 'hand-05/w'].map(b => resolveWriterSeat({ pr: { headRef: b } }, live).seat))
       .toEqual(['HAND-AGY-1', 'HAND-CC-2', 'HAND-15', 'HAND-05']);
+  });
+});
+
+describe('judge refusal owner — PR author first, never bypass to L0', () => {
+  const facts = (pr: number, body: string | null, headRef: string | null): PrFacts => ({
+    pr, merged: true, landedHead: 'a'.repeat(40), files: [], securityFindings: [], receipt: null, binding: null, body, headRef,
+  });
+  test('newest cited PR author wins before cell owner', () => {
+    const cell = { id: 'CR-9', status: 'yellow', evidence: '#40493\n#40494', owner: 'OP', writerSeat: null };
+    const refs = new Map([[40493, facts(40493, '작성: HAND-03', 'hand-03/old')], [40494, facts(40494, null, 'hand-agy-2/fix')]]);
+    expect(resolveJudgeRefusalOwner(cell, refs, RULES, 'OP')).toEqual({
+      seat: 'HAND-AGY-2', basis: 'branch', path: 'pr-body ✗ · branch hand-agy-2/fix → HAND-AGY-2 ✓',
+    });
+  });
+  test('L0 in PR body and cell owner is skipped in favor of cell writer', () => {
+    const cell = { id: 'CR-10', status: 'yellow', evidence: '#40495', owner: 'OP/claude', writerSeat: 'HAND-27' };
+    const refs = new Map([[40495, facts(40495, '작성: OP', 'op/qa')]]);
+    expect(resolveJudgeRefusalOwner(cell, refs, RULES, 'OP')).toEqual({
+      seat: 'HAND-27', basis: 'cell-writer', path: 'pr#40495:OP(L0-skip) · cell-writer HAND-27 ✓',
+    });
   });
 });
 

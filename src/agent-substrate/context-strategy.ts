@@ -10,7 +10,7 @@
 //   소유. orchestrator 의 전체문맥 인지는 substrate 저장소 read-through(별개)라 이 전략과 직교. 기본 전략은
 //   현 인라인 로직을 무회귀 이관(behavior-preserving) — 주입 전략(read-time projection 등)으로 확장 가능.
 
-import type { LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm/types.js';
 import { estimateMessagesTokens } from '../tokens.js';
 
 /** 압축 판정+수행 결과 — caller(loop)가 splice/관측/breaker 분기. */

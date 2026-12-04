@@ -1,11 +1,7 @@
 // ── Image pipeline (M2) ──
 //
 // Load an image from disk, detect its format via magic bytes, and resize /
-// recompress it so the resulting base64 fits a multimodal LLM call. The
-// downscale strategy is a TypeScript port of Claude Code's
-// `maybeResizeAndDownsampleImageBuffer` (see `ref/claude-code-fork`
-// src/utils/imageResizer.ts:169-383) — PNG→JPEG transition, aspect-ratio
-// preservation, and a 1000px floor are the core ideas we keep.
+// recompress it so the resulting base64 fits a multimodal LLM call.
 //
 // Outputs are cached by `sourcePath + mtime` so a re-submit with the same
 // file doesn't re-encode. Cache lives for the lifetime of the process.
@@ -22,8 +18,6 @@ export const IMAGE_MAX_WIDTH = 1568;
 export const IMAGE_MAX_HEIGHT = 1568;
 /** Target raw-byte cap after resize/compression (3 MB — well under most API limits). */
 export const TARGET_RAW_BYTES = 3 * 1024 * 1024;
-/** Minimum width we'll shrink to when 3 MB still isn't met. */
-const MIN_FLOOR_WIDTH = 1000;
 
 export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
@@ -86,127 +80,120 @@ function mediaTypeFromFormat(fmt: string | undefined, fallback: ImageMediaType):
   }
 }
 
+type SharpFactory = typeof import('sharp');
+type SharpImage = ReturnType<SharpFactory>;
+type OutputFormat = 'png' | 'jpeg' | 'webp' | 'gif';
+
+interface Encoded { buf: Buffer; width: number; height: number; format: OutputFormat }
+
+function formatOf(mediaType: ImageMediaType): OutputFormat {
+  return mediaType.slice('image/'.length) as OutputFormat;
+}
+
 /**
- * Resize + recompress `buf` so the output respects `IMAGE_MAX_*` pixel
- * dimensions and `TARGET_RAW_BYTES` byte cap.
+ * Shrink and/or re-encode an image so it fits both the pixel box
+ * (IMAGE_MAX_WIDTH × IMAGE_MAX_HEIGHT) and the raw-byte budget (TARGET_RAW_BYTES).
  *
- * Strategy (matches Claude Code's resizer — see header comment):
- *   1. If already within pixel + byte caps, return unchanged.
- *   2. Constrain to IMAGE_MAX_WIDTH/HEIGHT (aspect preserved, no upscale).
- *   3. If still over byte cap:
- *      - PNG with alpha → re-encode as PNG with max compression (keep transparency).
- *      - Otherwise → JPEG with quality ladder 85 / 70 / 55 / 40.
- *   4. If JPEG 40 still too big, downscale to 1000px floor + quality 40.
- *
- * If any step fails hard (sharp throws), rethrow — the caller (loadAttachment)
- * turns that into a graceful warning and leaves `att.loaded = false`.
+ * - Already inside both limits with readable dimensions → the input buffer comes
+ *   back untouched (`transformed: false`).
+ * - Otherwise the result is re-encoded (`transformed: true`) and width/height
+ *   describe the returned buffer. Aspect ratio is kept and images are never enlarged.
+ * - Attempts, cheapest loss first: same format at the fitted size → (alpha PNG only)
+ *   palette-quantised PNG, which keeps transparency → JPEG at falling quality →
+ *   JPEG at the lowest quality with a narrower width, never below a floor width.
+ *   If nothing fits the budget the smallest attempt is returned rather than failing.
+ * - Unreadable input throws; callers turn that into an «attachment unreadable» warning.
  */
 export async function resizeImage(
   buf: Buffer,
   hintedMediaType?: ImageMediaType,
 ): Promise<ResizeResult> {
   const sharp = await loadSharp();
-  const image = sharp(buf);
-  const metadata = await image.metadata();
-  const mediaType = mediaTypeFromFormat(
-    metadata.format,
-    hintedMediaType ?? detectMediaType(buf),
-  );
+  const meta = await sharp(buf).metadata();
+  const mediaType = mediaTypeFromFormat(meta.format, hintedMediaType ?? detectMediaType(buf));
+  const srcWidth = meta.width ?? 0;
+  const srcHeight = meta.height ?? 0;
+  const sizeKnown = srcWidth > 0 && srcHeight > 0;
 
-  const origW = metadata.width ?? 0;
-  const origH = metadata.height ?? 0;
-  const hasAlpha = !!metadata.hasAlpha;
-
-  // (1) Happy path — fits both caps.
-  if (
-    buf.length <= TARGET_RAW_BYTES &&
-    origW > 0 && origH > 0 &&
-    origW <= IMAGE_MAX_WIDTH && origH <= IMAGE_MAX_HEIGHT
-  ) {
-    return { buf, mediaType, width: origW, height: origH, transformed: false };
+  if (sizeKnown && srcWidth <= IMAGE_MAX_WIDTH && srcHeight <= IMAGE_MAX_HEIGHT && buf.length <= TARGET_RAW_BYTES) {
+    return { buf, mediaType, width: srcWidth, height: srcHeight, transformed: false };
   }
 
-  // (2) Clamp dimensions while preserving aspect ratio.
-  let targetW = origW;
-  let targetH = origH;
-  if (targetW > IMAGE_MAX_WIDTH) {
-    targetH = Math.round((targetH * IMAGE_MAX_WIDTH) / Math.max(targetW, 1));
-    targetW = IMAGE_MAX_WIDTH;
-  }
-  if (targetH > IMAGE_MAX_HEIGHT) {
-    targetW = Math.round((targetW * IMAGE_MAX_HEIGHT) / Math.max(targetH, 1));
-    targetH = IMAGE_MAX_HEIGHT;
-  }
+  // Width cap for one attempt; height is always held to IMAGE_MAX_HEIGHT and the
+  // aspect ratio decides the rest. `withoutEnlargement` blocks any upscaling.
+  const shrink = (maxWidth: number): SharpImage =>
+    sharp(buf).rotate().resize({
+      width: maxWidth,
+      height: IMAGE_MAX_HEIGHT,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
 
-  // Fall back to a sensible box if metadata is missing.
-  const resizeW = targetW > 0 ? targetW : IMAGE_MAX_WIDTH;
-  const resizeH = targetH > 0 ? targetH : IMAGE_MAX_HEIGHT;
-
-  const resized = await sharp(buf)
-    .resize(resizeW, resizeH, { fit: 'inside', withoutEnlargement: true })
-    .toBuffer({ resolveWithObject: true });
-
-  if (resized.data.length <= TARGET_RAW_BYTES) {
-    return {
-      buf: resized.data,
-      mediaType: mediaTypeFromFormat(resized.info.format, mediaType),
-      width: resized.info.width,
-      height: resized.info.height,
-      transformed: true,
-    };
-  }
-
-  // (3) Still too big. PNG + alpha → keep PNG path, max compression.
-  if (mediaType === 'image/png' && hasAlpha) {
-    const pngCompressed = await sharp(buf)
-      .resize(resizeW, resizeH, { fit: 'inside', withoutEnlargement: true })
-      .png({ compressionLevel: 9, palette: true })
-      .toBuffer({ resolveWithObject: true });
-    if (pngCompressed.data.length <= TARGET_RAW_BYTES) {
-      return {
-        buf: pngCompressed.data,
-        mediaType: 'image/png',
-        width: pngCompressed.info.width,
-        height: pngCompressed.info.height,
-        transformed: true,
-      };
-    }
-    // If PNG still too fat, fall through to JPEG ladder — losing transparency
-    // is preferable to dropping the image entirely.
-  }
-
-  // JPEG ladder: 85 → 70 → 55 → 40.
-  for (const quality of [85, 70, 55, 40] as const) {
-    const jpegBuf = await sharp(buf)
-      .resize(resizeW, resizeH, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality })
-      .toBuffer({ resolveWithObject: true });
-    if (jpegBuf.data.length <= TARGET_RAW_BYTES) {
-      return {
-        buf: jpegBuf.data,
-        mediaType: 'image/jpeg',
-        width: jpegBuf.info.width,
-        height: jpegBuf.info.height,
-        transformed: true,
-      };
-    }
-  }
-
-  // (4) Last resort — downscale to MIN_FLOOR_WIDTH + quality 40.
-  const floorW = Math.min(resizeW, MIN_FLOOR_WIDTH);
-  const floorH = resizeW > 0 ? Math.round((resizeH * floorW) / resizeW) : floorW;
-  const floored = await sharp(buf)
-    .resize(floorW, floorH, { fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 40 })
-    .toBuffer({ resolveWithObject: true });
-
-  return {
-    buf: floored.data,
-    mediaType: 'image/jpeg',
-    width: floored.info.width,
-    height: floored.info.height,
-    transformed: true,
+  const finish = async (img: SharpImage, format: OutputFormat): Promise<Encoded> => {
+    const { data, info } = await img.toBuffer({ resolveWithObject: true });
+    return { buf: data, width: info.width, height: info.height, format };
   };
+
+  const asJpeg = (maxWidth: number, quality: number): Promise<Encoded> =>
+    finish(
+      shrink(maxWidth).flatten({ background: { r: 255, g: 255, b: 255 } }).jpeg({ quality, mozjpeg: true }),
+      'jpeg',
+    );
+
+  const fits = (e: Encoded): boolean => e.buf.length <= TARGET_RAW_BYTES;
+  let smallest: Encoded | undefined;
+  const consider = (e: Encoded): boolean => {
+    if (!smallest || e.buf.length < smallest.buf.length) smallest = e;
+    return fits(e);
+  };
+  const done = (e: Encoded): ResizeResult => ({
+    buf: e.buf,
+    mediaType: `image/${e.format}` as ImageMediaType,
+    width: e.width,
+    height: e.height,
+    transformed: true,
+  });
+
+  // 1. Same format, only brought inside the pixel box.
+  const original = formatOf(mediaType);
+  try {
+    const img = shrink(IMAGE_MAX_WIDTH);
+    const sameFormat =
+      original === 'png' ? img.png({ compressionLevel: 9 })
+      : original === 'jpeg' ? img.jpeg({ quality: 90, mozjpeg: true })
+      : original === 'webp' ? img.webp({ quality: 90 })
+      : img.gif();
+    const e = await finish(sameFormat, original);
+    if (consider(e)) return done(e);
+  } catch {
+    // Some builds cannot write every input format (e.g. GIF) — fall through to JPEG.
+  }
+
+  // 2. Transparent PNG: try a quantised palette PNG before giving up the alpha channel.
+  if (original === 'png' && meta.hasAlpha) {
+    const e = await finish(shrink(IMAGE_MAX_WIDTH).png({ palette: true, compressionLevel: 9, effort: 10 }), 'png');
+    if (consider(e)) return done(e);
+  }
+
+  // 3. JPEG, stepping quality down from high to low at the fitted size.
+  const qualitySteps = [85, 72, 60, 45];
+  for (const q of qualitySteps) {
+    const e = await asJpeg(IMAGE_MAX_WIDTH, q);
+    if (consider(e)) return done(e);
+  }
+
+  // 4. Lowest quality, narrower each round, stopping at the floor width.
+  const lowest = qualitySteps[qualitySteps.length - 1]!;
+  const fittedWidth = smallest?.width ?? Math.min(srcWidth || IMAGE_MAX_WIDTH, IMAGE_MAX_WIDTH);
+  const floorWidth = Math.min(sizeKnown ? srcWidth : fittedWidth, 1000);
+  let width = fittedWidth;
+  while (width > floorWidth) {
+    width = Math.max(floorWidth, Math.floor(width * 0.8));
+    const e = await asJpeg(width, lowest);
+    if (consider(e)) return done(e);
+  }
+
+  return done(smallest!);
 }
 
 // ── Resize cache ──────────────────────────────────────────

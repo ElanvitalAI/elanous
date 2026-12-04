@@ -421,8 +421,9 @@ export class WorldStore {
     return row ? toObserved(row) : undefined;
   }
 
-  /** 관측 보고 — 보고자는 자기 행위자(런타임 self) 또는 desired 쓰기 주체. 차이는 사건으로 남는다. */
-  setObserved(actorId: string, fields: ObservedFields, reporter: string): { readonly diff: WorldDiff; readonly observed: ObservedRow } {
+  /** 관측 보고 — 보고자는 자기 행위자(런타임 self) 또는 desired 쓰기 주체. 차이는 사건으로 남는다.
+   *  note = 런타임이 desired 를 못 따른 이유(SEAT-MODEL-DESIRED: CLI 없음·로그인 안 됨 등) — diff/converged 사건에 같이 남는다. */
+  setObserved(actorId: string, fields: ObservedFields, reporter: string, opts: { readonly note?: string } = {}): { readonly diff: WorldDiff; readonly observed: ObservedRow } {
     const actor = this.getActor(actorId);
     if (!actor) throw new WorldPolicyRejected('unknown-actor', `no world actor "${actorId}" — upsert first`);
     if (reporter !== actorId && !isDesiredWriter(reporter)) {
@@ -476,11 +477,11 @@ export class WorldStore {
     const observed = this.getObserved(actorId) as ObservedRow;
     const diff = this.diff(actorId);
     if (diff.mismatches.length > 0) {
-      this.appendEvent('diff', { mismatches: diff.mismatches, reportedBy: reporter }, actorId);
+      this.appendEvent('diff', { mismatches: diff.mismatches, reportedBy: reporter, ...(opts.note ? { note: opts.note } : {}) }, actorId);
     } else {
       this.appendEvent(
         'converged',
-        { matches: diff.matches, fields: { ...fields }, reportedBy: reporter },
+        { matches: diff.matches, fields: { ...fields }, reportedBy: reporter, ...(opts.note ? { note: opts.note } : {}) },
         actorId,
       );
     }

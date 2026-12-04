@@ -149,6 +149,14 @@ kinds:
     inputs: [host, provider]
     outputs: [lease verdict]
     example: '{ node_id: lease, kind: "kit:secret-lease", recipe: none, max_visits: 1 }'
+  - kind: kit:brain-supply
+    source: kit
+    group: code
+    when: 'probe which brains can think on this host and the world hosts (sign-in · one tiny turn when stale) and survey the brain door per role'
+    avoid: 'probing an LLM from a shell step · a consumer guessing which brain works'
+    inputs: [action (probe-local · probe-hosts · survey), ping]
+    outputs: [rows per host and provider · roles with no brain]
+    example: '{ node_id: survey, kind: "kit:brain-supply", recipe: none, max_visits: 1, input: { action: survey } }'
   - kind: kit:phase-guard
     source: kit
     group: code

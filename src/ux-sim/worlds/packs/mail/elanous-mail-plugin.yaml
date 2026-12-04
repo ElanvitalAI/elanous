@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: ELANOUS-MAIL-PLUGIN
+    module: src/ux-sim/sim-world/mail/elanous-mail-plugin.ts

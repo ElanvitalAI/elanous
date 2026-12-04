@@ -1358,6 +1358,9 @@ export async function runCoreTurn(
             const { researchTurnForGrounding, runResearchQuestionLadder } = await import('../auto-research/research-turn.js');
             const researchOptions = {
               ...providerRouting,
+              // Give the planner the actual turn surface, not a guessed tool catalog.
+              executionTools: ctx.tools.filter(tool => !RESEARCH_ROUTE_WEB_TOOLS.has(tool.name))
+                .map(({ name, description }) => ({ name, description })),
               ...(ctx.runId ? { runId: ctx.runId } : {}),
               onGraphEvent: researchRunObserver?.event,
               // 1121 PLAN-LATENCY lever ②: a grounding-first turn also searches the original question while the

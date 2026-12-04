@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-comm/ELAN-COMM-PROTOCOL": {
+      "expect": "red",
+      "reason": "The status view must expose the world's sensed fact and the signal on the shared board.",
+      "redReason": "elan status does not display sensed fact and signal"
+    }
+  }
+}

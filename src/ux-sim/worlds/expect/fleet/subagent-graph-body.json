@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-GRAPH-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Structured tasks run through the persisted body graph and simple questions retain the tool loop."
+    }
+  }
+}

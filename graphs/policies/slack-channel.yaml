@@ -1,0 +1,20 @@
+# CHANNEL-SLACK (0.4.5 P0 · 대표 12-04 «슬랙 지원도 2일 후부터») — the numbers of the Slack channel, read once by
+# src/slack/slack-policy.ts (bundled by Bun's YAML import). Change a value here, not in TS. No on/off switch.
+version: 1
+# One reply message is edited in place while a turn streams. Slack allows about one chat.update per second per message.
+edit_interval_ms: 1200
+# A reply longer than this keeps its head inline and the whole text goes as a file (Slack renders ~4000 chars per message).
+inline_max_chars: 3500
+# How many recent event ids / envelope ids are remembered to drop Slack retries and duplicate deliveries.
+dedupe_ids: 1000
+# HTTP 429: wait Retry-After (default when absent), never longer than max, at most `retries` times, then give up.
+rate_limit:
+  default_wait_s: 1
+  max_wait_s: 30
+  retries: 3
+# Socket dropped → reconnect after these waits (last one repeats).
+reconnect_backoff_ms: [1000, 2000, 5000, 10000, 30000]
+# Decision cards: how often new / decided cards are synced to the owner's DM (same cadence as Telegram / Discord).
+decision_card_tick_ms: 20000
+# Setup: how long «send the app any DM» waits for the first message.
+pairing_wait_ms: 300000

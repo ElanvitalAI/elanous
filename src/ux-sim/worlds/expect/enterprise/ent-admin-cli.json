@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-ADMIN-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "Owner command output and non-owner refusal are exercised against isolated SQLite."
+    }
+  }
+}

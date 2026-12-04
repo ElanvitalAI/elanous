@@ -59,7 +59,6 @@ worlds:
     area: { host: win }
     owners: { need.resource: USER, state.health: USER, result.pr-ready: USER, result.evidence: USER, proposal: USER }
     physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 4 }
-    gap: { cell: ELAN-WORLD-SIBLING-CLIMB, title: "한 런 안에서 형제 단위가 같은 기관에서 같은 꼴로 죽으면 남은 형제도 같이 올린다 — 지금은 단위마다 다시 실패해 max_failures 에 닿는다" }
   - id: W-enterprise
     title: "기업 공간"
     shape: "조직 공간 · 비밀 제한 · GitHub = 앱 토큰 · push 는 승인 필요"
@@ -138,4 +137,3 @@ worlds:
     owners: { need.resource: RESOURCE, state.health: HEALTH, result.pr-ready: TRAIN, result.evidence: JUDGE, proposal: STRUCTURE }
     physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
     answers: { location: { gate: "gate:pregate-light@host_role=gate" } }
-    gap: { cell: ELAN-WORLD-UNOBSERVABLE-SIGNAL, title: "팩 needs 중 세계에 없는 장소(gate)는 기관을 띄우기 전에 «관측 불가» 신호 → 세계 안내가 다음 틱에 답 — 지금은 신호 없이 기관만 태우다 자폭" }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CHECK-HOST-WINDOW-AWARE": {
+      "expect": "red",
+      "reason": "The ledger does not yet apply the synthetic maintenance window to host health.",
+      "redReason": "maintenance-host maintenance window is not reflected as reserved in resource facts"
+    }
+  }
+}

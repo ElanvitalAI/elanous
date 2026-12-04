@@ -77,7 +77,9 @@ for (const [name, brain, id, kind] of templates) {
       const fleet = createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: ['subagent', 'child-harness', 'hand'].map(make) });
       const deps: ElanDeps = {
         template: t.compiled!, fleet, worldGuide: null,
-        minimalWorld: () => minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: dir, universe: 'sim', envKeep: ['PATH'] }),
+        // the host is a world boundary: a synthetic idle host, never this machine's load (loaded hosts refused: «cpu: 0 slots»)
+        minimalWorld: () => ({ ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: dir, universe: 'sim', envKeep: ['PATH'] }),
+          host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 } }),
         memoryPort: () => null, secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now,
         sleep: async ms => { clock += ms; await new Promise(r => setTimeout(r, 1)); }, log: () => undefined, holder: 'test',
       };

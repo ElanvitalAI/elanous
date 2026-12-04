@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-OVERVIEW-GRID": {
+      "expect": "green",
+      "reason": "Overview groups every pane and chat by project, needs-you first, Elans after, from a synthetic daemon.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

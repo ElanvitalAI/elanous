@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-MOVER-ARG-SUPERVISOR": {
+      "expect": "red",
+      "reason": "The HQ move graph does not adapt the injected stale-link sync gap or feed a repair back.",
+      "redReason": "unknown sync gap is not adapted by the HQ move supervisor"
+    }
+  }
+}

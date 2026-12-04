@@ -111,6 +111,38 @@ function newlyLeftState(before: ReadonlyMap<string, boolean> | undefined, after:
   return undefined;
 }
 
+function commitReadsStdin(args: string[]): boolean {
+  const start = globalOptionPrefix(args).length + 1;
+  // Git accepts abbreviated long options and grouped short options (e.g. -qF-).
+  // Skip operands so a literal message or path is not mistaken for an option.
+  const operands = new Set(['-m', '--message', '-C', '--reuse-message', '-c', '--reedit-message', '--author', '--date', '--cleanup', '--template', '-t', '--trailer', '--pathspec-from-file']);
+  for (let i = start; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    if (operands.has(arg)) { i++; continue; }
+    if (arg.startsWith('--')) {
+      const [option, value] = arg.split('=', 2);
+      if (option && option.length >= 3 && '--file'.startsWith(option)) {
+        if (value === '-' || (value === undefined && args[i + 1] === '-')) return true;
+        if (value === undefined) i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j]!;
+        if ('mtCc'.includes(flag)) break; // The rest is this option's operand.
+        if (flag === 'F') {
+          const value = arg.slice(j + 1);
+          if (value === '-' || (value === '' && args[i + 1] === '-')) return true;
+          break;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function gitSubcommand(args: string[]): string {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -603,6 +635,13 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
 export function runGitCli(args: string[]): void {
   const startedAt = performance.now();
   const subcommand = gitSubcommand(args);
+  // The synchronous child currently has an empty stdin. Fail closed instead of
+  // allowing attribution trailers to turn an empty message into a valid commit.
+  if (subcommand === 'commit' && commitReadsStdin(args)) {
+    writeCliStderr({ source: 'git', exitCode: 1, raw: Buffer.from('[git] commit FAILED rc=1: stdin commit messages are not supported; use -F <file> or -m <message>\n') });
+    process.exitCode = 1;
+    return;
+  }
   // ⛔ 실행 «전» 스냅샷 — 이 명령이 마커를 남길 수 있는 종류일 때만 잰다(무관한 명령엔 비용 0).
   const probesForRun = SUBCOMMAND_PROBES[subcommand];
   const probesBefore = probesForRun ? probeSnapshot(args, probesForRun, process.env) : undefined;

@@ -6,6 +6,7 @@ import { sendToAgent } from '../agent/agent-steer.js';
 import { collectAgentText, type AgentRegistry } from '../agent/registry.js';
 import type { AgentSpawnOpts } from '../agent/types.js';
 import type { FleetDriver } from './fleet.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { screenTail } from './fleet-hand.js';
 
 export interface SubagentRun {
@@ -27,10 +28,10 @@ export function createSubagentFleetDriver(port: SubagentPort): FleetDriver {
   return {
     id: 'subagent',
 
-    async spawn(input, _policy, emit) {
+    async spawn(input, _policy, emit, fleetPolicy) {
       if (!input.goal) throw new Error('a subagent needs a goal');
       const label = input.cellId ?? input.goal.slice(0, 40);
-      const run = port.spawn({ goal: input.goal, label, owner: input.owner });
+      const run = port.spawn({ goal: buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)), label, owner: input.owner });
       const entry: { result: { ok: boolean; text: string } | null; done: Promise<unknown> } = { result: null, done: Promise.resolve() };
       entry.done = run.done.then((r) => r, (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
         .then((r) => {

@@ -1,0 +1,52 @@
+# CLOUD-HQ-OFFICE-CUT-VM-HANDS (0.4.4 P0 · 대표 12-02 «실제 인터넷이 끊기는 순간을 대비해서 VM 에서 원격탭도 미리 가동»).
+# 사무실 끊김 → VM 손 증설(VM 당 ≤6) ⊕ 끊긴 로컬 손 점유 해제·이관 자동화.
+# ONE reader: src/kit/guard/office-cut.ts (pure · sim-universe) ⊕ src/kit/guard/office-cut.live.ts (ssh probe · spawn/stop via hand-spawn kit).
+# 절차 정본: 내부 문서 `HQ-MOVE` §5 노드 14 seats-and-hands · seat-state/OP/evidence/20261202/cloud-hq-hands-handover.md §3 (HQ 맥 · 이 VM 부재).
+#
+# S: 12-02 16:1x 대표 — 사무실 인터넷이 끊기면 로컬 손 전원이 멈춘다. 그날 오후 본부 이전(12-02 사무실 → 클라우드 리눅스 VM)으로
+#    원장은 이미 클라우드에 있었지만, 손 자리는 로컬 호스트(msb1·mbp·minim5·minih)에 붙어 있었다 — 끊김 = 자리 점유가
+#    묶인 채 죽는다. 대응은 사람이 우편으로 하나씩 불러냈고, 그날 임시 스크립트(new-hand.sh·codex-hand.sh·vm-hand.sh·
+#    move-hand2.sh)가 다섯 갈래로 갈라져 있었다.
+# C: ① 로컬 4호스트 하트비트(els ls·ssh 4초)가 5분 연속 전부 불통이면 «사무실 끊김»인데, 그 판정을 내리는 감시·그 뒤
+#    손 증설·점유 해제를 자동화하는 문이 없었다. ② 증설은 VM 당 상한(≤6)·모델 우선순위(GLM 정액 우선·grok 80% 상한·
+#    terra 금지)을 지켜야 하는데 임시 스크립트는 아무것도 안 지켰다. ③ 끊긴 자리의 WIP 점유를 풀지 않으면 VM 손이
+#    eln work next 로 집을 수 없다. ④ 사무실 복귀 시 로컬 우선 복귀(맡은 칸 마무리 후 VM 손 축소)도 계획이어야 한다.
+# Q: 로컬 4호스트 하트비트가 전부 5분 죽는 순간, 상한·우선순위를 지키며 VM 손을 띄우고, 끊긴 점유를 풀어 VM 손이
+#    집게 하고, 복귀 시 축소까지 한 문으로?
+# A: src/kit/guard/office-cut.ts — `planOfficeCut`(pure): probe 결과 → office_cut 판정(5분 전부 불통) → 증설 계획
+#    (원장에서 고른 VM 순 · VM 당 ≤6 · GLM 정액 우선[glm·glm-flash] · grok ≤80% 상한[vm-hands 6 중 ≤4.8 → 정수 4] ·
+#    terra 제외) ⊕ host-lost 점유 해제(원장 줄) ⊕ 복귀(heartbeat 회복) 시 축소 계획(마무리 후·idle 손만).
+#    계획은 한 줄 영수(office-cut.json)로 남고, spawn/stop은 hand-spawn 키트의 spawnLive/stopHand 를 주입해 실행.
+# 세 얼굴: 관측 = {stateRoot}/loop-agents/guardian/office-cut.json (phase · hosts · plan) ⊕ 점유 해제 원장 줄 ·
+#          판단 근거 = this file ⊕ hand-spawn.yaml host_cap ⊕ heartbeat 5분 규칙 · 수복과 인계 = 끊김 중 띄운 손은
+#          복귀 후 «맡은 칸 마무리 후 축소»(로컬 우선) — 진행 중 칸을 즉시 떼지 않는다.
+version: 1
+
+# 로컬(사무실) 손 호스트 — 하트비트(els ls ⊕ ssh 4초)를 잰다. 모두 5분 연속 불통이어야 «사무실 끊김».
+# RESOURCE-FACTS-FROM-LEDGER: hosts are NOT spelled here — they are selected from the world registry (resource-facts
+# hosts, roles/paid flags) so adding a machine is a ledger edit, never a policy edit. office = local (non-paid, non-HQ)
+# hand-capable hosts · priority ascending · vm = paid burst hosts.
+office:
+  hosts_from_ledger: { role: hand, paid: false, hq: false }
+  probe: { els_ls: true, ssh: true, ssh_timeout_sec: 4 }
+  cut_after_min: 5          # 전 office 호스트가 이 시간 연속 불통 = office_cut
+
+# 끊김 판정 뒤 VM 손을 띄우는 곳 — 이 순서로, VM 당 최대 max_hands.
+vm:
+  hosts_from_ledger: { role: burst, paid: true }
+  max_hands: 6
+  models_prefer: [glm, glm-flash]   # GLM 정액 우선
+  models_grok_cap_pct: 80           # grok ≤ 80% of VM hands (ceil to int)
+  models_exclude: [terra]           # terra 금지 (vm-hand 문 · 대표 12-02)
+
+# 끊긴 로컬 손의 WIP 점유 해제 — 원장 줄 (host-lost) → VM 손이 eln work next 로 집는다.
+# 이어받기 우편(push 된 브랜치·PR 이어받기)을 점유 해제 줄에 붙인다.
+release:
+  reason: host-lost
+  carryover_mail: true      # push 된 브랜치·PR 이어받기 우편을 끊긴 자리별로 남긴다
+
+# 사무실 복귀(heartbeat 회복) — 로컬 우선 복귀: VM 손은 «맡은 칸 마무리 후» 축소, 진행 중 칸은 즉시 떼지 않는다.
+# 축소는 idle(no open cell) 손부터.
+shrink:
+  after: cell-finished
+  idle_first: true

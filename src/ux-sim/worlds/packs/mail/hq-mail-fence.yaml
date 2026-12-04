@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: HQ-MAIL-FENCE
+    module: src/ux-sim/sim-world/mail/hq-mail-fence.ts

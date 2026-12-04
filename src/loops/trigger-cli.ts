@@ -280,11 +280,13 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
     panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}) }));
     workspaces = view.workspaces ?? [];
   } catch { throw new Error(`els ls unreadable (is the els server running?): ${listed.stderr?.trim() ?? ''}`); }
+  // LOOP-VIEW-NO-GARBAGE (대표 12-04 09:53): the same plan keeps ONE view per agent on THIS install — a duplicate, or a view an
+  // older rail left on another install's bin/elanous.mjs, is closed and reopened here (this runs 3 s after every els serve start).
   // LOOP-AGENT-SPACE (대표 11-30 08:2x): the loop agent view tabs come back after a restart — independent of the list tab's pack
   // (a missing SUP space below must not keep COS's view tab closed). Agents whose agent.yaml is gone are skipped, never opened.
   const lv = await import('../loop-agent/v3/loop-view.js');
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
-  const views = lv.planLoopViewTabs(lv.readLoopViewTabs(stateRoot), { panes: rawPanes, workspaces }, new Map(readAgents(root).map((a) => [a.id, a.address])));
+  const views = lv.planLoopViewTabs(lv.readLoopViewTabs(stateRoot), { panes: rawPanes, workspaces }, new Map(readAgents(root).map((a) => [a.id, a.address])), { currentBin: bin });
   const viewDone: string[] = [];
   if (!opts.dryRun) {
     for (const one of views.close) { const r = els(['tab', 'close', '--yes', one.tab]); viewDone.push(`close view ${one.agent} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }

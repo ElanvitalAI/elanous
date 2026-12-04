@@ -1,0 +1,6 @@
+schema: 1
+world: webchat-grounding
+scenarios:
+  - { id: WC-C1, module: src/ux-sim/sim-world/webchat-grounding/scenarios.ts }
+  - { id: WC-C2, module: src/ux-sim/sim-world/webchat-grounding/scenarios.ts }
+  - { id: WC-C3, module: src/ux-sim/sim-world/webchat-grounding/scenarios.ts }

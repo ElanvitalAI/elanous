@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHILD-HARNESS-BATCH-ORPHAN-SWEEP
+    module: src/ux-sim/sim-world/fleet/child-harness-batch-orphan-sweep.ts

@@ -6,7 +6,8 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { debug } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 
 interface WorkflowTemplateEntry {
   /** Filename stem — `chat-driven-research`. */

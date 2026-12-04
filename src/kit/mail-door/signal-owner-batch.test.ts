@@ -217,3 +217,16 @@ test('same-window KPI distinguishes CEO baselines (33/h, 67%) from measured targ
   expect(kpi.mailTriggerTurnRatio).toBe(0.2);
   expect(kpi.meetsTargets).toBe(true);
 });
+
+test('KPI fails closed on missing, invalid or contradictory observations and does not round excess into green', () => {
+  const valid = { windowMs: 3_600_000, opInboundCount: 10, mailTriggerTurns: 3, allTurns: 10 };
+  expect(measureOpSignalWindowKpi(valid).meetsTargets).toBe(true);
+  expect(measureOpSignalWindowKpi({ ...valid, windowMs: 3_599_000 }).meetsTargets).toBe(false);
+  expect(measureOpSignalWindowKpi({ ...valid, mailTriggerTurns: 30001, allTurns: 100000 }).meetsTargets).toBe(false);
+  for (const invalid of [
+    { ...valid, windowMs: 0 }, { ...valid, windowMs: NaN },
+    { ...valid, allTurns: 0, mailTriggerTurns: 0 },
+    { ...valid, opInboundCount: -1 }, { ...valid, opInboundCount: 1.5 },
+    { ...valid, mailTriggerTurns: 11 },
+  ]) expect(() => measureOpSignalWindowKpi(invalid)).toThrow('invalid or insufficient');
+});

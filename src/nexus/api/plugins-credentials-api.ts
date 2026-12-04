@@ -1,6 +1,7 @@
 import { debug } from '../../debug/log.js';
 import { credentialStatus, setPluginCredentials } from '../../plugins/install/plugin-credentials.js';
-import { checkAuth, type MetaApiOpts } from './meta-api.js';
+import { checkAuth } from './meta-auth.js';
+import type { MetaApiOpts } from './meta-api-opts.js';
 import { jsonResponse } from './json-response.js';
 
 const NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;

@@ -85,6 +85,9 @@ export function writeSituation(
     // REPAIR-LANE «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» (landing-heal's board · local file · unread → no line)
     let repairLane: Situation['repairLane'] = null;
     try { repairLane = (require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js')).readRepairBoard(stateRoot); } catch { repairLane = null; }
+    // HQ-STANDBY-READINESS-GRAPH «대기 본부» (board row hq_standby · A = GUARDIAN) — the readiness graph's ready.json · unread → null.
+    let hqStandby: Situation['hqStandby'] = null;
+    try { hqStandby = readHqStandbyRow(stateRoot); } catch { hqStandby = null; }
     // GUARDIAN-CAPACITY-DOOR: resource KPI numbers (A = GUARDIAN) from the guardian's own snapshots — local files only
     const readJ = (f: string): unknown => { try { return JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'guardian', f), 'utf8')); } catch { return null; } };
     const res = resourceMeasures(readJ('last-pulse.json'), readJ('burst-ready.json'));
@@ -103,12 +106,19 @@ export function writeSituation(
       if (b) pipe = { pipelineBalanceBreaches: b.balanceBreaches.length, pipelineSupplyLagMaxMin: b.supplyLagMaxMin, pipeline: (require('../pipeline/index.js') as typeof import('../pipeline/index.js')).boardLine(b) };
     } catch { /* board unread → «?» */ }
     const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, ...pipe,
-      handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
+      handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));
     return s;
   } catch { return null; }
+}
+
+/** HQ-STANDBY-READINESS-GRAPH — the situation's hq_standby row from <stateRoot>/hq-standby/ready.json (null = not written / unreadable). */
+export function readHqStandbyRow(stateRoot: string): NonNullable<Situation['hqStandby']> | null {
+  const { readHqReady } = require('../../hq/standby-readiness-live.js') as typeof import('../../hq/standby-readiness-live.js');
+  const { hqStandbyRow } = require('../../hq/standby-readiness.js') as typeof import('../../hq/standby-readiness.js');
+  return hqStandbyRow(readHqReady(stateRoot));
 }
 
 /** Test seam: the hand-switch sources ⊕ clock (absent = live). */

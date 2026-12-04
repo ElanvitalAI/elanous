@@ -23,6 +23,21 @@ export function registerOpWorldCommands(program: Command): void {
       console.log(rows.length ? rows.map(r => `${r.at} ${r.by} · ${r.what}${r.why ? ` — why: ${r.why}` : ''}${r.next ? ` — next: ${r.next}` : ''}`).join('\n') : 'no coach actions');
     });
   const op = program.command('op').description('OP world model');
+  // OP-PURPOSE-ANCHOR-CONVENE — the 3-axis block every OP turn leads with (print only · no readjust row) ⊕ the readjust KPI.
+  op.command('purpose').description('Print the OP 3-axis block (조직 · KPI · 전달 구조 now) ⊕ the readjust contract KPI (graphs/policies/op-purpose.yaml)')
+    .option('--seat <seat>', 'seat', 'OP').option('--json', 'raw facts ⊕ readjust KPI')
+    .action(async (o: { seat: string; json?: boolean }) => {
+      const live = await import('../kit/op-purpose/live.js');
+      const pure = await import('../kit/op-purpose/index.js');
+      const now = new Date();
+      try {
+        const policy = live.liveOpPurposePolicy();
+        const kpi = live.liveReadjustKpi(new Date(now.getTime() - 24 * 3_600_000 /* not-policy: CLI summary window */), now);
+        if (o.json) { console.log(JSON.stringify({ facts: live.collectOpPurposeFacts(o.seat, { now, policy }).facts, policy, readjust24h: kpi }, null, 2)); return; }
+        const block = live.opPurposeBlockForSeatTurn(o.seat, null, { now, policy, fresh: true, record: false });
+        console.log([block || `op purpose: ${o.seat} is not a purpose seat (op-purpose.yaml seats)`, ...(kpi ? [`24h ${pure.readjustKpiLine(kpi)}`] : [])].join('\n'));
+      } catch (e) { console.error(`op purpose: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 2; }
+    });
   op.command('world').description('Print the WORLD block computed from facts (--write regenerates seat-state/OP/WORLD-NOW.md)')
     .option('--write', 'write WORLD-NOW.md').option('--seat <seat>', 'seat', 'OP').option('--json', 'raw facts')
     .action(async (o: { write?: boolean; seat: string; json?: boolean }) => {

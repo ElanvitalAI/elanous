@@ -19,10 +19,19 @@
 // process-group stop · salvage · autopsy for both.
 import { spawn as spawnProcess, execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import {
+  endAfterSalvage, isGoalTimeoutStop, loadSalvagePushPolicy, needsSalvagePush, salvageCheckout, salvagePush, type SalvagePushPolicy,
+} from './capsule-salvage-push.js';
+import { endAfterShip, isShipMode, loadShipToHqPolicy, shipLocal, type ShipToHqPolicy } from './capsule-ship-to-hq.js';
+import { capsuleRulesGate, endAfterRulesGate, liveRulesGateOps, loadRulesGatePolicy, type RulesGateOps, type RulesGatePolicy } from './capsule-rules-gate.js';
+import {
+  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairNote, repairPushBack, repairTargetOf,
+  type RepairPrHead, type RepairTarget, type RepairTargetPolicy,
+} from './capsule-repair-target.js';
 import {
   CHILD_HARNESS_END_INSTRUCTION,
   childHarnessContinueCap,
@@ -35,11 +44,14 @@ import {
 import {
   childHarnessEngineFor, fillGraphRuntimeArgv, graphNodeKinds, graphTerminalStatus, judgeGraphRunEnd, loadChildHarnessEngineSettings,
   nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunPath, requireDoneArtifact,
+  findCapsuleRun, latestGraphWalk, withLedgerFacts,
   type ChildHarnessEngine, type ChildHarnessEngineSettings,
 } from './child-harness-graph.js';
 import { fillRuntimeArgv, workerFleetPolicyPath, type FleetCleanup, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { capsulePregateAfterDone, type CapsulePregateOutcome } from './capsule-pregate.js';
 import { screenTail } from './fleet-hand.js';
+import { readArtifactEnvelopes } from '../kit/elan-organ/artifact.js';
 import {
   elanWorkdirBody, elanWorkdirCleanupVerdict, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
   resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln, writeElanAutopsyMarker,
@@ -55,6 +67,14 @@ export interface ChildHarnessHost {
   /** CHILD-HARNESS-DONE-NEEDS-ARTIFACT: does PR `ref` (number) exist for `repo`? true · false · null (cannot check). Optional —
    *  a host without it cannot verify (null). */
   prExists?(ref: string, repo: string): boolean | null;
+  /** CHILD-HARNESS-SALVAGE-PUSH: open a DRAFT PR from `head` (already pushed) — the PR URL, or throws. Optional — a host without
+   *  it never salvage-pushes (the patches are saved as before). */
+  openDraftPr?(cwd: string, pr: { readonly head: string; readonly base: string; readonly title: string; readonly body: string }): string;
+  /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the PR a repair goal names — its branch · head · state (null = cannot read). Optional —
+   *  a host without it refuses a repair goal at spawn (never guesses the branch). */
+  prHead?(pr: number, repo: string): RepairPrHead | null;
+  /** CAPSULE-RULES-GATE-BEFORE-PR: the rules step's operations in checkout `cwd`. Optional — a host without it never runs the gate. */
+  rulesGateOps?(cwd: string, policy: RulesGatePolicy): RulesGateOps;
 }
 
 export const realChildHarnessHost: ChildHarnessHost = {
@@ -72,18 +92,54 @@ export const realChildHarnessHost: ChildHarnessHost = {
       return /no pull requests? found|could not resolve to a pullrequest|not found/i.test(r.stderr.toString()) ? false : null;
     } catch { return null; }
   },
+  openDraftPr(cwd, pr) {
+    // through the one gh door — never a direct gh child
+    const r = runGhCliWithResult(['pr', 'create', '--draft', '--head', pr.head, '--base', pr.base, '--title', pr.title, '--body', pr.body], { cwd, timeoutMs: 60_000 });
+    const url = r.stdout.toString().trim().split('\n').filter(Boolean).at(-1) ?? '';
+    if (!r.ok || !/\/pull\/\d+/.test(url)) throw new Error(`gh pr create failed (exit ${r.exitCode}${r.refused ? ` · ${r.refused}` : ''}): ${r.stderr.toString().trim().split('\n')[0] ?? ''}`);
+    return url;
+  },
+  prHead(pr, repo) {
+    // through the one gh door — never a direct gh child
+    try {
+      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'headRefName,headRefOid,state,isCrossRepository'], { cwd: repo, timeoutMs: 30_000 });
+      if (!r.ok) return null;
+      const j = JSON.parse(r.stdout.toString()) as { headRefName?: unknown; headRefOid?: unknown; state?: unknown; isCrossRepository?: unknown };
+      return typeof j.headRefName === 'string' && typeof j.headRefOid === 'string' && typeof j.state === 'string'
+        ? { branch: j.headRefName, head: j.headRefOid, state: j.state, crossRepository: j.isCrossRepository === true } : null;
+    } catch { return null; }
+  },
+  rulesGateOps: liveRulesGateOps,
   rssBytes(pid) {
     try {
-      const kb = Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim());
-      return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null; // not-policy: ps reports KiB
+      return processTreeRssBytes(pid, execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], { encoding: 'utf8' }));
     } catch { return null; }
   },
 };
 
+/** Sum RSS for a root and all descendants from one host ps snapshot; missing root is unmeasured. */
+export function processTreeRssBytes(root: number, snapshot: string): number | null {
+  const rows = snapshot.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line))
+    .filter((row): row is RegExpExecArray => row !== null)
+    .map((row) => ({ pid: Number(row[1]), parent: Number(row[2]), rss: Number(row[3]) }));
+  if (!rows.some((row) => row.pid === root)) return null;
+  const included = new Set([root]);
+  let previous = 0;
+  while (included.size !== previous) {
+    previous = included.size;
+    for (const row of rows) if (included.has(row.parent)) included.add(row.pid);
+  }
+  const kb = rows.reduce((sum, row) => sum + (included.has(row.pid) ? row.rss : 0), 0);
+  return kb > 0 ? kb * 1024 : null;
+}
+
 interface Capsule {
   readonly id: string;
-  readonly repo: string;
+  /** The source repo (null = a plain body: it works in its own contract dir, no git — ELAN-BODY-NO-GIT-WORKDIR). */
+  readonly repo: string | null;
+  /** The dir the body runs in: its worktree, or a plain body's own work dir under the run (never removed — it is the run's record). */
   readonly worktree: string;
+  readonly plain: boolean;
   readonly salvageDir: string;
   /** The commit the capsule's worktree started from — salvage lists only commits after it (never the remote-tracking refs, which go stale). */
   readonly baseSha: string;
@@ -99,10 +155,58 @@ interface Capsule {
   stopReason: string | null;
   /** The loop's end — set once, after the last turn's process exited. */
   end: ChildHarnessContinueResult | null;
+  outputPr: string | null;
   ended: Promise<ChildHarnessContinueResult>;
 }
 
 /** The one line a supervisor reads for a capsule that did not finish: state · reason · turns · session · last reply. */
+/** CAPSULE-RULES-GATE-BEFORE-PR: the first checkout that is on a branch whose remote head equals the checkout's HEAD — the PR head
+ *  the child pushed (git only · a detached checkout or an unpushed head is not it) · null = none. */
+export function prBranchCheckout(checkouts: readonly string[], remote: string, git: (cwd: string, args: readonly string[]) => string): { checkout: string; branch: string } | null {
+  for (const c of checkouts) {
+    try {
+      const branch = git(c, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+      if (!branch || branch === 'HEAD') continue;
+      const head = git(c, ['rev-parse', 'HEAD']).trim();
+      const remoteHead = git(c, ['ls-remote', remote, `refs/heads/${branch}`]).trim().split(/\s+/)[0] ?? '';
+      if (head && remoteHead === head) return { checkout: c, branch };
+    } catch { /* not a checkout · no remote — the next one */ }
+  }
+  return null;
+}
+
+/** The capsule worktree's nested harness worktrees (`<worktree>.worktrees/*` · self implement makes its own branch checkout there). */
+export function nestedWorktrees(worktree: string): string[] {
+  const dir = `${worktree}.worktrees`;
+  try { return readdirSync(dir).map(n => join(dir, n)); } catch { return []; }
+}
+
+/** Every checkout self implement made for this capsule: `<worktree>.worktrees/*` ⊕ the registered worktrees whose path holds
+ *  `<capsule dir name>.worktrees/` (the harness parents them under its own worktree root — live 12-04 gcp4:
+ *  `~/.elanous/worktrees/capsule-<hash>/<id>.worktrees/self-impl-…`, not next to the capsule). */
+export function capsuleCheckouts(worktree: string, git: (cwd: string, args: readonly string[]) => string): string[] {
+  const marker = `/${basename(worktree)}.worktrees/`;
+  let registered: string[] = [];
+  try {
+    registered = git(worktree, ['worktree', 'list', '--porcelain']).split('\n')
+      .filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length)).filter((p) => p.includes(marker));
+  } catch { /* the directory scan below still answers */ }
+  return [...new Set([...nestedWorktrees(worktree), ...registered])];
+}
+
+/** Copy every `artifacts/` tree the body wrote (envelopes ⊕ their files) into the body's artifacts dir · returns the copied roots. */
+export function handbackArtifacts(checkouts: readonly string[], into: string): string[] {
+  const copied: string[] = [];
+  for (const c of checkouts) {
+    const src = join(c, 'artifacts');
+    if (!existsSync(src) || src === into) continue;
+    mkdirSync(into, { recursive: true });
+    cpSync(src, into, { recursive: true, force: false, errorOnExist: false });
+    copied.push(src);
+  }
+  return copied;
+}
+
 export function childHarnessIncompleteSummary(end: ChildHarnessContinueResult): string {
   const reply = end.reply.trim().split('\n').filter((l) => l.trim()).at(-1) ?? '';
   return `incomplete ${end.state} · ${end.reason} · turns ${end.turns} · session ${end.sessionId ?? 'none'}${reply ? ` · last reply: ${reply}` : ''}`;
@@ -125,10 +229,20 @@ export interface ChildHarnessDriverOptions {
   readonly graphTerminals?: Readonly<Record<string, 'done' | 'failed'>>;
   /** The graph engine's node id → kind (the distribution's key) — default: read from the declared graph YAML. */
   readonly graphNodeKinds?: Readonly<Record<string, string>>;
+  /** CHILD-HARNESS-SALVAGE-PUSH policy — default: read from graphs/policies/worker-fleet.yaml · null = never salvage-push. */
+  readonly salvagePushPolicy?: SalvagePushPolicy | null;
   readonly now?: () => Date;
   /** CHILD-HARNESS-PREGATE-FROM-HOST: after a `done` capsule with commits past its base — pregate on this host · PASS → PR ready.
    *  Default = graphs/policies/pregate-host-spread.yaml `capsule_self_host` (skips on hosts it does not name) · null = off. */
   readonly afterDone?: ((worktree: string, headSha: string) => Promise<CapsulePregateOutcome>) | null;
+  /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH policy — default: read from graphs/policies/worker-fleet.yaml (only for a repair goal). */
+  readonly repairTargetPolicy?: RepairTargetPolicy;
+  /** CAPSULE-RULES-GATE-BEFORE-PR policy — default: read from graphs/policies/worker-fleet.yaml · null = never gate. */
+  readonly rulesGatePolicy?: RulesGatePolicy | null;
+  /** SPOT-SHIP-VIA-HQ policy — default: read from graphs/policies/worker-fleet.yaml · null = never ship mode. */
+  readonly shipToHqPolicy?: ShipToHqPolicy | null;
+  /** the env ship mode is read from — default: this process's (the conductor launched `eln fleet batch` with it) */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChildHarnessHost, options: ChildHarnessDriverOptions = {}): ChildHarnessFleetDriver {
@@ -163,12 +277,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
     if (elanWorkdirCleanupVerdict(c.workdir, ended) === 'keep') {
       const reason = `kept for autopsy (${c.end?.state ?? 'no end'}: ${(c.end?.reason ?? '').slice(0, 120)}) · swept after ${c.workdir.cleanup.autopsyMaxAgeH}h`;
       try {
-        writeElanAutopsyMarker(c.salvageDir, { worktree: c.worktree, repo: c.repo, keptAt: (options.now ?? (() => new Date()))().toISOString(), reason, maxAgeH: c.workdir.cleanup.autopsyMaxAgeH });
+        writeElanAutopsyMarker(c.salvageDir, { worktree: c.worktree, repo: c.repo!, keptAt: (options.now ?? (() => new Date()))().toISOString(), reason, maxAgeH: c.workdir.cleanup.autopsyMaxAgeH });
         return { salvaged, removed: [], left, kept: [{ path: c.worktree, reason }] };
       } catch { /* no marker = nobody would sweep it — remove as usual */ }
     }
     try {
-      host.git(c.repo, ['worktree', 'remove', '--force', c.worktree]);
+      host.git(c.repo!, ['worktree', 'remove', '--force', c.worktree]);
       return { salvaged, removed: [c.worktree], left };
     } catch (error) {
       left.push({ path: c.worktree, reason: `worktree remove failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
@@ -179,7 +293,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
   return {
     id: 'child-harness',
 
-    async spawn(input, policy: FleetDriverPolicy, emit) {
+    async spawn(input, policy: FleetDriverPolicy, emit, fleetPolicy) {
       const params = input.params ?? {};
       const paramRepo = typeof params.repo === 'string' && isAbsolute(params.repo) ? params.repo : null;
       if (!input.goal) throw new Error('a child harness needs a goal');
@@ -199,11 +313,24 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         worktreeRoot: runRaw.worktreeRoot ?? (runRepo ? join(runRepo, policy.workspaceDir) : null),
         salvageRoot: runRaw.salvageRoot ?? (runRepo ? join(runRepo, policy.salvageDir) : null),
       };
-      const runtime = typeof params.runtime === 'string' ? params.runtime : policy.defaultRuntime;
-      const argv = runtime ? policy.runtimes[runtime] : undefined;
-      if (!argv || argv.length === 0) throw new Error(`no child-harness runtime ${runtime ?? '(none)'}`);
       const policyPath = options.policyPath ?? workerFleetPolicyPath();
       const engineSettings = options.engineSettings ?? loadChildHarnessEngineSettings(policyPath);
+      // ELAN-DOCUMENT-BODY: the generic body selector — the Elan's declared deliverable kind picks its body runtime from the policy
+      // (a document/data/media Elan grows a document body: no PR, no GitHub). An undeclared kind is refused, never guessed.
+      const kind = typeof params.deliverable === 'string' ? params.deliverable : null;
+      const selected = kind ? engineSettings.deliverableRuntime[kind] : undefined;
+      if (kind && !selected && typeof params.runtime !== 'string') throw new Error(`deliverable kind ${kind} has no body runtime (graphs/policies/worker-fleet.yaml drivers.child-harness.deliverable_runtime: ${Object.keys(engineSettings.deliverableRuntime).join(' · ') || 'empty'})`);
+      // CHILD-HARNESS-REPAIR-ON-PR-BRANCH: a goal that names the open PR it repairs runs the declared repair runtime, on that PR's head
+      const repairPr = typeof params.repairPr === 'number' && Number.isSafeInteger(params.repairPr) && params.repairPr > 0 ? params.repairPr : null;
+      const repairPolicy = repairPr !== null ? (options.repairTargetPolicy ?? loadRepairTargetPolicy(policyPath)) : null;
+      const asked = repairPolicy ? repairPolicy.runtime : typeof params.runtime === 'string' ? params.runtime : selected ?? policy.defaultRuntime;
+      // SPOT-SHIP-VIA-HQ: launched in ship mode (a preemptible host) → the no-PR twin of the code runtime · never for a repair
+      const shipPolicy = repairPolicy ? null : options.shipToHqPolicy !== undefined ? options.shipToHqPolicy : loadShipToHqPolicy(policyPath);
+      const ship = isShipMode(shipPolicy, options.env ?? process.env) && asked === shipPolicy!.from ? shipPolicy : null;
+      const runtime = ship ? ship.runtime : asked;
+      const argv = runtime ? policy.runtimes[runtime] : undefined;
+      if (!argv || argv.length === 0) throw new Error(`no child-harness runtime ${runtime ?? '(none)'}`);
+      const doneArtifact = engineSettings.doneArtifact.runtime[runtime!] ?? engineSettings.doneArtifact.agent;
       const engine = childHarnessEngineFor(engineSettings, runtime!);
       // the graph engine judges its end by the graph's own terminals — read before anything starts (no graph = refused spawn)
       const codeRoot = dirname(dirname(dirname(policyPath)));
@@ -213,24 +340,40 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const settings = engine === 'agent' ? (options.continueSettings ?? loadChildHarnessContinueSettings(policyPath)) : null;
       const { cap, bound } = settings ? childHarnessContinueCap(settings, parseChildHarnessBudget(input.budget)) : { cap: 0, bound: 'graph engine — one run to a terminal' };
       const id = randomUUID().slice(0, 12);
-      const body = elanWorkdirBody(run, id);
+      // ELAN-BODY-NO-GIT-WORKDIR (12-04 installed build aws2: every KD and research-brief body was refused «run inside a git checkout»
+      // in a plain folder): a body whose «done» is an envelope (document · data · media) works in its own contract dir — no repo, no
+      // worktree, no git call. Only a PR body (code) checks out a worktree of the repo.
+      const plain = doneArtifact === 'envelope';
+      if (repairPolicy && plain) throw new Error(`repair runtime ${runtime} is a document body — a PR repair needs a checkout`);
+      const body = elanWorkdirBody(run, id, plain ? { worktree: false } : {});
       const verdict = validateElanWorkdirContract(body, {
-        scope: 'body', policy: wpolicy, exists: existsSync,
+        scope: plain ? 'plain' : 'body', policy: wpolicy, exists: existsSync,
         liveWorktrees: [...capsules.values()].filter((c) => !c.end).map((c) => c.worktree),
       });
       if (!verdict.ok) throw new Error(elanWorkdirRefusalLine(verdict));
-      const repo = body.repo!;
-      const worktree = body.body!.worktree!;
+      const repo = plain ? null : body.repo!;
+      const worktree = plain ? join(dirname(body.body!.artifactsDir), 'work') : body.body!.worktree!;
+      // the repair target: the PR as GitHub has it now (open · same repo) and its branch fetched — before anything is materialized
+      let repair: RepairTarget | null = null;
+      if (repairPolicy && repairPr !== null && repo) {
+        const t = repairTargetOf(repairPr, host.prHead ? host.prHead(repairPr, repo) : null);
+        if ('refused' in t) throw new Error(t.refused);
+        host.git(repo, ['fetch', '-q', repairPolicy.remote, `+refs/heads/${t.target.branch}:refs/remotes/${repairPolicy.remote}/${t.target.branch}`]);
+        repair = t.target;
+      }
+      const brief = buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
+      const goalText = repair && repairPolicy ? `${repairNote(repairPolicy, repair)}\n\n${brief}` : brief;
       const nowMs = (options.now ?? (() => new Date()))().getTime();
-      try { sweepElanAutopsy(body.salvageRoot, nowMs, (r, w) => { host.git(r, ['worktree', 'remove', '--force', w]); }); } catch { /* a sweep never blocks a spawn */ }
+      if (!plain) try { sweepElanAutopsy(body.salvageRoot, nowMs, (r, w) => { host.git(r, ['worktree', 'remove', '--force', w]); }); } catch { /* a sweep never blocks a spawn */ }
       materializeElanWorkdir(body);
+      if (plain) mkdirSync(worktree, { recursive: true });
       // agent: {goal} stays a slot every turn fills (the continue loop adds --session from the second turn on) · graph: the goal is
       // a file in the body's scratch dir ({goal_file}) · `eln` = the contract's eln
       let template: string[];
       let env: Record<string, string>;
       if (engine === 'graph') {
         const goalPath = join(body.body!.scratchDir, engineSettings.goalFile);
-        writeFileSync(goalPath, `${input.goal.trim()}\n`);
+        writeFileSync(goalPath, `${goalText}\n`);
         template = withContractEln(body, fillGraphRuntimeArgv(argv, goalPath));
         // the launch stamp: the child's run ledger names the fleet-batch door and this capsule (run-origin row)
         env = { ...body.env, ELANOUS_HARNESS_ENTRANCE: engineSettings.entrance, ELANOUS_LOOP_NAME: `fleet-capsule:${id}` };
@@ -240,16 +383,18 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const parentPolicy = process.env[HARNESS_POLICY_ENV];
         env = { ...body.env, [HARNESS_POLICY_ENV]: parentPolicy ? `${parentPolicy}\n\n${CHILD_HARNESS_END_INSTRUCTION}` : CHILD_HARNESS_END_INSTRUCTION };
       }
-      // the base is the caller's (a cell's head); git's own default is the repo's HEAD
-      const baseSha = host.git(repo, ['rev-parse', '--verify', `${baseRef}^{commit}`]).trim();
-      host.git(repo, ['worktree', 'add', '--detach', '-q', worktree, baseSha]);
+      if (repair) template = fillRepairRuntimeArgv(template, repair);
+      // the base is the caller's (a cell's head) · a repair's is the PR head · git's own default is the repo's HEAD
+      const baseSha = repo ? host.git(repo, ['rev-parse', '--verify', `${repair ? repair.head : baseRef}^{commit}`]).trim() : '';
+      if (repo) host.git(repo, ['worktree', 'add', '--detach', '-q', worktree, baseSha]);
 
       let firstStart!: { resolve: () => void; reject: (error: Error) => void };
       const started = new Promise<void>((resolve, reject) => { firstStart = { resolve, reject }; });
       let turnNo = 0;
       const capsule = {
-        id, repo, worktree, salvageDir: join(body.salvageRoot!, id), baseSha, workdir: { ...body, base: { ref: baseRef, sha: baseSha } },
-        current: null, out: '', engine, stopReason: null, end: null,
+        id, repo, worktree, plain, salvageDir: plain ? join(dirname(worktree), 'salvage') : join(body.salvageRoot!, id), baseSha,
+        workdir: { ...body, base: { ref: repair ? `${repairPolicy!.remote}/${repair.branch}` : baseRef, sha: baseSha || null } },
+        current: null, out: '', engine, stopReason: null, end: null, outputPr: null,
       } as Omit<Capsule, 'ended'> as Capsule;
       const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null }> => {
         turnNo += 1;
@@ -275,33 +420,114 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       };
       const runGraphOnce = async (): Promise<ChildHarnessContinueResult> => {
         emit({ kind: 'output', stream: 'stdout', text: `child harness graph run started (${engineSettings.graph})\n` });
+        const startedMs = Date.now();
         const ran = await runTurn(template);
-        const end = parseGraphRunEnd(ran.out);
+        // the capsule follows its run's LATEST walk (a supervisor re-walk is si-<run>-2 …) and, when the process printed no end
+        // (stopped · timed out · crashed), takes the run id and the PR from the ledgers (fleet 12-04 04:4x: 7/8 «run none»)
+        let end = parseGraphRunEnd(ran.out);
+        const outputNumber = end.prNumber ?? (end.prUrl ? Number(prRefInReply(end.prUrl)) || null : null);
+        try {
+          const facts = end.runId ? null : findCapsuleRun(body.stateRoot, id, startedMs - 60_000);
+          const runId = end.runId ?? facts?.runId ?? null;
+          end = withLedgerFacts(end, facts, runId ? latestGraphWalk(body.stateRoot, graphId, runId) : null);
+        } catch { /* observation never changes the end */ }
         // the node-kind distribution of THIS run, read from its runGraph ledger in the contract's state root (fail-soft: omitted)
         let kinds: string | null = null;
         try {
           const path = end.graphRunId ? readGraphRunPath(body.stateRoot, graphId, end.graphRunId) : null;
           if (path) kinds = nodeKindLine(nodeKindDistribution(path, nodeKinds!));
+          // no printed stage: the latest walk's last node, when it is a terminal, is the stage reached
+          const last = path?.at(-1);
+          if (end.stage === null && last && terminals![last]) end = { ...end, stage: last };
         } catch { /* observation never changes the end */ }
         const judged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
         const prRef = end.prNumber !== null ? String(end.prNumber) : (end.prUrl ? prRefInReply(end.prUrl) : null);
-        return requireDoneArtifact(judged, end.stage ? engineSettings.doneArtifact.graph[end.stage] ?? null : null, prRef, checkPr);
+        const artifact = end.stage ? engineSettings.doneArtifact.graph[end.stage] ?? null : null;
+        let verified = false;
+        const result = requireDoneArtifact(judged, artifact, prRef, (ref) => {
+          const seen = checkPr(ref);
+          verified = seen === true && ref === String(outputNumber);
+          return seen;
+        });
+        if (result.state === 'done' && artifact === 'pr' && verified && repo) capsule.outputPr = `${repo}#${outputNumber}`;
+        return result;
       };
       // «done» is judged by its artifact BEFORE cleanup (cleanup awaits this promise · a blocked end keeps the worktree)
       const checkPr = (ref: string): boolean | null => (host.prExists ? host.prExists(ref, worktree) : null);
+      const salvagePolicy = options.salvagePushPolicy !== undefined ? options.salvagePushPolicy : loadSalvagePushPolicy(policyPath);
+      const rulesPolicy = options.rulesGatePolicy !== undefined ? options.rulesGatePolicy : loadRulesGatePolicy(policyPath);
+      /** The salvage PR's checkout and branch (the rules gate runs there). */
+      let salvaged: { readonly checkout: string; readonly branch: string } | null = null;
       capsule.ended = (engine === 'graph' ? runGraphOnce() : continueChildHarness({
-        goal: input.goal,
+        goal: goalText,
         policy: { continueCap: cap, argv: template },
         run: runTurn,
         stopped: () => capsule.stopReason,
         onTurn: (turn, limit) => emit({ kind: 'output', stream: 'stdout', text: `child harness turn ${turn}/${limit} ended (cap from ${bound})\n` }),
-      }).then((end) => requireDoneArtifact(end, engineSettings.doneArtifact.agent, prRefInReply(end.reply), checkPr))).catch((error: unknown): ChildHarnessContinueResult => ({
+      }).then((end) => requireDoneArtifact(end, doneArtifact, prRefInReply(end.reply), checkPr, () => {
+        try { handbackArtifacts([worktree, ...nestedWorktrees(worktree)], body.body!.artifactsDir); } catch { /* the envelope read below decides */ }
+        return readArtifactEnvelopes(body.body!.artifactsDir).envelopes.map((e) => e.id);
+      }))).catch((error: unknown): ChildHarnessContinueResult => ({
         state: 'blocked', turns: turnNo, sessionId: null, reply: '',
         reason: error instanceof Error ? error.message : String(error),
-      })).then(async (end) => {
-        // the capsule's own PR (if it opened one) is gated on THIS host before cleanup removes the checkout
+      })).then((end) => {
+        // CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the child's commits go back to the PR branch (a done run only · never forced) and the
+        // change is judged by that branch's head, not by this worktree — then the CHILD_RESULT line names the new head
+        if (!repair || !repairPolicy || !repo || capsule.stopReason !== null) return end;
+        const r = repairPushBack({ target: repair, checkouts: [...capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), worktree], remote: repairPolicy.remote, repo,
+          push: end.state === 'done', ops: { git: (cwd, args) => host.git(cwd, args) } });
+        emit({ kind: 'output', stream: 'stdout', text: `child harness ${r.line}\n` });
+        const goalId = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;
+        return endAfterRepair(end, repair, r, goalId);
+      }).then((end) => {
+        // CHILD-HARNESS-SALVAGE-PUSH: leftover work is committed · pushed · opened as a draft PR BEFORE cleanup (one path with the
+        // artifact check above) — a supervisor's stop is never pushed · a failing salvage is named and the worktree stays.
+        // CHILD-HARNESS-TIMEOUT-SALVAGE: a goal-timeout stop is salvaged like a budget end (only a supervisor's stop is not pushed),
+        // from the checkout that holds the work (the graph engine commits in its own self-implement checkout).
+        const supervisorStop = capsule.stopReason !== null && !isGoalTimeoutStop(capsule.stopReason);
+        // SPOT-SHIP-VIA-HQ: a ship-mode capsule never pushes — its work goes on a local branch HQ fetches (a supervisor's stop is not kept)
+        if (ship) {
+          if (supervisorStop) return end;
+          const at = salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, salvagePolicy?.remote ?? 'origin', (cwd, args) => host.git(cwd, args));
+          const goalId = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;
+          const s = shipLocal({ id, goalId, goal: input.goal ?? '', baseSha, end, policy: ship, git: (args) => host.git(at, args) });
+          if (s.line !== 'nothing to ship') emit({ kind: 'output', stream: 'stdout', text: `child harness ${s.line}\n` });
+          return endAfterShip(end, s);
+        }
+        if (repair || doneArtifact === 'envelope' || !salvagePolicy || !host.openDraftPr || !needsSalvagePush(end, supervisorStop)) return end; // a document body never opens a PR · a repair's work goes to its PR branch
+        const at = salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, salvagePolicy.remote, (cwd, args) => host.git(cwd, args));
+        const s = salvagePush({ id, goal: input.goal ?? '', baseSha, end, policy: salvagePolicy,
+          ops: { git: (args) => host.git(at, args), openDraftPr: (pr) => host.openDraftPr!(at, pr) } });
+        if (s.line !== 'nothing to salvage') emit({ kind: 'output', stream: 'stdout', text: `child harness ${s.line}\n` });
+        const salvagedNo = s.pushed && s.prUrl ? prRefInReply(s.prUrl) : null;
+        if (salvagedNo && repo && s.branch) { capsule.outputPr = `${repo}#${salvagedNo}`; salvaged = { checkout: at, branch: s.branch }; }
+        return endAfterSalvage(end, s);
+      }).then((end) => {
+        // CAPSULE-RULES-GATE-BEFORE-PR: the capsule's PR (its own · or the salvage draft) passes the rules step at its head before the
+        // capsule hands it over — mechanical reds autofixed and pushed · the rest named on the end. A repair goes to its PR's own lane.
+        if (repair || ship || doneArtifact === 'envelope' || !rulesPolicy || !host.rulesGateOps || !repo) return end;
+        const prNo = Number(capsule.outputPr?.split('#').at(-1) ?? (end.state === 'done' ? prRefInReply(end.reply) ?? 0 : 0));
+        if (!Number.isInteger(prNo) || prNo <= 0) return end;
+        // the child's own PR: the capsule checkout that sits on a branch whose remote head is this checkout's head (git only · no gh)
+        const target = salvaged ?? prBranchCheckout([...capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), worktree], rulesPolicy.remote, (cwd, args) => host.git(cwd, args));
+        if (!target) {
+          emit({ kind: 'output', stream: 'stdout', text: `child harness rules-gate unmeasured (#${prNo}): no capsule checkout at a pushed branch head\n` });
+          return end;
+        }
+        const r = capsuleRulesGate({ pr: prNo, branch: target.branch, policy: rulesPolicy, ops: host.rulesGateOps(target.checkout, rulesPolicy) });
+        capsule.out += `${r.line}\n`;
+        emit({ kind: 'output', stream: 'stdout', text: `child harness ${r.line}\n` });
+        return endAfterRulesGate(end, r);
+      }).then((end) => {
+        // ELAN-ARTIFACT-HANDBACK (12-04 KD run7 aws2: all four departments wrote their envelopes into the harness worktree's artifacts/ ·
+        // the PR guard then refused the PR «inventory-unknown» and nothing reached the organ): what the body made is handed back to the
+        // body's artifacts dir (the contract's ELANOUS_ELAN_ARTIFACTS) before cleanup — whatever the end; the Elan still judges the end.
+        try { handbackArtifacts([worktree, ...nestedWorktrees(worktree)], body.body!.artifactsDir); } catch { /* handback never changes the end */ }
+        return end;
+      }).then(async (end) => {
+        // the capsule's own PR (a salvaged one too) is gated on THIS host before cleanup removes the checkout
         const after = options.afterDone === undefined ? capsulePregateAfterDone : options.afterDone;
-        if (end.state !== 'done' || !after || capsule.stopReason !== null) return end;
+        if (end.state !== 'done' || !after || capsule.stopReason !== null || doneArtifact === 'envelope') return end;
         try {
           const head = host.git(worktree, ['rev-parse', 'HEAD']).trim();
           if (head === baseSha) return end;
@@ -314,7 +540,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       try {
         await started;
       } catch (error) {
-        try { host.git(repo, ['worktree', 'remove', '--force', worktree]); } catch { /* reported below */ }
+        if (repo) try { host.git(repo, ['worktree', 'remove', '--force', worktree]); } catch { /* reported below */ }
         throw error instanceof Error ? error : new Error(String(error));
       }
       void capsule.ended.then((end) => {
@@ -330,7 +556,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       if (!c) throw new Error(`child harness ${id} is not in this process`);
       const tail = screenTail(c.out, policy.collectTailLines);
       if (!c.end) return { tail };
-      return { tail, result: { ok: c.end.state === 'done', summary: c.end.state === 'done' ? c.end.reply : childHarnessIncompleteSummary(c.end) } };
+      return { tail, result: { ok: c.end.state === 'done', summary: c.end.state === 'done' ? c.end.reply : childHarnessIncompleteSummary(c.end), ...(c.outputPr ? { outputPr: c.outputPr } : {}) } };
     },
 
     async stop(id, reason) {
@@ -353,7 +579,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const c = capsules.get(id);
       if (!c) throw new Error(`child harness ${id} is not in this process`);
       await c.ended;
-      if (!existsSync(c.worktree)) return { salvaged: [], removed: [], left: [] };
+      // a plain body has nothing to salvage or remove: its work dir and artifacts are the run's own record under the universe
+      if (c.plain || !existsSync(c.worktree)) return { salvaged: [], removed: [], left: [] };
       return salvageAndRemove(c);
     },
 

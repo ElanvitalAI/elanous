@@ -1,4 +1,4 @@
-import { BookOpen, GitBranch, Home, Hash, LayoutGrid, MessageSquare, Palette, Settings, TerminalSquare, type LucideIcon } from 'lucide-react';
+import { BookOpen, GitBranch, Home, Hash, LayoutDashboard, LayoutGrid, MessageSquare, Palette, Settings, Sparkles, TerminalSquare, type LucideIcon } from 'lucide-react';
 import type { PwaRole } from '@/lib/pwa-role';
 import { visibleForRole } from '@/lib/route-maturity';
 
@@ -16,13 +16,13 @@ export interface SidebarNavItem {
 }
 
 export const NAV_GROUPS: readonly { id: NavGroupId; label: string; icon: LucideIcon; bottomTab: boolean }[] = [
-  { id: 'talk', label: '대화', icon: MessageSquare, bottomTab: true },
-  // ROOMS-PWA-VIEW (12-04 00:06 «네 보이게») — its own tab, so «대화» stays one tap to Chat.
+  { id: 'talk', label: 'Chat', icon: MessageSquare, bottomTab: true },
+  // ROOMS-PWA-VIEW (12-04 00:06 «네 보이게») — its own tab, so «Chat» stays one tap to Chat.
   { id: 'rooms', label: 'Rooms', icon: Hash, bottomTab: true },
-  { id: 'work', label: '실행', icon: GitBranch, bottomTab: true },
-  { id: 'make', label: '만들기', icon: TerminalSquare, bottomTab: true },
-  { id: 'files', label: '자료', icon: BookOpen, bottomTab: false },
-  { id: 'settings', label: '설정', icon: Settings, bottomTab: false },
+  { id: 'work', label: 'Runs', icon: GitBranch, bottomTab: true },
+  { id: 'make', label: 'Build', icon: TerminalSquare, bottomTab: true },
+  { id: 'files', label: 'Files', icon: BookOpen, bottomTab: false },
+  { id: 'settings', label: 'Settings', icon: Settings, bottomTab: false },
 ];
 
 /** Keep role filtering and Labs/Hidden for non-operations entries. Operations require an operator response, independently of both. */
@@ -107,7 +107,15 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
   { href: '/scraps', category: 'member-scraps', reason: '공유 완료 화면에서 여는 회원 본인의 저장한 스크랩 목록.' },
   { href: '/intake', category: 'beta-direct-link', reason: '소원 접수(intake) 화면 직접 진입점.' },
   { href: '/space', category: 'beta-direct-link', reason: '개인·기업 공간 홈 (데스크톱·PWA 같은 라우트 · ENT-SPACE-HOME).' },
+  { href: '/space/market', category: 'beta-direct-link', reason: '기업 마켓 둘러보기 화면 (ENT-MARKET-BROWSE-UI).' },
+  { href: '/space/market/publish', category: 'beta-direct-link', reason: '기업 마켓 게시 화면 — 게시 양식·미리보기·검토 관문·동료 카탈로그 (ENT-MARKET-PUBLISH-UI).' },
+  { href: '/space/bucket', category: 'beta-direct-link', reason: '기업 공용 버킷 화면 (ENT-BUCKET-UI).' },
+  { href: '/space/admin', category: 'beta-direct-link', reason: '기업 공간 관리자 화면 — 403 관문·구성원·가입 코드·게시 승인 (ENT-ADMIN-UI).' },
   { href: '/work', category: 'workflow-subflow', reason: '데스크톱 Home «Working now» 의 Watch 가 여는 Work 화면 — 칸반 · 캔버스 · 결과물 선반 (DESKTOP-WORK-CANVAS).' },
+  { href: '/copilot', category: 'workflow-subflow', reason: '데스크톱 코파일럿 — 목표 하나와 폴더를 지휘자(COPILOT-GOAL-CONDUCTOR)가 끝 조건까지 모는 화면 · 데스크톱 레일·메뉴(⌘6)만 연다 (DESKTOP-COPILOT-VIEW).' },
+  { href: '/utility', category: 'workflow-subflow', reason: '데스크톱 사이드바 Utilities 구역·⌘K·앱 메뉴가 여는 유틸리티 한 칸(/utility?id=) — 목록은 graphs/policies/desktop-utilities.yaml (DESKTOP-UTILITIES-MENU).' },
+  { href: '/note-view', category: 'workflow-subflow', reason: 'Desktop Files preview of a .md / .markdown note — rendered with the vault renderer, embedded in the Files pane (DESKTOP-NOTE-MARKDOWN-PREVIEW).' },
+  { href: '/overview', category: 'workflow-subflow', reason: 'Desktop first screen Overview — every terminal pane and chat across projects, Needs you strip on top (DESKTOP-OVERVIEW-GRID).' },
   { href: '/home', category: 'workflow-subflow', reason: '데스크톱 첫 화면 Home — 데스크톱 레일·메뉴(⌘0)만 연다 (DESKTOP-HOME-FIRST-SCREEN).' },
   { href: '/project', category: 'workflow-subflow', reason: '데스크톱 메뉴 Project(Cmd+5)가 여는 프로젝트 지침·지식 파일 패널 (DESKTOP-PROJECT-KNOWLEDGE).' },
   { href: '/agents', category: 'beta-direct-link', reason: '데스크톱 메뉴 Agents(Cmd+4)가 여는 연방 에이전트 목록 화면.' },
@@ -118,21 +126,27 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
 ];
 
 export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
-  { group: 'talk', href: '/chat', label: '채팅', hint: '채팅 (스트리밍 · multimodal · mic)', icon: MessageSquare },
+  { group: 'talk', href: '/chat', label: 'Chat', hint: 'Chat (streaming · multimodal · mic)', icon: MessageSquare },
   { group: 'rooms', href: '/rooms', label: 'Rooms', hint: 'Rooms — members of your space and invited agents (@codex · @claude)', icon: Hash },
-  { group: 'work', href: '/live-run', label: '런 장면', hint: '하니스 런 하나가 도는 장면 — 노드·간선 (라이브 · 리플레이)', icon: GitBranch },
-  { group: 'work', href: '/board', label: '내 보드', hint: '회원 본인 앱의 진행 상태와 브리핑', icon: LayoutGrid },
-  { group: 'make', href: '/term', label: '터미널', hint: '터미널 + agent dock', icon: TerminalSquare },
-  { group: 'make', href: '/editor', label: '그래프', hint: '그래프 작성·편집 — 작업 노드 · 실행 단계 노드', icon: GitBranch },
-  { group: 'make', href: '/apps', label: '앱', hint: '앱 스튜디오 — 시뮬레이션과 운영 상태', icon: LayoutGrid },
-  { group: 'make', href: '/design-check', label: '디자인 방향', hint: '앱 디자인 방향 고르기', icon: Palette },
-  { group: 'files', href: '/vault', label: 'Obsidian 노트', hint: 'Vault — Obsidian 노트 (브라우저·에디터·검색·그래프)', icon: BookOpen },
-  { group: 'files', href: '/voice-notes', label: '음성 노트', hint: '녹음 날짜별 타임라인 · 폴더 · 내보내기', icon: BookOpen },
-  { group: 'settings', href: '/settings', label: '설정', hint: '환경 + provider + theme', icon: Settings },
-  { group: 'settings', href: '/credentials', label: '자격', hint: '넥서스 금고의 자격 슬롯 상태', icon: Settings },
+  { group: 'work', href: '/live-run', label: 'Run view', hint: 'One harness run as it happens — nodes and edges (live · replay)', icon: GitBranch },
+  { group: 'work', href: '/board', label: 'My board', hint: 'Progress and briefings for your own apps', icon: LayoutGrid },
+  { group: 'make', href: '/term', label: 'Terminal', hint: 'Terminal + agent dock', icon: TerminalSquare },
+  { group: 'make', href: '/editor', label: 'Graphs', hint: 'Write and edit graphs — work nodes · run-step nodes', icon: GitBranch },
+  { group: 'make', href: '/apps', label: 'Apps', hint: 'App studio — simulation and live status', icon: LayoutGrid },
+  { group: 'make', href: '/design-check', label: 'Design direction', hint: 'Pick a design direction for an app', icon: Palette },
+  { group: 'files', href: '/vault', label: 'Obsidian notes', hint: 'Vault — Obsidian notes (browse · edit · search · graph)', icon: BookOpen },
+  { group: 'files', href: '/voice-notes', label: 'Voice notes', hint: 'Recordings by date · folders · export', icon: BookOpen },
+  { group: 'settings', href: '/settings', label: 'Settings', hint: 'Environment + provider + theme', icon: Settings },
+  { group: 'settings', href: '/credentials', label: 'Credentials', hint: 'Credential slots in the Nexus vault', icon: Settings },
 ] as const;
 
 /** DESKTOP-HOME-FIRST-SCREEN — rail items only the desktop window shows (its policy decides · a browser tab never lists them). */
 export const DESKTOP_RAIL_EXTRA_ITEMS: readonly SidebarNavItem[] = [
+  // DESKTOP-OVERVIEW-GRID — the first screen: every pane and chat across projects (Home stays, behind advanced).
+  { group: 'talk', href: '/overview', label: 'Overview', hint: 'Every pane and chat across your projects', icon: LayoutDashboard },
   { group: 'talk', href: '/home', label: 'Home', hint: 'Home', icon: Home },
+  // DESKTOP-HITL-CARD — Work on the desktop rail, with the «Needs you» badge (open decisions whose tier earns one).
+  { group: 'work', href: '/work', label: 'Work', hint: 'Work', icon: LayoutGrid },
+  // DESKTOP-COPILOT-VIEW — one goal and a folder, driven to done by the conductor (COPILOT-GOAL-CONDUCTOR).
+  { group: 'work', href: '/copilot', label: 'Copilot', hint: 'Copilot — one goal, driven until every check passes', icon: Sparkles },
 ];

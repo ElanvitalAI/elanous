@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-COPILOT-VIEW": {
+      "expect": "green",
+      "reason": "The goal box starts a run through the real daemon door and the real conductor (sim brain and bodies): done-when met on the files, plan with retry, handoff and steer, preview copies, one card answered through the decision door, done; a daemon without the door says so.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

@@ -12,13 +12,14 @@
 //     (tsserver / pyright / rust-analyzer all care about project
 //     root; L5-style cross-project sharing policies are deferred)
 //
-// Teardown: 10-minute default idle reap (configurable via
-// user-config.lsp.idleTimeoutMs); `process.once('exit', …)` best-
+// Teardown: 10-minute idle reap; `process.once('exit', …)` best-
 // effort cleanup; `__resetLspPoolForTests` for test hygiene.
 
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { debug } from '../../../debug/log.js';
-import { getUserConfig } from '../../../user-config/reader.js';
 import { spawnLspClient, type LspClient } from './client.js';
 import {
   installHintError, probeLanguageBinary,
@@ -33,6 +34,13 @@ interface PoolEntry {
   cwd: string;
 }
 
+/** Idle reap window — graphs/policies/lsp.yaml `pool.idle_reap_min` (read per schedule; a malformed pack throws). */
+export function lspIdleReapMs(path = join(resolve(import.meta.dir, '../../../..'), 'graphs', 'policies', 'lsp.yaml')): number {
+  const y = (parseYaml(readFileSync(path, 'utf8')) ?? {}) as { version?: unknown; pool?: { idle_reap_min?: unknown } };
+  const v = y.pool?.idle_reap_min;
+  if (y.version !== 1 || typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error('lsp policy: pool.idle_reap_min must be a positive number (version 1)');
+  return v * 60_000;
+}
 const pool = new Map<string, PoolEntry>();
 
 /** Test-only hook to wipe the pool state between test suites. */
@@ -169,8 +177,6 @@ async function runInitializeHandshake(
 }
 
 function scheduleIdleReap(key: string): ReturnType<typeof setTimeout> {
-  const cfg = getUserConfig();
-  const ms = cfg.lsp.idleTimeoutMs;
   const timer = setTimeout(() => {
     const entry = pool.get(key);
     if (!entry) return;
@@ -179,7 +185,7 @@ function scheduleIdleReap(key: string): ReturnType<typeof setTimeout> {
       debug.log('lsp.pool.idle-reap', entry.language, { cwd: entry.cwd });
     }
     entry.client.dispose().catch(() => undefined);
-  }, ms);
+  }, lspIdleReapMs());
   if (typeof timer.unref === 'function') timer.unref();
   return timer;
 }

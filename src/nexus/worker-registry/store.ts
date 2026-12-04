@@ -238,6 +238,16 @@ export class WorkerRegistryStore {
       .map((row) => this.toWorkerRow(row));
   }
 
+  /** Start of this generation's current state, excluding repeated same-state reports and heartbeats. */
+  stateSince(id: string, state: WorkerState): string | null {
+    const row = this.db.query(`SELECT at FROM worker_watch
+      WHERE worker_id = ? AND (type = 'registered' OR (type = 'state' AND to_state = ? AND from_state IS NOT to_state))
+        AND seq >= COALESCE((SELECT MAX(seq) FROM worker_watch WHERE worker_id = ? AND type = 'registered'), 0)
+        AND EXISTS (SELECT 1 FROM workers WHERE id = ? AND actual_state = ?)
+      ORDER BY seq DESC LIMIT 1`).get(id, state, id, id, state) as { at: string } | undefined;
+    return row?.at ?? null;
+  }
+
   /** r2 ⑤ — 삭제 + 'stopped' watch 사건. 원장(watch)은 남으므로 재등록 generation 은 계속 증가.
    *  반환 = 해당 행이 있어 삭제되었으면 true. */
   deleteWorker(id: string): boolean {

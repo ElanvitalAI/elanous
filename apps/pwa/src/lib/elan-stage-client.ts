@@ -1,0 +1,82 @@
+// DESKTOP-ELAN-STAGE — the page side of the chat's Elan stage: the daemon reads (stage policy · organs list long-poll · organ
+// event long-poll), which organ belongs to the open chat, the keyboard, the tile words, and the «Effects» preference.
+// Pure helpers only (the component is components/chat/ElanStage.tsx). Product text is English.
+
+import type { StagePolicy, StageState, StageTile, TileStatus } from '../../../../src/work-canvas/elan-stage';
+import { WORK_WAIT_MS, type OrganSummary, type WorkFetcher } from './work-canvas';
+
+const organPath = (organ: string) => `/v1/organs/${encodeURIComponent(organ)}`;
+
+export const stageApi = {
+  policy: (c: WorkFetcher) => c.fetchJson<{ policy: StagePolicy }>('/v1/work/stage-policy'),
+  /** The organs list; with `after` it waits (≤ the daemon's long-poll bound) for any append past that version. */
+  organs: (c: WorkFetcher, after: number | null, signal?: AbortSignal) =>
+    c.fetchJson<{ organs: OrganSummary[]; version: number }>(after === null ? '/v1/organs' : `/v1/organs?after=${after}&waitMs=${WORK_WAIT_MS}`, signal ? { signal } : undefined),
+  /** organ-event@1 lines past `after`; waits for the next append when there are none. */
+  events: (c: WorkFetcher, organ: string, after: number, signal?: AbortSignal) =>
+    c.fetchJson<{ organ: string; gen: number; events: Record<string, unknown>[]; done: boolean; lastSeq: number }>(
+      `${organPath(organ)}/events?after=${after}&waitMs=${WORK_WAIT_MS}`, signal ? { signal } : undefined),
+};
+
+/** Pure: the organ the open chat should bloom for — the newest one of its project that has not dissolved. */
+export function organForChat(organs: readonly OrganSummary[], project: string | null | undefined): OrganSummary | null {
+  if (!project) return null;
+  return organs.filter((o) => o.project === project && !o.dissolved).sort((a, b) => ((a.lastAt ?? '') < (b.lastAt ?? '') ? 1 : -1))[0] ?? null;
+}
+
+export type StageKey = { kind: 'focus'; index: number } | { kind: 'toggle' } | null;
+
+/** Pure: ⌘1…⌘9 (Ctrl on Windows/Linux) focus a tile (1 = captain) · ⌘⇧T folds/unfolds the stage. */
+export function stageKey(e: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }, focusKeys: number): StageKey {
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod || e.altKey) return null;
+  if (e.shiftKey && (e.key === 'T' || e.key === 't' || e.code === 'KeyT')) return { kind: 'toggle' };
+  if (e.shiftKey) return null;
+  const n = Number(e.key);
+  return Number.isInteger(n) && n >= 1 && n <= focusKeys ? { kind: 'focus', index: n - 1 } : null;
+}
+
+/** Pure: the status word and its dot class (DESKTOP-STATUS-VOCAB four words · running · need · ok · idle). */
+export function tileStatusWord(status: TileStatus): { label: string; dot: 'running' | 'need' | 'ok' | 'idle' } {
+  switch (status) {
+    case 'running': return { label: 'Working', dot: 'running' };
+    case 'needs-you': return { label: 'Needs you', dot: 'need' };
+    case 'rework': return { label: 'Rework', dot: 'need' };
+    case 'failed': return { label: 'Failed', dot: 'need' };
+    case 'done': return { label: 'Done', dot: 'ok' };
+    case 'down': return { label: 'Down', dot: 'idle' };
+    case 'joining': return { label: 'Joining', dot: 'idle' };
+    default: return { label: 'Idle', dot: 'idle' };
+  }
+}
+
+/** Pure: the node-kind badge word. */
+export function nodeKindWord(tile: Pick<StageTile, 'nodeKind' | 'nodeKindDerived'>): string | null {
+  if (!tile.nodeKind) return null;
+  const word = tile.nodeKind === 'llm' ? 'LLM' : `${tile.nodeKind.charAt(0).toUpperCase()}${tile.nodeKind.slice(1)}`;
+  return tile.nodeKindDerived ? `${word}*` : word;
+}
+
+/** Pure: elapsed of a tile's node — the organ's own clock (a replay keeps the run's times) plus wall time since the last line. */
+export function tileElapsed(tile: StageTile, state: Pick<StageState, 'clock'>, wallSinceLastLineMs: number): number | null {
+  if (!tile.since || !state.clock) return null;
+  const base = Date.parse(tile.until ?? state.clock) - Date.parse(tile.since);
+  if (!Number.isFinite(base) || base < 0) return null;
+  return tile.status === 'running' || tile.status === 'needs-you' ? base + Math.max(0, wallSinceLastLineMs) : base;
+}
+
+// ---- «Effects» preference (Settings · a user preference, not a mode) ----
+export const STAGE_EFFECTS_KEY = 'elanous.stage.effects';
+export const STAGE_EFFECTS_EVENT = 'elanous:stage-effects';
+
+export function readStageEffects(): boolean {
+  try { return typeof localStorage === 'undefined' || localStorage.getItem(STAGE_EFFECTS_KEY) !== 'off'; } catch { return true; }
+}
+export function writeStageEffects(on: boolean): void {
+  try { localStorage.setItem(STAGE_EFFECTS_KEY, on ? 'on' : 'off'); } catch { /* private mode: the toggle still applies to this page */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(STAGE_EFFECTS_EVENT, { detail: on }));
+}
+/** Motion is drawn only when the person wants effects AND the OS does not ask for reduced motion. */
+export function stageMotion(effectsOn: boolean, prefersReducedMotion: boolean): boolean {
+  return effectsOn && !prefersReducedMotion;
+}

@@ -44,3 +44,4 @@ scenarios:
   - { id: TURN-GIVEUP-FILE-WRITE-FAIL-CONTINUE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
   - { id: TURN-PROGRESS-CAPSULE, module: src/ux-sim/sim-world/capsule-events/turn-progress-capsule.ts }
   - { id: S6-HARNESS-WORKER, module: src/ux-sim/sim-world/capsule-events/s6-harness-worker.ts }
+  - { id: SHELL-ISOLATION-SK, module: src/ux-sim/sim-world/capsule-events/shell-isolation-sk.ts }

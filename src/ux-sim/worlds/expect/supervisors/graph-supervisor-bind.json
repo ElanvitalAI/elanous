@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-SUPERVISOR-BIND": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-SUPERVISOR-BIND: validates G4 supervisors params/when, node-level binding, default heal-loop+run-doctor+silence-watch, conflict rules 1-4, and run-start freeze across 5 seeds"
+    }
+  }
+}

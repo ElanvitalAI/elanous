@@ -1,16 +1,46 @@
-// kit/hq-query-gate/worker — the read model's thread inside nexus. A git/gh/pane read here blocks only this thread (never the
-// daemon's event loop); queries are answered one at a time, so the shared context is never built twice at once.
+// kit/hq-query-gate/worker — one thread of the gate inside nexus (a lane: `walk` = the work-next read model · `door` = msg list
+// and the remote hands' ledger door). A git/gh/pane read here blocks only this thread (never the daemon's event loop); queries
+// are answered one at a time, so the shared context is never built twice at once and a door call's seat env never mixes.
+//
+// HQ-CLI-RESIDENT: each request carries its deadline — a query still queued when its caller already gave up (503 → CLI path)
+// is dropped, never computed for nobody · the thread says `started` when it begins one, so the wedge rule times the RUNNING
+// query, not the queue (worker-client).
 import { parentPort, isMainThread } from 'node:worker_threads';
-import type { HqAnswer, HqQuery } from './index.js';
+import type { HqAnswer, HqQuery, HqToolQuery } from './index.js';
 
-export type WorkerRequest = { readonly id: number; readonly op: 'query'; readonly q: HqQuery } | { readonly id: number; readonly op: 'stats' };
+export type WorkerRequest =
+  | { readonly id: number; readonly op: 'query'; readonly q: HqQuery; readonly deadline?: number }
+  | { readonly id: number; readonly op: 'stats' };
 export type WorkerReply =
   | { readonly id: number; readonly ok: true; readonly answer?: HqAnswer; readonly stats?: Record<string, number> }
-  | { readonly id: number; readonly ok: false; readonly error: string };
+  | { readonly id: number; readonly ok: false; readonly error: string }
+  | { readonly id: number; readonly started: true };
+
+export interface DoorStats { door: number; dropped: number }
+
+/** Run one remote-hand door call in this thread under the wrapper's seat and host (the CLI door's env), restored after. */
+export async function runDoorQuery(q: HqToolQuery, env: NodeJS.ProcessEnv = process.env): Promise<HqAnswer> {
+  const { runHqToolDoor } = require('../remote-hand/hq-tool-door.js') as typeof import('../remote-hand/hq-tool-door.js');
+  const { formatHqDoorAnswer } = require('../remote-hand/hq-ledger.js') as typeof import('../remote-hand/hq-ledger.js');
+  // The ledger writers read the actor from ELANOUS_TRACK (release-loop/checklist `by`) — the same env the CLI door runs under.
+  const keys = ['ELANOUS_TRACK', 'ELANOUS_REMOTE_HOST'] as const;
+  const saved = keys.map((k) => [k, env[k]] as const);
+  env.ELANOUS_TRACK = q.seat;
+  env.ELANOUS_REMOTE_HOST = q.host;
+  try {
+    const { answer, exit } = await runHqToolDoor(q.runtime, {
+      argsB64: q.argsB64, ...(q.surface ? { surface: q.surface } : {}), ...(q.requestId ? { requestId: q.requestId } : {}),
+    }, { env: { ...env } });
+    return { kind: 'answered', code: exit, stdout: formatHqDoorAnswer(answer), stderr: '', ageMs: 0, source: 'door' };
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete env[k]; else env[k] = v; }
+  }
+}
 
 if (!isMainThread && parentPort) {
   const port = parentPort;
   let model: ReturnType<typeof import('./read-model.js').liveReadModel> | undefined;
+  const door: DoorStats = { door: 0, dropped: 0 };
   const modelOf = (): NonNullable<typeof model> => {
     if (!model) {
       const { liveReadModel } = require('./read-model.js') as typeof import('./read-model.js');
@@ -19,14 +49,20 @@ if (!isMainThread && parentPort) {
     }
     return model;
   };
-  port.on('message', (req: WorkerRequest) => {
-    let reply: WorkerReply;
+  const handle = async (req: WorkerRequest): Promise<WorkerReply> => {
     try {
-      if (req.op === 'stats') reply = { id: req.id, ok: true, stats: { ...modelOf().stats() } };
-      else reply = { id: req.id, ok: true, answer: modelOf().run(req.q) };
+      if (req.op === 'stats') return { id: req.id, ok: true, stats: { ...(model ? model.stats() : {}), ...door } };
+      if (req.deadline !== undefined && Date.now() > req.deadline) { door.dropped++; return { id: req.id, ok: false, error: 'dropped: the caller gave up before it started' }; }
+      port.postMessage({ id: req.id, started: true } satisfies WorkerReply);
+      if (req.q.query === 'hq-tool') { door.door++; return { id: req.id, ok: true, answer: await runDoorQuery(req.q) }; }
+      return { id: req.id, ok: true, answer: modelOf().run(req.q) };
     } catch (e) {
-      reply = { id: req.id, ok: false, error: e instanceof Error ? e.message : String(e) };
+      return { id: req.id, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
-    port.postMessage(reply);
+  };
+  // One at a time (a door call awaits; the next waits for it) — the seat env of one call never leaks into another.
+  let chain: Promise<void> = Promise.resolve();
+  port.on('message', (req: WorkerRequest) => {
+    chain = chain.then(async () => { port.postMessage(await handle(req)); });
   });
 }

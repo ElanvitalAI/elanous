@@ -1,7 +1,7 @@
 // Read tool path resolution — fix G (relative→absolute auto-resolve).
 // Reference: log/debug-20260425154417 doom-loop trigger when codex
-// emitted relative paths and the tool hard-rejected; mirrors
-// claude-code-fork's expandPath silent auto-resolution.
+// emitted relative paths and the tool hard-rejected; behaviour
+// modelled on Claude Code's silent relative-path resolution UX.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
