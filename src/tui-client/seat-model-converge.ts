@@ -8,7 +8,8 @@
 // 세 얼굴: 관측 = world observed row ⊕ `seat.model-desired-applied|refused|reported` log rows ·
 //          인지 = the ledger revision this session already applied (per session) · a newer seat directive (DSP claim) wins ·
 //          수복과 인계 = cannot run (CLI missing · not signed in · no credential · unknown id) → keep the old model, report
-//          observed = old ⊕ note; a later write (new revision) retries. Every ledger error is swallowed — a turn never fails here.
+//          observed = old ⊕ note; retry at the next turn boundary, even without a new revision.
+//          Every ledger error is swallowed — a turn never fails here.
 import { existsSync, rmSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { worldDbPath, WorldStore } from '../nexus/world/store.js';
@@ -133,7 +134,6 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
     const reason = !choice
       ? `${desired.model} does not resolve in this install's LLM catalog`
       : await (deps.preflight ?? defaultPreflight)(choice).catch(() => null);
-    handled.set(sessionId, key);
     if (!choice || reason) {
       const why = reason ?? 'unresolved';
       debug.log('seat', 'seat.model-desired-refused', { seat, sessionId, revision: desired.revision, model: desired.model, reason: why, kept: current.model ?? null }, { level: 'warn' });
@@ -141,6 +141,7 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
       return { kind: 'refused', reason: why, revision: desired.revision };
     }
     (deps.select ?? defaultSelect)(sessionId, choice.selection);
+    handled.set(sessionId, key);
     clearTier(sessionId, seat, deps);
     debug.log('seat', 'seat.model-desired-applied', { seat, sessionId, revision: desired.revision, by: desired.writtenBy, model: choice.id, provider: choice.family, from: current.model ?? null });
     report(store, seat, { model: choice.id, provider: choice.family });

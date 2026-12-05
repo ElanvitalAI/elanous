@@ -1,3 +1,4 @@
+import { MEMBER_ORG_CODE_PATH } from './rest-route-paths.js';
 // NEXUS `/v1` default-deny allowlist — one code constant.
 //
 // `routeRequest` calls `isPublicRoute` before any handler. A `/v1/` path
@@ -128,6 +129,10 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     method: 'GET', match: 'exact', path: '/v1/members', selfVerified: true,
     why: 'member profile uses only the revocable HttpOnly member-session cookie',
   },
+  { method: 'GET', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
+    why: 'organization affiliations are read only for the authenticated member' },
+  { method: 'POST', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
+    why: 'the authenticated member provides a company code and explicit consent' },
   {
     method: 'GET', match: 'exact', path: '/v1/members/home', selfVerified: true,
     why: 'member home verifies the revocable HttpOnly member-session cookie before rendering private profile data',

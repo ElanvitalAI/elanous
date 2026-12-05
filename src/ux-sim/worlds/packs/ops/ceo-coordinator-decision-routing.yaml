@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CEO-COORDINATOR-DECISION-ROUTING
+    module: src/ux-sim/sim-world/ops/ceo-coordinator-decision-routing.ts

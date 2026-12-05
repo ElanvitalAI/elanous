@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -102,6 +102,43 @@ function credentialBlock(formatted: string, name: string, nextName?: string): st
 }
 
 describe('doctor CLI', () => {
+  test('bootstrap completes with the HQ layout, where the default state directory links to an owned directory', () => {
+    const home = mkdtempSync(join(tmpdir(), 'elanous-bootstrap-hq-'));
+    const stateLink = join(home, '.elanous');
+    const stateTarget = join(home, '.elanous-hqstate');
+    const prefix = join(home, 'install');
+    try {
+      mkdirSync(stateTarget, { mode: 0o700 });
+      symlinkSync(stateTarget, stateLink);
+      const result = runBootstrap({
+        home,
+        env: { HOME: home, ELANOUS_INSTALL_PREFIX: prefix },
+        readiness: {},
+      });
+      expect(result.ok).toBe(true);
+      expect(existsSync(result.marker)).toBe(true);
+      expect(result.manual.join(' ')).not.toContain('state directory link');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test('bootstrap completes PATH setup when an unrelated readiness check throws', () => {
+    const home = mkdtempSync(join(tmpdir(), 'elanous-bootstrap-probe-'));
+    const prefix = join(home, 'install');
+    try {
+      const result = runBootstrap({
+        home,
+        env: { HOME: home, SHELL: '/bin/bash', ELANOUS_INSTALL_PREFIX: prefix },
+        readiness: {
+          platform: 'linux', installPrefix: prefix, pathEntries: [],
+          get pythonEnv(): never { throw new Error('Python probe failed'); },
+        },
+      });
+      expect(result.ok).toBe(true);
+      expect(readFileSync(join(home, '.bashrc'), 'utf8')).toContain(prefix);
+      expect(result.manual.join(' ')).toContain('Python probe failed');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   test('bootstrap installs only the first-run tools and PATH, then uses its version marker', () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-bootstrap-'));
     const prefix = join(home, 'custom-tools');

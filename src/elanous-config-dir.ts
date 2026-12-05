@@ -49,7 +49,7 @@ function warnIfIgnoredEnv(resolved: string, source: 'flag' | 'state-dir' | 'defa
 /** Resolve the current elanous config / daemon root directory. Caller
  *  decides what subpath to append (`workflows/`, `config.json`,
  *  `acp-token`, ...). */
-export function getElanousConfigDir(): string {
+export function getElanousConfigDir(env: NodeJS.ProcessEnv = process.env, home?: string): string {
   if (override !== undefined) {
     warnIfIgnoredEnv(override, 'flag');
     return override;
@@ -67,9 +67,9 @@ export function getElanousConfigDir(): string {
   //     두 축이 한 뿌리로 수렴한다. 로직을 여기 중복 구현하지 않는다.
   //     (`configDirFollowingStateDir` 은 §4d 계약을 문서화·테스트하는 순수 함수로 남는다 —
   //      실제 해석 경로는 이 리졸버 하나다.)
-  const { effectiveInstanceRoot } = require('./instance/resolve.js') as { effectiveInstanceRoot: () => string };
-  const resolved = effectiveInstanceRoot();
-  warnIfIgnoredEnv(resolved, process.env.ELANOUS_STATE_DIR?.trim() ? 'state-dir' : 'default');
+  const { effectiveInstanceRoot } = require('./instance/resolve.js') as { effectiveInstanceRoot: (env: NodeJS.ProcessEnv, home?: string) => string };
+  const resolved = effectiveInstanceRoot(env, home);
+  warnIfIgnoredEnv(resolved, env.ELANOUS_STATE_DIR?.trim() ? 'state-dir' : 'default');
   return resolved;
 }
 

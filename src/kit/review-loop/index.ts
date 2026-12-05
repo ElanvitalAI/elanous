@@ -223,7 +223,9 @@ export function planReviewTick(i: PlanInput): Plan {
     // same head only (runKey = pr@head12 of the wait's CURRENT head) — a result of an older head is never applied to the new one
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
     if ((i.state.retries[k] ?? 0) > i.policy.retryMax) {
-      if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail: `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인` });
+      const detail = `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인`;
+      lines.push(detail);
+      if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail });
       waiting += 1; continue;
     }
     const pick = i.decide(w.pr, w);

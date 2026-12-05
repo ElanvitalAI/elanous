@@ -106,7 +106,7 @@ test('DESKTOP-ORGAN-WATCH-VIEW — organs at work join Working now with a Watch 
   });
   expect(body.working.organs).toEqual({
     source: 'organ-events', ok: true, total: 1,
-    items: [{ id: 'kd-event-prep', kind: 'organ', title: 'Event prep organ', step: '3/9', body: 'Captain Elan', since: '2026-12-03T15:25:30.000Z', needsYou: true, watch: '/work/?organ=kd-event-prep' }],
+    items: [{ id: 'kd-event-prep', kind: 'organ', title: 'Event prep organ', step: '3/9', body: 'Captain Elan', since: '2026-12-03T15:25:30.000Z', needsYou: true, watch: '/work/?organ=kd-event-prep&view=canvas' }],
   });
   const none = await desktopHomeBody({ listOpenDecisions: async () => [] });
   expect(none.working.organs).toBeUndefined();

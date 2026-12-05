@@ -33,8 +33,20 @@ export function ghEnv(env: NodeJS.ProcessEnv = process.env, mint: () => string |
 }
 // 상주 루프는 설치본 폴더(git 저장소 아님)에서 돈다 — `gh` 가 저장소를 추론 못 해 첫 cron 바퀴가 collect 에서 죽었다(09-29 21:00).
 // 부른 쪽이 GH_REPO 를 주지 않았고 cwd 가 git 저장소가 아니면, App 설치의 저장소가 «정확히 하나»일 때 그것을 쓴다(모르면 멈춘다).
-export async function ghRepoEnv(env: NodeJS.ProcessEnv, cwd: string, list: (token: string) => Promise<string[]> = installationRepos): Promise<NodeJS.ProcessEnv> {
+// LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE (12-04 실측): 12-02 08:00Z 부터 이틀 넘게 collect 가 «set GH_REPO» 로 죽었다 — 본부 이사 뒤
+// App 토큰이 없는 호스트에서 돌았고, 같은 그래프의 repair 노드(eln land repair)는 land 저장소(config land.graph.repo ⊕ HQ 클론의
+// origin)로 멀쩡히 돌았다. 그래서 App 목록보다 먼저 «착지 그래프와 같은 저장소»를 쓴다(한 원천 — resolveLandRepo).
+export type LandRepoSlug = () => Promise<string | null>;
+const liveLandRepoSlug: LandRepoSlug = async () => {
+  try { return (await import('../../src/land-graph/land-repo.js')).liveLandRepo().slug; } catch { return null; }
+};
+export async function ghRepoEnv(env: NodeJS.ProcessEnv, cwd: string, list: (token: string) => Promise<string[]> = installationRepos, landRepo: LandRepoSlug = liveLandRepoSlug): Promise<NodeJS.ProcessEnv> {
   if (Object.hasOwn(env, 'GH_REPO') || insideGitCheckout(cwd)) return env;
+  const land = await landRepo();
+  if (land) {
+    debug.log('landing-heal', 'gh-repo', { source: 'land-repo', repo: land });
+    return { ...env, GH_REPO: land };
+  }
   const token = env.GH_TOKEN;
   if (!token) throw new Error('GitHub repository unknown outside a git checkout — set GH_REPO');
   const repos = await list(token);

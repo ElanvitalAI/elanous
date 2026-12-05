@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-TAIL-VERIFY-NOTES
+    module: src/ux-sim/sim-world/release/release-tail-verify-notes.ts

@@ -27,7 +27,9 @@ identity:
 # (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
 rights: { profile: coordinator }
 supervisor:
-  duty: landing
+  # SELF-ESCALATION-GUARD (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04 · #292299): the duty above this line named this agent itself
+  # (org duty → its own address) so its KPI-breach card went to itself — L0 = one step up graphs/policies/liaison-map.yaml
+  liaison: up
 # v2 card fields that live only here — graphs/loop-agents/train-manager/goal.yaml is GENERATED from this file (eln loop agent gen train-manager)
 card:
   name: 기차 매니저
@@ -98,6 +100,9 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   land_merge_race_retries: 3
   land_merge_race_gap_sec: 10    # GitHub recomputes mergeability a few seconds after the base moves
   land_merge_lock_wait_sec: 600  # a batch of 16 serialised merges ≈ 16 × (gap ⊕ fetch ⊕ merge) — inside land-run timeout_min 45
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  lands_per_hour_min: 20   # Source: throughput-targets lands_per_hour 20
+  landing_heal_stall_max_min: 60   # Source: 착지 수리 줄 한 시간 넘게 멈추면 정지(12-04 2928분)
 
 # OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
 # policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
@@ -114,8 +119,13 @@ phase:
     # graph's landable backlog (ready heads that took no slot and run no land job) and the oldest one's ready age (last-tick.json demand)
     queue:         { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queue] }
     queue_age_min: { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queueAgeMin] }
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: hot_file_churn_refusals, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
+  - { name: hot_file_churn_refusals, tier: info, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
+  - { name: lands_per_hour, tier: primary, at_least: $policies.lands_per_hour_min, unit: "/h", source: land-graph, note: "측정 = 착지 카드 graphs/loop-agents/train-manager/land-graph/agent.yaml kpi.landsLastHour(그 카드 홈) · 이 틱 파일엔 없다" }
+  - { name: landing_heal_stall_min, tier: info, at_most: $policies.landing_heal_stall_max_min, unit: "분", source: pending, note: "landing-heal 마지막 성공 런 나이 · 측정원 = LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (land.scheduled | land.refused).
@@ -218,3 +228,19 @@ space: SUP
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): the land stage A of the ONE pipeline contract (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`)
 # — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
 contract: { file: graphs/contracts/pipeline.yaml, stage: land }
+
+# CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). Minimal: the tick and the
+# lane order it keeps. No deputy (landing judgement is not a deterministic playbook) → self-heal, then one human card.
+homeostasis:
+  tick: { kind: json, file: last-tick.json, path: at }
+  duties:
+    - id: tick
+      observe: { kind: json, file: last-tick.json, path: at }
+      max_lag_min: 30                # condition wake · max_wait 15 min
+      recipe: K-TRAIN-MANAGER-DUTY-TICK
+    - id: lane-order
+      observe: { kind: mtime, file: lane-order.json }
+      max_lag_min: 120
+      progress: { kind: json, file: last-tick.json, path: at }
+      progress_window_min: 30
+      recipe: K-TRAIN-MANAGER-DUTY-TICK

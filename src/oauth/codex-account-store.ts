@@ -351,6 +351,15 @@ function rotationCreditsGrant(candidates: readonly RotationCandidate[]): Rotatio
   }
 }
 
+/** CODEX-OWNER-SELF-REFRESH — a named account row that carries no credential (no `tokens`, not an access mirror) cannot
+ * run a turn. 12-03 gcp1: a `{ codexHome }`-only row was rotated to and pinned, and every turn crashed reading
+ * `state.tokens.expiresAt`. The default account is exempt: its credential is adopted from its home (~/.codex). */
+export function namedEntryWithoutCredential(storeKey: string, stored: { tokens?: unknown; source?: unknown } | null | undefined): boolean {
+  if (storeKey === 'openai-codex' || !stored || stored.source === 'mirror') return false;
+  const tokens = stored.tokens as { accessToken?: unknown; refreshToken?: unknown } | undefined;
+  return !tokens || (typeof tokens.accessToken !== 'string' && typeof tokens.refreshToken !== 'string');
+}
+
 function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessEnv = process.env,
   quotaRead: QuotaSignalReader = createQuotaSignalDecisionReader(now)): RotationCandidate[] {
   // ⛔⭐ 회전 후보의 단위는 «스토어»가 아니라 «쓸 수 있는 계정»이다 (2026-11-22 · #126554).
@@ -384,7 +393,8 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
         home,
         reached: quota.reached,
         resetCreditAvailability: resetCreditAvailability(home, now),
-        unhealthy: isCodexUnauthorized(storePath, row.storeKey, codexHealthCredential(stored?.tokens ?? {})),
+        unhealthy: namedEntryWithoutCredential(row.storeKey, stored)
+          || isCodexUnauthorized(storePath, row.storeKey, codexHealthCredential(stored?.tokens ?? {})),
         ...(usedPercent === undefined ? {} : { usedPercent }),
         ...(credits.balance === undefined ? {} : { creditBalance: credits.balance }),
         ...(credits.hasCredits === undefined ? {} : { hasCredits: credits.hasCredits }),
@@ -866,12 +876,16 @@ export function resolveCodexAccountForRun(
         try { readCodexOwnerAccessMirror(pinned.resolution.storeKey, { path }); }
         catch { mirrorExpired = true; }
       }
-      const pinnedTokens = loadTokens(pinned.resolution.storeKey, path);
-      const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedTokens?.tokens ?? {}));
-      if (!exhausted && !mirrorExpired && !unauthorized) { noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
+      // Release a pin for removed credentials, unauthorized credentials, an expiring mirror, or exhaustion.
+      const pinnedRow = loadTokens(pinned.resolution.storeKey, path);
+      const credentialGone = pinned.resolution.storeKey !== 'openai-codex'
+        && (pinnedRow ? namedEntryWithoutCredential(pinned.resolution.storeKey, pinnedRow)
+          : !loadTokens(pinned.resolution.storeKey, codexOwnerMirrorAuthPath()));
+      const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedRow?.tokens ?? {}));
+      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
       pinnedByRun.delete(runKey);
       debug.log('oauth.codex-account', 'pin-released',
-        { account: pinned.resolution.name, why: unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
+        { account: pinned.resolution.name, why: credentialGone ? 'credential-missing' : unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
     }
   }
   const now = Date.now();

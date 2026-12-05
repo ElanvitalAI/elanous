@@ -106,7 +106,7 @@ export function agentLandDeps(d: LandDeps, level: TickLevel, address: string, ca
 /** One wake of an agent on the land graph. `id` · `address` · `l0Fallback` = the agent's names when its agent.yaml is refused. */
 export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, cards: AgentTickCards, names: { id: string; address: string; l0Fallback: string }): Promise<LandTickReport> {
   const c = cards.compiled;
-  const l0 = () => supervisorSeat(c?.supervisor ?? cards.supervisor ?? { duty: 'landing' }, names.l0Fallback, d.org ?? {});
+  const l0 = () => supervisorSeat(c?.supervisor ?? cards.supervisor ?? { duty: 'landing' }, names.l0Fallback, d.org ?? {}, names.address);
   // A refused definition must not run the body with implicit defaults. Report its L0 and remain down.
   if (!c) {
     const r = refusalReport(names.id, cards.refused ?? ['agent.yaml refused'], l0());

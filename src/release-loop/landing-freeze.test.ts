@@ -7,6 +7,8 @@ import { Command } from 'commander';
 import { registerFreezeCommands } from '../cli/freeze-cli.js';
 import { awaitLandingMergesDrained, beginLandingMerge, disableLandingFreeze, enableLandingFreeze, inFlightLandingMerges, landingFreezePath, landingFreezeState, readLandingFreeze } from './landing-freeze.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { recordGraphRevision, resolveGraphRevisionState, revisionLedgerPath } from './graph-revision-guard.js';
+import { admitLandingMerge } from '../self-implement/frozen-merges.js';
 
 const at = new Date('2026-10-04T06:00:00Z');
 
@@ -114,6 +116,36 @@ test('a merge that passed its freeze check makes `freeze on` wait; a merge start
     const stuck = beginLandingMerge(join(root, 'other'), at, join(root, 'other'));
     expect(await awaitLandingMergesDrained(join(root, 'other'), { timeoutMs: 0, sleep: async () => {} })).toEqual({ drained: false, pending: 1 });
     stuck.end();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('publication in flight permits simultaneous landing guards without altering the cut record', () => {
+  const root = mkdtempSync(join(tmpdir(), 'landing-publication-'));
+  const ledger = revisionLedgerPath(root, 'release-run');
+  try {
+    recordGraphRevision(ledger, {
+      runId: 'release-run', version: '0.4.6', cutSha: '0123456789abcdef0123456789abcdef01234567',
+      parentRevision: null, sourceCommit: '1111111111111111111111111111111111111111',
+      graphSha: '2222222222222222222222222222222222222222', recipesSha: '3333333333333333333333333333333333333333',
+      changedPaths: ['graphs/release/release-loop.yaml'], reason: 'test pinned cut', approvedBy: 'test',
+      at: '2026-10-04T06:00:00Z',
+    });
+    expect(resolveGraphRevisionState(ledger)).toMatchObject({ ok: true, cutSha: '0123456789abcdef0123456789abcdef01234567' });
+    const publication = beginLandingMerge(root, new Date('2026-10-04T06:00:00Z'), root);
+    const development = admitLandingMerge(null, root, {}, undefined, { prodFreezeRoot: root });
+    const main = admitLandingMerge(null, root, {}, undefined, { prodFreezeRoot: root });
+    try {
+      expect(publication.frozen).toBeNull();
+      expect(development.kind).toBe('merge');
+      expect(main.kind).toBe('merge');
+      expect(inFlightLandingMerges(root)).toBe(3);
+      expect(resolveGraphRevisionState(ledger)).toMatchObject({ ok: true, cutSha: '0123456789abcdef0123456789abcdef01234567' });
+    } finally {
+      if (main.kind === 'merge') main.end();
+      if (development.kind === 'merge') development.end();
+      publication.end();
+    }
+    expect(inFlightLandingMerges(root)).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

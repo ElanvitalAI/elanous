@@ -214,7 +214,7 @@ export type HolderRequest =
   | { readonly op: 'input'; readonly bytes: string }
   | { readonly op: 'write-all'; readonly text: string }
   | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
-  | { readonly op: 'snapshot'; readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number }
+  | { readonly op: 'snapshot'; readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number; readonly view?: string }
   | { readonly op: 'kill' }
   /** OP #128343(OP 승인 #128469): the adopting server asks the live holder to prove the pane token it carried into its child.
    *  OP #128880: only with this server generation's nonce — a bare or forged nonce never sees the token.
@@ -232,7 +232,11 @@ export type HolderMessage =
       /** ELS-WHEEL-HISTORY: where a wheel over this pane goes, from the child's current terminal modes. Absent (an older holder) = host. */
       readonly wheelRoute?: WheelRoute;
       /** ELS-SCROLLUP-NO-SNAP: the child's history line address after this render. Absent (an older holder) = not known. */
-      readonly history?: number }
+      readonly history?: number;
+      /** ELS-SCROLLBACK-REFLOW: the view `history` belongs to (echoed from the request), and the address a view the child has
+       *  not seen yet starts from. Absent (an older holder) = one address space for every view. */
+      readonly view?: string;
+      readonly historyBase?: number }
   | { readonly type: 'output'; readonly paneId: string; readonly chunk: string }
   | { readonly type: 'raw-output'; readonly paneId: string; readonly rawBase64: string }
   | { readonly type: 'exit'; readonly paneId: string; readonly exitCode: number | null; readonly screen: string }
@@ -471,11 +475,13 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
         case 'resize': handle.resize(message.cols, message.rows); return;
         case 'snapshot': send({ type: 'snapshot', paneId: meta.paneId, ptyId: handle.id, pid: handle.pid, ...(processStart ? { processStart } : {}), alive: handle.isAlive(),
           cols: handle.cols, rows: handle.rows, exitCode: handle.exitCode, bracketedPaste: handle.bracketedPasteEnabled(),
-          lastOutputAt: handle.lastOutputAt ?? null, screen: await handle.renderScreen(message.ansi === true ? { ansi: true, ...(message.scrollBack ? { scrollBack: message.scrollBack } : {}), ...(typeof message.anchor === 'number' ? { anchor: message.anchor } : {}) } : undefined),
+          lastOutputAt: handle.lastOutputAt ?? null, screen: await handle.renderScreen({ ...(message.ansi === true ? { ansi: true } : {}), ...(message.scrollBack ? { scrollBack: message.scrollBack } : {}), ...(typeof message.anchor === 'number' ? { anchor: message.anchor } : {}), ...(typeof message.view === 'string' ? { view: message.view } : {}) }),
           // ELS-WHEEL-HISTORY: read AFTER the render so the route matches the screen it rides with.
           wheelRoute: handle.wheelRoute?.() ?? 'host',
           // ELS-SCROLLUP-NO-SNAP: the same moment's history address, so a scrolled view re-anchors on what it was shown.
-          ...(handle.historyLines ? { history: handle.historyLines() } : {}) }); return;
+          // ELS-SCROLLBACK-REFLOW: in the asking view's own address space (each view re-wraps to its own text on a resize).
+          ...(handle.historyLines ? { history: handle.historyLines(typeof message.view === 'string' ? message.view : undefined), historyBase: handle.historyLines('\u0000base') } : {}),
+          ...(typeof message.view === 'string' ? { view: message.view } : {}) }); return;
         case 'kill': handle.kill(); return;
         case 'adopt-renew': {
           // 보안 HOLD 수리(OP #129232) 재결속(reattach) 핸드셰이크 — JUD #128534 신뢰 경로 위의 신뢰 등록:
@@ -656,6 +662,9 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
   // always fell to the els scrollback — empty on an alternate screen — and the history never moved.
   let wheelRoute: WheelRoute = 'host';
   let history: number | undefined;   // ELS-SCROLLUP-NO-SNAP: from the last snapshot; undefined = an older holder (no anchor)
+  // ELS-SCROLLBACK-REFLOW: each view's own history address (from its last snapshot) and the start of a view not seen yet.
+  const viewHistory = new Map<string, number>();
+  let historyBase: number | undefined;
   let lastOutputAt: number | undefined;
   let pidNow = meta?.pid;
   let holderPtyId = meta?.ptyId;
@@ -811,6 +820,12 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         bracketedPaste = message.bracketedPaste;
         wheelRoute = message.wheelRoute ?? 'host';
         history = typeof message.history === 'number' ? message.history : undefined;
+        historyBase = typeof message.historyBase === 'number' ? message.historyBase : undefined;
+        if (typeof message.view === 'string' && history !== undefined) {
+          viewHistory.delete(message.view);
+          viewHistory.set(message.view, history);
+          while (viewHistory.size > 64) viewHistory.delete(viewHistory.keys().next().value!);
+        }
         // The holder's own output time; never move it back behind an output broadcast this client already saw.
         lastOutputAt = Math.max(lastOutputAt ?? 0, message.lastOutputAt ?? 0) || undefined;
         pidNow = message.pid;
@@ -906,7 +921,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     },
     bracketedPasteEnabled: () => bracketedPaste,
     wheelRoute: () => wheelRoute,
-    historyLines: () => history,
+    historyLines: (view?: string) => view === undefined || historyBase === undefined ? history : viewHistory.get(view) ?? historyBase,
     wheelPassthrough: () => wheelRoute.startsWith('mouse'),
     lastOutputAt: () => lastOutputAt,
     renderScreen: (options) => new Promise<string>((resolve, reject) => {
@@ -916,7 +931,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         return;
       }
       pending.push({ resolve, reject });
-      push({ op: 'snapshot', ...(options?.ansi ? { ansi: true } : {}), ...(options?.scrollBack ? { scrollBack: options.scrollBack } : {}), ...(options?.anchor !== undefined ? { anchor: options.anchor } : {}) });
+      push({ op: 'snapshot', ...(options?.ansi ? { ansi: true } : {}), ...(options?.scrollBack ? { scrollBack: options.scrollBack } : {}), ...(options?.anchor !== undefined ? { anchor: options.anchor } : {}), ...(options?.view !== undefined ? { view: options.view } : {}) });
     }),
     onExit: (cb) => { if (exited) { try { cb(); } catch { /* a listener */ } return; } exitCbs.add(cb); },
     kill: () => {

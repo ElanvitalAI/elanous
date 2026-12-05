@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PUBLIC-LAUNCH-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "PUBLIC-LAUNCH-GATE: all-green 0.4.5 release receipts, desktop SHA/version/URL coherence, signup+join, MK launch kit schedule, and zero pre-approval public posts verified."
+    }
+  }
+}

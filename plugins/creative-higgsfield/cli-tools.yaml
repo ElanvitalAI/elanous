@@ -1,0 +1,78 @@
+kind: cli
+id: creative-higgsfield
+tools:
+  - name: creative_generate
+    description: Submit an image, video, audio, or 3D job after obtaining a credit estimate. Use creative_jobs to check its progress.
+    command: [generate, create]
+    quote: [generate, cost]
+    creditFields: [credits_exact, credits]
+    output: {jobId: [id, job_id, $item]}
+    inputs: &generation
+      model: {type: string, kind: positional, description: Higgsfield model identifier}
+      prompt: {type: string, flag: prompt}
+      media: {type: object, kind: flags, keys: [image, video, audio, image-references, video-references, audio-references, start-image, end-image], values: id, description: Media flag names mapped to uploaded asset or job UUIDs}
+      params: {type: object, kind: flags, description: Model-specific scalar parameters such as aspect_ratio or resolution}
+    required: [model, prompt]
+  - name: creative_cost
+    description: Estimate credits for a proposed Higgsfield generation.
+    command: [generate, cost]
+    creditFields: [credits_exact, credits]
+    inputs: *generation
+    required: [model, prompt]
+  - name: creative_account
+    description: Check the Higgsfield account plan and available credits.
+    command: [account, status]
+  - name: creative_jobs
+    description: List recent Higgsfield jobs or look up a job by ID, including jobs created in the browser.
+    command: [generate, list]
+    variants:
+      get: {command: [generate, get], inputs: {id: {type: string, kind: positional}}, required: [id]}
+    selector: {name: action, default: list}
+  - name: creative_upload
+    description: Upload a file from the current workspace and obtain an asset ID for creative tools.
+    command: [upload, create]
+    inputs:
+      path: {type: string, kind: file}
+    required: [path]
+    output: {assetId: [id, upload_id]}
+  - name: creative_soul_id
+    description: List, inspect, or train a Higgsfield Soul character reference using uploaded images.
+    command: [soul-id, list]
+    selector: {name: action, default: list}
+    variants:
+      get: {command: [soul-id, get], inputs: {id: {type: string, kind: positional}}, required: [id]}
+      create:
+        command: [soul-id, create, --soul-2]
+        inputs:
+          name: {type: string, flag: name}
+          images: {type: array, flag: image, values: id}
+        required: [name, images]
+  - name: creative_workflow
+    description: Generate a Marketing Studio ad or prepare enhanced prompts for a product photoshoot or marketplace cards. Submit prepared prompts with creative_generate for a credit estimate before each job.
+    selector: {name: workflow}
+    variants:
+      marketing-studio:
+        command: [marketing-studio, dtc-ads, generate]
+        quote: [marketing-studio, dtc-ads, generate, --cost-only]
+        creditFields: [credits_exact, credits]
+        output: {jobId: [id, job_id, $item]}
+        inputs:
+          prompt: {type: string, flag: prompt}
+          formatId: {type: string, flag: format-id}
+          brandKitId: {type: string, flag: brand-kit-id}
+          batchSize: {type: number, flag: batch-size}
+        required: [prompt, formatId]
+      product-photoshoot:
+        command: [product-photoshoot, create, --enhance-only]
+        inputs:
+          mode: {type: string, flag: mode}
+          prompt: {type: string, flag: prompt}
+          images: {type: array, flag: image, values: id}
+        required: [prompt, mode]
+      marketplace-cards:
+        command: [marketplace-cards, create, --enhance-only]
+        inputs:
+          scope: {type: string, flag: scope}
+          prompt: {type: string, flag: prompt}
+          images: {type: array, flag: image, values: id}
+        required: [prompt]

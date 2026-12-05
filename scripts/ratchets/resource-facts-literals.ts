@@ -31,7 +31,8 @@ export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
   account: new Set(['src/kit/resource-facts/defaults.ts']),
   // LLM-CATALOG-ONE (CEO 12-03): graphs/policies/llm/catalog.yaml is the single source of model facts.
   model: new Set(['src/kit/resource-facts/defaults.ts', 'src/model-tier/llm-tier-map.ts', 'graphs/policies/llm/catalog.yaml']),
-  expiry: new Set(['src/kit/resource-facts/defaults.ts']),
+  // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31): a signed crown delegation's expiry is a policy value of its one registry file.
+  expiry: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/review-waiver-delegation.yaml']),
   seat: new Set(['src/kit/resource-facts/defaults.ts']),
   path: new Set(['src/kit/resource-facts/defaults.ts']),
   usage: new Set(['src/kit/resource-facts/defaults.ts']),

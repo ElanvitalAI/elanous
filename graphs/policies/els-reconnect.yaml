@@ -1,0 +1,15 @@
+# ELS-CLIENT-RECONNECT-ON-SERVER-RESTART (P0 · 대표 12-05 «els: read ECONNRESET» 로 낮 동안 계속 튕김).
+# 출처: 12-05 gcp1 — 레일(09:08·09:51·11:36·12:34·13:35 KST)마다 els 서버가 새 코드로 재기동하고, 붙어 있던 els 가
+#       ECONNRESET 한 줄로 끝났다. 서버 재기동은 필요하다(새 코드) — 클라가 버티며 같은 탭에 다시 붙어야 한다.
+version: 1
+reconnect:
+  # The first retry after the server went away waits this long; each next retry waits `backoff_factor` times longer.
+  backoff_initial_ms: 250
+  backoff_factor: 2
+  # No retry waits longer than this (a restart that takes long is still caught within this much of its return).
+  backoff_max_ms: 5000
+  # The client gives up only after the server stayed away this long (a rail plus a slow boot is well under a minute;
+  # ten minutes covers a host reboot), then prints one clear line and exits 1.
+  give_up_after_ms: 600000
+  # Keys typed while the server is away are held (at most this many bytes) and sent to the same pane after re-attach.
+  input_hold_max_bytes: 65536

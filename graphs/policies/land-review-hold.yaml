@@ -1,0 +1,70 @@
+# LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0 · owner TC · 12-05 incident)
+# Reader: src/land-graph/review-hold.ts (one reader · the land graph's decide() and the land train's intake ⊕ review node).
+#
+# S: 12-05 00:05–01:31Z #42819 · #42826 · #42831 landed while their same-head review was FAIL, and #42829 landed with no review.
+#    The light pregate receipt of every one said security=REVIEW_REQUIRED. #42826 / #42831 had been turned back to draft by OP to
+#    block them; the PR triage (kit/pr-aging `ready` class) readied both at 01:27:07Z (same-head GREEN), and the land train
+#    boarded them: #42826 through `train.review-overruled` (FAIL without a security-4 defect boards), #42831 because a later
+#    WARN by another reviewer on the same head cleared it. #42819 / #42829 touched no security-4 path, so nothing asked a review.
+# C: a review FAIL never blocked a head; an explicit OP / human draft had no marker any auto-ready respected.
+# A: (1) a pregate receipt that says REVIEW_REQUIRED (with at least `min_candidates` heuristic candidates) or a security-4 path
+#    contact needs a review that clears THIS head (or an old head whose PR-own diff is unchanged); (2) any FAIL on a head blocks
+#    that head until a new head passes — a later clear by another reviewer does not lift it; (3) a 대표 / OP waiver row on the head
+#    admits it (over-strict review); (4) a held mark (label · title · land hold) is never auto-readied and never lands.
+# 세 얼굴: 관측 = land ledger decision `review-required` / `review-must-fix` / `held` ⊕ train events `train.review-blocked`,
+#          `train.skip` · 판단 근거 = this file ⊕ the review ledger (stage-ledger/review.jsonl) ⊕ the waiver ledger ·
+#          수복과 인계 = the author fixes on a new head (pregate → review) · or `eln land graph waive-review <PR> --head <sha>`.
+version: 1
+
+require_review:
+  # Pregate receipt `security.status` values that ask for a review before landing.
+  pregate_status: [REVIEW_REQUIRED]
+  # Heuristic candidates (added lines) the receipt must list for the status to bind · 0 = every REVIEW_REQUIRED receipt.
+  min_candidates: 1
+  # A security-4 path contact (graphs/policies/security4-paths.yaml) always needs the review, whatever the receipt says.
+  security4_path_contact: true
+
+# Review verdicts (lower-case) that clear a head · and the ones that block it.
+clear_verdicts: [pass, warn]
+fail_verdicts: [fail]
+# true = one FAIL on a head blocks it even when a later review of the same head clears (no reviewer shopping on one head).
+fail_blocks_head: true
+
+# LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46 «스마트 영수증 바로»): every land receipt keys on the PR-own diff, not the head sha.
+# Reader: src/kit/receipt-identity (one kit · land graph decide · train intake/review · pregate GREEN reuse · `eln self review`).
+# identity of a head = diff(merge-base(main_ref, head), head) → git patch-id. A receipt of an old head stands for the new head
+# iff the identities are equal; only a real own-diff change invalidates. Unreadable (head missing · patch-id failing) = changed
+# (fail closed · logged review.identity-unmeasured). A carry is logged `receipt.carried {from_head, to_head, patch_id, kind}`.
+identity:
+  key: patch-id
+  # true = whitespace-/comment-only own edits are a change (patch-id --verbatim) · false = patch-id --stable (whitespace ignored).
+  whitespace_counts: true
+  # true = equal own change lines (+/- lines with file headers, context dropped) also mean «same» — main editing a line next to
+  # the PR's hunk changes the stable patch-id (it hashes context) but not the PR's change (the 11-28 carryProof rule).
+  own_change_lines_equal: true
+  main_ref: origin/main
+  # Which receipts carry to a head of equal identity. FAIL carries symmetrically with PASS (a main merge never clears a FAIL).
+  carry:
+    review_clear: true
+    review_fail: true
+    waiver: true
+    pregate_green: true
+
+waiver:
+  # Waiver rows (JSON lines) under the land state root: {at, pr, head, by, reason}. Same head or same identity (identity.carry.waiver).
+  ledger: land-graph/review-waivers.jsonl
+  # Seats whose waiver counts (upper-case · CROWN = 대표).
+  actors: [CROWN, OP]
+  # LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31): a waiver written by a signed standing delegation carries `by: DELEGATION:<id>`
+  # (graphs/policies/review-waiver-delegation.yaml · written only by the land graph's review-waiver step, never by a seat command).
+  delegated_actor_prefix: 'DELEGATION:'
+  # The signed delegations such a row must name (and be written inside the delegation's window) — any other id is refused.
+  delegation_policy: graphs/policies/review-waiver-delegation.yaml
+  # A waiver signed on Telegram (대표 YES on the card) stands for exactly that head — never carried to another head of the same diff.
+  head_exact_via: [telegram]
+
+held:
+  # A PR carrying one of these labels is an explicit hold: never auto-readied (PR triage keep_labels) and never landed.
+  labels: ['hold:review', 'elanous:do-not-land']
+  # Title markers with the same meaning (case-insensitive substrings).
+  title_markers: ['[verification · do-not-land]', '[hold:review]']

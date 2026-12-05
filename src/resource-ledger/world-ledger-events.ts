@@ -37,9 +37,16 @@ export type WorldControlEvent = {
   event: 'world-control'; at: string; by: string; actorId: string; action: WorldControlAction; to?: string; reason: string;
   result: 'applied' | 'refused' | 'failed'; detail: string; undo?: string;
 };
-export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent;
+/** HOSTS-FROM-REGISTRY-TAGS — a host registry write that did not apply: a seat outside the writers proposed it (`proposed`),
+ *  or a writer asked for something the schema / authority refuses (`refused`). The audit row for every non-applied write;
+ *  an applied write is its own `world-actor` row (by · at · meta.registryReason). Folded by nothing — read by `eln world host proposals`. */
+export type WorldHostProposalEvent = {
+  event: 'world-host-proposal'; at: string; by: string; host: string; op: string; change: Record<string, unknown>; reason: string;
+  result: 'proposed' | 'refused'; why: string;
+};
+export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -66,6 +73,10 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
       && Array.isArray(row.gone) && row.gone.every(id => text(id, 300))
       && isRec(row.beats) && Object.entries(row.beats).every(([id, at]) => text(id, 300) && ts(at))
       && isRec(row.counts) && Object.values(row.counts).every(n => Number.isSafeInteger(n) && Number(n) >= 0);
+  }
+  if (row.event === 'world-host-proposal') {
+    return text(row.host, 200) && text(row.op, 40) && isRec(row.change) && text(row.reason, 1000)
+      && (row.result === 'proposed' || row.result === 'refused') && typeof row.why === 'string' && row.why.length <= 2000;
   }
   if (row.event === 'world-control') {
     return text(row.actorId, 300) && typeof row.action === 'string' && (WORLD_CONTROL_ACTIONS as readonly string[]).includes(row.action)

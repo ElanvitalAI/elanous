@@ -944,6 +944,7 @@ export async function* streamOpenAIEvents(
   allowLengthContinuation = true,
   headerTimeoutMs?: number,
   redirect?: RequestRedirect,
+  singleAttempt?: boolean,
 ): AsyncGenerator<LLMStreamEvent, void, unknown> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
@@ -975,6 +976,7 @@ export async function* streamOpenAIEvents(
     {
       ...retryOptsFor(inferOpenAIProviderName(url), 'LLM API', remainingFallbacks,
         headerTimeoutMs ?? (typeof body?.model === 'string' ? profileTimeoutMs(body.model, 'header_s') : undefined)),
+      ...(singleAttempt ? { maxAttempts: 1 } : {}),
       callContext: { model: typeof body?.model === 'string' ? body.model : undefined,
         ...(inferOpenAIProviderName(url) === 'grok' && extraHeaders ? { billing: 'subscription' as const } : {}) },
       // ZAI-OVERAGE-STOP-RETRY (11-25) — Z.ai 플랜·잔액 한도(1308/1310 …)는 다시 보내도 같다 — 재시도 0, 정책은 zai 층이 정한다.
@@ -12711,7 +12713,7 @@ function makeOpenAICompatProvider(
   defaultModel: string,
   defaultUrl: string,
   cfg: UCLLMConfig,
-  wire: { model?: (model: string) => string; headers?: Record<string, string>; omitDefaultTemperature?: boolean; omitMaxTokens?: boolean; extraBody?: Record<string, unknown>; redirect?: RequestRedirect } = {},
+  wire: { model?: (model: string) => string; headers?: Record<string, string>; omitDefaultTemperature?: boolean; omitMaxTokens?: boolean; extraBody?: Record<string, unknown>; redirect?: RequestRedirect; singleAttempt?: boolean } = {},
 ): LLMProvider {
   const resolvedUrl = (() => {
     // A `baseUrl` override is meant for a custom CLOUD gateway/proxy for the
@@ -12874,6 +12876,7 @@ function makeOpenAICompatProvider(
         allowAutomaticContinuation(opts),
         opts.streamHeaderTimeoutMs,
         wire.redirect,
+        wire.singleAttempt,
       );
     },
     async *chat(messages, opts = {}) { yield* textOnly(this.streamChat!(messages, opts)); },
@@ -12886,7 +12889,10 @@ function makeOpenAICompatProvider(
  *     openrouter 일 때만 cfg 를 넘기고, 여기선 `cfg.apiKey` 가 없으면 키 캐시→env 로 간다.
  *  ⑵ wire 모델 — 카탈로그 id `openrouter/<vendor>/<model>` 에서 `openrouter/` 를 뗀다.
  *  ⑶ 귀속 헤더 `X-Title` — 선택 헤더. `HTTP-Referer` 는 저장소 URL 을 흘리므로 «안» 보낸다. */
-function makeOpenRouterProvider(cfg: UCLLMConfig): LLMProvider {
+function makeOpenRouterProvider(
+  cfg: UCLLMConfig,
+  tokenRateCeiling?: { prompt: number; completion: number },
+): LLMProvider {
   const inner = makeOpenAICompatProvider(
     'openrouter',
     OPENROUTER_MODEL,
@@ -12894,7 +12900,7 @@ function makeOpenRouterProvider(cfg: UCLLMConfig): LLMProvider {
     { ...cfg, apiKey: cfg.apiKey || getOpenRouterApiKey() },
     // ⭐ BACKLOG C7 — `usage:{include:true}` 면 마지막 청크 `usage.cost` 에 «실제 청구액»이 온다(추정 아님).
     {
-      model: openRouterWireModel, headers: { 'X-Title': 'elanous' }, omitDefaultTemperature: true, omitMaxTokens: true,
+      model: openRouterWireModel, headers: { 'X-Title': 'elanous' }, omitDefaultTemperature: true, omitMaxTokens: !tokenRateCeiling, singleAttempt: !!tokenRateCeiling,
       extraBody: {
         usage: { include: true },
         provider: {
@@ -12902,6 +12908,7 @@ function makeOpenRouterProvider(cfg: UCLLMConfig): LLMProvider {
           allow_fallbacks: true,
           ...(cfg.openrouter?.providerPreferences && typeof cfg.openrouter.providerPreferences === 'object' && !Array.isArray(cfg.openrouter.providerPreferences)
             ? cfg.openrouter.providerPreferences : {}),
+          ...(tokenRateCeiling ? { require_parameters: true, allow_fallbacks: false, max_price: tokenRateCeiling } : {}),
         },
       },
     },
@@ -13394,6 +13401,45 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
               requestBody = { ...requestBody, input: floor.input as unknown as typeof requestBody.input };
               serializedWireBody = serializeCodexResponsesWireBody(requestBody, promptCache, sessionCacheKey);
               requestChars = floor.chars;
+            }
+          }
+          // COMPACT-OVERCAP — floor only stubs function_call_output ≥ 600 outside the last two wire items.
+          // 12-05 blocks were 2.6k/4.1k over after compaction-no-op or archive-tool-result, with the bulk in
+          // in-turn text under 8k. Fit to the cap (not the 70% trim target) before throwing the turn away.
+          if (requestChars > requestGuard.maxChars && !useStore && trimRequestMessages) {
+            try {
+              const trimmed = await trimRequestMessages(requestGuard.maxChars);
+              if (trimmed) {
+                requestCompacted = true;
+                requestCompactReason = requestChars > requestGuard.maxChars
+                  ? `compaction-still-over-cap:${trimmed.reason}` : trimmed.reason;
+              }
+            } catch (error) {
+              requestCompactReason = 'compaction-error';
+              debug.log('llm.request', 'request-size-compact-error', {
+                provider: 'openai-codex', requestChars, maxChars: requestGuard.maxChars,
+                message: error instanceof Error ? error.message : String(error),
+              }, { level: 'warn' });
+            }
+          }
+          if (requestChars > requestGuard.maxChars && !useStore && requestGuard.shrinkOverCap) {
+            const shrunk = await requestGuard.shrinkOverCap(messages, (candidate) => wireFor(candidate).chars, requestGuard.maxChars);
+            if (shrunk) {
+              const next = wireFor(shrunk.messages);
+              if (next.chars < requestChars) {
+                messages.splice(0, messages.length, ...shrunk.messages);
+                await requestGuard.onCompacted?.(messages);
+                requestBody = { ...requestBody, instructions: next.body.instructions, input: applyImageBudget(next.body.input, 'shrink-over-cap') };
+                serializedWireBody = next.wire;
+                requestChars = next.chars;
+                requestCompacted = true;
+                requestCompactReason = requestChars > requestGuard.maxChars
+                  ? `compaction-still-over-cap:${shrunk.reason}` : shrunk.reason;
+                debug.log('llm.request', 'request-size-shrink', {
+                  provider: 'openai-codex', afterChars: requestChars, shrunk: shrunk.shrunk,
+                  reason: requestCompactReason, maxChars: requestGuard.maxChars,
+                }, { level: 'warn' });
+              }
             }
           }
           if (requestChars > requestGuard.maxChars) {

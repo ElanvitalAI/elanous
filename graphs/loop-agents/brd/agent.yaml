@@ -71,14 +71,24 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   escalate_after_min: 60    # the KPI missed this long (turns did not bring it back) → one L0 card (the runtime ladder)
   heartbeat_every_min: 30
   subject_lost_ticks: 3     # situation / rights table unreadable this many ticks → reattach proposal to the L0
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  ready_to_claim_per_hour_min: 20   # Source: throughput-targets lands_per_hour 20 — 착지 하나 = claim 하나
+  oldest_p0_age_max_min: 240   # Source: 레일 2주기(2h × 2) — P0 는 두 레일을 넘기지 않는다
+  cells_without_evidence_cmd_ratio_max: 0   # Source: 증거 명령 없는 칸은 판정이 못 잰다
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — 공급 준비셀 하한(KPI 목표 $policies.ready_cells_min 도 따라감 · v3 supervisor phaseCard)
   knobs:
     ready_cells_min: { NORMAL: 20,   ACCEL: 25,   SURGE: 30,   MAINT: 10,   BUDGET-TIGHT: 15,   RECOVERY: 10 }   # 손잡이=준비셀 하한(기본 20 = 상시 lands_per_hour · sim_knobs step 5 max 40) · SURGE: 목표 착지 30을 공급이 따른다(§6) · MAINT·RECOVERY: 공급 축소
     turn_every_min:  { NORMAL: 30,   ACCEL: 15,   SURGE: 10,   MAINT: 60,   BUDGET-TIGHT: 60 }   # a KPI turn (one LLM call) at most this often
   capacity:
     room: { file: '{stateRoot}/fed-state/snapshots/situation.json', path: [readyCells] }   # 여유=연방 상황판 준비셀(kit/liaison SITUATION_FILE · snapshotDir)
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: ready_cells, at_least: $policies.ready_cells_min, unit: "칸" }
+  - { name: ready_cells, tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
+  - { name: ready_to_claim_per_hour, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: pending, note: "준비 칸 → claim 시간당 · 원천 = release-checklist claim 이벤트 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
+  - { name: oldest_p0_age_min, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
+  - { name: cells_without_evidence_cmd_ratio, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
 done_when:
   - "상황판 준비 칸(readyCells) ≥ ready_cells_min 한 틱"
   - "BRD 앞 요청 우편마다 행동권 표의 행동 ⊕ 답, 또는 거부 목록이면 OP 카드 한 장"

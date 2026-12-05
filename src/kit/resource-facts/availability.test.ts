@@ -13,7 +13,7 @@ import { filterRoutable, hostsFor, pickHost } from './route.js';
 import type { PolicyFile } from './types.js';
 
 const TEN: AvailabilityPolicy = { unreachableAfterMin: 10, tailnetStatusTtlSec: 60 };
-const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 16 });
+const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 16, diskFreeMb: 30000 });
 const dark = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' });
 // Two capacity hosts with the gate role, declared by policy (no code default involved).
 const POLICY: PolicyFile = { hosts: { 'cap-a': { roles: ['gate', 'test'], priority: 1 }, 'cap-b': { roles: ['gate', 'test'], priority: 2 } } };
@@ -58,30 +58,30 @@ describe('end to end: dark host → out of every chooser after the threshold →
   test('hosts.pregate · filterRoutable · pickHost', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'avail-')), 'events.jsonl'); writeFileSync(path, '');
     const f0 = pulse(path, '2026-12-03T05:00:00.000Z', [up('cap-a'), up('cap-b')]);
-    expect(ours(hostsFor('pregate', { facts: f0 }))).toEqual(['cap-a', 'cap-b']);
+    expect(ours(hostsFor('pregate', { facts: f0, probe: up }))).toEqual(['cap-a', 'cap-b']);
     // cap-a goes dark: 5 min later it is still routed (one blip never drops a host)
     pulse(path, '2026-12-03T05:02:00.000Z', [dark('cap-a'), up('cap-b')]);
     const f5 = pulse(path, '2026-12-03T05:07:00.000Z', [dark('cap-a'), up('cap-b')]);
-    expect(ours(hostsFor('pregate', { facts: f5 }))).toEqual(['cap-a', 'cap-b']);
+    expect(ours(hostsFor('pregate', { facts: f5, probe: up }))).toEqual(['cap-a', 'cap-b']);
     // ≥ 10 min dark → unavailable: gone from hosts.pregate, from a caller-supplied list, and from the live pick
     const f10 = pulse(path, '2026-12-03T05:12:00.000Z', [dark('cap-a'), up('cap-b')]);
-    expect(ours(hostsFor('pregate', { facts: f10 }))).toEqual(['cap-b']);
-    expect(filterRoutable(['cap-a', 'cap-b'], 'pregate', f10)).toEqual(['cap-b']);
-    const pick = pickHost('pregate', { ...OURS, facts: f10, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false });
+    expect(ours(hostsFor('pregate', { facts: f10, probe: up }))).toEqual(['cap-b']);
+    expect(filterRoutable(['cap-a', 'cap-b'], 'pregate', f10, up)).toEqual(['cap-b']);
+    const pick = pickHost('pregate', { ...OURS, facts: f10, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 30000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false });
     expect(pick.host).toBe('cap-b');
     expect(pick.candidates).toEqual(['cap-b']);
     expect(pick.skipped.find(s => s.host === 'cap-a')?.why).toContain('unhealthy');
     // it answers again → back in on the same pulse
     const back = pulse(path, '2026-12-05T08:00:00.000Z', [up('cap-a'), up('cap-b')]);
-    expect(ours(hostsFor('pregate', { facts: back }))).toEqual(['cap-a', 'cap-b']);
+    expect(ours(hostsFor('pregate', { facts: back, probe: up }))).toEqual(['cap-a', 'cap-b']);
   });
   test('no host chooser picks an unavailable host even when it is the only one', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'avail-only-')), 'events.jsonl'); writeFileSync(path, '');
     pulse(path, '2026-12-03T05:00:00.000Z', [up('cap-a'), up('cap-b')]);
     pulse(path, '2026-12-03T05:00:30.000Z', [dark('cap-a'), dark('cap-b')]);
     const f = pulse(path, '2026-12-03T05:11:00.000Z', [dark('cap-a'), dark('cap-b')]);
-    expect(ours(hostsFor('pregate', { facts: f }))).toEqual([]);
-    expect(pickHost('pregate', { ...OURS, facts: f, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false }).host).toBeNull();
+    expect(ours(hostsFor('pregate', { facts: f, probe: up }))).toEqual([]);
+    expect(pickHost('pregate', { ...OURS, facts: f, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 30000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false }).host).toBeNull();
   });
 });
 

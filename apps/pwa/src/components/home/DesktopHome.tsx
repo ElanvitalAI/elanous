@@ -15,9 +15,12 @@ import { decide } from '@/lib/decisions-api';
 import { writeSharePrefill } from '@/lib/share-prefill';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { StatusDot } from './StatusDot';
+import { NoticedPanel } from './NoticedPanel';
 import {
+  actOnNoticed,
   failedSources,
   greeting,
+  homePath,
   healthStrip,
   healthWarnings,
   routeHint,
@@ -48,27 +51,46 @@ export function DesktopHome() {
   const [busy, setBusy] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [noticedError, setNoticedError] = useState<string | null>(null);
+  const [noticedUsed, setNoticedUsed] = useState<ReadonlySet<string>>(new Set());
 
+  // The project Home is aimed at (picked, else the latest conversation's): Noticed shows suggestions for it only.
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  const activeRef = useRef<{ id: string; atMs: number } | null>(null);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setNow(Date.now());
-    const [home, use, proj, store] = await Promise.allSettled([
-      client.fetchJson<HomeBody>('/v1/desktop/home'),
+    const [use, proj, store, act] = await Promise.allSettled([
       client.fetchJson<{ ok?: boolean; rows?: UsageRow[] }>('/v1/usage'),
       client.fetchJson<{ projects?: RouteProject[] }>('/v1/projects'),
       client.fetchJson<{ sessions?: { id: string; projectId?: string; updatedAt: string }[] }>('/v1/sessions/store'),
+      client.fetchJson<{ projectId: string | null; at: string | null }>('/v1/desktop/active-project'),
     ]);
-    if (home.status === 'fulfilled') { setBody(home.value); setLoadError(null); } else { setBody(null); setLoadError(String(home.reason)); }
+    const active = act.status === 'fulfilled' && act.value.projectId && act.value.at && Number.isFinite(Date.parse(act.value.at)) ? { id: act.value.projectId, atMs: Date.parse(act.value.at) } : null;
+    activeRef.current = active;
+    const projectList = proj.status === 'fulfilled' && Array.isArray(proj.value.projects) ? proj.value.projects : [];
+    const sessionList = store.status === 'fulfilled' ? (store.value.sessions ?? []).map((s) => ({ id: s.id, ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })) : [];
+    const open = routeHint(projectList, sessionList, pickedRef.current, Date.now(), HOME.routeRecentMs, active).projectId;
+    const home = await client.fetchJson<HomeBody>(homePath(open)).then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
+    if (seq !== loadSeq.current) return; // a newer read superseded this one
+    if (home.ok) { setBody(home.value); setLoadError(null); } else { setBody(null); setLoadError(String(home.reason)); }
     setUsage(use.status === 'fulfilled' && use.value.ok !== false ? use.value.rows ?? [] : null);
-    if (proj.status === 'fulfilled') setProjects(Array.isArray(proj.value.projects) ? proj.value.projects : []);
-    setSessions(store.status === 'fulfilled' ? (store.value.sessions ?? []).map((s) => ({ id: s.id, ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })) : []);
+    if (proj.status === 'fulfilled') setProjects(projectList);
+    setSessions(sessionList);
   }, [client]);
 
   useEffect(() => {
     void load();
+    // The daemon scans the other projects' sessions after answering (it can take a moment): look once more.
+    const later = window.setTimeout(() => { void load(); }, 4000);
     const onFocus = () => { void load(); };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => { window.clearTimeout(later); window.removeEventListener('focus', onFocus); };
   }, [load]);
+
+  useEffect(() => { if (picked !== undefined) void load(); }, [picked, load]);
 
   useEffect(() => {
     if (!config.baseUrl || daemonAvailable === undefined) return;
@@ -84,7 +106,7 @@ export function DesktopHome() {
 
   const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent), [body, usage, doctorState]);
   const working = body ? workingNow(body) : [];
-  const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs);
+  const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs, activeRef.current);
 
   // Observation: one line per drawn Home (elanous logs --surface pwa --category desktop.home).
   useEffect(() => {
@@ -113,6 +135,19 @@ export function DesktopHome() {
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       if (why !== 'decision cancelled') setDecideError(why);
+    } finally { setBusy(null); }
+  };
+
+  const actNoticed = async (id: string, action: 'use' | 'ignore') => {
+    setBusy(`noticed:${id}`);
+    setNoticedError(null);
+    try {
+      await actOnNoticed((path, init) => client.fetchResponse(path, init), id, action, hint.projectId);
+      debugLog('desktop.home.noticed', { id, action });
+      if (action === 'use') setNoticedUsed((prev) => new Set(prev).add(id));
+      else await load();
+    } catch (error) {
+      setNoticedError(error instanceof Error ? error.message : String(error));
     } finally { setBusy(null); }
   };
 
@@ -230,12 +265,8 @@ export function DesktopHome() {
         )}
       </section>
 
-      <section aria-label="Noticed across your projects" data-elanous-home-noticed>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Noticed across your projects</h2>
-        <p className="text-sm text-muted-foreground">
-          {body && body.noticed.source === null ? 'Nothing yet — suggestions across your projects are coming in a later version.' : 'Nothing noticed yet.'}
-        </p>
-      </section>
+      {body && <NoticedPanel items={body.noticed.items} source={body.noticed.source} ok={body.noticed.ok} busy={busy} error={noticedError}
+        used={noticedUsed} onUse={(id) => void actNoticed(id, 'use')} onIgnore={(id) => void actNoticed(id, 'ignore')} />}
 
       <footer aria-label="Health" data-elanous-home-health className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
         {health.map((item) => (

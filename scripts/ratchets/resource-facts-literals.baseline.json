@@ -1097,6 +1097,7 @@
     "src/ux-sim/seat-turn-continue-world.ts": 8,
     "src/ux-sim/sim-world/daily-regression/scenarios.ts": 3,
     "src/ux-sim/sim-world/guardian/scenarios.ts": 9,
+    "src/ux-sim/sim-world/hands/hand-spawn-cli.ts": 1,
     "src/ux-sim/sim-world/op-channel/seat-model.ts": 1,
     "src/ux-sim/sim-world/supervisors/flow.ts": 1,
     "src/ux-sim/sim-world/supervisors/hand-model-mix.ts": 5,

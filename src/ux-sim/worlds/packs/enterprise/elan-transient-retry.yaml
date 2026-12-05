@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ELAN-TRANSIENT-RETRY
+    module: src/ux-sim/sim-world/enterprise/elan-transient-retry.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-TAIL-VERIFY-NOTES": {
+      "expect": "red",
+      "reason": "The cell done-when predicate literally requires injecting self-update rc=2 and successful pagesHost=local docs-result into release verify to produce verify rc=0 with both decision rationales logged. On origin/main (#41966), verifyRelease instead avoids rail-ledger rc=2 by attaching ELANOUS_ACTOR=RELEASE-VERIFY exclusively to self-update (so actor-gated self-update returns rc=0), and still returns rc=1 (ok=false) when self-update directly returns rc=2. Until verifyRelease counts the rail-ledger hold rc=2 as «self-update 확인» with the acceptance rationale logged, this row stays red: the literal predicate substitutes nothing — the actor-attachment rc=0 path is the avoidance, not the predicate.",
+      "redReason": "verifyRelease returns rc=1 instead of rc=0 when self-update rc=2 is injected"
+    }
+  }
+}

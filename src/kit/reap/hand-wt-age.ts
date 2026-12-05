@@ -1,0 +1,445 @@
+// HAND-WORKTREE-AGE-HYGIENE (0.4.6 P0 · 대표 12-05 08:09 «공격적으로 워크트리 정리 · 이틀 이상된 워크트리 정리 · 랜딩 20 초록 10 계속 달리게»).
+//
+// S: 12-05 overnight minih sat at 100% disk for 5h+ (116MB free); hand worktrees were 62GB and hands blocked 9 times. The only
+//    cleaner that ran was a one-off scratch script (remove a hand tree untouched for 2 days · skip a live process's cwd · save a
+//    patch for a dirty tree first).
+// C: the macrophage's wt-hygiene walks the shared repo's registrations only (14 days · clean only · maintenance window) — the
+//    hand folders under each host's hand root (kit hand-workspace) belonged to nobody, and a full disk never left hand
+//    placement or pregate (the world row said «healthy»).
+// Q: how does a host keep its hand trees young, and stop taking work while its disk is still full?
+// A: one host pass (this kit · `eln hand workspace gc --worktrees`): the numbers are graphs/policies/macrophage-hygiene.yaml
+//    `hand_wt_age:` (age · pressure mode · caches · hold). The guardian's macrophage sub runs it on every host each spawn
+//    (detached on the host · the next spawn harvests the receipt) and writes a fact per host into its world row
+//    (`meta.diskGc` · `meta.diskHold`); a held host is `reserved` (src/guardian-agent/hosts.ts) until it recovers.
+//
+// 세 얼굴: 관측 = the receipt (<instance>/loops/hand-wt-age.json · freed bytes · free after · removed · salvaged · kept with why)
+//          ⊕ the host's world row (`eln world` · kit resource-facts) / 판단 근거 = hand_wt_age (YAML) — age, pressure, caches,
+//          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
+//          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH, defaultResolveBusyPaths, matchesBusyEntry } from './hygiene.js';
+
+const MIB = 1024 * 1024;   // not-policy: byte unit
+const MS_PER_HOUR = 60 * 60 * 1000;
+
+export interface HandWtAgePolicy {
+  readonly maxAgeDays: number;
+  readonly mtimeScanDepth: number;
+  readonly mtimeSkipDirs: readonly string[];
+  readonly treeDirs: readonly string[];
+  readonly maxRemovePerRun: number;
+  readonly salvageDir: string;
+  readonly salvageMaxMb: number;
+  readonly hostTimeoutSec: number;
+  readonly runStaleMin: number;
+  readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly caches: readonly string[] };
+  readonly hold: { readonly freeMbBelow: number; readonly releaseFreeMbAtLeast: number };
+}
+
+const fail = (m: string): never => { throw new Error(`macrophage-hygiene policy: hand_wt_age.${m}`); };
+const pos = (v: unknown, k: string): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fail(`${k} must be a non-negative number`));
+const strs = (v: unknown, k: string): string[] => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : fail(`${k} must be a list of strings`));
+
+/** Parse the `hand_wt_age:` block of graphs/policies/macrophage-hygiene.yaml (fail-closed — a bad value names itself). */
+export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
+  const raw = (parseYaml(yamlText) as Record<string, unknown> | null)?.hand_wt_age as Record<string, unknown> | undefined;
+  if (!raw || typeof raw !== 'object') return fail('block missing');
+  const pr = (raw.pressure ?? {}) as Record<string, unknown>;
+  const hd = (raw.hold ?? {}) as Record<string, unknown>;
+  const caches = strs(pr.caches, 'pressure.caches');
+  // only folders under the host user's home — a cache list never reaches outside it (and never `~` itself)
+  for (const c of caches) if (!c.startsWith('~/') || c.length <= 2 || c.split('/').includes('..')) fail(`pressure.caches entry ${JSON.stringify(c)} must be a folder under ~/`);
+  const salvageDir = typeof raw.salvage_dir === 'string' && /^[A-Za-z0-9_.-]+$/.test(raw.salvage_dir) ? raw.salvage_dir : fail('salvage_dir must be one folder name');
+  const policy: HandWtAgePolicy = {
+    maxAgeDays: pos(raw.max_age_days, 'max_age_days'),
+    mtimeScanDepth: pos(raw.mtime_scan_depth, 'mtime_scan_depth'),
+    mtimeSkipDirs: strs(raw.mtime_skip_dirs, 'mtime_skip_dirs'),
+    treeDirs: strs(raw.tree_dirs, 'tree_dirs'),
+    maxRemovePerRun: pos(raw.max_remove_per_run, 'max_remove_per_run'),
+    salvageDir,
+    salvageMaxMb: pos(raw.salvage_max_mb, 'salvage_max_mb'),
+    hostTimeoutSec: pos(raw.host_timeout_sec, 'host_timeout_sec'),
+    runStaleMin: pos(raw.run_stale_min, 'run_stale_min'),
+    pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), caches },
+    hold: { freeMbBelow: pos(hd.free_mb_below, 'hold.free_mb_below'), releaseFreeMbAtLeast: pos(hd.release_free_mb_at_least, 'hold.release_free_mb_at_least') },
+  };
+  if (policy.hold.releaseFreeMbAtLeast < policy.hold.freeMbBelow) fail('hold.release_free_mb_at_least must be ≥ hold.free_mb_below');
+  return policy;
+}
+
+export function loadHandWtAgePolicy(path = DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH): HandWtAgePolicy {
+  return parseHandWtAgePolicy(readFileSync(path, 'utf8'));
+}
+
+// ── pure ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export type HandWtMode = 'normal' | 'pressure';
+
+/** Pure: free space under pressure.free_mb_below = pressure mode (unknown free space = normal — never guess pressure). */
+export function handWtMode(freeMb: number | null, p: HandWtAgePolicy): HandWtMode {
+  return freeMb !== null && freeMb < p.pressure.freeMbBelow ? 'pressure' : 'normal';
+}
+
+/** Pure: a file newer than this (ms) keeps the tree. */
+export function handWtCutoffMs(nowMs: number, mode: HandWtMode, p: HandWtAgePolicy): number {
+  return nowMs - (mode === 'pressure' ? p.pressure.maxAgeHours : p.maxAgeDays * 24) * MS_PER_HOUR;
+}
+
+export interface HandTreeObs {
+  readonly path: string;
+  /** a file changed after the cutoff · null = could not tell (kept) */
+  readonly recent: boolean | null;
+  readonly busy: boolean;
+  /** uncommitted changes · null = git could not tell (kept) */
+  readonly dirty: boolean | null;
+}
+export type HandTreeVerdict = { readonly path: string; readonly verdict: 'remove' | 'salvage-remove' } | { readonly path: string; readonly verdict: 'keep'; readonly why: string };
+
+/** Pure: which hand trees go (oldest-first order is the caller's) — busy · recent · unreadable stay; the cap keeps the rest. */
+export function planHandTrees(trees: readonly HandTreeObs[], p: HandWtAgePolicy): HandTreeVerdict[] {
+  let n = 0;
+  return trees.map((t): HandTreeVerdict => {
+    if (t.busy) return { path: t.path, verdict: 'keep', why: 'busy' };
+    if (t.recent === null) return { path: t.path, verdict: 'keep', why: 'mtime-unreadable' };
+    if (t.recent) return { path: t.path, verdict: 'keep', why: 'recent' };
+    if (t.dirty === null) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
+    if (n >= p.maxRemovePerRun) return { path: t.path, verdict: 'keep', why: 'run-cap' };
+    n += 1;
+    return { path: t.path, verdict: t.dirty ? 'salvage-remove' : 'remove' };
+  });
+}
+
+export interface DiskHold { readonly since: string; readonly freeMb: number; readonly why: string }
+export type DiskHoldChange = 'held' | 'released' | 'kept' | 'none';
+
+/** Pure: the host's disk hold after a pass. A host is held only once a pass has run (`cleaned`) and free space is still under
+ *  hold.free_mb_below; it is released at hold.release_free_mb_at_least (the gap stops it flapping). Unknown free space changes
+ *  nothing. */
+export function diskHoldStep(prev: DiskHold | null, freeMb: number | null, cleaned: boolean, p: HandWtAgePolicy, at: string): { hold: DiskHold | null; change: DiskHoldChange } {
+  if (freeMb === null) return { hold: prev, change: prev ? 'kept' : 'none' };
+  if (prev) {
+    if (freeMb >= p.hold.releaseFreeMbAtLeast) return { hold: null, change: 'released' };
+    return { hold: { ...prev, freeMb }, change: 'kept' };
+  }
+  if (cleaned && freeMb < p.hold.freeMbBelow) return { hold: { since: at, freeMb, why: `free ${freeMb}MB < ${p.hold.freeMbBelow}MB after the hand worktree pass` }, change: 'held' };
+  return { hold: null, change: 'none' };
+}
+
+/** Pure: a cache entry of the policy (`~/…`) → its absolute path under `home`; anything that escapes home → null. */
+export function cachePathUnderHome(entry: string, home: string): string | null {
+  if (!entry.startsWith('~/')) return null;
+  const abs = resolve(home, entry.slice(2));
+  const rel = relative(resolve(home), abs);
+  return rel && !rel.startsWith('..') && !isAbsolute(rel) ? abs : null;
+}
+
+// ── the host pass ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface HandWtAgeReceipt {
+  readonly schema: 'hand-wt-age-receipt/1';
+  readonly at: string;
+  readonly root: string;
+  readonly apply: boolean;
+  readonly mode: HandWtMode;
+  readonly cutoff: string;
+  readonly freeMbBefore: number | null;
+  readonly freeMbAfter: number | null;
+  /** measured by free space (before → after) — the trees' own sizes are never walked */
+  readonly freedBytes: number;
+  readonly trees: number;
+  readonly removed: readonly string[];
+  readonly salvaged: readonly string[];
+  readonly kept: Readonly<Record<string, number>>;
+  readonly caches: readonly string[];
+  /** set when the pass refused to remove anything (busy paths unverified …) */
+  readonly refused?: string;
+}
+
+export interface HandWtAgeDeps {
+  readonly now: () => Date;
+  readonly freeMb: (path: string) => number | null;
+  readonly busyPaths: () => readonly string[];
+  readonly git: (args: readonly string[], cwd: string) => { status: number; stdout: string };
+  readonly removeDir: (path: string) => boolean;
+}
+
+export const liveHandWtAgeDeps: HandWtAgeDeps = {
+  now: () => new Date(),
+  freeMb: (p) => { try { const s = statfsSync(p); return Math.floor((Number(s.bavail) * Number(s.bsize)) / MIB); } catch { return null; } },
+  busyPaths: () => defaultResolveBusyPaths(),
+  git: (args, cwd) => {
+    try { return { status: 0, stdout: execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * MIB }) }; }
+    catch (e) { const x = e as { status?: number | null; stdout?: string }; return { status: typeof x.status === 'number' ? x.status : 1, stdout: x.stdout ?? '' }; }
+  },
+  removeDir: (p) => { try { rmSync(p, { recursive: true, force: true }); return !existsSync(p); } catch { return false; } },
+};
+
+const isDir = (p: string): boolean => { try { return lstatSync(p).isDirectory(); } catch { return false; } };
+
+/** The hand trees under a hand root: <root>/<SEAT>/<tree_dir>/<x> and <root>/<SEAT>/<x> that hold a `.git` (seat folders
+ *  starting with `_` or `.` — salvage · job scratch — are not seats). */
+export function listHandTrees(root: string, p: HandWtAgePolicy): string[] {
+  const out = new Set<string>();
+  let seats: string[]; try { seats = readdirSync(root); } catch { return []; }
+  for (const seat of seats) {
+    if (seat.startsWith('_') || seat.startsWith('.')) continue;
+    const sd = join(root, seat); if (!isDir(sd)) continue;
+    const kids = (d: string): string[] => { try { return readdirSync(d).map((n) => join(d, n)).filter(isDir); } catch { return []; } };
+    for (const td of p.treeDirs) for (const t of kids(join(sd, td))) if (existsSync(join(t, '.git'))) out.add(t);
+    for (const t of kids(sd)) if (existsSync(join(t, '.git'))) out.add(t);
+  }
+  return [...out].sort();
+}
+
+/** True when the tree itself or anything up to `depth` below it (skip dirs left out) changed after `cutoffMs` · null = unreadable root. */
+export function hasRecentChange(dir: string, cutoffMs: number, depth: number, skip: readonly string[]): boolean | null {
+  let rootM: number; try { rootM = statSync(dir).mtimeMs; } catch { return null; }
+  if (rootM > cutoffMs) return true;
+  const walk = (d: string, left: number): boolean => {
+    if (left <= 0) return false;
+    let names: string[]; try { names = readdirSync(d); } catch { return false; }
+    for (const n of names) {
+      if (skip.includes(n)) continue;
+      const f = join(d, n);
+      let st; try { st = lstatSync(f); } catch { continue; }
+      if (st.mtimeMs > cutoffMs) return true;
+      if (st.isDirectory() && walk(f, left - 1)) return true;
+    }
+    return false;
+  };
+  return walk(dir, depth);
+}
+
+/** Save a dirty tree's work under the salvage folder: <name>.patch (tracked ⊕ untracked, binary) · .status · .head. Returns
+ *  the patch size, or a refusal (bigger than salvage_max_mb · git failed) — a refused tree is kept. */
+function salvageTree(tree: string, root: string, dest: string, p: HandWtAgePolicy, deps: HandWtAgeDeps): { ok: true } | { ok: false; why: string } {
+  const name = relative(root, tree).split('/').join('__');
+  mkdirSync(dest, { recursive: true });
+  const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
+  deps.git(['add', '--all', '--intent-to-add'], tree);   // untracked files show in the diff (the tree is going away)
+  const diff = deps.git(['diff', 'HEAD', '--binary'], tree);
+  if (diff.status !== 0) return { ok: false, why: 'salvage-git-failed' };
+  if (Buffer.byteLength(diff.stdout) > p.salvageMaxMb * MIB) return { ok: false, why: 'salvage-too-large' };
+  const branch = deps.git(['rev-parse', '--abbrev-ref', 'HEAD'], tree).stdout.trim();
+  const head = deps.git(['rev-parse', 'HEAD'], tree).stdout.trim();
+  writeFileSync(join(dest, `${name}.patch`), diff.stdout);
+  writeFileSync(join(dest, `${name}.status`), status.stdout);
+  writeFileSync(join(dest, `${name}.head`), `${branch} ${head}\n${tree}\n`);
+  return { ok: true };
+}
+
+/** Remove one hand tree: `git worktree remove --force` from its own repo, else the folder (only under the hand root), then prune. */
+function removeTree(tree: string, root: string, deps: HandWtAgeDeps): boolean {
+  const rel = relative(root, tree);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return false;
+  const common = deps.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], tree);
+  const commonDir = common.status === 0 ? common.stdout.trim() : '';
+  const isLinked = existsSync(join(tree, '.git')) && !isDir(join(tree, '.git'));
+  if (isLinked && commonDir) deps.git(['--git-dir', commonDir, 'worktree', 'remove', '--force', tree], dirname(tree));
+  const gone = !existsSync(tree) || deps.removeDir(tree);
+  if (gone && isLinked && commonDir) deps.git(['--git-dir', commonDir, 'worktree', 'prune'], root);
+  return gone;
+}
+
+export interface RunHandWtAgeInput {
+  readonly root: string;
+  readonly apply: boolean;
+  readonly policy?: HandWtAgePolicy;
+  readonly homeDir?: string;
+}
+
+/** One host pass. Dry run (apply false) plans and reports only. Busy paths that cannot be read refuse the removal (fail-closed). */
+export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liveHandWtAgeDeps): HandWtAgeReceipt {
+  const p = input.policy ?? loadHandWtAgePolicy();
+  const now = deps.now(); const at = now.toISOString();
+  const root = resolve(input.root);
+  const freeMbBefore = existsSync(root) ? deps.freeMb(root) : null;
+  const mode = handWtMode(freeMbBefore, p);
+  const cutoffMs = handWtCutoffMs(now.getTime(), mode, p);
+  const trees = listHandTrees(root, p);
+  const kept: Record<string, number> = {};
+  const bump = (why: string) => { kept[why] = (kept[why] ?? 0) + 1; };
+  const removed: string[] = []; const salvaged: string[] = []; const caches: string[] = [];
+  const base = { schema: 'hand-wt-age-receipt/1' as const, at, root, apply: input.apply, mode, cutoff: new Date(cutoffMs).toISOString(), freeMbBefore, trees: trees.length };
+  let busy: readonly string[];
+  try { busy = deps.busyPaths(); } catch (e) {
+    return { ...base, freeMbAfter: freeMbBefore, freedBytes: 0, removed, salvaged, kept: { 'busy-unverified': trees.length }, caches, refused: `busy paths unverified (${e instanceof Error ? e.message.slice(0, 120) : String(e)})` };
+  }
+  const obs: HandTreeObs[] = trees.map((t) => {
+    const recent = hasRecentChange(t, cutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
+    const isBusy = busy.some((b) => matchesBusyEntry(t, b));
+    if (isBusy || recent !== false) return { path: t, recent, busy: isBusy, dirty: false };
+    const st = deps.git(['--no-optional-locks', 'status', '--porcelain'], t);
+    return { path: t, recent, busy: isBusy, dirty: st.status === 0 ? st.stdout.trim().length > 0 : null };
+  });
+  const salvageDest = join(root, p.salvageDir, at.slice(0, 10).replace(/-/g, ''));
+  for (const v of planHandTrees(obs, p)) {
+    if (v.verdict === 'keep') { bump(v.why); continue; }
+    if (!input.apply) { (v.verdict === 'salvage-remove' ? salvaged : removed).push(v.path); continue; }
+    if (v.verdict === 'salvage-remove') {
+      const s = salvageTree(v.path, root, salvageDest, p, deps);
+      if (!s.ok) { bump(s.why); continue; }
+      salvaged.push(v.path);
+    }
+    if (removeTree(v.path, root, deps)) removed.push(v.path); else bump('remove-failed');
+  }
+  if (mode === 'pressure') {
+    const home = input.homeDir ?? homedir();
+    for (const entry of p.pressure.caches) {
+      const abs = cachePathUnderHome(entry, home);
+      if (!abs || !isDir(abs)) continue;
+      if (!input.apply || deps.removeDir(abs)) caches.push(abs);
+    }
+  }
+  const freeMbAfter = existsSync(root) ? deps.freeMb(root) : null;
+  const freedBytes = input.apply && freeMbBefore !== null && freeMbAfter !== null ? Math.max(0, freeMbAfter - freeMbBefore) * MIB : 0;
+  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches };
+}
+
+// ── the receipt file ⊕ one pass at a time (the guardian starts it detached and harvests it on its next spawn) ────────────
+
+export const handWtAgeReceiptPath = (instanceRoot: string): string => join(instanceRoot, 'loops', 'hand-wt-age.json');
+
+export function readHandWtAgeReceipt(file: string): HandWtAgeReceipt | null {
+  try { const r = JSON.parse(readFileSync(file, 'utf8')) as HandWtAgeReceipt; return r?.schema === 'hand-wt-age-receipt/1' ? r : null; } catch { return null; }
+}
+
+export function writeHandWtAgeReceipt(file: string, r: HandWtAgeReceipt): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(r)}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+
+/** Is a pass running (lock held by a live pid, younger than run_stale_min)? */
+export function handWtAgeRunning(file: string, p: HandWtAgePolicy, nowMs = Date.now()): boolean {
+  try {
+    const l = JSON.parse(readFileSync(`${file}.lock`, 'utf8')) as { pid?: number; at?: string };
+    return typeof l.pid === 'number' && pidAlive(l.pid) && nowMs - Date.parse(String(l.at)) < p.runStaleMin * 60_000;
+  } catch { return false; }
+}
+
+/** Take the pass lock (a stale one is taken over) · false = another pass is running. */
+export function takeHandWtAgeLock(file: string, p: HandWtAgePolicy, now = new Date()): boolean {
+  if (handWtAgeRunning(file, p, now.getTime())) return false;
+  mkdirSync(dirname(file), { recursive: true });
+  try { rmSync(`${file}.lock`, { force: true }); } catch { /* replaced below */ }
+  try { const fd = openSync(`${file}.lock`, 'wx'); writeSync(fd, JSON.stringify({ pid: process.pid, at: now.toISOString() })); closeSync(fd); return true; } catch { return false; }
+}
+
+export function dropHandWtAgeLock(file: string): void { try { rmSync(`${file}.lock`, { force: true }); } catch { /* gone */ } }
+
+/** What one host answers the guardian: the last pass ⊕ free space now ⊕ whether a new pass was started (detached). */
+export interface HandWtAgeAnswer {
+  readonly schema: 'hand-wt-age-answer/1';
+  readonly root: string;
+  readonly freeMbNow: number | null;
+  readonly last: HandWtAgeReceipt | null;
+  readonly running: boolean;
+  readonly started: boolean;
+}
+
+/** `--last --detach`: read the last receipt, and start the next pass as a detached child of this CLI when none runs. */
+export function answerAndStart(o: { root: string; receiptFile: string; argv: readonly string[]; policy?: HandWtAgePolicy; deps?: Pick<HandWtAgeDeps, 'freeMb' | 'now'>; start?: (argv: readonly string[]) => boolean }): HandWtAgeAnswer {
+  const p = o.policy ?? loadHandWtAgePolicy();
+  const deps = o.deps ?? liveHandWtAgeDeps;
+  const running = handWtAgeRunning(o.receiptFile, p, deps.now().getTime());
+  const start = o.start ?? ((argv) => {
+    try { const c = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: 'ignore' }); c.on('error', () => { /* the next answer shows no receipt */ }); c.unref(); return c.pid !== undefined; } catch { return false; }
+  });
+  const started = running ? false : start(o.argv);
+  return { schema: 'hand-wt-age-answer/1', root: o.root, freeMbNow: existsSync(o.root) ? deps.freeMb(o.root) : null, last: readHandWtAgeReceipt(o.receiptFile), running, started };
+}
+
+// ── the guardian's view of one host (pure) ───────────────────────────────────────────────────────────────────────────
+
+export type HandDiskStatus = 'ok' | 'pressure' | 'held' | 'released' | 'unknown';
+export interface HandDiskRow {
+  readonly host: string;
+  readonly status: HandDiskStatus;
+  readonly hold: DiskHold | null;
+  readonly change: DiskHoldChange;
+  readonly facts: {
+    readonly freeMbNow: number | null; readonly freeMbAfter: number | null; readonly freedBytes: number; readonly removed: number; readonly salvaged: number;
+    readonly mode: HandWtMode | null; readonly lastAt: string | null; readonly started: boolean; readonly why: string;
+  };
+}
+
+/** Pure: one host's answer (or its error) ⊕ the hold its world row carries → the row the macrophage sub checks. */
+export function handDiskRow(host: string, answer: HandWtAgeAnswer | { error: string }, prevHold: DiskHold | null, p: HandWtAgePolicy, at: string): HandDiskRow {
+  if ('error' in answer) {
+    return { host, status: prevHold ? 'held' : 'unknown', hold: prevHold, change: prevHold ? 'kept' : 'none',
+      facts: { freeMbNow: null, freeMbAfter: null, freedBytes: 0, removed: 0, salvaged: 0, mode: null, lastAt: null, started: false, why: answer.error.slice(0, 160) } };
+  }
+  const last = answer.last && answer.last.apply ? answer.last : null;
+  const free = answer.freeMbNow ?? last?.freeMbAfter ?? null;
+  const step = diskHoldStep(prevHold, free, last !== null, p, at);
+  const mode = free === null ? null : handWtMode(free, p);
+  const status: HandDiskStatus = step.change === 'released' ? 'released' : step.hold ? 'held' : free === null ? 'unknown' : mode === 'pressure' ? 'pressure' : 'ok';
+  const why = step.hold ? step.hold.why : step.change === 'released' ? `free ${free}MB ≥ ${p.hold.releaseFreeMbAtLeast}MB — back in placement` : free === null ? 'free space unread' : `free ${free}MB`;
+  return { host, status, hold: step.hold, change: step.change,
+    facts: { freeMbNow: answer.freeMbNow, freeMbAfter: last?.freeMbAfter ?? null, freedBytes: last?.freedBytes ?? 0, removed: last?.removed.length ?? 0, salvaged: last?.salvaged.length ?? 0,
+      mode, lastAt: last?.at ?? null, started: answer.started, why } };
+}
+
+/** The world-row meta for a host's disk fact (`meta.diskGc` ⊕ `meta.diskHold` — null clears a hold). */
+export function handDiskMeta(r: HandDiskRow, at: string): Record<string, unknown> {
+  return { diskGc: { at, status: r.status, ...r.facts }, diskHold: r.hold };
+}
+
+/** Pure: a world row's disk hold (meta.diskHold) — malformed = none. */
+export function diskHoldOf(meta: Readonly<Record<string, unknown>> | undefined): DiskHold | null {
+  const h = meta?.diskHold as Partial<DiskHold> | null | undefined;
+  return h && typeof h === 'object' && typeof h.since === 'string' && typeof h.freeMb === 'number' ? { since: h.since, freeMb: h.freeMb, why: typeof h.why === 'string' ? h.why : 'disk pressure' } : null;
+}
+
+
+// ── live: one host's answer (this host = a child of this CLI · another host = one ssh to its installed eln) ──────────────
+
+/** Ask one host for its last pass and start the next one there. Never throws (an error is the answer). */
+export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolicy = loadHandWtAgePolicy()): HandWtAgeAnswer | { error: string } {
+  const args = ['hand', 'workspace', 'gc', '--worktrees', '--last', '--detach', '--json'];
+  const r = local
+    ? spawnSync(process.execPath, [process.argv[1]!, ...args], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 })
+    : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `~/.local/share/elanous/bin/eln ${args.join(' ')}`], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 });
+  if (r.status !== 0) return { error: (String(r.stderr ?? '') || String(r.stdout ?? '') || r.error?.message || `exit ${r.status}`).trim().split('\n').pop()?.slice(0, 160) ?? 'failed' };
+  try {
+    const a = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '') as HandWtAgeAnswer;
+    return a?.schema === 'hand-wt-age-answer/1' ? a : { error: 'answer unreadable (older install?)' };
+  } catch { return { error: 'answer unreadable (older install?)' }; }
+}
+
+/** The macrophage's `hand-wt-age` step (guardian · every spawn): ask every host for its last pass (and start the next one there,
+ *  detached), fold the hold its world row carries, and write the fact back into the row (`meta.diskGc` ⊕ `meta.diskHold` — a
+ *  newly held host is `reserved` at once; the guardian's host-facts write keeps it so while the hold stands). Rows for the sub's
+ *  `hand-disk` check · null = no policy / no ledger (unknown, never «ok»). `ask` is injectable (sims answer without ssh). */
+export function sweepHandDisk(hosts: readonly string[], o: {
+  readonly isLocal: (host: string) => boolean;
+  /** the world row of a host (`host:<h>` · `vm:<h>` — the guardian's own naming) */
+  readonly actorOf: (host: string) => { id: string; kind: 'host' | 'vm' };
+  readonly now?: Date; readonly path?: string;
+  readonly ask?: (host: string, local: boolean) => HandWtAgeAnswer | { error: string };
+}): HandDiskRow[] | null {
+  const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const now = o.now ?? new Date(); const path = o.path ?? rl.resourceLedgerPath();
+  let policy: HandWtAgePolicy; try { policy = loadHandWtAgePolicy(); } catch { return null; }
+  let actors: ReadonlyArray<{ id: string; meta: Readonly<Record<string, unknown>> }>;
+  try { actors = foldWorld(rl.readResourceLedger(path), now).actors; } catch { return null; }
+  const ask = o.ask ?? ((h: string, l: boolean) => askHostHandWtAge(h, l, policy));
+  const at = now.toISOString();
+  const rows = hosts.map((host) => {
+    const a = o.actorOf(host);
+    return { a, row: handDiskRow(host, ask(host, o.isLocal(host)), diskHoldOf(actors.find(x => x.id === a.id)?.meta), policy, at) };
+  });
+  const events: import('../../resource-ledger/world-ledger-events.js').WorldActorEvent[] = rows.map(({ a, row }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian/macrophage',
+    actor: { id: a.id, kind: a.kind, mode: 'owner' as const, registered: true, host: row.host,
+      meta: { ...handDiskMeta(row, at), ...(row.change === 'held' ? { health: 'reserved', healthNote: `disk pressure — ${row.hold?.why ?? ''}`.slice(0, 160) } : {}) } } }));
+  try { rl.recordWorldEvents(events, path); } catch { /* the rows still reach the check · the write is tried again next spawn */ }
+  return rows.map(r => r.row);
+}

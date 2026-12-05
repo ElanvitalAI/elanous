@@ -10,6 +10,7 @@ import {
   type HostSpreadCandidate, type SpreadPolicy,
 } from './host-spread.js';
 import type { HostFact, HostRole, ResourceFacts } from './types.js';
+import { selectFrom, tryHostTagSchema, type HostTagSchema } from './host-tags.js';
 import { capacityRouteOrder, loadCapacityPolicy, type CapacityPolicy } from './capacity.js';
 
 export const ROUTE_PURPOSES = ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
@@ -42,10 +43,14 @@ export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
 /** Pure: is this host routable for the purpose, and why not. */
-export function eligibility(f: HostFact, purpose: RoutePurpose): Eligibility {
+export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema()): Eligibility {
   const role = PURPOSE_ROLE[purpose];
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
-  if (!f.roles.includes(role)) return no(`no role ${role}`);
+  if (f.state && f.state !== 'active') return no(`registry state ${f.state}`);
+  // HOSTS-FROM-REGISTRY-TAGS: a purpose the schema maps to a tag (purpose_tags · tsc → role:test-shard) selects by that tag.
+  const tag = f.tags ? schema?.purposeTags[purpose] : undefined;
+  if (tag) { if (!f.tags!.includes(tag)) return no(`no tag ${tag}`); }
+  else if (!f.roles.includes(role)) return no(`no role ${role}`);
   if (f.health === 'unhealthy') return no(`unhealthy${f.note ? ` (${f.note})` : ''}`);
   if (f.health === 'reserved') return no(`reserved${f.note ? ` (${f.note})` : ''}`);
   if (f.hq && HEAVY.has(purpose)) return no('HQ host never runs heavy work');
@@ -54,13 +59,13 @@ export function eligibility(f: HostFact, purpose: RoutePurpose): Eligibility {
   return { host: f.host, ok: true, why: `role ${role} · ${f.health} · ${f.source}`, fact: f };
 }
 
-/** Pure over facts: the routable hosts for a purpose. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
+/** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
  *  대표 12-04 07:13) in capacity order over the guardian's facts — room first, unmeasured in priority order, busy last (routed away,
  *  never dropped). `capacity: null` = priority order (no policy readable). Sync — for callers that only need the list. */
-export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: ResourceFacts; capacity?: CapacityPolicy | null; nowMs?: number } = {}): string[] {
+export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: ResourceFacts; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe } = {}): string[] {
   const facts = opts.facts ?? resourceFacts();
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
-  const ok = facts.hosts.filter(f => !ex.has(f.host.toLowerCase()) && eligibility(f, purpose).ok);
+  const ok = facts.hosts.filter(f => !ex.has(f.host.toLowerCase()) && eligibility(f, purpose).ok && pregateDiskAllowed(f.host, purpose, opts.probe));
   if (!HEAVY.has(purpose)) return ok.map(f => f.host);
   const pol = opts.capacity !== undefined ? opts.capacity : liveCapacityPolicy();
   return pol ? capacityRouteOrder(ok, pol, opts.nowMs ?? Date.now()) : ok.map(f => f.host);
@@ -74,6 +79,16 @@ function liveCapacityPolicy(): CapacityPolicy | null {
   try { pol = loadCapacityPolicy(); } catch { pol = null; }
   capCache = { at: now, pol };
   return pol;
+}
+
+/** HOSTS-FROM-REGISTRY-TAGS: the active hosts a tag selector picks (e.g. `role:codex-mirror` · `cloud:aws billing:spot`) —
+ *  state:active ⊕ health:ready implied unless named. The one way a consumer asks «which hosts do X» (no fixed list). */
+export function hostsByTag(selector: string, opts: { facts?: ResourceFacts; schema?: HostTagSchema | null; includeRetired?: boolean } = {}): string[] {
+  const facts = opts.facts ?? resourceFacts();
+  const schema = opts.schema !== undefined ? opts.schema : tryHostTagSchema();
+  // A paid VM nobody approved is never used — the same rule every purpose route keeps (eligibility).
+  const all = [...facts.hosts, ...(opts.includeRetired ? facts.retiredHosts ?? [] : [])].filter(h => !h.paid || h.paidApproved);
+  return selectFrom(all.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' })), selector, schema).map(h => h.host);
 }
 
 /** Roles that make a host a worker (a place a mirror lease, a rail catch-up or a gate run may target). */
@@ -170,6 +185,10 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
     try { p = probe(f.host); } catch (e) { p = { host: f.host, reachable: false, load1: null, ncpu: null, why: (e as Error).message }; }
     const ncpu = p.ncpu ?? f.ncpu;
     const tooSmall = opts.needCpu !== undefined && p.load1 !== null && ncpu !== null && ncpu - p.load1 < opts.needCpu;
+    const diskUnknown = purpose === 'pregate' && (p.diskFreeMb == null || !Number.isFinite(p.diskFreeMb) || p.diskFreeMb < 0);
+    const diskLow = purpose === 'pregate' && !diskUnknown && p.diskFreeMb! < policy.minDiskFreeMb;
+    if (p.reachable && diskUnknown) skipped.push({ host: f.host, why: 'disk free measurement unavailable' });
+    if (p.reachable && diskLow) skipped.push({ host: f.host, why: `disk free ${p.diskFreeMb!.toFixed(1)} MiB < need ${policy.minDiskFreeMb} MiB` });
     if (tooSmall) skipped.push({ host: f.host, why: `free cpu ${(ncpu! - p.load1!).toFixed(1)} < need ${opts.needCpu}` });
     if (leaseFull.has(f.host)) skipped.push({ host: f.host, why: 'host leases at capacity' });
     if (!p.reachable) skipped.push({ host: f.host, why: `unreachable${p.why ? ` (${p.why})` : ''}` });
@@ -179,7 +198,7 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
       paid: f.paid,
       hq: f.hq,
       reachable: p.reachable,
-      reserved: tooSmall || leaseFull.has(f.host),
+      reserved: tooSmall || diskUnknown || diskLow || leaseFull.has(f.host),
       load1: p.load1,
       ncpu,
       inflight: inflightMap[f.host] ?? 0,
@@ -201,11 +220,17 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
   };
 }
 
-/** Pure over facts: keep the hosts of a caller-supplied list (config · flag) that the registry does not rule out for the
- *  purpose. A host the facts do not know is kept (the caller named it on purpose); a known host that is unhealthy /
- *  reserved / off / paid-not-approved / HQ-for-heavy is dropped. Order is preserved. */
-export function filterRoutable(hosts: readonly string[], purpose: RoutePurpose, facts: ResourceFacts = resourceFacts()): string[] {
-  return hosts.filter(h => { const e = hostAllowed(h, purpose, facts); return e === null || e.ok; });
+function pregateDiskAllowed(host: string, purpose: RoutePurpose, probe: (host: string) => HostProbe = probeHost): boolean {
+  if (purpose !== 'pregate') return true;
+  try {
+    const p = probe(host);
+    return p.reachable && p.diskFreeMb != null && Number.isFinite(p.diskFreeMb) && p.diskFreeMb >= liveHostSpreadPolicy().minDiskFreeMb;
+  } catch { return false; }
+}
+
+/** Keep caller-supplied hosts unless registry eligibility or pregate disk safety rules them out. */
+export function filterRoutable(hosts: readonly string[], purpose: RoutePurpose, facts: ResourceFacts = resourceFacts(), probe?: (host: string) => HostProbe): string[] {
+  return hosts.filter(h => { const e = hostAllowed(h, purpose, facts); return (e === null || e.ok) && pregateDiskAllowed(h, purpose, probe); });
 }
 
 /** Paid VMs the facts know (approved or not) with the role the purpose needs — for callers that *propose* a cloud start. */

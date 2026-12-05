@@ -214,8 +214,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (a.duplicateOwnerKpis.length) return fail('two-owners', JSON.stringify(a.duplicateOwnerKpis));
         if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
         if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
-        // ⊕ memory-steward ⊕ brd ⊕ gate-desk (GATE-DESK 2b) ⊕ tc/mk/ux-super-agent (COORD-TEMPLATE-MK-UX)
-        if (JSON.stringify(a.top) !== '["admin","brd","dsp","gate-desk","guardian","judge-butler","memory-steward","mk-super-agent","release-rocket","review-loop","run-doctor","steward-mail","tc-super-agent","train-manager","ux-super-agent"]') return fail('top-fifteen', JSON.stringify(a.top));
+        // ⊕ memory-steward ⊕ brd ⊕ gate-desk (GATE-DESK 2b) ⊕ tc/mk/ux-super-agent (COORD-TEMPLATE-MK-UX) ⊕ fed-auditor (COORD-PROBE-30M)
+        if (JSON.stringify(a.top) !== '["admin","brd","dsp","fed-auditor","gate-desk","guardian","judge-butler","memory-steward","mk-super-agent","release-rocket","review-loop","run-doctor","steward-mail","tc-super-agent","train-manager","ux-super-agent"]') return fail('top-sixteen', JSON.stringify(a.top));
         if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
         const subRow = guardianDoc.subs?.find(entry => entry.id === sub);
         if (!subRow || !(subRow.absorbs ?? []).includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);

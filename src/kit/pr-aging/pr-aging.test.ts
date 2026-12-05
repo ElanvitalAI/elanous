@@ -148,7 +148,7 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
     // 출처: R-TST16 — the shipped YAML values pinned as literals (a value change must bite here).
     expect(triage).toEqual({
       greenStatuses: ['LIGHT_PASS_NOT_FULL_GATE', 'GATES_PASS_REVIEW_REQUIRED'], readyBase: 'main',
-      pregateFreshHours: 24, inactiveDays: 7, candidateIdleHours: 72, closeCellStatuses: ['green', 'done'], keepLabels: ['elanous:keep'],
+      pregateFreshHours: 24, inactiveDays: 7, candidateIdleHours: 72, closeCellStatuses: ['green', 'done'], keepLabels: ['elanous:keep', 'hold:review', 'elanous:do-not-land'], keepTitleMarkers: ['[verification · do-not-land]', '[hold:review]'],
       incidentSignals: { pregateRedStages: ['merge-main'], landRefusals: ['merge-conflict', 'stale-base-revert'] },
       perRun: { ready: 30, close: 10, pregate: 3 }, pregateJobMaxMin: 75, duplicate: { minFileOverlap: 0.8 },
       kpi: { greenDraftPrsMax: 0, inactivePrsMax: 0, openPrsMax: 150 },

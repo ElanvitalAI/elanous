@@ -161,6 +161,29 @@ export function rerouteWait(map: LiaisonMap, party: string, aliases?: AliasSourc
   return { to: cur.address, why: `${main} 는 답하지 않는다(연락 지도 answerable=false · ${a.kind}) — 지도의 위 ${cur.address} 에게 묻는다(SLA ${cur.slaMin}분)` };
 }
 
+/** SELF-ESCALATION-GUARD (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04 · mail #292299 TRAIN-MANAGER → TRAIN-MANAGER «KPI 위반»):
+ *  where an escalation from `from` addressed to `to` really goes. `to` itself unless it is `from` (same main address) — then
+ *  one step up this map. null = `to` is `from` but the map has no `up` for it (the caller
+ *  falls back to the org's escalation-parent). Pure. */
+export function escalationTarget(map: LiaisonMap, from: string, to: string, aliases?: AliasSource | null): { to: string; rerouted: boolean } | null {
+  const self = mainAddress(map, from, aliases);
+  if (mainAddress(map, to, aliases) !== self) return { to, rerouted: false };
+  const parent = map.actors.get(self)?.up ?? null;
+  return parent && mainAddress(map, parent, aliases) !== self ? { to: parent, rerouted: true } : null;
+}
+
+/** The live guard every loop-agent escalation passes (kit · not per agent): the map's answer, else — when `to` is `from` and the
+ *  map cannot say — the org's escalation-parent (when that is not `from` too). Fail-open: anything unreadable keeps `to`. */
+export function liveEscalationTarget(from: string, to: string, map: LiaisonMap | null = loadLiaisonMap()): string {
+  try { if (map) { const r = escalationTarget(map, from, to); if (r) return r.to; } } catch { /* fail-open */ }
+  if (up(from) !== up(to)) return to;
+  try {
+    const hq = (require('../../org/org-map.js') as typeof import('../../org/org-map.js')).orgDuty('escalation-parent');
+    if (up(hq) !== up(from)) return up(hq);
+  } catch { /* fail-open */ }
+  return to;
+}
+
 // ── events (incident fan-out) ─────────────────────────────────────────────────────────────────────────────────────
 
 export const eventOf = (map: LiaisonMap, incidentKey: string): LiaisonEvent | null => map.events.find(e => e.match.test(incidentKey)) ?? null;
@@ -396,6 +419,9 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
     // PIPELINE-RNR-ONE-STREAM: one intermediate step whose own up is the L0 is the ladder, not a drift (stage loops → COS → OP)
     if (l.l0 && a.up && up(l.l0) !== a.address && up(l.l0) !== a.up && map.actors.get(a.up)?.up !== up(l.l0)) warn('liaison-up-drift', `actors.${a.address}: up ${a.up} but its L0 by org is ${l.l0}`);
     for (const v of l.voices) if (map.actors.has(up(v))) err('liaison-alias-as-actor', `actors.${up(v)}: an old voice of ${l.address} — not a main address`);
+    // SELF-ESCALATION-GUARD: an agent whose L0 (supervisor.duty/seat through the org) is itself escalates to itself (#292299) —
+    // declare `supervisor: { liaison: up }` (L0 = this map's up) or a duty held by someone else
+    if (l.l0 && up(l.l0) === a.address) err('liaison-self-escalation', `loop agent ${l.id} (${l.address}): its L0 resolves to itself — an escalation must go one step up (supervisor.liaison: up → ${a.up ?? '?'})`);
   }
   for (const a of map.actors.values()) if (a.kind === 'loop' && !loopAddr.has(a.address)) err('liaison-loop-unknown', `actors.${a.address}: kind loop but no graphs/loop-agents address ${a.address}`);
   const aliases: AliasSource = { forwards: i.deadOrForwarded as ReadonlyMap<string, string>, voices: new Map(i.loopAgents.flatMap(l => l.voices.map(v => [up(v), up(l.address)] as [string, string]))) };
@@ -441,7 +467,8 @@ export function readLoopAgentFacts(repoRoot: string = REPO_ROOT, l0Of: (duty: st
     const kpis: Record<string, 'at_least' | 'at_most' | null> = {};
     for (const k of Array.isArray(y.kpis) ? y.kpis : []) { const r = obj(k); if (typeof r.name === 'string') kpis[r.name] = 'at_least' in r ? 'at_least' : 'at_most' in r ? 'at_most' : null; }
     const ph = obj(y.voice).per_hour_max;
-    const l0 = typeof sup.seat === 'string' ? up(sup.seat) : typeof sup.duty === 'string' ? l0Of(sup.duty) : null;
+    // supervisor.liaison: up — the L0 is this map's up (escalationTarget) · never itself
+    const l0 = sup.liaison === 'up' ? null : typeof sup.seat === 'string' ? up(sup.seat) : typeof sup.duty === 'string' ? l0Of(sup.duty) : null;
     return [{ id: String(ident.id ?? id), address: up(ident.address) || up(id), voices: list(ident.voices), kpis, voicePerHour: typeof ph === 'number' ? ph : null, l0 }];
   });
 }

@@ -1,0 +1,18 @@
+# FAILURE-REASON (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04): every failing graph node records a reason.
+# S: landing-heal 이 이틀 넘게 예외였는데 RUN-DOCTOR 카드는 «이유 없음(no-reason)» — 실패 노드(collect)는 이유를 남겼지만 run 이
+#    failed 종단에서 이유를 지웠다. 런타임은 이제 실패 run 에 항상 이유(노드 이유 · 없으면 no-reason 표식)를 적는다
+#    (src/graph-runner/failure-reason.ts).
+# C: 런타임이 적을 «원천»이 없는 노드가 실패 종단으로 가면 표식만 남는다 — 그런 그래프 모양은 처음부터 막는다.
+# Q: 어떤 노드가 실패 종단으로 가도 되나?
+# A: 이유를 낼 수 있는 노드만 — 명령·프롬프트·처리기(recipe ≠ none) · 런타임이 이유를 만드는 종류(reason_kinds) ·
+#    런타임이 이유를 만드는 선언 필드(reason_fields) · fan-out 합류 gate(join 대상 · 실패 가지 목록이 이유) · 또는 노드가 `why:` 를 적는다.
+#    읽는 곳 = src/graph-wizard/failure-reason-lint.ts (eln graph lint · src/graph-wizard/failure-reason-lint.test.ts 가 graphs/ 전수).
+schema: failure-reason/1
+# 실패 종단 이름 (graph-shape.yaml terminal_fail_nodes 와 같은 말)
+failure_terminals: [failed, fail, error]
+# recipe 가 none 이어도 런타임이 실패 이유를 만드는 노드 종류
+reason_kinds: [subgraph, capability, decision, classify, unit]
+# 이 접두사로 시작하는 종류 = 공용 kit 처리기(in-process) — 던진 오류가 노드 이유가 된다 (예: graphs/ops/brain-supply.yaml kit:brain-supply)
+reason_kind_prefixes: ['kit:']
+# recipe 가 none 이어도 이 필드가 있으면 런타임이 이유를 만든다 (in-process contract · capability requires · subgraph call · decision 선언)
+reason_fields: [contract, requires, call, decision, why]

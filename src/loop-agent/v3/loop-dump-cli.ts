@@ -8,20 +8,27 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cardsRoot } from '../card.js';
 import { agentHome } from '../memory.js';
-import { liveStateRoot } from '../live.js';
 import { collectLoopView, loadLoopViewPolicy, storeMailPort } from './loop-view.js';
 import { lintAgentDir } from './agent-yaml.js';
+import { loadCursor, readJsonlSince, saveCursor, type CursorFile, type ReadStats } from './jsonl-cursor.js';
 import {
-  buildAgentDump, buildSeatDump, childRunFactFromJob, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile, readJsonlTail,
+  buildAgentDump, buildSeatDump, childRunFactFromJob, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile,
   maskDeep, renderAgentMd, renderIndexMd, renderSeatMd,
   type AgentDump, type AgentFacts, type CaseRow, type ExecRow, type FireFact, type IncidentFact, type JournalRow, type LogRow, type LoopDumpPolicy, type MailFact,
-  type SeatDump, type SpeakRow, type TriggerFact,
+  type SeatDump, type SpeakRow, type TriggerFact, REGISTRY_SOURCE,
 } from './loop-dump.js';
 import type { MsgStore } from '../../msg/msg-store.js';
 import type { AgentDecl } from '../../kit/supervisor-index/owners.js';
 import type { Job } from '../../kit/gate-desk/index.js';
 
-export interface DumpRun { readonly at: string; readonly dir: string | null; readonly sinceMin: number; readonly hosts: readonly string[]; readonly hostErrors: readonly string[]; readonly loops: readonly AgentDump[]; readonly seats: readonly SeatDump[] }
+export interface DumpRun {
+  readonly at: string; readonly dir: string | null; readonly sinceMin: number; readonly hosts: readonly string[]; readonly hostErrors: readonly string[]; readonly loops: readonly AgentDump[]; readonly seats: readonly SeatDump[];
+  /** COORD-PROBE-30M: ledger bytes read this run (incremental cursor) · full / incremental file reads · wall ms */
+  readonly read: { readonly bytes: number; readonly full: number; readonly incremental: number; readonly ms: number };
+}
+
+/** The instance state root — the resolver alone (src/loop-agent/live.ts pulls the LLM ports; the dump never needs them). */
+const instanceRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
 
 const localHost = (): string => hostname().split('.')[0] || 'local';
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 160);
@@ -83,26 +90,33 @@ interface Shared {
   readonly deskJobs: readonly Job[] | null;
   readonly org: import('../../org/org-map.js').OrgMap; readonly host: string;
   readonly owed: ((store: MsgStore, address: string) => Array<{ id: number; createdAt: string; from: string; kind?: string | null; body: string }>) | null;
+  /** COORD-PROBE-30M: per-agent cursor dir (incremental tails) · the run's read counters */
+  /** null = a no-write run (`--no-write` · write:false): cursors are read but never saved */
+  readonly cursorDir: string; readonly saveCursors: boolean; readonly stats: ReadStats;
 }
+/** Rows kept per ledger in a cursor (the window's rows · well above what any page shows). */
+// no row cap (review 3): the cursor keeps every in-window row the old tail read kept — the observation scope is unchanged
+const CURSOR_ROWS = Number.POSITIVE_INFINITY;
 
 function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
   const unreadable: string[] = [];
-  const view = collectLoopView({ cardsRoot: sh.cards, stateRoot: sh.stateRoot, target: decl.id, now: sh.now, policy: loadLoopViewPolicy(), mail: null, org: sh.org });
+  const view = collectLoopView({ cardsRoot: sh.cards, stateRoot: sh.stateRoot, target: decl.id, now: sh.now, policy: loadLoopViewPolicy(), mail: null, org: sh.org, light: true });
+  const cursorPath = join(sh.cursorDir, `${decl.id}.json`); const cur: CursorFile = loadCursor(cursorPath);
   const home = agentHome(sh.stateRoot, decl.id);
   const lint = lintAgentDir(join(sh.cards, decl.id), { triggersDir: join(sh.cards, '..', 'triggers') });
   const compiled = lint.ok ? lint.compiled : null;
   let rightsProfile: string | null = null;
   try { const { agentRightsFor } = require('../../kit/agent-rights/profile.js') as typeof import('../../kit/agent-rights/profile.js'); rightsProfile = agentRightsFor(decl.id, sh.repoRoot)?.profile.id ?? null; } catch (e) { unreadable.push(`행동권: ${errMsg(e)}`); }
-  const tail = <T>(name: string, p: string): T[] | null => { try { return readJsonlTail<T>(p, sh.policy.tailBytes); } catch (e) { unreadable.push(`${name}: ${errMsg(e)}`); return null; } };
+  const tail = <T>(name: string, p: string): T[] | null => { try { return readJsonlSince<T>(p, cur, sh.fromMs, sh.policy.tailBytes, sh.stats, CURSOR_ROWS); } catch (e) { unreadable.push(`${name}: ${errMsg(e)}`); return null; } };
   let journal: JournalRow[] | null = [];
-  try { for (const f of journalFilesFor(join(home, 'journal'), sh.fromMs, sh.now.getTime())) journal.push(...readJsonlTail<JournalRow>(f, sh.policy.tailBytes)); } catch (e) { unreadable.push(`journal: ${errMsg(e)}`); journal = null; }
+  try { for (const f of journalFilesFor(join(home, 'journal'), sh.fromMs, sh.now.getTime())) journal.push(...readJsonlSince<JournalRow>(f, cur, sh.fromMs, sh.policy.tailBytes, sh.stats, CURSOR_ROWS)); } catch (e) { unreadable.push(`journal: ${errMsg(e)}`); journal = null; }
   const state = readJsonFile(join(home, 'state.json'));
   const addresses = [...new Set([decl.address, ...(decl.voices ?? [])])].map(a => a.toUpperCase());
   const mine = (t: TrigRow): boolean =>
     t.graphId === decl.trigger || normSup(t.supervisor) === decl.id.toLowerCase() || (!!t.ops?.owner && addresses.includes(t.ops.owner.toUpperCase()));
   // the agent's own wake trigger first (the stalled line names it) · then the graphs it supervises
   const trigRows = sh.triggers ? sh.triggers.rows.filter(mine).sort((a, b) => Number(b.graphId === decl.trigger) - Number(a.graphId === decl.trigger)) : [];
-  if (!sh.triggers) unreadable.push('트리거 레지스트리');
+  if (!sh.triggers) unreadable.push(REGISTRY_SOURCE);
   const triggers: TriggerFact[] = trigRows.map(t => ({ graphId: t.graphId, stage: t.stage, lastStatus: t.lastStatus, lastAt: t.lastAt, lastWindow: t.lastWindow,
     schedule: t.cron ? `cron ${t.cron}` : t.condition ? `condition (cooldown ${t.condition.cooldownMin ?? 0}m)` : '—' }));
   const fires = sh.triggers ? trigRows.flatMap(t => sh.triggers!.fires(t.graphId)) : [];
@@ -113,6 +127,8 @@ function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
   const deskIds = new Set([...addresses, decl.id.toUpperCase()]);
   const childRuns = sh.deskJobs ? sh.deskJobs.filter(j => deskIds.has(j.by.toUpperCase())).map(childRunFactFromJob) : null;
   if (sh.deskJobs === null) unreadable.push('게이트 접수처 원장');
+  const cases = tail<CaseRow>('cases', join(home, 'cases.jsonl')); const speak = tail<SpeakRow>('speak', join(home, 'speak.jsonl'));
+  if (sh.saveCursors) saveCursor(cursorPath, cur);
   return {
     id: decl.id, address: decl.address, name: view.name, host: sh.host, space: view.space, l0: view.l0, rank: compiled?.rank ?? null,
     level: view.level, levelBy: view.levelBy, liveness: view.liveness, lastTickAt: view.lastTickAt, cadenceMin: view.cadenceMin, staleAfterMin: view.staleAfterMin,
@@ -120,12 +136,12 @@ function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
     llm: { voiceModel: compiled?.voice.model ?? null, turnsPerHour: compiled?.budget.llmTurnsPerHour ?? null, voicePerHourMax: compiled?.voice.perHourMax ?? null },
     judgeTurnsMs: (() => { const j = readJsonFile(join(home, 'v3', 'state.json')); return Array.isArray(j?.llmTurns) ? (j!.llmTurns as unknown[]).filter((t): t is number => typeof t === 'number') : null; })(),
     rightsProfile, kpis: view.kpis, kpiHistory: hist, triggers, fires,
-    journal, cases: tail<CaseRow>('cases', join(home, 'cases.jsonl')),
+    journal, cases,
     exec: sh.exec ? sh.exec.filter(e => addresses.includes(String(e.agent).toUpperCase()) || String(e.agent).toLowerCase() === decl.id) : null,
     lastTick: lastTickOf(readJsonFile(join(home, 'last-tick.json'))),
     childRuns,
     scale: (() => { const j = readJsonFile(join(home, 'last-scale.json')); return j ? (require('./scale-dispatch.js') as typeof import('./scale-dispatch.js')).scaleLine(j as never) : null; })(),
-    voiceTurnsMs: voiceTurns, speak: tail<SpeakRow>('speak', join(home, 'speak.jsonl')),
+    voiceTurnsMs: voiceTurns, speak,
     mail, incidents: sh.incidents ? sh.incidents.filter(i => addresses.includes(i.owner.toUpperCase()) || addresses.includes(i.holder.toUpperCase())) : null,
     logs: sh.logs ? sh.logs.get(decl.id) ?? [] : null,
     unreadable: [...unreadable, ...(sh.exec ? [] : ['행동 실행 원장']), ...(sh.incidents ? [] : ['사건 원장'])],
@@ -178,13 +194,18 @@ async function remoteDumps(hosts: readonly string[], since: string, policy: Loop
   return { loops, seats, errors };
 }
 
-export interface DumpOptions { agent?: string; since?: string; json?: boolean; out?: string; hosts?: string; write?: boolean; logs?: boolean; seats?: boolean; stateRoot?: string }
+export interface DumpOptions {
+  agent?: string; since?: string; json?: boolean; out?: string; hosts?: string; write?: boolean; logs?: boolean; seats?: boolean; stateRoot?: string;
+  /** API only (the probe · scenes): the msg store path (default the instance's) · the agent ids to dump (default every agent.yaml) */
+  msgPath?: string; only?: readonly string[];
+}
 
 export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
   const policy = loadLoopDumpPolicy();
   const now = new Date();
   const sinceMin = parseSinceMin(o.since, now) ?? policy.sinceDefaultMin;
-  const stateRoot = o.stateRoot ?? liveStateRoot();
+  const started = performance.now();
+  const stateRoot = o.stateRoot ?? instanceRoot();
   const cards = cardsRoot(); const repoRoot = resolve(cards, '..', '..');
   const { readAgents } = await import('../../kit/supervisor-index/owners.js');
   const { loadOrgMap } = await import('../../org/org-map.js');
@@ -196,6 +217,7 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const one = findAgent(agents, o.agent);
     agents = one ? [one] : [];
   }
+  if (o.only) { const want = new Set(o.only.map(x => x.toLowerCase())); agents = agents.filter(a => want.has(a.id.toLowerCase())); }
   // trigger registry — opened read-only (no CREATE · no migration)
   let triggers: Shared['triggers'] = null;
   let close: Array<() => void> = [];
@@ -204,13 +226,20 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const { Database } = await import('bun:sqlite');
     const db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
     close.push(() => db.close());
+    // a busy writer (the trigger tick) made the read-only open throw SQLITE_BUSY → «등록된 트리거 없음» on a registered agent (12-05)
+    try { db.exec('PRAGMA busy_timeout = 3000'); } catch { /* an old sqlite without the pragma still reads */ }
     const rows = listTriggers(db);
     triggers = { rows: rows.map(r => ({ graphId: r.graphId, stage: r.stage, lastStatus: r.lastStatus, lastAt: r.lastAt, lastWindow: r.lastWindow,
       ...(r.cron ? { cron: r.cron } : {}), ...(r.condition ? { condition: { cooldownMin: r.condition.cooldownMin } } : {}), ...(r.supervisor ? { supervisor: r.supervisor } : {}), ...(r.ops ? { ops: { owner: r.ops.owner } } : {}) })),
     fires: (g) => listFires(db, g, policy.fireRows * 10).map(f => ({ graphId: f.graphId, window: f.window, status: f.status, attempt: f.attempt, dispatchedAt: f.dispatchedAt, nextRetryAt: f.nextRetryAt, error: f.error })) };
   } catch { triggers = null; }
+  const cursorDir = join(stateRoot, 'loop-dumps', '.cursor'); const stats: ReadStats = { bytes: 0, full: 0, incremental: 0 };
+  const fromMs = now.getTime() - sinceMin * 60_000;
   let exec: ExecRow[] | null = null;
-  try { exec = readJsonlTail<ExecRow>(join(stateRoot, 'agent-rights', 'exec.jsonl'), policy.tailBytes); } catch { exec = null; }
+  try {
+    const cp = join(cursorDir, '_exec.json'); const cur = loadCursor(cp);
+    exec = readJsonlSince<ExecRow>(join(stateRoot, 'agent-rights', 'exec.jsonl'), cur, fromMs, policy.tailBytes, stats, CURSOR_ROWS); if (o.write !== false) saveCursor(cp, cur);
+  } catch { exec = null; }
   let incidents: IncidentFact[] | null = null;
   try {
     const inc = await import('../../kit/incident/index.js');
@@ -222,7 +251,7 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
   try {
     const { defaultMsgStorePath } = await import('../../msg/msg-path.js');
     const { openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
-    store = openMsgStoreReadOnly(defaultMsgStorePath()); const s = store; close.push(() => { try { s.close(); } catch { /* closed */ } });
+    store = openMsgStoreReadOnly(o.msgPath ?? defaultMsgStorePath()); const s = store; close.push(() => { try { s.close(); } catch { /* closed */ } });
   } catch { store = null; }
   const hostList = (o.hosts ?? '').split(',').map(h => h.trim()).filter(h => h && h !== host);
   const [logs, remote] = await Promise.all([
@@ -239,7 +268,7 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const { deskRoot } = await import('../../kit/gate-desk/live.js');
     deskJobs = readDeskJobsReadOnly(stateRoot, deskRoot);
   } catch { deskJobs = null; }
-  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs: now.getTime() - sinceMin * 60_000, policy, triggers, exec, incidents, store, logs, deskJobs, org, host, owed };
+  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs, policy, triggers, exec, incidents, store, logs, deskJobs, org, host, owed, cursorDir, saveCursors: o.write !== false, stats };
   const loops: AgentDump[] = [];
   const hostErrors = [...remote.errors];
   for (const a of agents) {
@@ -271,12 +300,25 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const putJson = (name: string, v: unknown): void => writeFileSync(join(dir!, name), JSON.stringify(maskDeep(v, masks), null, 1));
     for (const d of allLoops) { const stem = dumpFileStem(d.identity.id, d.identity.host, host); put(`${stem}.md`, renderAgentMd(d, policy)); putJson(`${stem}.json`, d); }
     for (const s of allSeats) { const stem = `seat-${dumpFileStem(s.address, s.host, host)}`; put(`${stem}.md`, renderSeatMd(s, policy)); putJson(`${stem}.json`, s); }
-    const rows = indexRows(allLoops, allSeats, host);
+    const rows = withGrades(indexRows(allLoops, allSeats, host), allLoops, now);
     const hosts = [host, ...hostList];
     put('index.md', renderIndexMd(rows, { at, sinceMin, hosts, hostErrors }));
     putJson('index.json', { v: 1, at, sinceMin, hosts, hostErrors, rows });
   }
-  return { at, dir, sinceMin, hosts: [host, ...hostList], hostErrors, loops: allLoops, seats: allSeats };
+  return { at, dir, sinceMin, hosts: [host, ...hostList], hostErrors, loops: allLoops, seats: allSeats, read: { ...stats, ms: Math.round(performance.now() - started) } };
+}
+
+/** COORD-PROBE-30M: the homeostasis grade per loop row (graphs/policies/coord-homeostasis.yaml · the seven vital signs on this dump alone ·
+ *  fail-open: a refused table leaves the column «?»). */
+function withGrades<R extends { address: string; kind: string; host?: string }>(rows: readonly R[], loops: readonly AgentDump[], now: Date): Array<R & { grade?: string }> {
+  try {
+    const k = require('../../kit/coord-homeostasis/index.js') as typeof import('../../kit/coord-homeostasis/index.js');
+    const p = k.parseHomeostasisPolicy(readFileSync(join(resolve(cardsRoot(), '..', '..'), 'graphs', 'policies', 'coord-homeostasis.yaml'), 'utf8'));
+    // keyed by host ⊕ address — the same address on two hosts keeps its own grade
+    const key = (host: string | undefined, address: string): string => `${(host ?? '').toLowerCase()}|${address.toUpperCase()}`;
+    const g = new Map(loops.map(d => [key(d.identity.host, d.identity.address), k.gradeCell(k.gradeOf(k.signsOf(k.vitalsOf(d, p, now), p, null, null), p))]));
+    return rows.map(r => (r.kind === 'loop' ? { ...r, grade: g.get(key(r.host, r.address)) ?? '?' } : r));
+  } catch { return [...rows]; }
 }
 
 export function registerDumpCommand(loop: Command): void {

@@ -54,14 +54,16 @@ describe('feature maturity across surfaces', () => {
     expect(maturityOn('/approvals', 'pwa')).toBeUndefined();
   });
 
-  test('desktop falls back to the PWA grade and role exposure', () => {
+  test('desktop applies explicit grades and otherwise falls back to PWA exposure', () => {
     for (const [route, grade] of Object.entries(FEATURE_MATURITY.pwaRoute)) {
-      expect(maturityOn(route, 'desktop')).toBe(grade.pwa);
+      expect(maturityOn(route, 'desktop')).toBe('desktop' in grade ? grade.desktop : grade.pwa);
+      if ('desktop' in grade) continue;
       for (const role of ['owner', 'contributor', 'general'] as const) {
         expect(visibleOn(route, 'desktop', role)).toBe(visibleOn(route, 'pwa', role));
       }
     }
     expect(maturityOn('/chat', 'desktop')).toBe('stable');
+    expect(visibleOn('/space', 'desktop', 'general')).toBe(true);
     expect(visibleOn('/chat', 'pwa', 'general')).toBe(true);
     expect(visibleOn('/chat', 'desktop', 'general')).toBe(true);
     expect(visibleOn('/settings', 'desktop', 'general')).toBe(true);

@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHILD-WORK-GRAPH
+    module: src/ux-sim/sim-world/fleet/child-work-graph.ts
+  - id: CHILD-WORK-GRAPH-HASH-MISMATCH
+    module: src/ux-sim/sim-world/fleet/child-work-graph.ts
+  - id: CHILD-WORK-GRAPH-TIMEOUT-PARTIAL
+    module: src/ux-sim/sim-world/fleet/child-work-graph.ts

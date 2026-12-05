@@ -1,0 +1,15 @@
+# Prescription action `prune` (infra class git_refs) — prune worktree refs through the product git door on the prescribed host.
+playbook_id: guardian-git-prune
+duty: prune
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+for_each: hosts
+entry_node: prune
+nodes:
+  - node_id: prune
+    op: doors.run
+    doors:
+      - [git, worktree, prune]
+  - { node_id: done, kind: gate }
+edges:
+  - { from: prune, on: outcome, map: { '*': done } }

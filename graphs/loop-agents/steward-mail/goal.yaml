@@ -99,6 +99,7 @@ policies:
   plan_llm_per_hour: 4
   retro_every_h: 6
   cost_act: 0
+  kpi_drop_why_card_lag_max_min: 30
 authority:
   executes:
     - answer

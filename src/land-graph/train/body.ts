@@ -237,12 +237,17 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       return ok({ adjustments: a.adjustments.length, checks: signals.checks });
     },
     'land-train-review': async () => {
-      // Security-4 cars without a clear review on this head: review first (대표 rule — over-strict findings are rejected, the car boards).
+      // Cars without a clearing review of this head: review first. LAND-TRAIN-HOLD-REVIEW-REQUIRED (12-05): a FAIL blocks the head
+      // until a new head clears or a CROWN/OP waiver is on file (the live review port folds both in) — no overruling. Reviews of one
+      // train run in parallel (one reviewer slot each through the review mix); the boarding order stays the queue order.
       const keep: Car[] = [];
-      for (const car of remaining) {
+      const pendingReviews = remaining.map(async (car): Promise<{ car: Car; r: ReviewResult | null }> => {
+        if (!isSecurity(car) || !ports.review) return { car, r: null };
+        return { car, r: await ports.review(car).catch((e): ReviewResult => ({ verdict: 'none', securityFindings: [], findings: [String(e).slice(0, 200)] })) };
+      });
+      for (const { car, r } of await Promise.all(pendingReviews)) {
         if (!isSecurity(car)) { keep.push(car); continue; }
-        if (!ports.review) { hold(car, 'security-4 review required — no review door', false); continue; }
-        const r = await ports.review(car).catch((e): ReviewResult => ({ verdict: 'none', securityFindings: [], findings: [String(e).slice(0, 200)] }));
+        if (!r) { hold(car, 'security-4 review required — no review door', false); continue; }
         ports.ledger({ event: 'train.review', pr: car.pr, head: car.head, verdict: r.verdict, securityFindings: r.securityFindings.slice(0, 5), findings: r.findings.length });
         if (r.securityFindings.length) {
           ports.requestFix?.(car, r.securityFindings);
@@ -250,9 +255,15 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           ports.ledger({ event: 'train.fix-request', pr: car.pr, head: car.head, findings: r.securityFindings.slice(0, 5) });
           continue;
         }
-        // No verdict = the reviewer is down or out of quota: transport, not a finding (대표 relaxed review: only real security-4 defects block).
+        // No verdict = the reviewer is down or out of quota: transport, not a finding — park with the backoff.
         if (r.verdict === 'none') { hold(car, 'security-4 review gave no verdict (reviewer unavailable) — retry after backoff', false, true); continue; }
-        if (r.verdict === 'FAIL') ports.ledger({ event: 'train.review-overruled', pr: car.pr, why: 'FAIL without a security-4 defect — over-strict findings rejected, the car boards', findings: r.findings.slice(0, 5) });
+        if (r.verdict === 'FAIL') {
+          // Parked with the hold backoff (never the needs-merge repair): the unpark re-reads the intake admission, which keeps a FAIL
+          // head parked and lets a new head or a CROWN/OP waiver row back in.
+          out.sentBack.push({ pr: car.pr, why: `review FAIL on this head — blocks until a new head clears (or a CROWN/OP waiver): ${r.findings.slice(0, 2).join('; ')}`.slice(0, 300), park: { head: car.head, backoff: true } });
+          ports.ledger({ event: 'train.review-blocked', pr: car.pr, head: car.head, findings: r.findings.slice(0, 5) });
+          continue;
+        }
         keep.push(car);
       }
       remaining = keep;

@@ -24,6 +24,8 @@ import type { LoopLiveness } from './loop-view.js';
 
 // ── policy (graphs/policies/loop-dump.yaml) ──────────────────────────────────────────────────────────────────────────
 
+/** The unreadable-source name loop-dump-cli pushes when the trigger registry cannot be opened. */
+export const REGISTRY_SOURCE = '트리거 레지스트리';
 export interface LoopDumpPolicy {
   readonly sinceDefaultMin: number; readonly timelineRows: number; readonly mailRows: number; readonly fireRows: number; readonly childJobRows: number; readonly tailBytes: number;
   readonly stallSuspectMin: number; readonly unreadOldMin: number; readonly voiceWindowMin: number; readonly excerptChars: number;
@@ -326,13 +328,16 @@ export function diagnoseBlocker(d: DumpBase, fires: readonly FireFact[], now: Da
     const why = latest.error ?? [...(own.length ? own : fires)].sort((a, b) => b.window.localeCompare(a.window)).find(r => r.error)?.error ?? null;
     return { code: 'retry-wait', line: `재시도 대기 — 트리거 ${latest.graphId} 창 ${latest.window.slice(11, 16)}Z 시도 ${latest.attempt} · 다음 ${when} · 이유 ${x(why) || '모름'}` };
   }
+  // CORE-ELAN-DUTY-SLA-RECOVERY (12-05 dump 23:44Z): a registry the dump could not read is «등록 여부 모름», never «등록된 트리거 없음»
+  // (GUARDIAN was registered and firing; the read-only open failed and the line sent people looking for a missing trigger).
+  const noTrigger = d.unreadable.includes(REGISTRY_SOURCE) ? ' · 트리거 레지스트리 못 읽음(등록 여부 모름)' : ' · 등록된 트리거 없음';
   if (id.liveness === 'stalled') {
     const t = d.triggers[0];
     const runFor = t && (t.lastStatus === 'running' || t.lastStatus === 'dispatched') ? ageMin(t.lastAt, now) : null;
     if (runFor !== null && runFor <= id.staleAfterMin) return { code: 'ok', line: `도는 중 — 트리거 ${t!.graphId} ${t!.lastStatus} ${runFor}분째 · 마지막 끝난 틱 ${id.lastTickAgeMin}분 전` };
-    return { code: 'stalled', line: `멈춤 — 마지막 틱 ${id.lastTickAgeMin}분 전(기준 ${Math.round(id.staleAfterMin)}분)${t ? ` · 트리거 ${t.graphId} ${t.stage} 마지막 ${t.lastStatus ?? '없음'}${t.lastAt ? ` ${hhmm(t.lastAt)}` : ''}` : ' · 등록된 트리거 없음'} · L0 ${id.l0}` };
+    return { code: 'stalled', line: `멈춤 — 마지막 틱 ${id.lastTickAgeMin}분 전(기준 ${Math.round(id.staleAfterMin)}분)${t ? ` · 트리거 ${t.graphId} ${t.stage} 마지막 ${t.lastStatus ?? '없음'}${t.lastAt ? ` ${hhmm(t.lastAt)}` : ''}` : noTrigger} · L0 ${id.l0}` };
   }
-  if (id.liveness === 'never') return { code: 'stalled', line: `한 번도 안 돎 — 틱 기록 없음${d.triggers.length ? ` · 트리거 ${d.triggers.map(t => `${t.graphId}(${t.stage})`).join(', ')}` : ' · 등록된 트리거 없음'}` };
+  if (id.liveness === 'never') return { code: 'stalled', line: `한 번도 안 돎 — 틱 기록 없음${d.triggers.length ? ` · 트리거 ${d.triggers.map(t => `${t.graphId}(${t.stage})`).join(', ')}` : noTrigger}` };
   const lt = d.lastTick;
   // denied = the last tick refused something, or the newest action-shaped row (journal · case · exec) is a refusal
   const newest = d.timeline.find(r => r.source !== 'fire');
@@ -390,6 +395,8 @@ export interface IndexRow {
   readonly kind: 'loop' | 'seat'; readonly id: string; readonly address: string; readonly host: string; readonly space: string; readonly state: string;
   readonly lastActionAgeMin: number | null; readonly unread: number | null; readonly oldestUnreadMin: number | null; readonly openIncidents: number | null;
   readonly kpi: string; readonly blocker: Blocker; readonly stallSuspect: string | null; readonly file: string | null;
+  /** COORD-PROBE-30M: the homeostasis grade (건강 · 저하 · 아픔 · 죽음 · ?) — set by the dump runner from graphs/policies/coord-homeostasis.yaml */
+  readonly grade?: string;
 }
 export const dumpFileStem = (id: string, host: string, localHost: string): string => (host === localHost ? id : `${host}--${id}`).replace(/[^A-Za-z0-9._-]+/gu, '_');
 
@@ -411,9 +418,9 @@ export function renderIndexMd(rows: readonly IndexRow[], meta: { at: string; sin
     `- 창 ${Math.round(meta.sinceMin)}분 · 호스트 ${meta.hosts.join(', ')} · 루프 ${rows.filter(r => r.kind === 'loop').length} · 자리 ${rows.filter(r => r.kind === 'seat').length} · ⚠ 멈춤 의심 ${suspects.length}`,
     ...meta.hostErrors.map(e => `- ✕ 원격 ${e}`), ''];
   if (suspects.length) out.push('## ⚠ 멈춤 의심', '', ...suspects.map(r => `- **${r.address}**${r.host ? `@${r.host}` : ''} — ${r.stallSuspect} · ${r.blocker.line}`), '');
-  out.push('## 한 표', '', '| ⚠ | 주소 | 종류 | 호스트 | 공간 | 상태 | 마지막 행동 | 미답(가장 오래) | 열린 사건 | KPI | 막힘 | 덤프 |', '|---|---|---|---|---|---|---|---|---|---|---|---|');
+  out.push('## 한 표', '', '| ⚠ | 주소 | 종류 | 호스트 | 공간 | 상태 | 마지막 행동 | 미답(가장 오래) | 열린 사건 | KPI | 항상성 | 막힘 | 덤프 |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of rows) {
-    out.push(`| ${r.stallSuspect ? '⚠' : ''} | ${cell(r.address)} | ${r.kind} | ${cell(r.host)} | ${cell(r.space)} | ${cell(r.state)} | ${r.lastActionAgeMin === null ? '—' : `${r.lastActionAgeMin}분 전`} | ${n(r.unread)}${r.oldestUnreadMin !== null && r.unread ? `(${r.oldestUnreadMin}분)` : ''} | ${n(r.openIncidents)} | ${cell(r.kpi)} | ${cell(`[${r.blocker.code}] ${r.blocker.line}`)} | ${r.file ? `[${r.file}](${r.file})` : '—'} |`);
+    out.push(`| ${r.stallSuspect ? '⚠' : ''} | ${cell(r.address)} | ${r.kind} | ${cell(r.host)} | ${cell(r.space)} | ${cell(r.state)} | ${r.lastActionAgeMin === null ? '—' : `${r.lastActionAgeMin}분 전`} | ${n(r.unread)}${r.oldestUnreadMin !== null && r.unread ? `(${r.oldestUnreadMin}분)` : ''} | ${n(r.openIncidents)} | ${cell(r.kpi)} | ${r.grade ?? '—'} | ${cell(`[${r.blocker.code}] ${r.blocker.line}`)} | ${r.file ? `[${r.file}](${r.file})` : '—'} |`);
   }
   out.push('', '막힘 코드: off 꺼짐 · broken 고장 · retry-wait 재시도 대기 · stalled 멈춤 · denied 권한 거부 · budget 예산 · failed 실패 · deferred 보류 · backlog 미답 쌓임 · idle-breach KPI 위반·무행동 · no-input 입력 없음 · ok 정상', '');
   return out.join('\n');
@@ -431,7 +438,7 @@ export function renderAgentMd(d: AgentDump, policy: LoopDumpPolicy): string {
     `- 행동권 프로필 ${i.rightsProfile ?? '없음(닫힌 행동 집합)'}${i.refused ? ` · ✕ agent.yaml 거부: ${x(i.refused)}` : ''}`,
     ...(d.unreadable.length ? [`- 모름(읽지 못한 원천): ${d.unreadable.join(' · ')}`] : []), '',
     '## 트리거', ''];
-  if (!d.triggers.length) o.push('- 등록된 트리거 없음');
+  if (!d.triggers.length) o.push(d.unreadable.includes(REGISTRY_SOURCE) ? '- 트리거 레지스트리 못 읽음(등록 여부 모름)' : '- 등록된 트리거 없음');
   for (const t of d.triggers) {
     o.push(`- **${t.graphId}** ${t.stage} · ${t.schedule} · 마지막 ${t.lastStatus ?? '없음'}${t.lastAt ? ` ${t.lastAt}` : ''} · 창 ${t.lastWindow ?? '—'}`);
     for (const r of t.fires) o.push(`  - ${r.window} ${r.status} 시도 ${r.attempt}${r.nextRetryAt ? ` · 다음 ${r.nextRetryAt}` : ''}${r.error ? ` · 오류 ${x(r.error)}` : ''}`);

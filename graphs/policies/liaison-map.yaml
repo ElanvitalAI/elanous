@@ -15,6 +15,12 @@
 # answerable: true = 사람 턴·자리 탭이 답한다 · budget = 루프 목소리(voice.per_hour_max)가 답한다(구독 사건의 답은 예산 밖) ·
 #             false = 답하지 않는다(코치 노트 · 결정론 기록만 하는 루프) → 그 상대를 기다리는 일은 지도의 up 으로 간다.
 # sla_min = 이 행위자가 요청에 첫 답을 내야 하는 분(대기 계약의 시계).
+# FEDERATION-HOMEOSTASIS R&R (대표 12-05 08:57 crown 7911 «R&R 과 KPI 업데이트 · OP eln 과 협업»):
+#   deputy      = 기한 경과·정지 때 임무를 넘겨받는 대리(주 조율자마다 하나 · 자기 자신 금지 · 대리는 원 주인의 플레이북·레시피를 함께 받는다).
+#                 기한 경과 = 대리 인계 · «blocked» 표기만 남기는 것은 이행이 아니다. lint 는 COORD-PROMISE-DEADLINE-DEPUTY 칸(지금은 선언).
+#   상향        = up 한 단계 위만 · 자기 주소로 상향 금지(12-04 landing-heal 이 자기에게 경보 — 아무에게도 안 간 것과 같다).
+#   primary_kpi = 이 주인이 책임지는 «흐름» 주 KPI(재고·생존 → 흐름). 옛 재고·생존 KPI 는 지우지 않고 정보 줄로 남긴다(agent.yaml kpis tier: info).
+#                 숫자는 agent.yaml policies 에만 · 측정원이 없으면 source: pending ⊕ note(꾸미지 않는다) · lint = COORD-KPI-ALIGN-FLOW-LINT 칸.
 schema: liaison-map/1
 
 # 호스트 번호 «host:id» — 원격 원장의 우편 번호를 HQ 에서 푼다(eln msg list --thread <host>:3440). 허용 호스트 = 자원 원장
@@ -30,7 +36,7 @@ actors:
   #   apex = OP · COS · GUARDIAN | brain-high(terra) = BRD · DSP · JUDGE-BUTLER · TRAIN-MANAGER · REVIEW-LOOP · RUN-DOCTOR · RELEASE-ROCKET · GATE-DESK |
   #   brain-base(luna · 반복형) = ADMIN · MEMORY-STEWARD · RAIL-CANARY · TC/MK/UX-SUPER-AGENT(그림자)
   # OP 수신 = COS 한 문(graphs/policies/cos-door.yaml · 일급만 직행 = first-class-decision-lane.yaml) · OP 결정 = 일급만(decision-routing.yaml first_class)
-  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT] }
+  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT, FED-AUDITOR] }
   # RNR-REFRESH-1203: «착지 의무» 삭제 — org duty landing = TRAIN-MANAGER(rnr 착지 A) · TC 는 루프 예외(decision-routing loop-exception)·기술 막힘 1차
   TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 루프 그래프 예외 · 기술 막힘(C), answerable: true, sla_min: 30, up: OP, side: [BRD, RUN-DOCTOR, TRAIN-MANAGER] }
   # TC-ADV 은퇴(11-30 · federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) — 행 삭제(FEDERATION-YAML-1201)
@@ -41,25 +47,25 @@ actors:
   CLAUDE-OP:      { kind: coach, area: 코치 노트 · 구조 PR, answerable: false, sla_min: 0, up: OP, side: [OP] }
   # ── 루프 에이전트 (주소 = agent.yaml identity.address) ──
   # BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 · 실행에 제약이 없도록»): 자리 탭 → 루프(graphs/loop-agents/brd · 같은 주소) · 탭이 살아 있는 동안은 탭이 답한다
-  BRD:            { kind: loop, area: 판·피처 서브 조율 · 준비 칸 공급, answerable: budget, sla_min: 15, up: OP, side: [DSP, TC], kpis: { ready_cells: at_least } }
+  BRD:            { kind: loop, area: 판·피처 서브 조율 · 흐름 공급(ready→claim) · P0 우선순위 A(OP 와 겹침 해소 — OP 는 판 범위 D 만), answerable: budget, sla_min: 15, up: OP, side: [DSP, TC], deputy: DSP, primary_kpi: ready_to_claim_per_hour, kpis: { ready_cells: at_least, ready_to_claim_per_hour: at_least, oldest_p0_age_min: at_most, cells_without_evidence_cmd_ratio: at_most } }
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = OP 비서실장 ⊕ 파이프라인 용량 A(단계 상한 결정 · graphs/contracts/pipeline.yaml) —
   # 단계 루프(리뷰·판정·게이트 데스크)의 둘째 칸(up) · OP 에는 일급만(서명 상한 밖 · 국면 · 조직)
-  COS:            { kind: loop, area: OP 비서실장 · OP 수신 한 문 · 우편 대기열 · 연방 용량 결정(파이프라인 단계 상한), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, TRAIN-MANAGER], kpis: { stage_balance_breaches: at_most } }
+  COS:            { kind: loop, area: OP 비서실장 · 알림·상향·요약 한 문(OP 수신) · 단계 불균형 카드(파이프라인 단계 상한) — 항상성 행동은 하지 않는다(행위자 = GUARDIAN), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, TRAIN-MANAGER], deputy: OP, primary_kpi: stage_balance_breaches, kpis: { stage_balance_breaches: at_most, kpi_drop_why_card_lag_min: at_most } }
   # RNR-REFRESH-1203 손 셋(한 손에 주인 하나씩): 노는 손(준비 칸 두고 쉼) = DSP · 일하다 멈춘 손 = RUN-DOCTOR · 손 풀 규모·배치·새 손 발견 = GUARDIAN.
   # DSP 의 «쉬는 손» 은 로컬 탭 · 원격 VM 손 · ACP 구독 손(agy·claude · gcp3/aws2) 전부를 센다(원천 하나 = 수호자 hand-pool) — 12-03 실측 DSP 0 vs fed kpi 3 · 수호자 1~2.
-  DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸 · 노는 손 0(로컬·VM·ACP 손 전부), answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN, RUN-DOCTOR] }
+  DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸(사실 필터 · 임대·WIP 손 제외 · 직접 claim) · 노는 손 0(로컬·VM·ACP 손 전부), answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN, RUN-DOCTOR], deputy: BRD, primary_kpi: hand_switch_p50_min }
   # GUARDIAN-CAPACITY-DOOR (대표 12-01 «수호자가 자원 관리 책임을 지고 답을»): 머신·슬롯·VM·현황 = GUARDIAN 에 던진다 — 자원 문
   # (graphs/policies/doors/resource.yaml: res:status · res:gate:<n> · res:need · res:release:<host>) 이 같은 틱(1분 맥박)에 집행·영수 답
-  GUARDIAN:       { kind: loop, area: 자원 · 호스트 · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR] }
-  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: COS, side: [TRAIN-MANAGER, REVIEW-LOOP] }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · OP 일급만
+  GUARDIAN:       { kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min }
+  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록(인프라 사유는 거절이 아니다), answerable: budget, sla_min: 15, up: COS, side: [TRAIN-MANAGER, REVIEW-LOOP], deputy: TRAIN-MANAGER, primary_kpi: greens_per_hour, kpis: { infra_refusals: at_most } }   # infra_refusals = 정보 줄 · 목표 0 · source pending(JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL #42819) — 측정원이 착지하면 agent.yaml kpis·policies 로 옮긴다(smart.test 가 집사 KPI 목록을 고정)   # PIPELINE-RNR: 둘째 칸 = COS(용량) · OP 일급만
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   # RNR-REFRESH-1203: up TC → COS (파이프라인 단계 A 의 둘째 칸 = 용량 주인 COS · lint pipeline-up) · 게이트 수리 뒤 낡은 거절 재평가 = 착지-거부 A
-  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 게이트 수리 뒤 낡은 거절 재평가 · 착지 A(R&R), answerable: budget, sla_min: 15, up: COS, side: [JUDGE-BUTLER, GUARDIAN, TC], kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most } }
-  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: COS, side: [JUDGE-BUTLER, GUARDIAN] }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · 리뷰어 공급 = GUARDIAN(옆)
+  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 게이트 수리 뒤 낡은 거절 재평가 · 착지 A(R&R) · landing-heal 주인(정지 = 자기 상향 금지 · 한 단계 위 COS), answerable: budget, sla_min: 15, up: COS, side: [JUDGE-BUTLER, GUARDIAN, TC], deputy: JUDGE-BUTLER, primary_kpi: lands_per_hour, kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most } }
+  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: COS, side: [JUDGE-BUTLER, GUARDIAN], deputy: JUDGE-BUTLER }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · 리뷰어 공급 = GUARDIAN(옆)
   # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터» · 18:5x «런닥터 상으로»): 손 정지 확인·해소 A · 등급 상(uses.yaml super) · L0 = OP
-  RUN-DOCTOR:     { kind: loop, area: 런 실패 진단 · 일하다 멈춘 손 확인·해소, answerable: budget, sla_min: 30, up: OP, side: [TC, DSP, GUARDIAN], kpis: { re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most } }
-  RELEASE-ROCKET: { kind: loop, area: 발행, answerable: budget, sla_min: 30, up: OP, side: [RAIL-CANARY] }
-  RAIL-CANARY:    { kind: loop, area: 레일 카나리 · 되돌림, answerable: budget, sla_min: 15, up: OP, side: [RELEASE-ROCKET] }
+  RUN-DOCTOR:     { kind: loop, area: 수호자 대리(응급 키트만) · 런 실패 진단 · 일하다 멈춘 손 확인·해소 · 막힘 자가 치유, answerable: budget, sla_min: 30, up: OP, side: [TC, DSP, GUARDIAN], deputy: GUARDIAN, primary_kpi: block_resolve_p50_min, kpis: { re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most } }
+  RELEASE-ROCKET: { kind: loop, area: 발행, answerable: budget, sla_min: 30, up: OP, side: [RAIL-CANARY], deputy: RAIL-CANARY }
+  RAIL-CANARY:    { kind: loop, area: 레일 카나리 · 되돌림, answerable: budget, sla_min: 15, up: OP, side: [RELEASE-ROCKET], deputy: RELEASE-ROCKET }
   ADMIN:          { kind: loop, area: 행정 의무 · 기한, answerable: budget, sla_min: 60, up: OP }
   MEMORY-STEWARD: { kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: OP }
   # TC-SUPER-AGENT (#41188 · 그림자 · agent.yaml levels.start shadow): TC 기술·착지·수리 판단 그림자 일치율 측정 — 실행 A 없음(배정 = DSP)
@@ -67,10 +73,13 @@ actors:
   # MK-SUPER-AGENT · UX-SUPER-AGENT ( graphs/loop-agents/mk-super-agent · ux-super-agent · 그림자 — supervisor.duty escalation-parent → L0 = OP ): MK·UX 판단 그림자 일치율 측정 — 실행 A 없음
   MK-SUPER-AGENT: { kind: loop, area: MK 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [MK] }
   UX-SUPER-AGENT: { kind: loop, area: UX 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [UX] }
+  # COORD-PROBE-30M (대표 12-05 08:43·08:50·08:51 · 내부 문서 `FEDERATION-HOMEOSTASIS`): 진단 엘란 = 조율자의 조율자 · 감독의 감독 —
+  # 활력 징후 7 ⊕ 인프라 위생 → 등급 · 처방은 수호자 원장 행(행동 A = GUARDIAN) · 다음 주기 검증 · 손은 쓰지 않는다 · 상향 OP · 요약 COS
+  FED-AUDITOR:    { kind: loop, area: 연방 항상성 진단 · 조율자 활력 징후 7 · 인프라 위생 · 처방(수호자 원장 행) · 다음 주기 검증, answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS, RUN-DOCTOR] }
   # AUD (SUP 대표 · 감독 감사관 그래프 몸 supervisor-auditor-agent) 는 행위자가 아니다 — addresses.yaml 이 AUD → JUDGE-BUTLER 로 전달(주인 = 판정 집사)
   # GATE-DESK (게이트 접수처 · 수호자 산하 · 내부 문서 `GATE-INTAKE` · 2b 착지 = 루프 에이전트 v4 graphs/loop-agents/gate-desk): 수요 → 증설·축소 요청 행 · 집행은 GUARDIAN
   # PIPELINE-RNR-ONE-STREAM: pregate 단계 A(옛 GUARDIAN) — 실행 문 주인 = 책임 주인 · 수호자 = 공급(옆) · 둘째 칸 = COS
-  GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: COS, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER] }
+  GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: COS, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER], deputy: GUARDIAN }
 
 # 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
 # 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
@@ -477,12 +486,13 @@ rnr:
     공급:
       kind: stage
       A: BRD
-      R: [BRD, OP]
+      R: [BRD]
       D: { 판 범위: OP }
       C: [DSP, TC]
-      I: [HANDS]
+      I: [HANDS, OP]
       space: board
-      note: R BRD(우산 쪼개기·칸 등록) · OP(CROWN 지시 칸)
+      kpis: [ready_to_claim_per_hour, cells_without_evidence_cmd_ratio]   # FEDERATION-HOMEOSTASIS: 주 KPI 재고(ready_cells) → 흐름(ready→claim/h) · ready_cells = 정보 줄(단계 KPI 로는 남김)
+      note: R BRD(우산 쪼개기·칸 등록 · CROWN 지시 칸도 BRD 가 등록) · OP 는 R 에서 빠지고 판 범위 D 와 알림만(CEO 12-05 «BRD P0 우선순위 A · OP 와 겹침 해소»)
       # BRD-LOOP-AGENT (대표 12-01): the loop's declared rights (칸 등록·완료조건·선행 비우기·당김·우선순위·근거·닫기·배정 요청) ⊕ deny list (L0 card)
       rights: [graphs/policies/brd.yaml#rights]
       action_rights:
@@ -498,7 +508,7 @@ rnr:
       C: [BRD, GUARDIAN]
       I: [HANDS, OP]
       space: dispatch
-      kpis: [blocked_hands, elan_contract_defects]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정)
+      kpis: [blocked_hands, elan_contract_defects, assign_to_pr_45m_ratio]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정) · FEDERATION-HOMEOSTASIS: + 배정→45분 PR 비율(흐름)
       note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) · RNR-REFRESH-1203 노는 손 A — 로컬 탭·원격 VM 손·ACP 구독 손(agy·claude) 전부를 센다(원천 = 수호자 hand-pool 하나 · 12-03 DSP 0 vs fed kpi 3 측정 틈 = FU)
       action_rights:
         commands: [eln work next, eln seat assign, eln msg post]
@@ -593,7 +603,7 @@ rnr:
       D: { 정책 밖·보안 이의: OP }
       C: [REVIEW-LOOP]
       I: [BRD, AUTHOR]
-      kpis: [judge_capsule_success_ratio]   # PIPELINE-RNR: 판정 캡슐 성공률
+      kpis: [judge_capsule_success_ratio, infra_refusals]   # PIPELINE-RNR: 판정 캡슐 성공률 · FEDERATION-HOMEOSTASIS: 인프라 사유 거절 0(시뮬 infra-error 는 회귀가 아니다 · JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL)
       note: CROWN 은 비가역만 · 계약 graphs/contracts/pipeline.yaml stages.judge(착지 뒤 · merged PR 영수)
       # JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x): the voice's declared rights (인계 접수·칸 이관·HOLD·재리뷰·반송·처분) ⊕ deny list (L0 card)
       rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/policies/judge-standards.yaml#rights]
@@ -643,7 +653,8 @@ rnr:
       C: [GUARDIAN]
       I: [GATE-DESK, REVIEW-LOOP, TRAIN-MANAGER, JUDGE-BUTLER]
       rights: [graphs/policies/agent-rights/coordinator.yaml]
-      note: 단계판 포화 30분 → 그 단계 상한 손잡이 한 단(op-phase desired · by COS) · 실패·대기·무응답 = 상한 고정(단계 A · 런 닥터)
+      kpis: [kpi_drop_why_card_lag_min]   # FEDERATION-HOMEOSTASIS: KPI 하락 → «왜» 카드 30분(재소집 반복이 아니라 원인·주인·기한 한 장)
+      note: 단계판 포화 30분 → 그 단계 상한 손잡이 한 단(op-phase desired · by COS) · 실패·대기·무응답 = 상한 고정(단계 A · 런 닥터) · COS 는 단계 불균형 «카드» 와 알림·상향·요약만 — 항상성 행동(복구·처방 실행)은 GUARDIAN
       action_rights:
         commands: [eln phase capacity, eln phase show, eln msg post]
         ledgers: [op-phase, stage-slots]
@@ -702,7 +713,7 @@ rnr:
       D: { 편입·방출: OP }
       irreversible: [편입·방출]
       I: [DSP, TRAIN-MANAGER, RELEASE-ROCKET]
-      kpis: [host_load_per_cpu, host_baseline_drift]
+      kpis: [host_load_per_cpu, host_baseline_drift, healthy_hosts_ratio, prescription_consume_p50_min]   # FEDERATION-HOMEOSTASIS: + 건강 호스트 비율 · 처방 소비 지연(흐름 주 KPI) — #42822 «연방 항상성 복구» 착지 뒤 그 도메인 kpis 로 옮긴다
       rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/loop-agents/guardian/host-baseline.yaml, graphs/loop-agents/guardian/rights.yaml]
       note: 수호자 = 맥박·임대·기준선 수렴(원격 포함) · REL = I(els 재기동 대기 알림)
       action_rights:
@@ -757,6 +768,60 @@ rnr:
         ledgers: [seat-registry, resource-facts]
         policies: [graphs/policies/hand-spawn.yaml, graphs/policies/claude-hands.yaml, graphs/policies/llm/hands.yaml]
     # RNR-REFRESH-1203: 넥서스 세계 안내(WORLD-GUIDE-VIA-NEXUS #42092 · 엘란 신호의 받는 이를 오늘 R&R 로 푼다) — 신선도 A = 수호자
+    # ── FEDERATION-HOMEOSTASIS (대표 12-05 08:50~08:57 crown 7908·7909·7911 · 내부 문서 `FEDERATION-HOMEOSTASIS` §2·§3) ──
+    # 진단 A(FED-AUDITOR «연방 항상성 진단») · 행동 A(GUARDIAN «연방 항상성 복구») 두 도메인은 COORD-PROBE-30M(#42822)이 선언한다 — 여기는 그 밖 R&R 만.
+    # 두 PR 이 다 착지하면: FED-AUDITOR 행에 deputy: COS · primary_kpi(건강 조율자 비율) · GUARDIAN 의 처방 소비·건강 호스트 KPI 를 «머신 관리» 에서 «연방 항상성 복구» kpis 로.
+    수호자 대리:
+      kind: ops
+      A: RUN-DOCTOR
+      C: [GUARDIAN]
+      I: [OP, COS]
+      kpis: [deputy_takeover_min]
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: 수호자가 바쁘거나 죽으면 응급 키트만 대리(단일 작성자 임대 · 회복 히스테리시스) · 수호자 ⇄ RUN-DOCTOR 상호 감시 · 둘 다 죽으면 본부 밖 탐침 → 텔레그램
+      action_rights:
+        commands: [eln loop agent list, eln msg post]
+        ledgers: [homeostasis-prescriptions]
+        policies: [graphs/policies/liaison-map.yaml]
+    막힘 자가 치유:
+      kind: ops
+      A: RUN-DOCTOR
+      C: [GUARDIAN, JUDGE-BUTLER]
+      I: [COS]
+      kpis: [block_resolve_p50_min]
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: 열린 칸 막힘 → 치유자 한 번 → 한 단계 위 → COS(#42816 RUN-DOCTOR-BLOCKS-SELF-HEAL · graphs/policies/block-heal.yaml)
+      action_rights:
+        commands: [eln msg post]
+        ledgers: [cell-blocks, block-heal]
+        policies: [graphs/policies/block-heal.yaml]
+    P0 우선순위:
+      kind: ops
+      A: BRD
+      R: [BRD]
+      D: { 판 범위: OP }
+      C: [DSP]
+      I: [OP]
+      kpis: [oldest_p0_age_min]
+      rights: [graphs/policies/brd.yaml#rights]
+      note: P0 순서·당김은 BRD 가 진다(OP 와 겹침 해소 · CEO 12-05) · OP 는 판 범위 결정과 알림만
+      action_rights:
+        commands: [eln release checklist list, eln release checklist set, eln release checklist move, eln msg post]
+        ledgers: [release-checklist]
+        policies: [graphs/policies/brd.yaml]
+    착지-치유:
+      kind: ops
+      A: TRAIN-MANAGER
+      R: [TRAIN-MANAGER]
+      C: [RUN-DOCTOR, GUARDIAN]
+      I: [COS]
+      kpis: [landing_heal_stall_min]
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: landing-heal 그래프 주인 = 기차 매니저(12-04 2928분 정지 · 실패 노드 이유 없음 · 경보가 자기에게) · 정지 상향 = up 한 단계(COS) · 자기 주소 금지(LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE)
+      action_rights:
+        commands: [eln msg post]
+        ledgers: [land-graph]
+        policies: [graphs/policies/liaison-map.yaml]
     세계 안내:
       kind: ops
       A: GUARDIAN
@@ -802,6 +867,31 @@ rnr:
         commands: [eln federation up, eln world facts, eln msg post]
         ledgers: [resource-facts, fed-state]
         policies: [graphs/policies/federation-up.yaml, graphs/policies/vm-actuator.yaml]
+    # ── 연방 항상성 (COORD-PROBE-30M · 내부 문서 `FEDERATION-HOMEOSTASIS` §2 «진단 ≠ 행위» · 대표 12-05 08:50) ──
+    # 진단 A = 진단 엘란(FED-AUDITOR · 조율자의 조율자) · 행동 A = GUARDIAN(연방 슈퍼 엘란 · 대리 RUN-DOCTOR) · C/I = OP · 알림 = COS.
+    # 진단은 손을 쓰지 않고 · 수호자는 자기 결과를 채점하지 않는다 — 처방은 원장 행(coord-homeostasis/prescriptions.jsonl · desired.json).
+    연방 항상성 진단:
+      kind: ops
+      A: FED-AUDITOR
+      C: [OP, GUARDIAN]
+      I: [COS]
+      kpis: [coord_unhealthy]
+      note: A 진단 엘란(30분 · 조율자 활력 징후 7 ⊕ 호스트 인프라 위생 → 건강 등급 · 새 징후 깊은 덤프 · 처방 행 · 다음 주기 검증 → 종결/OP 상향) · C OP(처방 기한 넘김 상향) · GUARDIAN(처방 소비) · I COS(주기 요약 1)
+      action_rights:
+        commands: [eln loop dump, eln loop probe, eln msg post]
+        ledgers: [coord-homeostasis, loop-dumps]
+        policies: [graphs/policies/coord-homeostasis.yaml, graphs/policies/loop-dump.yaml]
+    연방 항상성 복구:
+      kind: ops
+      A: GUARDIAN
+      R: [RUN-DOCTOR]
+      C: [FED-AUDITOR, OP]
+      I: [COS]
+      note: A 수호자(진단 엘란의 처방 행 소비·실행 — 트리거 재등록 · 틱 재기동 · 적체 접기 · 두뇌 교체 · 임무 대리 인계 · 디스크 압박 정리 · 배치 제외) · R RUN-DOCTOR(대리 · 응급 키트) · C FED-AUDITOR(다음 주기 검증) · OP(기한 넘김)
+      action_rights:
+        commands: [eln loop trigger, eln msg post, eln world facts]
+        ledgers: [coord-homeostasis, resource-facts]
+        policies: [graphs/policies/coord-homeostasis.yaml, graphs/policies/macrophage-hygiene.yaml]
     # ── 운영 (OP 직속 메타 일) ──
     연락:
       kind: ops

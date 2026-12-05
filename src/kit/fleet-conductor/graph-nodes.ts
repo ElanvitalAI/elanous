@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { fleetBoards } from './release-line.js';
 import {
-  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, repairPrOf, evidenceDone, nextPregateHost, parseBatchOut, parseFleetConductorPolicyText, pickCandidates,
+  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, evidenceDone, nextPregateHost, parseBatchOut, parseFleetConductorPolicyText, pickCandidates,
   pregateVerdict, routeCandidate, shipBranchOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
 } from './index.js';
 
@@ -112,6 +112,8 @@ export interface GoalRow {
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
+  /** FLEET-INFRA-FAILURE-NO-ATTEMPT: re-places after a host fault (never counted in `attempts`) · the revive's undo note */
+  infraRequeues?: number; revived?: { at: string; attempts: number; cls: string | null; host: string | null };
 }
 export type BatchState = 'placed' | 'refused' | 'harvested' | 'unreadable';
 export interface BatchRow { id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean }
@@ -120,7 +122,9 @@ export interface PregateRow {
   pr: number; cell: string | null; world: string | null; version: string | null; state: PregateState; tried: string[];
   host?: string; head?: string | null; startedAt?: string; requeues: number; why?: string; at: string;
 }
-export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow> }
+/** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
+export interface HostHold { until: string; why: string; at: string }
+export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold> }
 type Out = Record<string, unknown> & { outcome: string };
 
 function readJson<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
@@ -128,7 +132,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {} };
+  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {} };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 function event(d: ConductorDeps, row: Record<string, unknown>): void {
@@ -137,8 +141,67 @@ function event(d: ConductorDeps, row: Record<string, unknown>): void {
 }
 const minutesSince = (now: Date, iso: string | undefined): number => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : Number.POSITIVE_INFINITY);
 
+// ── infra failure (FLEET-INFRA-FAILURE-NO-ATTEMPT · fleet-conductor.yaml infra_failure) ─────────────────────────────────
+/** Hold a host out of placement for infra_failure.host_cooldown_min (a later fault extends it). */
+function holdHost(d: ConductorDeps, l: Ledger, host: string, why: string): void {
+  const until = new Date(d.now.getTime() + d.policy.infraFailure.hostCooldownMin * 60_000).toISOString();   // 출처: minutes → ms (minutesSince 와 같은 환산)
+  const holds = (l.hostHolds ??= {});
+  if (!holds[host] || holds[host]!.until < until) holds[host] = { until, why: why.slice(0, 160), at: d.now.toISOString() };
+  event(d, { kind: 'host-held', host, until, why: why.slice(0, 160) });
+}
+/** Hosts still held now (expired holds are dropped from the ledger). */
+export function heldHosts(d: Pick<ConductorDeps, 'now'>, l: Ledger): Set<string> {
+  const out = new Set<string>();
+  for (const [h, x] of Object.entries(l.hostHolds ?? {})) { if (Date.parse(x.until) > d.now.getTime()) out.add(h); else delete l.hostHolds![h]; }
+  return out;
+}
+/** A goal that died of its host: no attempt spent · the host held · placed again (another host first) — or, past
+ *  infra_failure.requeue_max such re-places, one card. Returns the goal's new status. */
+function infraRequeue(d: ConductorDeps, l: Ledger, g: GoalRow, host: string | null, pattern: string): GoalStatus {
+  if (host) { holdHost(d, l, host, `infra: ${pattern}`); g.triedHosts = [...new Set([...g.triedHosts, host])]; }
+  g.infraRequeues = (g.infraRequeues ?? 0) + 1;
+  g.cls = 'infra';
+  if (g.infraRequeues <= d.policy.infraFailure.requeueMax) { g.status = 'verified'; g.why = `infra on ${host ?? '?'}: ${pattern} — placed again (attempt not counted)`; }
+  else { g.status = 'card'; g.cls = 'infra-persistent'; g.why = `infra failures ${g.infraRequeues}× (last ${host ?? '?'}: ${pattern})`; }
+  event(d, { kind: 'infra-requeue', cell: g.id, host, pattern, requeues: g.infraRequeues, status: g.status });
+  return g.status;
+}
+
+/** One-shot revive (`graph-nodes.ts revive-infra`): carded goals whose stored failure matches an infra pattern go back to `routed`
+ *  with attempts restored to 0 (their goal text is written again from the current template · the old attempts / class / host stay
+ *  in `revived` as the undo note). Takes the conductor lock (a ticking conductor = busy, nothing changed). */
+export function reviveInfraCarded(d: ConductorDeps): Out {
+  const lock = takeLock(d);
+  if (!lock.ok) return { outcome: 'busy', holder: lock.holder, ageMin: lock.ageMin };
+  try {
+    const l = readLedger(d);
+    const count = (st: GoalStatus) => Object.values(l.goals).filter(g => g.status === st).length;
+    const before = { carded: count('carded'), routed: count('routed') };
+    const revived: string[] = [];
+    for (const g of Object.values(l.goals)) {
+      if (g.status !== 'carded' || g.route !== 'goal' || !g.summary) continue;
+      const pattern = infraFailureOf(g.summary, d.policy);
+      if (!pattern) continue;
+      g.revived = { at: d.now.toISOString(), attempts: g.attempts, cls: g.cls ?? null, host: g.host ?? null };
+      if (g.host) g.triedHosts = [...new Set([...g.triedHosts, g.host])];
+      g.attempts = 0; g.infraRequeues = 0; g.status = 'routed'; g.cls = 'infra'; g.why = `revived: infra (${pattern})`;
+      delete g.goal; delete g.brain; delete g.batch;
+      revived.push(g.id);
+    }
+    saveLedger(d, l);
+    const after = { carded: count('carded'), routed: count('routed') };
+    event(d, { kind: 'revive-infra', before, after, revived: revived.length });
+    return { outcome: revived.length ? 'revived' : 'none', before, after, revived };
+  } finally { releaseLock(d); }
+}
+
 // ── read ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const lockPath = (d: ConductorDeps): string => join(d.dir, 'conductor.lock');
+/** Drop the lock only when this run holds it. */
+function releaseLock(d: ConductorDeps): void {
+  const held = readJson<{ run?: string } | null>(lockPath(d), null);
+  if (held?.run === d.runId) rmSync(lockPath(d), { force: true });
+}
 /** One conductor at a time: the lock names its graph run; another run's lock younger than lock.stale_min = busy. */
 export function takeLock(d: ConductorDeps): { ok: true } | { ok: false; holder: string; ageMin: number } {
   mkdirSync(d.dir, { recursive: true });
@@ -160,7 +223,8 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   // capacity follows the target: free hand hosts × batch size, cut to the hourly land deficit (throughput-targets.yaml)
   const placedBatches = Object.values(l.batches).filter(b => b.state === 'placed');
   const busy = new Set(placedBatches.map(b => b.host));
-  const hosts = d.ports.hosts(d.policy.placement.purpose);
+  const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host held after a host fault has no room
+  const hosts = d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h));
   const freeHosts = hosts.filter(h => !busy.has(h)).length;
   const waiting = Object.values(l.goals).filter(g => ['routed', 'written', 'verified'].includes(g.status));
   const queued = waiting.length;
@@ -312,7 +376,8 @@ export function nodePlace(d: ConductorDeps): Out {
   if (!queue.length) return { outcome: 'none', why: 'no verified goal' };
   const busy = new Set(Object.values(l.batches).filter(b => b.state === 'placed').map(b => b.host));
   const tried = new Set(queue.flatMap(g => g.triedHosts));
-  const free = d.ports.hosts(d.policy.placement.purpose).filter(h => !busy.has(h));
+  const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
+  const free = d.ports.hosts(d.policy.placement.purpose).filter(h => !busy.has(h) && !held.has(h));
   if (!free.length) return { outcome: 'none', why: `no free host for ${d.policy.placement.purpose}` };
   // hosts these goals were not refused on come first (a refused batch moves on). Every free host takes one batch while verified
   // goals are left (capacity follows the target — the read node already sized the queue); a launch that fails on one host moves
@@ -337,6 +402,8 @@ export function nodePlace(d: ConductorDeps): Out {
     catch (e) { r = { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
     if (!r.ok) {
       for (const g of goals) g.triedHosts = [...new Set([...g.triedHosts, host])];
+      const infra = infraFailureOf(r.detail, d.policy);
+      if (infra) holdHost(d, l, host, `launch: ${infra}`);
       failed.push({ host, detail: r.detail.slice(0, 300) });
       event(d, { kind: 'launch-failed', host, batch: batchId, detail: r.detail.slice(0, 300), next: order[order.indexOf(host) + 1] ?? null });
       continue;
@@ -438,8 +505,10 @@ export function nodeHarvest(d: ConductorDeps): Out {
     }
     if (out.slots === 0) {   // the host had no slot — nothing ran: place the same goals again on the next host
       b.state = 'refused'; refused.push(b.id);
+      const infra = died !== null ? infraFailureOf(died, d.policy) : null;   // FLEET-INFRA-FAILURE-NO-ATTEMPT
       for (const id of b.goals) {
         const g = l.goals[id]; if (!g) continue;
+        if (infra) { infraRequeue(d, l, g, b.host, infra); continue; }
         g.attempts += 1; g.triedHosts = [...new Set([...g.triedHosts, b.host])];
         if (g.attempts <= d.policy.placement.retryMax) g.status = 'verified';
         else { g.status = 'card'; g.cls = 'slots-refused'; g.why = `no slots on ${g.triedHosts.join(', ')}`; }
@@ -473,6 +542,9 @@ export function nodeAutopsy(d: ConductorDeps): Out {
   const l = readLedger(d);
   const decided: Record<string, string> = {};
   for (const g of Object.values(l.goals).filter(x => x.status === 'autopsy')) {
+    // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host fault first — never an attempt, never an autopsy class
+    const infra = infraFailureOf(g.summary ?? '', d.policy);
+    if (infra) { decided[g.id] = `infra→${infraRequeue(d, l, g, g.host ?? null, infra)}`; continue; }
     const c = classifyEnvelope(g.summary ?? '', d.policy);
     g.cls = c.cls;
     if (c.organ) event(d, { kind: 'organ-evidence', organ: c.organ, cell: g.id, cls: c.cls, summary: (g.summary ?? '').slice(-200) });
@@ -628,6 +700,7 @@ export async function runConductorNode(command: string, d: ConductorDeps): Promi
     case 'pass': return nodePass(d);
     case 'notify': return nodeNotify(d);
     case 'report': return nodeReport(d);
+    case 'revive-infra': return reviveInfraCarded(d);   // one-shot (not a graph node)
     default: return { outcome: 'error', error: `unknown fleet-conductor node: ${command}` };
   }
 }

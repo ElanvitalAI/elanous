@@ -14,7 +14,8 @@ import { tabName } from './space-tabs-view.js';
 import { basename, dirname, join } from 'node:path';
 import { elsJournalPath } from './journal.js';
 import { readActiveBaton } from './baton.js';
-import { isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
+import { isRestartAnnounced, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
+import { createInputHold, createReconnectGate, giveUpMessage, loadReconnectPolicy, type ReconnectPolicy } from './reconnect.js';
 import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { AFTER_PREFIX, tileActionOf, type ShortcutContext } from './key-bindings.js';
 import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, maxSubagentHeaderRows, NARROW_BELOW_COLS, SIDE_HIDDEN_HINT, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type DialogBox, type PaneRow } from './attach-view.js';
@@ -139,6 +140,9 @@ export interface AttachAppDeps {
     /** ELS-TILE-STAGE: staged demo layout; `readFeed` returns the conductor's feed file text (JSON lines), polled with the tiles. */
     readonly stage?: { readonly readFeed?: () => string | undefined } };
   readonly now?: () => number;
+  /** ELS-CLIENT-RECONNECT-ON-SERVER-RESTART: the retry schedule, give-up window and typed-key hold while the server is away
+   *  (absent = graphs/policies/els-reconnect.yaml). */
+  readonly reconnect?: ReconnectPolicy;
   /** GOAL-ORCHESTRATION-NL: a goal run that just started in this els (its workspace + stage feed). A new key switches the
    *  window to the staged tile view of that workspace — the orchestration cascades in front of the person. */
   readonly stageWatch?: (workspaces: readonly string[]) => { readonly key: string; readonly ws: string; readonly readFeed: () => string | undefined } | undefined;
@@ -272,6 +276,41 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let emptyFocusPending: string | undefined;
   let automaticCreateAttempted = false;
   let everListed = false;                                        // D1a: a server lost AFTER a good list is waited out, not the end
+  // ELS-CLIENT-RECONNECT-ON-SERVER-RESTART (P0 · 12-05): while the server is away the poll backs off by the YAML schedule and
+  // gives up only after the long window; keys typed meanwhile wait for the same pane; the scroll offset is put back.
+  const reconnectPolicy = deps.reconnect ?? loadReconnectPolicy();
+  const reconnectGate = createReconnectGate(reconnectPolicy, deps.now ?? Date.now);
+  const inputHold = createInputHold(reconnectPolicy.inputHoldMaxBytes);
+  let restoreBack = 0;                                           // the selected pane's scroll offset when the server went away
+  /** The status note while away: the reconnect line, plus how many typed keys wait for the pane. */
+  const reconnectNote = (): string => {
+    const held = inputHold.size();
+    const dropped = inputHold.dropped();
+    return held > 0 ? `${RECONNECT_NOTE} · ${held} key${held === 1 ? '' : 's'} held${dropped > 0 ? ` (${dropped} B dropped)` : ''}` : RECONNECT_NOTE;
+  };
+  /** The server went away (an attach end or a failed poll): one step of the schedule; false = the window is over, the view ended. */
+  const serverAway = (reason: string): boolean => {
+    reconnectGate.away(reason);
+    if (isRestartAnnounced(reason)) reconnectGate.restartAnnounced();
+    // A live attach means the server is up (only its list answers late, e.g. under load): never give up while frames can still come.
+    if (reconnectGate.expired() && !attached) { finish(1, giveUpMessage(reconnectPolicy, reason)); return false; }
+    scheduleRetry();
+    return true;
+  };
+  /** The next try exactly at its YAML time (the poll, gated by the same schedule, never runs it early). A restart the server
+   *  announced is tried at once. One timer at a time; cleared when the view ends. A schedule with no wait at all (a test
+   *  pack with backoff_initial_ms 0) leaves the retries to the poll — a zero-wait timer would spin. */
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleRetry = (): void => {
+    if (retryTimer !== undefined || finished || reconnectPolicy.backoffInitialMs <= 0) return;
+    const wait = reconnectGate.waitMs();
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (finished || !reconnectGate.isAway() || !reconnectGate.due()) return;
+      refresh().catch((error: unknown) => finish(1, `els: ${error instanceof Error ? error.message : String(error)}`));
+    }, wait);
+    (retryTimer as { unref?: () => void }).unref?.();
+  };
   let resolveDone: (result: { code: number; message: string }) => void = () => {};
   const done = new Promise<{ code: number; message: string }>((resolve) => { resolveDone = resolve; });
 
@@ -590,6 +629,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     // every screen keeps until someone answers (here, the Agents row or Telegram).
     const ask = pendingSideAsk();
     if (ask) return ` Approve in side shell: ${sideAskTitle(ask)} — v approve · d reject (ctrl+b) `;
+    // ELS-CLIENT-RECONNECT: while the server is away the one line says so first (the scrollback hint would hide it).
+    if (note.startsWith(RECONNECT_NOTE)) return ` ${note} `;
     if (scroll > 0) return ` ↑ scrollback ${scroll} lines up · wheel or ctrl+b [ ] to move · type to return `;
     // 출처: seat-state/OP/orders/ELS-FIRST-RUN-UX-1119.md ③ 하단 항상 · UX #38884 — 조용할 때는 FIRST_RUN_HINT 리터럴 한 줄
     if (selectedEmpty) return `${remoteStatus ? `${remoteStatus} · ` : ''}${note || 'Empty workspace — no pane'}`;
@@ -1615,6 +1656,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (finished) return;
     finished = true;
     if (escapeTimer) clearTimeout(escapeTimer);
+    if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
     escapePending = '';
     deps.clearInterval(timer);
     if (tileTimer !== undefined) { deps.clearInterval(tileTimer); tileTimer = undefined; }
@@ -1642,6 +1684,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (mine !== generation) return;
       note = noteAfterFrame(note);
       awaitingServer = false;
+      reconnectGate.back();                                      // a frame came: the server is there
+      // ELS-CLIENT-RECONNECT-ON-SERVER-RESTART: the first frame of a re-attach — the view is back where it was (scroll offset)
+      // and the keys typed while the server was away go to this same pane, in order, once.
+      if (restoreBack > 0) { const back = restoreBack; restoreBack = 0; if (next.back === 0) attached?.scroll(back); }
+      const held = inputHold.drain();
+      if (held) attached?.input(held);
       frame = next.screen;
       scroll = next.back;                // the server tells how far this frame is above the live bottom
       wheelPassthrough = next.wheelPassthrough === true;
@@ -1671,7 +1719,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       // D1a(ELS-SERVER-RESTART-SURVIVE): the server going away is not the end of the view — the screen stays, the
       // status line says so, and the next successful poll re-attaches (every attach starts with the pane's current
       // screen, so the pane comes back as it was).
-      if (code !== 0 && isServerAway(reason)) { awaitingServer = true; note = RECONNECT_NOTE; render(); return; }
+      if (code !== 0 && isServerAway(reason)) { if (!serverAway(reason)) return; if (restoreBack === 0) restoreBack = scroll; awaitingServer = true; note = reconnectNote(); render(); return; }
       // Any other end (a refusal at the door, an unknown pane, a malformed stream) is real: say why and do NOT re-attach.
       if (code !== 0) note = reason;
       void refresh();
@@ -1698,6 +1746,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       flushEmptyFocus();
     }
     generation++; attached?.detach(); attached = undefined; selected = undefined; awaitingServer = false;
+    inputHold.drain(); restoreBack = 0;
     selectedEmpty = ws; wrapped = false; frame = ''; scroll = 0; wheelPassthrough = false; wheelRoute = 'host'; readError = ''; note = '';
     render();
   };
@@ -1722,6 +1771,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     emptyFocusPending = undefined;
     splitFocus = undefined; paneMenu = undefined; dividerDrag = undefined;   // ELS-RIGHTCLICK-SPLIT: the keys go to the new tab's own pane
     wrapped = false;                                             // any move other than the wrap itself ends the wrap
+    if (pane !== selected) { inputHold.drain(); restoreBack = 0; }   // keys held for one pane never go to another
     generation++;
     const mine = generation;
     sizeReassert.reset();
@@ -1859,10 +1909,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (afterCreate) return false;
       // D1a(ELS-SERVER-RESTART-SURVIVE): a server lost after a good list is waited out — the screen stays and this
       // poll asks again; before the first good list the message goes out as it always did.
-      if (everListed && isServerAway(answer.message)) { if (selected && !attached) awaitingServer = true; note = RECONNECT_NOTE; render(); return false; }
+      if (everListed && isServerAway(answer.message)) { if (!serverAway(answer.message)) return false; if (selected && !attached) awaitingServer = true; note = reconnectNote(); render(); return false; }
       finish(1, answer.message); return false;
     }
     everListed = true;
+    // The list answers again: the spell ends here — unless a re-attach is still owed (a list that answers while every attach
+    // keeps failing must not reset the give-up window); then only the first frame ends it.
+    if (!awaitingServer) reconnectGate.back();
     if (selectedEmpty && selectedEmpty === emptyFocusPending) flushEmptyFocus();
     const before = rows;
     rows = withDisplay(parsePaneRows(answer.message));
@@ -2364,7 +2417,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
               note = 'Read-only spectator — Enter or ctrl+b S to steer · ctrl+b P promote';
               render();
             }
-          } else attached?.input(rawBytes);
+          } else if (attached) attached.input(rawBytes);
+          else if (awaitingServer && selected) { inputHold.push(rawBytes); note = reconnectNote(); render(); }   // ELS-CLIENT-RECONNECT: held for the same pane
         }
         else if (event.kind === 'action') { if (!termAction(event.action)) act(event.action, event.n); }
         else { note = `ctrl+b ${event.key}: no such key`; render(); }   // every key is a row of key-bindings.ts (the hint after it says ? shortcuts)
@@ -2452,6 +2506,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
               if (tileMode) { tileScreens.clear(); renderTile(); } else enterTile();
             }
           }
+          if (reconnectGate.isAway() && !reconnectGate.due()) return;   // ELS-CLIENT-RECONNECT: the server is away — wait out this backoff step
           refresh().then(async (listed) => {
             if (listed && !finished && !selected && !selectedEmpty && rows.length === 0 && !automaticCreateAttempted) {
               automaticCreateAttempted = true;

@@ -13,8 +13,9 @@ import type { Database } from 'bun:sqlite';
 import { evaluatePredicate, parseWhen, type ConditionProbes } from '../loops/trigger-conditions.js';
 import { liveFacts } from '../loops/trigger-facts.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from '../loops/trigger-registry.js';
-import { readAudit, runTrafficNode, trafficTick, type TrafficDeps } from './release-traffic.js';
+import { readAudit, runTrafficNode, trafficHostsOf, trafficTick, type TrafficDeps } from './release-traffic.js';
 
+import { resetResourceFactsCache } from '../kit/resource-facts/index.js';
 const REPO = join(import.meta.dir, '..', '..');
 const SEEDS = [1, 2, 3];
 const V = '0.3.40';
@@ -39,6 +40,7 @@ const fake = (): Omit<TrafficDeps, 'root' | 'live' | 'facts' | 'now'> => ({
   getSlots: h => config[h] ?? null, setSlots: (h, n) => { config[h] = n; return true; }, hostUp: () => up,
   requestCapacity: r => { capacityAsks.push(r); return 'ok: picked minim5 (local · $0)'; }, updateAll: () => { updates++; return true; },
   card: b => { cards.push(b); }, owner: () => 'REL',
+  hosts: () => trafficHostsOf('msb1', 'aws1'), // HOSTS-FROM-REGISTRY-TAGS: the registry's release / absorb pair in this sim
 });
 const probes = (): ConditionProbes => ({
   now: () => clock, watch: async () => null, mtimeMs: () => null, readJson: () => undefined, readLines: () => [],
@@ -74,7 +76,11 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'release-traffic-sim-')); mkdirSync(seatState(), { recursive: true });
   db = openTriggerRegistry(stateRoot());
   config = { 'msb1': 5, 'aws1': 2 }; up = true; capacityAsks = []; updates = 0; cards = []; runs = [];
+  // HOSTS-FROM-REGISTRY-TAGS: a synthetic registry — msb1 tagged role:release-host, aws1 role:release-absorb (no live ledger read).
+  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { msb1: { tags: ['role:release-host'] }, aws1: { tags: ['role:release-absorb'], paidApproved: true } } }));
+  process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json'); process.env.RESOURCE_FACTS_LEDGER = join(dir, 'no-ledger.jsonl'); resetResourceFactsCache();
 });
+afterEach(() => { delete process.env.RESOURCE_FACTS_POLICY; delete process.env.RESOURCE_FACTS_LEDGER; resetResourceFactsCache(); });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {

@@ -123,18 +123,24 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   plan_llm_per_hour: 4                # the plan node's own LLM cap (the shell plan is deterministic; this bounds the toss-up turn)
   retro_every_h: 6
   cost_act: 0
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  kpi_drop_why_card_lag_max_min: 30   # Source: 대표 12-05 «KPI 하락 → 왜 카드 30분»
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: op_queue_depth, at_most: $policies.op_queue_depth_max, unit: "통" }
-  - { name: op_inbound_decision_ratio, at_least: $policies.op_inbound_decision_ratio_min, unit: "비율", from: { file: mail-queue.json, path: kpi.opInboundDecisionRatio } }
-  - { name: auto_closed_share, at_least: $policies.auto_closed_share_min, unit: "비율", from: { file: mail-queue.json, path: kpi.autoClosedShare } }
-  - { name: op_wakes_per_hour, at_most: $policies.op_wakes_per_hour_max, unit: "깨움/h", from: { file: steward-mail.json, path: opWakesPerHour } }
-  - { name: block_auto_answer_share, at_least: $policies.block_auto_answer_share_min, unit: "%", from: { file: steward-mail.json, path: blockAutoAnswerShare } }
-  - { name: queue_oldest_age_min, at_most: $policies.queue_age_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.queueOldestAgeMin } }
-  - { name: op_inbound_from_cos_per_hour, at_most: $policies.op_inbound_from_cos_per_hour_max, unit: "통/h", from: { file: mail-queue.json, path: kpi.opInboundFromCosPerHour } }
-  - { name: op_inbound_total_per_day, at_most: $policies.op_inbound_total_per_day_max, unit: "통/일", from: { file: mail-queue.json, path: kpi.opInboundTotalPerDay } }
-  - { name: stage_balance_breaches, at_most: $policies.stage_balance_breaches_max, unit: "단계" }   # 측정 = 상황판 pipelineBalanceBreaches(kit/pipeline 단계판)
-  - { name: thread_delegate_lag_min, at_most: $policies.thread_delegate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.delegate } }
-  - { name: thread_calibrate_lag_min, at_most: $policies.thread_calibrate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.calibrate } }
+  - { name: op_queue_depth, tier: info, at_most: $policies.op_queue_depth_max, unit: "통" }
+  - { name: op_inbound_decision_ratio, tier: info, at_least: $policies.op_inbound_decision_ratio_min, unit: "비율", from: { file: mail-queue.json, path: kpi.opInboundDecisionRatio } }
+  - { name: auto_closed_share, tier: info, at_least: $policies.auto_closed_share_min, unit: "비율", from: { file: mail-queue.json, path: kpi.autoClosedShare } }
+  - { name: op_wakes_per_hour, tier: info, at_most: $policies.op_wakes_per_hour_max, unit: "깨움/h", from: { file: steward-mail.json, path: opWakesPerHour } }
+  - { name: block_auto_answer_share, tier: info, at_least: $policies.block_auto_answer_share_min, unit: "%", from: { file: steward-mail.json, path: blockAutoAnswerShare } }
+  - { name: queue_oldest_age_min, tier: info, at_most: $policies.queue_age_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.queueOldestAgeMin } }
+  - { name: op_inbound_from_cos_per_hour, tier: info, at_most: $policies.op_inbound_from_cos_per_hour_max, unit: "통/h", from: { file: mail-queue.json, path: kpi.opInboundFromCosPerHour } }
+  - { name: op_inbound_total_per_day, tier: info, at_most: $policies.op_inbound_total_per_day_max, unit: "통/일", from: { file: mail-queue.json, path: kpi.opInboundTotalPerDay } }
+  - { name: stage_balance_breaches, tier: primary, at_most: $policies.stage_balance_breaches_max, unit: "단계" }   # 측정 = 상황판 pipelineBalanceBreaches(kit/pipeline 단계판)
+  - { name: thread_delegate_lag_min, tier: info, at_most: $policies.thread_delegate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.delegate } }
+  - { name: thread_calibrate_lag_min, tier: info, at_most: $policies.thread_calibrate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.calibrate } }
+  - { name: kpi_drop_why_card_lag_min, tier: info, at_most: $policies.kpi_drop_why_card_lag_max_min, unit: "분", source: pending, note: "kpi-drop 사건 열림 → 원인·주인·기한 카드 한 장까지 · 측정원 없음(COORD-KPI-ALIGN-FLOW-LINT)" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (capacity.decided · result.ack(부모 없는 결과)).

@@ -1,24 +1,26 @@
 graph_id: release-traffic
 version: 1
-# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 발행 트래픽 (msb1 예약 · aws1 흡수) — 수호자 임대관(lease) (host_load_per_cpu).
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 발행 트래픽 (발행 호스트 예약 · 흡수 호스트) — 수호자 임대관(lease) (host_load_per_cpu).
+# HOSTS-FROM-REGISTRY-TAGS (대표 12-05 15:43): the hosts are registry tags role:release-host / role:release-absorb (graphs/policies/host-registry.yaml
+# topics.release-traffic · slot numbers in its params) — never a host name here.
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: Release traffic control (msb1 reserve · aws1 absorb · restore)
+  title: Release traffic control (role:release-host reserve · role:release-absorb absorb · restore)
   root: 자원국
   managed_by: trigger-registry
   description: >-
     SCHEDULER-TO-GRAPH-RUNNER · CEO 11-25 23:5x. Replaces the hand rules (traffic-control-t-minus-1h · traffic-*.sh ·
     release-phase-autotraffic.sh). Compound condition — times resolve from the release graph's own clock, never a fixed
     wall clock: reserve when (now ≥ cutAt − 2h OR rehearsalAt − 15m) AND the rehearsal is scheduled/started/passed/failed;
-    re-converge when the absorb lease (aws1) or the publish state changes; restore when publish is confirmed OR the
-    publishAt + 2h timeout passes. The node converges pregate slots (msb1 → 1, aws1 → 5, back to baseline/5 after publish ·
+    re-converge when the absorb lease (role:release-absorb) or the publish state changes; restore when publish is confirmed OR the
+    publishAt + 2h timeout passes. The node converges pregate slots (release host → 1, absorb host → 5, back to baseline/5 after publish ·
     update-all once), adopts hand-set values, never overwrites a value changed by hand since its write (card instead),
     writes an audit row + undo per change, single-flight.
-    Absorbed res-reservation (LOOP-AUDIT-APPLY 11-26 · two writers on one msb1 knob off the same release clock): the
+    Absorbed res-reservation (LOOP-AUDIT-APPLY 11-26 · two writers on one release-host knob off the same release clock): the
     reservation class (pre-cut · window → publish + 45m · idle) is one more `any` branch, and the `reserve` node after the
-    tick syncs the pregate auto-select reservation (non-release slots on msb1 = 1) — one graph, one writer order.
+    tick syncs the pregate auto-select reservation (non-release slots on the release host = 1) — one graph, one writer order.
     Owner = OP (release-supervision: REL absorbed into OP · org map).
   owner: OP
   absorbs: [res-reservation]
@@ -33,7 +35,7 @@ loop:
           - { fact: release.aborted, equals: true }
           - { time: { after: 'release.abortedAt + 30m' } }
           - { time: { after: 'release.publishAt + 30m' } }
-          - { fact: res.lease.aws1.live, equals: false }
+          - { fact: res.lease.absorb.live, equals: false }
           # res-reservation's edge: always met, keyed on the reservation class (reserved@version | idle) → one fire per transition.
           - { kind: res, check: release-phase }
         timeout: { after: 'release.publishAt + 2h', then: abort-restore }

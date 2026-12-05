@@ -10,7 +10,7 @@ import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import {
   assessHostLiveness,
   rankLocalFallbackHosts,
-  RESERVE,
+  trafficHostsOf,
   trafficTick,
 } from '../../../res-graphs/release-traffic.js';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext } from '../types.js';
@@ -35,6 +35,9 @@ async function runAllocTrafficHostLiveness(
   const env = ctx.device<AllocTrafficLivenessUniverse>('ALLOC-TRAFFIC-LIVENESS-UNIVERSE');
   const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
+  // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
+  const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
+  const RESERVE = trafficHosts.reserve;
   const reserveAbsorbTarget = RESERVE[absorbHost]!;
   const now = new Date(Date.UTC(2026, 11, 1, 15, ctx.seed * 3, 0));
 
@@ -67,6 +70,7 @@ async function runAllocTrafficHostLiveness(
   };
   let absorbRecovered = false;
   const runTick = () => trafficTick({
+    hosts: () => trafficHosts,
     root: env.root,
     live: true,
     now: () => now,

@@ -1,0 +1,189 @@
+// HAND-WORKTREE-AGE-HYGIENE (0.4.6 P0 · 대표 12-05 08:09) — the host pass over hand trees, its pressure mode and the disk hold.
+// Scenes run on a real hand root in a temp dir with real git (worktrees made by `git worktree add`) — expectations are literals.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  cachePathUnderHome, diskHoldStep, handDiskRow, handWtCutoffMs, handWtMode, liveHandWtAgeDeps, loadHandWtAgePolicy, parseHandWtAgePolicy,
+  planHandTrees, runHandWtAge, type HandWtAgeAnswer, type HandWtAgeDeps, type HandWtAgeReceipt,
+} from './hand-wt-age.js';
+import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH } from './hygiene.js';
+
+const temps: string[] = [];
+afterEach(() => { while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true }); });
+const tmp = (p: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), p))); temps.push(d); return d; };
+const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+const NOW = new Date('2026-12-05T08:30:00.000Z');
+const P = loadHandWtAgePolicy();
+
+/** Set every mtime under `dir` (and `dir`) to `at`. */
+function age(dir: string, at: Date): void {
+  for (const n of readdirSync(dir)) { const f = join(dir, n); if (statSync(f, { throwIfNoEntry: false })?.isDirectory() && n !== '.git') age(f, at); else utimesSync(f, at, at); }
+  utimesSync(dir, at, at);
+}
+
+/** A hand root with one repo and linked hand worktrees under <root>/<SEAT>/worktrees/<name>. */
+function handRoot(): { root: string; repo: string; tree(seat: string, name: string): string } {
+  const base = tmp('hand-wt-age-');
+  const repo = join(base, 'repo'); mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main'); git(repo, 'config', 'user.email', 't@t'); git(repo, 'config', 'user.name', 't');
+  writeFileSync(join(repo, 'a.txt'), 'one\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one');
+  const root = join(base, 'hands'); mkdirSync(root);
+  return { root, repo, tree: (seat, name) => { const t = join(root, seat, 'worktrees', name); mkdirSync(join(root, seat, 'worktrees'), { recursive: true }); git(repo, 'worktree', 'add', '-q', '-b', `b-${name}`, t); return t; } };
+}
+
+const deps = (o: { freeMb: number[]; busy?: string[]; busyThrows?: boolean }): HandWtAgeDeps => {
+  let i = 0;
+  return { ...liveHandWtAgeDeps, now: () => NOW, freeMb: () => o.freeMb[Math.min(i++, o.freeMb.length - 1)]!,
+    busyPaths: () => { if (o.busyThrows) throw new Error('cannot inspect /proc/77/cwd'); return o.busy ?? []; } };
+};
+
+describe('HAND-WORKTREE-AGE-HYGIENE — policy (graphs/policies/macrophage-hygiene.yaml hand_wt_age)', () => {
+  test('the shipped values: 2 days · pressure under 20480MB = 12 h ⊕ three build caches · held under 20480MB, released at 30720MB', () => {
+    expect(P.maxAgeDays).toBe(2);
+    expect(P.pressure).toEqual({ freeMbBelow: 20480, maxAgeHours: 12, caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache'] });
+    expect(P.hold).toEqual({ freeMbBelow: 20480, releaseFreeMbAtLeast: 30720 });
+    expect(P.salvageDir).toBe('_salvage');
+    expect(P.treeDirs).toEqual(['worktrees', 'work']);
+  });
+
+  test('a cache outside the home, a parent hop and a release below the hold are refused', () => {
+    // the shipped policy with one value swapped (no second copy of the numbers in this file)
+    const shipped = readFileSync(DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH, 'utf8');
+    const y = (caches: string, holdBelowRelease = false) => {
+      const t = shipped.replace("caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache']", `caches: ${caches}`);
+      return holdBelowRelease ? t.replace('release_free_mb_at_least: 30720', 'release_free_mb_at_least: 1') : t;
+    };
+    expect(() => parseHandWtAgePolicy(y("['/var/cache/x']"))).toThrow('pressure.caches entry "/var/cache/x" must be a folder under ~/');
+    expect(() => parseHandWtAgePolicy(y("['~/../etc']"))).toThrow('pressure.caches entry "~/../etc" must be a folder under ~/');
+    expect(() => parseHandWtAgePolicy(y("['~/.cache/x']", true))).toThrow('hold.release_free_mb_at_least must be ≥ hold.free_mb_below');
+    expect(parseHandWtAgePolicy(y("['~/.cache/x']")).pressure.caches).toEqual(['~/.cache/x']);
+    expect(cachePathUnderHome('~/.cache/x', '/home/u')).toBe('/home/u/.cache/x');
+    expect(cachePathUnderHome('/etc', '/home/u')).toBe(null);
+  });
+});
+
+describe('HAND-WORKTREE-AGE-HYGIENE — pure rules', () => {
+  test('mode and cutoff: 116MB free = pressure (12 h) · 50000MB = normal (2 days) · unknown = normal', () => {
+    expect(handWtMode(116, P)).toBe('pressure');
+    expect(handWtMode(50000, P)).toBe('normal');
+    expect(handWtMode(null, P)).toBe('normal');
+    expect(new Date(handWtCutoffMs(NOW.getTime(), 'normal', P)).toISOString()).toBe('2026-12-03T08:30:00.000Z');
+    expect(new Date(handWtCutoffMs(NOW.getTime(), 'pressure', P)).toISOString()).toBe('2026-12-04T20:30:00.000Z');
+  });
+
+  test('plan: busy · recent · unreadable stay · old clean = remove · old dirty = salvage-remove', () => {
+    expect(planHandTrees([
+      { path: '/h/A/worktrees/busy', recent: false, busy: true, dirty: false },
+      { path: '/h/A/worktrees/new', recent: true, busy: false, dirty: false },
+      { path: '/h/A/worktrees/gone', recent: null, busy: false, dirty: false },
+      { path: '/h/A/worktrees/old', recent: false, busy: false, dirty: false },
+      { path: '/h/A/worktrees/wip', recent: false, busy: false, dirty: true },
+      { path: '/h/A/worktrees/nogit', recent: false, busy: false, dirty: null },
+    ], P)).toEqual([
+      { path: '/h/A/worktrees/busy', verdict: 'keep', why: 'busy' },
+      { path: '/h/A/worktrees/new', verdict: 'keep', why: 'recent' },
+      { path: '/h/A/worktrees/gone', verdict: 'keep', why: 'mtime-unreadable' },
+      { path: '/h/A/worktrees/old', verdict: 'remove' },
+      { path: '/h/A/worktrees/wip', verdict: 'salvage-remove' },
+      { path: '/h/A/worktrees/nogit', verdict: 'keep', why: 'git-unreadable' },
+    ]);
+  });
+
+  test('hold: only after a pass · kept while under 30720MB · released at 30720MB · unknown free space changes nothing', () => {
+    const at = '2026-12-05T08:30:00.000Z';
+    expect(diskHoldStep(null, 116, false, P, at)).toEqual({ hold: null, change: 'none' });
+    const held = diskHoldStep(null, 116, true, P, at);
+    expect(held).toEqual({ hold: { since: at, freeMb: 116, why: 'free 116MB < 20480MB after the hand worktree pass' }, change: 'held' });
+    expect(diskHoldStep(held.hold, 25000, true, P, at)).toEqual({ hold: { since: at, freeMb: 25000, why: 'free 116MB < 20480MB after the hand worktree pass' }, change: 'kept' });
+    expect(diskHoldStep(held.hold, 30720, true, P, at)).toEqual({ hold: null, change: 'released' });
+    expect(diskHoldStep(held.hold, null, true, P, at)).toEqual({ hold: held.hold, change: 'kept' });
+    expect(diskHoldStep(null, 50000, true, P, at)).toEqual({ hold: null, change: 'none' });
+  });
+});
+
+describe('HAND-WORKTREE-AGE-HYGIENE — scenes on a real hand root (real git)', () => {
+  test('minih overnight, normal mode: an old clean tree goes · an old dirty one leaves its patch (untracked file too) then goes · a recent and a busy one stay', () => {
+    const h = handRoot();
+    const old = h.tree('HAND-1', 'old-clean');
+    const wip = h.tree('HAND-1', 'old-dirty'); writeFileSync(join(wip, 'a.txt'), 'changed\n'); writeFileSync(join(wip, 'new-file.ts'), 'export const x = 1;\n');
+    const fresh = h.tree('HAND-2', 'recent');
+    const busy = h.tree('HAND-2', 'busy');
+    for (const t of [old, wip, busy]) age(t, new Date('2026-12-01T00:00:00.000Z'));
+    age(fresh, new Date('2026-12-05T08:00:00.000Z'));
+    const r: HandWtAgeReceipt = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [50000, 51200], busy: [`bun run test --cwd ${busy}`] }));
+    expect(r.mode).toBe('normal');
+    expect(r.trees).toBe(4);
+    expect(r.removed).toEqual([old, wip]);
+    expect(r.salvaged).toEqual([wip]);
+    expect(r.kept).toEqual({ busy: 1, recent: 1 });
+    expect(r.freedBytes).toBe(1200 * 1024 * 1024);
+    expect(r.caches).toEqual([]);
+    expect(existsSync(old)).toBe(false); expect(existsSync(wip)).toBe(false); expect(existsSync(fresh)).toBe(true); expect(existsSync(busy)).toBe(true);
+    const sv = join(h.root, '_salvage', '20261205');
+    expect(readdirSync(sv).sort()).toEqual(['HAND-1__worktrees__old-dirty.head', 'HAND-1__worktrees__old-dirty.patch', 'HAND-1__worktrees__old-dirty.status']);
+    const patch = readFileSync(join(sv, 'HAND-1__worktrees__old-dirty.patch'), 'utf8');
+    expect(patch).toContain('+changed');
+    expect(patch).toContain('+export const x = 1;');
+    expect(readFileSync(join(sv, 'HAND-1__worktrees__old-dirty.head'), 'utf8').split(' ')[0]).toBe('b-old-dirty');
+    // the shared repo forgot the removed worktrees (prune) · their branches stay
+    expect(git(h.repo, 'worktree', 'list').split('\n').filter(Boolean)).toHaveLength(3);
+    expect(git(h.repo, 'branch', '--list', 'b-old-dirty').trim()).toBe('b-old-dirty');
+  });
+
+  test('disk pressure (116MB free): a 13-hour-old tree goes too and the build caches are pruned — a personal app cache stays', () => {
+    const h = handRoot();
+    const t = h.tree('HAND-3', 'half-day'); age(t, new Date('2026-12-04T19:30:00.000Z'));
+    const home = tmp('hand-wt-home-');
+    for (const c of ['.cache/elanous-tsc-dts/sha1', '.cache/res-pregate-bun-cache/x', '.bun/install/cache/pkg', '.cache/google-chrome/Default']) mkdirSync(join(home, c), { recursive: true });
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [116, 9000] }));
+    expect(r.mode).toBe('pressure');
+    expect(r.removed).toEqual([t]);
+    expect(r.caches).toEqual([join(home, '.cache/elanous-tsc-dts'), join(home, '.cache/res-pregate-bun-cache'), join(home, '.bun/install/cache')]);
+    expect(existsSync(join(home, '.cache/google-chrome/Default'))).toBe(true);
+    expect(r.freeMbAfter).toBe(9000);
+    expect(r.freedBytes).toBe((9000 - 116) * 1024 * 1024);
+  });
+
+  test('the same 13-hour-old tree stays in normal mode · a dry run removes nothing', () => {
+    const h = handRoot();
+    const t = h.tree('HAND-3', 'half-day'); age(t, new Date('2026-12-04T19:30:00.000Z'));
+    expect(runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [50000] })).kept).toEqual({ recent: 1 });
+    const old = h.tree('HAND-4', 'old'); age(old, new Date('2026-12-01T00:00:00.000Z'));
+    const dry = runHandWtAge({ root: h.root, apply: false, policy: P }, deps({ freeMb: [50000] }));
+    expect(dry.removed).toEqual([old]); expect(dry.freedBytes).toBe(0); expect(existsSync(old)).toBe(true);
+  });
+
+  test('busy paths that cannot be read refuse the pass — nothing is removed (fail-closed)', () => {
+    const h = handRoot();
+    const old = h.tree('HAND-1', 'old'); age(old, new Date('2026-12-01T00:00:00.000Z'));
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [116], busyThrows: true }));
+    expect(r.refused).toBe('busy paths unverified (cannot inspect /proc/77/cwd)');
+    expect(r.removed).toEqual([]); expect(r.kept).toEqual({ 'busy-unverified': 1 }); expect(existsSync(old)).toBe(true);
+  });
+});
+
+describe('HAND-WORKTREE-AGE-HYGIENE — the guardian row of one host', () => {
+  const at = '2026-12-05T08:45:00.000Z';
+  const last = (freeMbAfter: number): HandWtAgeReceipt => ({ schema: 'hand-wt-age-receipt/1', at: '2026-12-05T08:31:00.000Z', root: '/h', apply: true, mode: 'pressure', cutoff: 'x', freeMbBefore: 116,
+    freeMbAfter, freedBytes: (freeMbAfter - 116) * 1024 * 1024, trees: 30, removed: ['a', 'b', 'c'], salvaged: ['b'], kept: {}, caches: [] });
+  const ans = (freeMbNow: number | null, l: HandWtAgeReceipt | null): HandWtAgeAnswer => ({ schema: 'hand-wt-age-answer/1', root: '/h', freeMbNow, last: l, running: false, started: true });
+
+  test('still 9000MB after the pass → held · later 31000MB → released · an unreachable held host stays held', () => {
+    const r1 = handDiskRow('minih', ans(9000, last(9000)), null, P, at);
+    expect(r1.status).toBe('held'); expect(r1.change).toBe('held');
+    expect(r1.facts).toEqual({ freeMbNow: 9000, freeMbAfter: 9000, freedBytes: 8884 * 1024 * 1024, removed: 3, salvaged: 1, mode: 'pressure', lastAt: '2026-12-05T08:31:00.000Z', started: true, why: 'free 9000MB < 20480MB after the hand worktree pass' });
+    const r2 = handDiskRow('minih', ans(31000, last(31000)), r1.hold, P, at);
+    expect([r2.status, r2.change, r2.hold]).toEqual(['released', 'released', null]);
+    const r3 = handDiskRow('minih', { error: 'ssh: connect to host minih port 22: Operation timed out' }, r1.hold, P, at);
+    expect([r3.status, r3.change]).toEqual(['held', 'kept']);
+  });
+
+  test('no pass yet (first answer) never holds — 116MB free reads «pressure» while the first pass runs', () => {
+    const r = handDiskRow('minih', ans(116, null), null, P, at);
+    expect([r.status, r.change, r.hold]).toEqual(['pressure', 'none', null]);
+  });
+});

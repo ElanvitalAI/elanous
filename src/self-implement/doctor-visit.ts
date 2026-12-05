@@ -607,3 +607,104 @@ export function recordDoctorComparison(input: RecordDoctorComparisonInput): Doct
   debug.log('run-doctor', 'compare', { runId, visitIndex: record.visitIndex, shadowRxIndex: record.shadowRxIndex, opResult: judgment.result, executed: false });
   return record;
 }
+
+export type DesktopDoctorCheckId = 'quarantine' | 'signature' | 'daemon' | 'eln' | 'wsl' | 'git' | 'port' | 'permissions';
+export interface DesktopDoctorCheck {
+  id: DesktopDoctorCheckId;
+  status: 'ok' | 'failed' | 'not-applicable';
+  cause: string;
+}
+export interface DesktopDoctorOptions {
+  appPath: string;
+  daemonUrl: string;
+  writablePath: string;
+  port: number;
+  platform?: NodeJS.Platform;
+  command?: (file: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>;
+  checkPort?: (port: number) => Promise<void>;
+  checkPermission?: (path: string) => Promise<void>;
+}
+
+/** Run every desktop probe independently; never mistake an unavailable probe for a healthy result. */
+export async function checkDesktopDoctor(options: DesktopDoctorOptions): Promise<DesktopDoctorCheck[]> {
+  const platform = options.platform ?? process.platform;
+  const command = options.command ?? (async (file: string, args: string[]) => {
+    const result = spawnSync(file, args, { encoding: 'utf8', timeout: 5000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
+    if (result.error) throw result.error;
+    return { code: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  });
+  const port = options.checkPort ?? (async (value: number) => {
+    const { createServer } = await import('node:net');
+    await new Promise<void>((resolve, reject) => {
+      const server = createServer();
+      server.once('error', reject);
+      server.listen(value, '127.0.0.1', () => server.close((error) => error ? reject(error) : resolve()));
+    });
+  });
+  const permission = options.checkPermission ?? (async (path: string) => {
+    const { access, constants } = await import('node:fs/promises');
+    await access(path, constants.W_OK);
+  });
+  const results: DesktopDoctorCheck[] = [];
+  const run = async (id: DesktopDoctorCheckId, action: () => Promise<DesktopDoctorCheck>) => {
+    try { results.push(await action()); }
+    catch (error) { results.push({ id, status: 'failed', cause: `${error instanceof Error ? error.message : String(error)}; inspect ${id} and retry.` }); }
+  };
+  const ok = (id: DesktopDoctorCheckId, cause: string): DesktopDoctorCheck => ({ id, status: 'ok', cause });
+  const fail = (id: DesktopDoctorCheckId, cause: string): DesktopDoctorCheck => ({ id, status: 'failed', cause });
+  const skip = (id: DesktopDoctorCheckId): DesktopDoctorCheck => ({ id, status: 'not-applicable', cause: `Not applicable on ${platform}.` });
+  await run('quarantine', async () => {
+    if (platform !== 'darwin') return skip('quarantine');
+    const r = await command('xattr', [options.appPath]);
+    if (r.code !== 0) return fail('quarantine', `Cannot inspect quarantine: ${r.stderr.trim() || `exit ${r.code}`}; check app access.`);
+    return r.stdout.split(/\s+/).includes('com.apple.quarantine')
+      ? fail('quarantine', 'App has a quarantine flag; review it in macOS Privacy & Security.') : ok('quarantine', 'No quarantine flag.');
+  });
+  await run('signature', async () => {
+    if (platform !== 'darwin' && platform !== 'win32') return skip('signature');
+    const encodedPath = Buffer.from(options.appPath, 'utf16le').toString('base64');
+    const script = `$path = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedPath}')); $signature = Get-AuthenticodeSignature -LiteralPath $path; if ($signature.Status -ne 'Valid') { [Console]::Error.WriteLine($signature.StatusMessage); exit 1 }`;
+    const r = platform === 'darwin'
+      ? await command('codesign', ['--verify', '--deep', '--strict', options.appPath])
+      : await command('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+    return r.code === 0 ? ok('signature', 'Signature verified.') : fail('signature', `Signature verification failed: ${r.stderr.trim() || `exit ${r.code}`}; reinstall a signed app.`);
+  });
+  await run('daemon', async () => {
+    const response = await (options.fetch ?? fetch)(new URL('/v1/health', options.daemonUrl), { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return fail('daemon', `Daemon health returned HTTP ${response.status}; start or inspect the daemon.`);
+    let body: unknown;
+    try { body = await response.json(); } catch { return fail('daemon', 'Daemon health response is not valid JSON; inspect the service on this address.'); }
+    if (!body || typeof body !== 'object' || !('ok' in body) || body.ok !== true || !('nexusVersion' in body) || typeof body.nexusVersion !== 'string' || !body.nexusVersion.trim()) {
+      return fail('daemon', 'Health response is not from Nexus; inspect the service on this address.');
+    }
+    return ok('daemon', 'Daemon health endpoint responded.');
+  });
+  for (const id of ['eln', 'git'] as const) await run(id, async () => {
+    const r = await command(id, ['--version']);
+    return r.code === 0 ? ok(id, `${id} is available.`) : fail(id, `${id} unavailable: ${r.stderr.trim() || `exit ${r.code}`}; install or repair ${id}.`);
+  });
+  await run('wsl', async () => {
+    if (platform !== 'win32') return skip('wsl');
+    const r = await command('wsl.exe', ['--status']);
+    return r.code === 0 ? ok('wsl', 'WSL is available.') : fail('wsl', `WSL unavailable: ${r.stderr.trim() || `exit ${r.code}`}; install or repair WSL.`);
+  });
+  await run('port', async () => {
+    try {
+      await port(options.port);
+      return ok('port', `Port ${options.port} is available.`);
+    } catch (error) {
+      const daemon = results.find((result) => result.id === 'daemon');
+      if ((error as NodeJS.ErrnoException)?.code === 'EADDRINUSE' && daemon?.status === 'ok') {
+        const url = new URL(options.daemonUrl);
+        const daemonPort = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+        if (url.hostname === '127.0.0.1' && daemonPort === options.port) {
+          return ok('port', `Port ${options.port} is occupied by the healthy daemon.`);
+        }
+      }
+      throw error;
+    }
+  });
+  await run('permissions', async () => { await permission(options.writablePath); return ok('permissions', 'Directory is writable.'); });
+  return results;
+}

@@ -787,10 +787,10 @@ export function runBootstrap(deps: DoctorCliDeps = {}): { ok: boolean; marker: s
   const plan = planDoctorFixes(fixes);
   const manual = plan.manual.map((item) => item.remedy).filter((line): line is string => Boolean(line)).slice(0, 2);
   const safeFixIds = new Set<DoctorFixItem['id']>(['install-path', 'static-tools']);
-  const pendingSafeRepair = plan.items.some((item) => safeFixIds.has(item.id) && item.status === 'fixable');
+  const pendingSafeRepair = plan.items.some((item) => safeFixIds.has(item.id) && item.status !== 'skipped');
   if (existsSync(marker) && existsSync(prefixMarker) && !pendingSafeRepair) return { ok: true, marker, manual };
   if (pendingSafeRepair) rmSync(prefixMarker, { force: true });
-  const results = applyDoctorFixes(fixes, true, new Set<DoctorFixItem['id']>(['install-path', 'static-tools']));
+  const results = applyDoctorFixes(fixes, true, safeFixIds);
   if (results.exitCode === 0) {
     mkdirSync(markerDir, { recursive: true });
     mkdirSync(prefix, { recursive: true });

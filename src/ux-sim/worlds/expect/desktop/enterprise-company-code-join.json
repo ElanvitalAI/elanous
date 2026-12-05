@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/enterprise-company-code-join": {
+      "expect": "green",
+      "reason": "The default desktop Space route joins Kyungdong as a member and reads the saved context. A failed write, failed confirmation read, empty code, and invalid code each keep the company context unconfirmed.",
+      "greenSince": "2026-12-05"
+    }
+  }
+}

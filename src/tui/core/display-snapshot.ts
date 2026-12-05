@@ -33,17 +33,28 @@ function isStubCandidate(row: SerializedMessage): boolean {
 }
 
 /** The snapshot entries for `displayed`, or null when the screen shows exactly the stored history (nothing to keep). */
+// ELN-TUI-TYPING-LATENCY — rows keep their object identity across incremental store reads, so each row is serialized
+// once per TUI run instead of twice per snapshot (15.5k rows on the OP seat). Rows are never mutated in place.
+const rowJsonCache = new WeakMap<object, string>();
+function rowJson(row: SerializedMessage): string {
+  const hit = rowJsonCache.get(row);
+  if (hit !== undefined) return hit;
+  const json = JSON.stringify(row);
+  rowJsonCache.set(row, json);
+  return json;
+}
+
 export function buildDisplaySnapshot(
   displayed: readonly SerializedMessage[],
   stored: readonly SerializedMessage[],
 ): SnapshotEntry[] | null {
   const storedJson = new Map<string, string>();
-  for (const row of stored) storedJson.set(transcriptRowId(row), JSON.stringify(row));
+  for (const row of stored) storedJson.set(transcriptRowId(row), rowJson(row));
   let sameAsStore = displayed.length === stored.length;
   const entries: SnapshotEntry[] = [];
   displayed.forEach((row, index) => {
-    const json = JSON.stringify(row);
-    if (sameAsStore && JSON.stringify(stored[index]) !== json) sameAsStore = false;
+    const json = rowJson(row);
+    if (sameAsStore && (stored[index] === undefined || rowJson(stored[index]!) !== json)) sameAsStore = false;
     if (isContextSummaryRow(row)) return;
     const id = transcriptRowId(row);
     entries.push(storedJson.get(id) === json && !isStubCandidate(row) ? { ref: id } : { row });
@@ -67,9 +78,11 @@ export function writeDisplaySnapshot(
       unlinkSync(file);
       return 'cleared';
     }
-    const body: DisplaySnapshotFile = { v: 1, sessionId, savedAt: now().toISOString(), entries };
+    // The same JSON as JSON.stringify(body), assembled from the cached row strings.
+    const head = JSON.stringify({ v: 1, sessionId, savedAt: now().toISOString() } satisfies Omit<DisplaySnapshotFile, 'entries'>);
+    const parts = entries.map((entry) => 'ref' in entry ? JSON.stringify(entry) : `{"row":${rowJson(entry.row)}}`);
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(body), 'utf-8');
+    writeFileSync(tmp, `${head.slice(0, -1)},"entries":[${parts.join(',')}]}`, 'utf-8');
     renameSync(tmp, file);
     return 'written';
   } catch {

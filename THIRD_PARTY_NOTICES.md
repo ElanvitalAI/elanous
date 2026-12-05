@@ -7,69 +7,76 @@ file records what they are, not a re-licensing of them.
 command that produces the table is at the bottom. Re-run it when
 `package.json` changes — a stale notices file is worse than none.
 
-📏 Measured 2026-09-20 against the installed
-`node_modules` tree of this repository.
+📏 Measured 2026-12-05 against the installed `node_modules` tree. This table covers direct dependencies only, not transitive dependencies or a particular distribution artifact.
 
-## Runtime dependencies — 32 packages
+## Direct runtime dependencies — 44 packages
 
 | License | Count |
-|---|---|
-| MIT | 14 |
-| Apache-2.0 | 12 |
-| ISC | 3 |
+|---|---:|
+| Apache-2.0 | 18 |
 | BSD-2-Clause | 1 |
 | BSD-3-Clause | 1 |
+| ISC | 4 |
+| MIT | 18 |
 | MPL-2.0 | 1 |
+| UNDECLARED | 1 |
 
-⚠️ **For legal review — the two that are not plain permissive:**
-
-- **`web-push` (MPL-2.0)** — Mozilla Public License 2.0 is a *file-level*
-  copyleft. elanous consumes it as an unmodified dependency, which does not
-  extend MPL to elanous's own files. If anyone ever vendors or patches its
-  sources, the modified files fall under MPL-2.0.
-- **Apache-2.0 packages (12)** — carry a patent grant
-  and a notice obligation. Since elanous is itself Apache-2.0 this is
-  aligned, but their NOTICE files (where present) must travel with any
-  redistribution that bundles them.
-
-| Package | Version | License |
+| Package | Installed version | License |
 |---|---|---|
-| `@agentclientprotocol/sdk` | 0.14.1 | Apache-2.0 |
-| `@aws-sdk/client-secrets-manager` | ^3.1043.0 | Apache-2.0 |
-| `@discordjs/voice` | ^0.19.2 | Apache-2.0 |
-| `@google-cloud/secret-manager` | ^6.1.2 | Apache-2.0 |
+| `@a2a-js/sdk` | 0.3.14 | Apache-2.0 |
+| `@agentclientprotocol/claude-agent-acp` | 0.114.0 | Apache-2.0 |
+| `@agentclientprotocol/sdk` | 2.12.0 | Apache-2.0 |
+| `@antv/infographic` | 0.2.20 | MIT |
+| `@aws-sdk/client-secrets-manager` | 3.1043.0 | Apache-2.0 |
+| `@aws-sdk/credential-provider-node` | 3.972.39 | Apache-2.0 |
+| `@discordjs/voice` | 0.19.2 | Apache-2.0 |
+| `@google-cloud/secret-manager` | 6.1.2 | Apache-2.0 |
 | `@google/gemini-cli` | 0.38.0 | Apache-2.0 |
-| `@google/genai` | ^1.51.0 | Apache-2.0 |
-| `@zed-industries/claude-code-acp` | 0.16.2 | Apache-2.0 |
-| `mermaidtui` | ^0.0.5 | Apache-2.0 |
-| `pdf-parse` | ^2.4.5 | Apache-2.0 |
-| `prism-media` | ^1.3.5 | Apache-2.0 |
-| `sharp` | ^0.34.5 | Apache-2.0 |
-| `xlsx` | ^0.18.5 | Apache-2.0 |
-| `mammoth` | ^1.12.0 | BSD-2-Clause |
-| `diff` | ^9.0.0 | BSD-3-Clause |
-| `libsodium-wrappers` | ^0.8.4 | ISC |
-| `node-cron` | ^4.2.1 | ISC |
-| `yaml` | ^2.8.3 | ISC |
-| `@antv/infographic` | ^0.2.20 | MIT |
-| `@xterm/headless` | ^6.0.0 | MIT |
-| `chalk` | ^5.4.1 | MIT |
-| `commander` | ^13.1.0 | MIT |
-| `node-pty` | ^1.1.0 | MIT |
-| `opusscript` | ^0.1.1 | MIT |
-| `rehype-sanitize` | ^6.0.0 | MIT |
-| `rehype-stringify` | ^10.0.1 | MIT |
-| `remark-gfm` | ^4.0.1 | MIT |
-| `remark-parse` | ^11.0.0 | MIT |
-| `remark-rehype` | ^11.1.2 | MIT |
-| `shiki` | ^4.0.2 | MIT |
-| `telegram` | ^2.26.22 | MIT |
-| `unified` | ^11.0.5 | MIT |
-| `web-push` | ^3.6.7 | MPL-2.0 |
+| `@google/genai` | 1.51.0 | Apache-2.0 |
+| `@smithy/hash-node` | 4.2.14 | Apache-2.0 |
+| `@smithy/signature-v4` | 5.3.14 | Apache-2.0 |
+| `@xterm/headless` | 6.0.0 | MIT |
+| `chalk` | 5.6.2 | MIT |
+| `commander` | 13.1.0 | MIT |
+| `diff` | 9.0.0 | BSD-3-Clause |
+| `fast-xml-parser` | 5.7.2 | MIT |
+| `fuzzysort` | 4.0.2 | MIT |
+| `google-auth-library` | 10.6.2 | Apache-2.0 |
+| `iconv-lite` | 0.7.2 | MIT |
+| `jsdom` | 25.0.1 | MIT |
+| `libsodium-wrappers` | 0.8.4 | ISC |
+| `mammoth` | 1.12.0 | BSD-2-Clause |
+| `mermaid` | 11.4.1 | MIT |
+| `mermaidtui` | 0.0.5 | Apache-2.0 |
+| `node-cron` | 4.2.1 | ISC |
+| `opusscript` | 0.1.1 | MIT |
+| `parse5` | 8.1.1 | MIT |
+| `pdf-parse` | 2.4.5 | Apache-2.0 |
+| `prism-media` | 1.3.5 | Apache-2.0 |
+| `qrcode-terminal` | 0.12.0 | UNDECLARED |
+| `rehype-sanitize` | 6.0.0 | MIT |
+| `rehype-stringify` | 10.0.1 | MIT |
+| `remark-gfm` | 4.0.1 | MIT |
+| `remark-parse` | 11.0.0 | MIT |
+| `remark-rehype` | 11.1.2 | MIT |
+| `semver` | 7.7.4 | ISC |
+| `sharp` | 0.34.5 | Apache-2.0 |
+| `shiki` | 4.0.2 | MIT |
+| `typescript` | 5.9.3 | Apache-2.0 |
+| `unified` | 11.0.5 | MIT |
+| `web-push` | 3.6.7 | MPL-2.0 |
+| `xlsx` | 0.18.5 | Apache-2.0 |
+| `yaml` | 2.8.3 | ISC |
 
-⛔ **UNDECLARED count: 0.** A package with no
-declared license is not "probably MIT" — it is unlicensed until its
-author says otherwise.
+## Optional direct dependencies
+
+| Package | Installed version | License |
+|---|---|---|
+| `telegram` | 2.26.22 | MIT |
+
+`UNDECLARED` means the installed manifest does not declare a license; it is not an inference about the terms. Optional dependencies and their transitive dependencies require separate distribution review.
+
+For legal review: `web-push` uses MPL-2.0, a file-level copyleft; modified MPL-covered files may carry obligations. Apache-2.0 dependencies may also carry NOTICE obligations when redistributed.
 
 ## In-source attribution
 
@@ -89,12 +96,19 @@ question, tracked by `scripts/provenance-audit.ts`.
 bun install                      # node_modules must be present
 python3 - <<'EOF'
 import json, os
+from collections import Counter
 d = json.load(open('package.json'))
-for name, ver in sorted(d['dependencies'].items()):
-    p = os.path.join('node_modules', *name.split('/'), 'package.json')
-    try:    lic = json.load(open(p)).get('license') or 'UNDECLARED'
-    except Exception: lic = 'UNDECLARED'
-    print(f'{lic}\t{name}\t{ver}')
+for kind in ('dependencies', 'optionalDependencies'):
+    rows = []
+    for name in sorted(d.get(kind, {})):
+        path = os.path.join('node_modules', *name.split('/'), 'package.json')
+        with open(path) as f:
+            installed = json.load(f)
+        rows.append((name, installed['version'], installed.get('license') or 'UNDECLARED'))
+    print(f'\n{kind}: {len(rows)}')
+    print('license counts:', dict(sorted(Counter(row[2] for row in rows).items())))
+    for name, version, license in rows:
+        print(f'| `{name}` | {version} | {license} |')
 EOF
 
 # in-source attribution count
@@ -102,5 +116,4 @@ rg -ci 'ported from|adapted from|derived from|copied from' \
    src/ scripts/ skills/ --glob '!*.test.ts' | awk -F: '{s+=$NF} END{print s+0}'
 ```
 
-Development-only dependencies (6) are not redistributed and are
-therefore not listed.
+Development-only dependencies are not included in this direct-runtime measurement.

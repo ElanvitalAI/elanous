@@ -938,13 +938,23 @@ async function runLocalChatTurnOnce(
     const { loadFreshCodexAuthState, readCodexOwnerMirrorForRun } = await import('../oauth/codex.js');
     const { shouldUseCodexOwnerMirror } = await import('../oauth/codex-owner-mirror.js');
     const remote = shouldUseCodexOwnerMirror(effectiveCfg);
+    let selectedStoreKey: string | undefined;
     await preflightNextTuiAuth(effectiveCfg, {
-      load: async () => remote ? readCodexOwnerMirrorForRun().state : loadFreshCodexAuthState(),
+      load: async () => remote ? readCodexOwnerMirrorForRun().state
+        : loadFreshCodexAuthState({ onSelectedAccount: (storeKey) => { selectedStoreKey = storeKey; } }),
       request: () => requestOwnerMirrorOnce(effectiveCfg),
       observe: (reason, requested) => {
         try { debug.log('llm.auth', 'next-tui-mirror-request', { reason, requested }); }
         catch { /* observation cannot block the turn */ }
       },
+      // CODEX-OWNER-SELF-REFRESH — the owner refreshes locally and rotates; it never asks itself for a mirror.
+      ...(remote ? {} : { owner: {
+        recover: async () => (await import('./next-auth-owner-recovery.js')).recoverOwnerCodexAuthLive(selectedStoreKey),
+        observe: (result, reason) => {
+          try { debug.log('llm.auth', 'next-tui-owner-recovery', { reason, ...result }, result.ok ? {} : { level: 'warn' }); }
+          catch { /* observation cannot block the turn */ }
+        },
+      } }),
     });
   }
   // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — a glm turn without a Z.ai Coding Plan key shows that reason

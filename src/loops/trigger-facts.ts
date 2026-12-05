@@ -4,6 +4,8 @@
  * A fact is a named, structured value read from state the system already writes — never parsed from prose:
  *   release.*        — the active release graph run (`{stateRoot}/release-graph/<v>/state.json` + `<v>-rehearsal`)
  *   res.lease.<h>.live · res.host.<h>.ready — the RES graph state (`{seatState}/RES/graph-state`)
+ *   res.lease.absorb.live — the same fact for the host the registry tags role:release-absorb (HOSTS-FROM-REGISTRY-TAGS ·
+ *                    a trigger names the role, never a host) · undefined when no host carries the tag
  * Time expressions («release.cutAt - 2h») resolve against these facts, so a trigger follows the release schedule
  * instead of a hard-coded wall clock. Pure reads; a missing source = the fact is undefined (never guessed).
  */
@@ -119,8 +121,25 @@ export function liveRailInputs(seatState: string): RailFactInputs {
   return out;
 }
 
-export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState)): Facts {
-  return { ...releaseFacts(stateRoot, now), ...resFacts(join(seatState, 'RES', 'graph-state'), now), ...railFacts(rail) };
+export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState), absorbHost: () => string | null = registryAbsorbHost): Facts {
+  const res = resFacts(join(seatState, 'RES', 'graph-state'), now);
+  return { ...releaseFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...railFacts(rail) };
+}
+
+/** Pure: `res.lease.absorb.live` = the per-host lease fact of the registry's absorb host — undefined when no host carries the tag
+ *  or it has no lease row (unknown keeps a condition closed, exactly like the per-host fact). */
+export function roleLeaseFacts(res: Facts, absorbHost: string | null): Facts {
+  return { 'res.lease.absorb.live': absorbHost ? res[`res.lease.${absorbHost}.live`] : undefined };
+}
+
+function registryAbsorbHost(): string | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rt = require('../res-graphs/release-traffic.js') as typeof import('../res-graphs/release-traffic.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+    return rt.trafficHostsFromRegistry(rf.resourceFacts()).absorb;
+  } catch { return null; }
 }
 
 /**

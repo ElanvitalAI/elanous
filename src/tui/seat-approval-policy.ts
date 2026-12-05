@@ -188,6 +188,60 @@ export interface SeatApprovalPorts {
 
 const opOutcome = (decision: SeatApprovalOpDecision): ApprovalOutcome => decision.approved ? APPROVAL_APPROVED : { approved: false, reason: 'declined' };
 
+// ── DELEGATED-APPROVAL-FORMAL (0.4.3 · 칸 DELEGATED-APPROVAL-FORMAL) ──────────────────────────────────────
+// 런 닥터 같은 감독자가 OP 대신 안전 승인을 남기는 «정식» 경로. 합성 영수(source 'loop-agent')는 승인 문이 되려면
+// ① 권한 선언 — OP 단일작성 파일 seat-state/OP/delegated-approvers 에 등재된 agent
+// ② 원장 기록 — reason 표식 «DELEGATED-APPROVAL <AGENT> safe-approve <RULE>»(감독자 자기 원장 행과 함께 남는다)
+// 를 모두 갖춰야 한다. 파괴 명령 제외는 감독자 몫의 safe_approval 판정(approvalVerdict · deny_literals)이 이미 하고
+// 위임은 그 통과분만 건드린다. 선언 없는 우회 합성 영수는 무시·보고 — 승인 문은 여전히 사람(OP) 몫(보안 판정 대상).
+/** Reason marker head of a formal delegated-approval receipt (one concrete string — never derived from message text). */
+export const DELEGATED_APPROVAL_REASON_HEAD = 'DELEGATED-APPROVAL ';
+
+export interface DelegatedApprovalReceipt { readonly agent: string; readonly rule: string }
+
+/** Parse the formal delegated-approval reason marker — `DELEGATED-APPROVAL <AGENT> safe-approve <RULE>`. */
+export function parseDelegatedApprovalReason(reason: string | undefined): DelegatedApprovalReceipt | null {
+  if (typeof reason !== 'string' || !reason.startsWith(DELEGATED_APPROVAL_REASON_HEAD)) return null;
+  const match = /^([A-Z0-9][A-Z0-9-]*) safe-approve (.+)$/.exec(reason.slice(DELEGATED_APPROVAL_REASON_HEAD.length));
+  return match === null ? null : { agent: match[1]!, rule: match[2]!.trim() };
+}
+
+/** OP 의 위임 승인자 선언(seat-state/OP/delegated-approvers · OP 만 쓴다 · 한 줄에 agent id 하나 · `#` 뒤는 주석).
+ *  없거나 읽을 수 없거나 심볼릭 링크면 빈 집합 — 위임 없음(fail-closed). */
+export function readDelegatedApprovers(seatStateRoot: string): ReadonlySet<string> {
+  const { readFileSync, lstatSync } = require('node:fs') as typeof import('node:fs');
+  const { join } = require('node:path') as typeof import('node:path');
+  try {
+    const file = join(seatStateRoot, 'OP', 'delegated-approvers');
+    if (!lstatSync(file).isFile()) return new Set<string>();
+    const out = new Set<string>();
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      const id = line.split('#')[0]!.trim().toUpperCase();
+      if (id) out.add(id);
+    }
+    return out;
+  } catch { return new Set<string>(); }
+}
+
+/** One receipt row as the decision door sees it (structural fields only). */
+export interface SeatApprovalReceiptRow { readonly state: string; readonly source: string; readonly reason?: string; readonly at: string }
+
+/** 승인 문 판정(순수): 사람 영수(source ≠ 'loop-agent' · accepted/rejected)는 그대로 결정, 합성 영수는 정식 위임만.
+ *  영수는 원장 순서(오름차순)로 보고 «마지막 유효 결정»이 이긴다. 위임 아닌 합성 영수(거부 포함)는 결정이 아니다. */
+export function seatApprovalReceiptDecision(rows: readonly SeatApprovalReceiptRow[], declaredAgents: ReadonlySet<string>): SeatApprovalOpDecision | null {
+  let decided: SeatApprovalOpDecision | null = null;
+  for (const row of rows) {
+    if (row.state !== 'accepted' && row.state !== 'rejected') continue;
+    if (row.source === 'loop-agent') {
+      const formal = parseDelegatedApprovalReason(row.reason);
+      if (row.state === 'accepted' && formal !== null && declaredAgents.has(formal.agent)) decided = { approved: true, atMs: Date.parse(row.at) };
+      continue;
+    }
+    decided = { approved: row.state === 'accepted', atMs: Date.parse(row.at) };
+  }
+  return decided;
+}
+
 // ── #15 APPROVAL-REQUEST-PLAINTEXT (SEAT-MAIL-EXCHANGE-FIX-1119): the ask-op mail body carries the command itself,
 // secrets masked — 경로·크기·이유 stay readable so OP can actually judge (the #92648 오탐 lesson: «echo "rm -rf x"»
 // must be visible) — and the sha256 audit hash stays appended to tie the masked text back to the audited original.
@@ -356,13 +410,19 @@ export function seatApprovalLedgerPorts(seat: string, deps: { msgPath?: string; 
   // 목록 세대 상태(프로세스 안): version 은 단조 증가 · 한 번 철회된 항목 ID 는 되살아나면 거부(Bloom 5 ⑥).
   let lastVersion: number | null = null;
   const tombstones = new Map<string, number>();
+  const strayWarned = new Set<number>();
   return {
     postRequest: body => { const store = open(); try { return store.post({ from: seat, to: 'OP', body, intent: 'request' }).id; } finally { store.close(); } },
     readDecision: mailId => {
       const store = open();
       try {
-        const decided = store.listReceipts({ messageId: mailId }).filter(r => r.recipient === 'OP' && (r.state === 'accepted' || r.state === 'rejected')).at(-1);
-        return decided === undefined ? null : { approved: decided.state === 'accepted', atMs: Date.parse(decided.at) };
+        const rows = store.listReceipts({ messageId: mailId }).filter(r => r.recipient === 'OP');
+        const declared = readDelegatedApprovers(root);
+        const decision = seatApprovalReceiptDecision(rows, declared);
+        // DELEGATED-APPROVAL-FORMAL: 선언 없는 합성 accepted 영수는 결정이 아니라 사건 — 한 우편마다 한 번 보고.
+        const stray = rows.find(r => r.source === 'loop-agent' && r.state === 'accepted' && parseDelegatedApprovalReason(r.reason) === null);
+        if (stray !== undefined && !strayWarned.has(mailId)) { strayWarned.add(mailId); report('synthetic-receipt-ignored', { seat, mailId, reason: stray.reason?.slice(0, 120) ?? '' }); }
+        return decision;
       } finally { store.close(); }
     },
     extraAllowShapes: () => {

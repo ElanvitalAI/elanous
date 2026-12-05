@@ -12,10 +12,11 @@
 //   claude — `_meta.systemPrompt` (string) replaces the Claude Code preset and
 //            `_meta.disableBuiltInTools: true` removes built-in tools; user MCP
 //            servers still load unless `strictMcpConfig` with no servers is set.
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AcpBackendSpec } from '../../acp/backend-registry.js';
 import { catalogRouteModelId } from '../../kit/resource-facts/llm-catalog.js';
 
@@ -33,7 +34,7 @@ export interface AcpLlmBackendProfile {
   /** What the user runs to sign in (user-facing). */
   loginHint: string;
   /** Where the executable is looked for by the cheap «installed?» check (no spawn). `~` = home. */
-  bin: { command: string; extra: readonly string[] };
+  bin: { command: string; extra: readonly string[]; npmPackage?: string };
   /** The ACP executable. Resolved lazily so importing this file spawns nothing. */
   spec: () => Promise<AcpBackendSpec>;
   /** Where the system prompt goes in `session/new` `_meta`: dotted path · `replace` = whole prompt, `append` = after the vendor prompt. */
@@ -175,7 +176,7 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
     id: 'claude',
     product: 'Claude Code',
     loginHint: 'run `claude` in a terminal and use /login',
-    bin: { command: 'claude-agent-acp', extra: ['~/.local/bin/claude-agent-acp'] },
+    bin: { command: 'claude-agent-acp', extra: ['~/.local/bin/claude-agent-acp'], npmPackage: '@agentclientprotocol/claude-agent-acp' },
     spec: async () => (await import('../../acp/backend-registry.js')).getAcpBackend('claude', { skipEnvGate: true }),
     systemPrompt: { path: ['systemPrompt'], mode: 'replace' },
     // persistSession: the vendor keeps the transcript (under the private empty cwd) so a closed or
@@ -277,13 +278,23 @@ export function mcpToolMatcher(profile: AcpLlmBackendProfile, server: string, to
   };
 }
 
+/** ACP-TOOL-CALL-NAMES — the caller's instructions name its tools bare (`RunShell` · `MsgPost`), but a backend that
+ *  prefixes MCP tools (claude: `mcp__elanous__RunShell`) only runs the prefixed name: a bare call is «No such tool
+ *  available» (eln OP 12-05: 18 such failures in 3 h). One line maps the names; null when the backend calls tools bare. */
+export function toolCallNameNote(profile: AcpLlmBackendProfile, mcpServer: string): string | null {
+  if (profile.mcp.toolLabel.from !== 'claudeToolName') return null;
+  const example = mcpToolLabel(profile, mcpServer, 'RunShell');
+  return `Tool names: every tool named in these instructions is served by the MCP server "${mcpServer}" — call it by its full name (RunShell → ${example}); a bare name is not available.`;
+}
+
 /** The `session/new` `_meta` for one call: the backend's fixed meta plus the system prompt at its declared path.
  *  `mcpServer` = the name our tools are served under (native tool calling) — adds the backend's MCP meta and the tools preamble. */
 export function buildSessionMeta(profile: AcpLlmBackendProfile, system: string, mcpServer?: string): Record<string, unknown> {
   const meta = structuredClone(profile.sessionMeta) as Record<string, unknown>;
   if (mcpServer) deepMerge(meta, fillServer(profile.mcp.sessionMeta, mcpServer) as Record<string, unknown>);
   const preamble = mcpServer ? MCP_TOOLS_PREAMBLE.replace('"elanous"', `"${mcpServer}"`) : PURE_LLM_PREAMBLE;
-  const prompt = profile.toolsOff === 'deny' || !system ? [preamble, system].filter(Boolean).join('\n\n') : system;
+  const base = profile.toolsOff === 'deny' || !system ? [preamble, system].filter(Boolean).join('\n\n') : system;
+  const prompt = mcpServer ? [base, toolCallNameNote(profile, mcpServer)].filter(Boolean).join('\n\n') : base;
   let node = meta;
   profile.systemPrompt.path.forEach((key, index) => {
     if (index === profile.systemPrompt.path.length - 1) { node[key] = prompt; return; }
@@ -331,19 +342,74 @@ export function modelWithEffort(profile: AcpLlmBackendProfile, model: string, ef
 
 export { MCP_TOOLS_PREAMBLE, PURE_LLM_PREAMBLE };
 
+export interface AcpBackendInstalledOpts {
+  /** Module URL (or path) to resolve `node_modules/.bin` and `npmPackage` from (default `import.meta.url`). */
+  readonly fromUrl?: string | URL;
+}
+
+function collectNodeModulesBinCandidates(startDir: string, command: string): string[] {
+  const out: string[] = [];
+  let cur = resolve(startDir);
+  while (true) {
+    out.push(join(cur, 'node_modules', '.bin', command));
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return out;
+}
+
+function resolveNpmPackageBin(npmPackage: string, command: string, fromUrl: string | URL): string | null {
+  try {
+    const pkgJsonPath = createRequire(fromUrl).resolve(`${npmPackage}/package.json`);
+    const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { bin?: string | Record<string, string> };
+    const rel = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.[command];
+    return rel ? resolve(dirname(pkgJsonPath), rel) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 const installedCache = new Map<string, { at: number; ok: boolean }>();
 
-/** Cheap «is the CLI here?» — PATH plus declared locations, plus the copy bundled in this install's node_modules/.bin. No spawn; cached 60 s. */
-export function acpBackendInstalled(profile: AcpLlmBackendProfile, env: NodeJS.ProcessEnv = process.env): boolean {
-  const hit = installedCache.get(profile.id);
-  if (hit && Date.now() - hit.at < 60_000) return hit.ok;
+/** @internal test seam */
+export function _resetAcpBackendInstalledCacheForTest(): void {
+  installedCache.clear();
+}
+
+/** Cheap «is the CLI here?» — PATH plus declared locations, plus ancestor node_modules/.bin (non-hoisted & hoisted) and npmPackage bin. No spawn; cached 60 s. */
+export function acpBackendInstalled(
+  profile: AcpLlmBackendProfile,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  opts: AcpBackendInstalledOpts = {},
+): boolean {
+  const useCache = env === process.env && opts.fromUrl === undefined;
+  const cacheKey = `${profile.id}\0${profile.bin.command}\0${profile.bin.npmPackage ?? ''}`;
+  if (useCache) {
+    const hit = installedCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < 60_000) return hit.ok;
+  }
+  const rawFrom = opts.fromUrl ?? import.meta.url;
+  const fromUrl = typeof rawFrom === 'string' && !rawFrom.startsWith('file:') ? pathToFileURL(resolve(rawFrom)) : rawFrom;
+  const fromDir = dirname(fileURLToPath(fromUrl));
   const home = env.HOME ?? homedir();
+  const pkgBin = profile.bin.npmPackage ? resolveNpmPackageBin(profile.bin.npmPackage, profile.bin.command, fromUrl) : null;
   const candidates = [
     ...(env.PATH ?? '').split(delimiter).filter(Boolean).map((dir) => join(dir, profile.bin.command)),
     ...profile.bin.extra.map((p) => (p.startsWith('~/') ? join(home, p.slice(2)) : p)),
-    fileURLToPath(new URL(`../../../node_modules/.bin/${profile.bin.command}`, import.meta.url)),
+    ...collectNodeModulesBinCandidates(fromDir, profile.bin.command),
+    ...(pkgBin ? [pkgBin] : []),
   ];
-  const ok = candidates.some((path) => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } });
-  installedCache.set(profile.id, { at: Date.now(), ok });
+  const ok = candidates.some(isExecutableFile);
+  if (useCache) installedCache.set(cacheKey, { at: Date.now(), ok });
   return ok;
 }

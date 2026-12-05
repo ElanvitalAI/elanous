@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ACP-BACKEND-HOISTED-BIN
+    module: src/ux-sim/sim-world/ops/acp-backend-hoisted-bin.ts

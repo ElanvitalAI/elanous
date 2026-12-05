@@ -57,6 +57,8 @@ export function reconcileAgentOutputStatuses(
   messages: readonly SerializedMessage[],
   tasks: readonly BackgroundTaskSnapshot[] = [],
 ): AgentDisplay[] {
+  // ELN-TUI-TYPING-LATENCY — nothing to reconcile: skip the two passes over every row (15k on the OP seat, every frame).
+  if (current.length === 0) return [];
   const statuses = new Map(current.map((item) => [item.id, item.status]));
   const callByTaskId = new Map<string, string>();
   for (const message of messages) {

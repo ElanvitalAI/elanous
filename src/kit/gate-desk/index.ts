@@ -193,9 +193,14 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const again = cur.status === 'cancelled'
         || ((cur.status === 'lost' || cur.status === 'failed') && cur.attempt < kind.maxAttempts)
-        || (cur.status === 'done' && cur.result?.rc !== 0 && nowMs - ended >= minutes(kind.retryAfterMin));
+        || (cur.status === 'done' && cur.result?.rc !== 0 && nowMs - ended >= minutes(kind.retryAfterMin))
+        // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a requester's NEW infra retry (params.infra_retry moved) of a failed run goes now — the
+        // runner failed (no measurement), so the retry window meant for a real red does not apply; the requester bounds the count
+        || (cur.status === 'done' && cur.result?.rc !== 0 && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry);
       if (!again) return { job: cur, reused: true, requeued: false };
-      const attempt = cur.status === 'done' ? cur.attempt : cur.attempt + 1;
+      // an infra retry is a new run the requester must collect (collect marks per attempt) — it counts as one
+      const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
+      const attempt = cur.status === 'done' && !infraRetry ? cur.attempt : cur.attempt + 1;
       const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now };
       store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status });
       return { job: next, reused: false, requeued: true };
@@ -354,7 +359,11 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     if (!m) return null;
     const reg = kind.hostRegistry ? registry : null;
     const rank = laneOrder.get(kind.lane);
-    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h)))
+    // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: params.avoid_hosts (comma list) = hosts the job's runner failed on — another host first;
+    // only when no other host is in the lane's room at all does an avoided one take it (never a job stuck forever)
+    const avoid = new Set((job.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean));
+    const others = avoid.size ? [...m.keys()].some((h) => !avoid.has(h) && (!reg || reg.has(h))) : false;
+    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h)) && !(others && avoid.has(h)))
       .sort((a, b) => b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
     if (!best) return null;
     m.set(best[0], best[1] - kind.slots);

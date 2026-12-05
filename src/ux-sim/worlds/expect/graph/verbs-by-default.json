@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/VERBS-DEFAULT-WATCH": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the watch verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-RESEARCH": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the research verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-DECIDE": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the decide verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-MAKE": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the make verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-EXECUTE": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the execute verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-VERIFY": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the verify verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-REMEMBER": {
+      "expect": "green",
+      "reason": "A default composition resolves and visits the remember verb.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-UNKNOWN-UNIT": {
+      "expect": "green",
+      "reason": "The task refuses an unresolved unit before launch.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-FAILED-VERB": {
+      "expect": "green",
+      "reason": "A failed decision reaches autopsy and the failure terminal.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+executable: higgsfield
+secret: higgsfield.oauth
+credentialsEnv: HIGGSFIELD_CREDENTIALS_PATH
+configEnv: HIGGSFIELD_CONFIG_PATH
+workspaceEnv: HIGGSFIELD_WORKSPACE_ID
+fileExtensions: [.png, .jpg, .jpeg, .webp, .gif, .mp4, .mov, .webm, .mp3, .wav, .m4a, .pdf]
+env:
+  HIGGSFIELD_DISABLE_TELEMETRY: "1"
+  HIGGSFIELD_NO_UPDATE_CHECK: "1"
+timeoutMs: 60000
+approvalAboveCredits: 45

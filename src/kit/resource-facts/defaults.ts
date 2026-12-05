@@ -3,7 +3,7 @@
 // This is the one place in src/ allowed to spell host / account / model names and expiry dates (resource-facts ratchet).
 import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
 
-type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu'> & { ncpu?: number | null };
+type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'registryHealth' | 'guardian'> & { ncpu?: number | null };
 
 /** Host census 11-27 — the last-resort seed only (every use is logged «default used»). Office and cloud hosts alike are
  *  capacity hosts; whether one answers is the guardian's probe (host-availability.yaml), not this list (CLOUD-HQ-FORMAL). */

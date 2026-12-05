@@ -5,7 +5,14 @@ import type { Versions } from '../directives/version-at.js';
 export type DecisionCategory = 'secret' | 'publish' | 'money' | 'security' | 'scope' | 'irreversible' | 'other';
 /** Old track letters (S·T·F·O) stay readable; seat names (OP·MK·TC·UX) are the current identities. */
 export type DecisionTrack = 'S' | 'T' | 'F' | 'O' | 'OP' | 'MK' | 'TC' | 'UX';
-export interface DecisionOption { key: string; label: string; consequence: string }
+export interface DecisionOption {
+  key: string; label: string; consequence: string;
+  /** LAND-REVIEW-WAIVER-DELEGATION — reason chips: choosing this option on a card asks for one of these (or a typed reply) and
+   *  the chosen reason becomes the decision note. Absent = the option decides on one tap, as before. */
+  reasons?: string[];
+  /** Card v2: a pre-written reason for this option (e.g. an AI draft) — one tap «… · 🤖 AI 사유로» decides with it as the note. */
+  defaultReason?: string;
+}
 export type Recommendation = { option: string; why: string } | { skipped: true; reason: string };
 /** DECISION-LEDGER-HUMAN-AUTH PR-1 — where a human decision came in. A provenance tag, not a proof (see the design). */
 export const HUMAN_DECISION_VIA = ['telegram', 'discord', 'slack', 'webpush', 'slash', 'pwa', 'cli'] as const;

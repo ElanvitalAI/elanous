@@ -55,6 +55,7 @@ wake:
     - 런 실패(run-ledger stop·run-status failed)
     - changed-tsc exit 124
     - 멈춘 손(승인 창 · 외부 결정 · 판정/착지/pregate 대기 · 무출력) — max_wait 로 5분마다 본다
+    - 칸 막힘(steward/cell-blocks.jsonl · work:blocked) — 무엇을 기다리는지로 분류해 치유자 한 번 → 한 단계 위 → COS (graphs/policies/block-heal.yaml)
   max_wait_min: 5
 heartbeat_every_min: 10
 voice:
@@ -77,6 +78,7 @@ policies:
   rail_window_min: 20
   loop_normalize_attempts: 2
   loop_case_sla_min: 60
+  dead_loop_retry_min: 60
   act_grace_min: 0
   lesson_repeat_min: 3
   reflect_window_min: 60
@@ -101,3 +103,5 @@ policies:
   brain_timeout_sec: 90
   brain_picks_max: 3
   brain_choice_hands_max: 6
+  block_resolve_p50_max_min: 60
+  deputy_takeover_max_min: 15

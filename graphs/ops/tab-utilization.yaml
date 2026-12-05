@@ -6,7 +6,7 @@ policy:
   max_buffer_bytes: 2097152
 loop:
   title: Tab Utilization
-  root: 자원·운영국
+  root: 자원국
   description: Observe tab activity and unread mail, assign one eligible P0 yellow cell, and escalate failed or unacknowledged starts.
   owner: MVP-B
   trigger:

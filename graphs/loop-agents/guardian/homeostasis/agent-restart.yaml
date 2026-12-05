@@ -1,0 +1,12 @@
+# Prescription action `request-restart` (ladder step ③ · 대표 11:41) — the prescribed agent's sanctioned restart door (agent.yaml
+# homeostasis doors.restart · through the eln CLI of this package · never a process kill).
+playbook_id: guardian-agent-restart
+duty: request-restart
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: restart
+nodes:
+  - { node_id: restart, op: agent.restart }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: restart, on: outcome, map: { '*': done } }

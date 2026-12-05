@@ -6,7 +6,7 @@
 // A: `probeHost` reads 1-min load and ncpu (local or one ssh, 10 s bound); `pickHost` takes the reachable, unreserved
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
-import { MEM_AVAIL_KB, memGb } from '../kit/resource-facts/capacity';
+import { MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb } from '../kit/resource-facts/capacity';
 import { spawnSync } from 'node:child_process';
 import { cpus, freemem, hostname, loadavg } from 'node:os';
 import { debug } from '../debug/log.js';
@@ -15,6 +15,7 @@ import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js'
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
+import { diskHoldOf } from '../kit/reap/hand-wt-age.js';
 
 /** Paid VMs only as a last resort and never auto-started here (cloud set · the facts' `paid` flag is the routing truth).
  *  CLOUD-HQ-FORMAL (대표 12-03): the probe set and «which host is the HQ» come from resource facts (kit/resource-facts
@@ -25,6 +26,8 @@ export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
 export interface HostProbe { readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
   /** HOST-CAPACITY-ORDER: free RAM (GB · Linux MemAvailable · macOS free+inactive+speculative pages) · absent = unread */
   readonly memAvailGb?: number | null;
+  /** Available bytes on the home filesystem, in MiB; null means measurement failed. */
+  readonly diskFreeMb?: number | null;
   /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
   readonly hq?: boolean }
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
@@ -47,19 +50,19 @@ export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boole
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
 /** Live probe: this machine directly (OS hostname or its HQ identity), a tailnet-offline host without ssh (CLOUD-HQ-FORMAL ·
  *  replaces the ssh ProxyCommand hack), others over one ssh (BatchMode · 10 s). Never throws. */
-export function probeHost(host: string): HostProbe {
+export function probeHost(host: string, deps: { ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string } = {}): HostProbe {
   let me = short(hostname());
   try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
-  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30) };
+  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb() };
   try {
     const { liveTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
-    if (liveTailnetPresence(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
+    if ((deps.tailnetPresence ?? liveTailnetPresence)(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
   } catch { /* no tailnet view → the ssh probe decides */ }
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; ${MEM_AVAIL_KB}`], { encoding: 'utf8', timeout: 10_000 });
+  const r = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}'`], { encoding: 'utf8', timeout: 10_000 });
   if (r.status !== 0) return { host, reachable: false, load1: null, ncpu: null, why: (r.stderr || r.error?.message || `rc ${r.status}`).trim().slice(0, 80) };
   const lines = (r.stdout ?? '').trim().split('\n');
   const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
-  return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]) } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
+  return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]) } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
 }
 
 // ── 임대관 host facts → WORLD-REGISTRY (CEO 10:5x «machines must be routed by the ledger») ──────────────────────
@@ -127,7 +130,11 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const id = `${isPaid(p.host) ? 'vm' : 'host'}:${p.host}`;
     const meta = actors.find(a => a.id === id)?.meta;
     const prev = prevFacts(meta);
-    const next = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta), prev, policy);
+    // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
+    // hand placement and pregate) until the same pass releases it — the maintenance window's note wins when both hold.
+    const disk = diskHoldOf(meta);
+    const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, prev, policy);
+    const next = disk && !inWindow(meta) ? { ...base, healthNote: `disk pressure — ${disk.why}`.slice(0, 160) } : base;
     if (!factsChanged(prev, next)) return [];
     return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });

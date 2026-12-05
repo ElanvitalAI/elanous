@@ -22,7 +22,7 @@ export const butlerHome = (stateRoot: string, agent: string = BUTLER_ID): string
 
 export interface Case {
   readonly at: string;
-  readonly kind: 'spawn' | 'world' | 'reap' | 'route' | 'hand-propose' | 'hand-scale-down' | 'paid-escalate' | 'probe' | 'sign' | 'escalation-withdrawn' | 'e4-run' | 'sim-run' | 'pregate-light' | 'main-red' | 'fu-line-fallback' | 'off-target' | 'sign-refused' | 'sign-deferred' | 'door-block' | 'not-signed' | 'jud-wake' | 'jud-wake-escalate' | 'verify-failed' | 'escalate-cell' | 'hold-expire' | 'hold-propose' | 'hold-escalate' | 'hand-freed' | 'hand-answer' | 'hand-escalate' | 'voice' | 'lesson' | 'digest' | 'level' | 'elan-pick' | 'elan-organ'
+  readonly kind: 'spawn' | 'world' | 'reap' | 'route' | 'hand-propose' | 'hand-scale-down' | 'paid-escalate' | 'probe' | 'sign' | 'escalation-withdrawn' | 'e4-run' | 'sim-run' | 'sim-infra-retry' | 'infra-card' | 'pregate-light' | 'main-red' | 'fu-line-fallback' | 'off-target' | 'sign-refused' | 'sign-deferred' | 'door-block' | 'not-signed' | 'jud-wake' | 'jud-wake-escalate' | 'verify-failed' | 'escalate-cell' | 'hold-expire' | 'hold-propose' | 'hold-escalate' | 'hand-freed' | 'hand-answer' | 'hand-escalate' | 'voice' | 'lesson' | 'digest' | 'level' | 'elan-pick' | 'elan-organ'
     // JUD-LOOP-STANDARDS (graphs/policies/judge-standards.yaml): veto HOLD + L0 card · author review · policy HOLD lifted · must-only return · L0 card
     | 'standard-veto' | 'standard-review' | 'standard-lift' | 'standard-return' | 'standard-card'
     // JUDGE-STANDARD-ONE-YAML: a JUD refusal stricter than evidence_standard without a policy key → dispute ⊕ sign ⊕ FU request

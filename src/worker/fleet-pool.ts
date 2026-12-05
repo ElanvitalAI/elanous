@@ -255,6 +255,8 @@ export interface WorkSize {
   readonly needsWorkspace?: boolean;
   /** A person answers along the way. */
   readonly humanInLoop?: boolean;
+  /** The decompose graph ended in terminal 'indivisible' (lane decompose:indivisible) — big but no valid split: never a capsule. */
+  readonly indivisible?: boolean;
 }
 
 export type SizeDecision =
@@ -267,10 +269,10 @@ export type SizeDecision =
 export function sizeDecision(env: PoolEnvelope, policy: FleetPoolPolicy): SizeDecision {
   const z = env.size ?? {};
   const long = (z.expectedMinutes ?? 0) >= policy.statefulMinutes;
-  const stateful = z.needsWorkspace === true || long;
+  const stateful = z.needsWorkspace === true || long || z.indivisible === true;
   if (z.humanInLoop || env.interactive) return { verdict: 'run', shape: 'interactive', reason: 'a person answers along the way' };
   if (z.sizeClass === 'big' && !stateful) return { verdict: 'decompose', reason: `decompose first — big (${(z.sizeReasons ?? []).join(' · ') || 'size_class big'})` };
-  if (stateful) return { verdict: 'run', shape: 'stateful', reason: z.needsWorkspace ? 'needs a persistent workspace' : `expected ${z.expectedMinutes} min ≥ ${policy.statefulMinutes}` };
+  if (stateful) return { verdict: 'run', shape: 'stateful', reason: z.indivisible ? 'big but indivisible — no capsule' : z.needsWorkspace ? 'needs a persistent workspace' : `expected ${z.expectedMinutes} min ≥ ${policy.statefulMinutes}` };
   if ((z.expectedRamMb ?? 0) >= policy.heavyRamMb) return { verdict: 'run', shape: 'heavy', reason: `expected ${z.expectedRamMb} MiB ≥ ${policy.heavyRamMb}` };
   return { verdict: 'run', shape: shapeFromEnvelope(env, policy), reason: 'by envelope' };
 }

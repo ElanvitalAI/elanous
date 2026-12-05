@@ -56,6 +56,17 @@ test('no standing approval + non-TTY fails fast with a clear message and never s
   expect(h.events[0]?.event).toBe('els.update-all failed');
 });
 
+test('standing approval covers an installed descendant of the desired target', async () => {
+  const h = harness({ standing: () => GRANT, installedCommit: () => OLD, containsTarget: (target, installed) => target === TARGET && installed === OLD });
+  expect(await prepareOpUpdate(h.deps)).toBe('already up to date (skipped)');
+  expect(h.asked()).toBe(0);
+});
+
+test('standing approval fails closed when ancestry cannot be verified', async () => {
+  const h = harness({ standing: () => GRANT, installedCommit: () => OLD, containsTarget: () => { throw new Error('git unavailable'); } });
+  await expect(prepareOpUpdate(h.deps)).rejects.toThrow('needs approval');
+});
+
 test('standing approval does not cover a target that is not installed on this host yet', async () => {
   const h = harness({ standing: () => GRANT, installedCommit: () => OLD });
   await expect(prepareOpUpdate(h.deps)).rejects.toThrow('needs approval: run once in a terminal or grant standing approval (els update-all --grant-standing); standing approval covers migration only after 0123456789ab is installed on this host');

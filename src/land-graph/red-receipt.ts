@@ -25,19 +25,28 @@ import { filterRoutable, hostsFor, resourceFacts, type ResourceFacts } from '../
 
 /** Steps of a focused failure and its own same-host baseline run. */
 export const FOCUSED_STEPS = new Set(['focused', 'baseline-install', 'baseline-focused']);
+export const MERGE_MAIN_STEP = 'merge-main';
 export const TSC_STEP = 'changed-tsc';
 export const TIMEOUT_EXIT = 124;
 
-export type RedKind = 'focused-only' | 'tsc-timeout' | 'launcher-infra' | 'other';
+export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'other';
 export interface RedVerdict { kind: RedKind; tscTimeout: boolean; focusedRed: boolean; other: string[] }
 
-/** Pre-dispatch pregate launcher exits (no stage ran on the PR — retryable infra, not an author pregate-red). */
-const LAUNCHER_INFRA_FAILURES = new Set<string>(['launcher-exit-before-dispatch']);
+/** Zero-step pregate launcher/infra failures (no stage ran on the PR — retryable infra, not an author pregate-red). */
+export const TRANSIENT_PREGATE_FAILURES: ReadonlySet<string> = new Set([
+  'launcher-exit-before-dispatch',
+  'SOURCE_MUTATED_DURING_GATE',
+]);
 
-/** True when a ledger refusal `why` records a pre-dispatch launcher exit rather than a PR check failure. */
+export function isTransientPregateInfraFailure(failure: string | undefined): boolean {
+  if (!failure) return false;
+  return TRANSIENT_PREGATE_FAILURES.has(failure.trim());
+}
+
+/** True when a ledger refusal `why` records a pre-dispatch/transient launcher exit rather than a PR check failure. */
 export function isLauncherInfraFailure(why: string | undefined): boolean {
   if (!why) return false;
-  for (const tag of LAUNCHER_INFRA_FAILURES) {
+  for (const tag of TRANSIENT_PREGATE_FAILURES) {
     if (why.includes(`no failed step recorded (${tag})`)) return true;
   }
   return false;
@@ -48,12 +57,15 @@ export function isHealablePregateMergeMain(why: string | undefined): boolean {
   return (why ?? '').trim() === 'pregate RED: merge-main=1';
 }
 
-/** RED receipt → which red it is. Fail closed: a RED with no failed step recorded is `other`, except known pre-dispatch launcher exits. */
+/** RED receipt → which red it is. Fail closed: an unknown empty-step RED is `other`. */
 export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   if (!r.red) return null;
   const failed = r.red.failed;
-  if (!failed.length && r.red.failure && LAUNCHER_INFRA_FAILURES.has(r.red.failure)) {
+  if (!failed.length && isTransientPregateInfraFailure(r.red.failure)) {
     return { kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] };
+  }
+  if (failed.length > 0 && failed.every(s => s.name === MERGE_MAIN_STEP)) {
+    return { kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] };
   }
   const tscTimeout = failed.some(s => s.name === TSC_STEP && s.exit === TIMEOUT_EXIT);
   const focusedRed = failed.some(s => FOCUSED_STEPS.has(s.name));

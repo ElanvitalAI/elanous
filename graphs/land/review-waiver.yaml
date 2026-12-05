@@ -1,0 +1,48 @@
+# LAND-REVIEW-WAIVER-DELEGATION (0.4.6 P0 · 대표 12-05 15:31 KST) — the review-waiver graph. Runs once at the start of every land
+# tick (src/loop-agent/v3/kind-runners.ts land-graph.tick) so a waiver it writes admits the PR in the same tick.
+#
+#   collect (PRs whose review admission is review-fail · the open / decided waiver cards)
+#     → settle (decided YES → crown-signed waiver for exactly that head · NO → back to the owner with the findings ·
+#               open card whose head changed or whose PR closed → void)
+#     → judge (each FAIL vs graphs/policies/review-waiver-delegation.yaml: auto-waive · record repair · escalate security · wait for the rationale)
+#     → route ─act == 0→ digest
+#         └→ waive (DELEGATION:<id> waiver row ⊕ audit row ⊕ an open card for that head withdrawn)
+#              → escalate (one security decision card per PR ⊕ head ⊕ failed review on the 대표 decision platform · YES / NO)
+#              → digest (once per KST day: the previous day's auto-waivers → one report to 대표) → done
+#
+# Node kinds: observe (collect) · agent = in-process code (settle · waive · digest) · judge (judge) · decision rule (route) ·
+# agent (escalate — raises the card and returns; 대표's tap is read back by `settle` on a later tick, never awaited here).
+# Every handler = src/land-graph/review-waiver.ts · numbers = graphs/policies/review-waiver-delegation.yaml.
+graph_id: land-review-waiver
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+entry_node: collect
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: collect, kind: observe, recipe: 'handler:review-waiver-collect', max_visits: 1 }
+  - { node_id: settle, kind: agent, recipe: 'handler:review-waiver-settle', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:review-waiver-judge', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [waive, digest]
+      rules:
+        - { when: 'act == 0', choice: digest, rationale: 'no FAIL to auto-waive or escalate this tick' }
+      default_choice: waive
+  - { node_id: waive, kind: agent, recipe: 'handler:review-waiver-waive', max_visits: 1 }
+  - { node_id: escalate, kind: agent, recipe: 'handler:review-waiver-escalate', max_visits: 1 }
+  - { node_id: digest, kind: agent, recipe: 'handler:review-waiver-digest', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: collect, on: outcome, map: { ok: settle, fail: failed } }
+  - { from: settle, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: route, fail: failed } }
+  - { from: route, on: outcome, map: { waive: waive, digest: digest, failed: failed, hitl: failed } }
+  - { from: waive, on: outcome, map: { ok: escalate, fail: failed } }
+  - { from: escalate, on: outcome, map: { ok: digest, fail: failed } }
+  - { from: digest, on: outcome, map: { ok: done, fail: failed } }

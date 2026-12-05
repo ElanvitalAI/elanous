@@ -1,0 +1,11 @@
+# Prescription action `restart-tick` (FED-AUDITOR sign alive) — re-tick the prescribed agent through its product door.
+playbook_id: guardian-agent-retick
+duty: restart-tick
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: retick
+nodes:
+  - { node_id: retick, op: agent.retick }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: retick, on: outcome, map: { '*': done } }

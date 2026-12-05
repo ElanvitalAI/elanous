@@ -201,6 +201,15 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   },
   // MEMORY-STEWARD-LOOP (0.4.2 P0): out-of-turn sleep-time memory consolidation & canary recall verification across coordinator
   // seats (src/loop-agent/v3/memory-steward-kind.ts ⊕ kit/memory-steward ⊕ graphs/policies/<pack>.yaml).
+  // COORD-PROBE-30M (대표 12-05 08:43 · FEDERATION-HOMEOSTASIS §2): the diagnosis elan — every coordinator's seven vital signs ⊕ host infra hygiene
+  // → grades · desired-state prescription rows for GUARDIAN · verify next cycle · owner cards · one COS digest (coord-homeostasis-kind.ts).
+  'coord-homeostasis.observe': {
+    kind: 'coord-homeostasis.observe', status: 'ready', step: 'observe',
+    describe: 'federation homeostasis (kit/coord-homeostasis) — the light incremental loop dump ⊕ liaison map ⊕ situation ⊕ commitments ⊕ GUARDIAN pulse world rows → seven vital signs per coordinator ⊕ infra classes per host → healthy/degraded/sick/dead · prescriptions = desired-state rows for GUARDIAN (never mail) · next cycle verify → closed / escalated (OP) · owner card once per episode (cooldown · storm fold) · one COS digest · hourly fed snapshot line',
+    needsKpis: ['coord_unhealthy'],
+    needsPolicies: ['subject_lost_ticks'],
+    acts: ['prescribe'],
+  },
   'memory-steward.observe': {
     kind: 'memory-steward.observe', status: 'ready', step: 'observe',
     describe: 'sleep-time memory consolidation (kit/memory-steward) — atomic per-seat lock (crash recovery) → lossless dedup (N→1) · superseded/expired invalidation & archival · cap-compliant MEMORY.md core block rewrite · rollback on write failure · canary recall verification',

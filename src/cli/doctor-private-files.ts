@@ -1,19 +1,22 @@
-import { chmodSync, existsSync, lstatSync, readdirSync } from 'node:fs';
+import { chmodSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 
 export interface PrivateFilesDeps {
   exists?: (path: string) => boolean;
+  realpath?: (path: string) => string;
   readdir?: (path: string) => string[];
-  lstat?: (path: string) => { mode: number; isDirectory?: () => boolean; isFile: () => boolean; isSymbolicLink: () => boolean };
+  lstat?: (path: string) => { mode: number; uid?: number; isDirectory?: () => boolean; isFile: () => boolean; isSymbolicLink: () => boolean };
   chmod?: (path: string, mode: number) => void;
 }
 
 export interface PrivateFilesScan {
   /** Directory to repair, including when only its own mode is loose. */
   configDir: string;
-  /** null means the directory does not exist. */
+  /** null means there is no directory to repair. */
   dirMode: number | null;
+  manualReason?: string;
+  linkedRoot?: boolean;
   loose: { path: string; mode: number }[];
 }
 
@@ -24,13 +27,37 @@ export interface PrivateFilesFix {
 
 const PRIVATE_NAME = /^(?:(?:config|secrets|auth|llm-fallback)\.json.*|.*\.bak.*)$/;
 
-/** Inspect only immediate regular files, by name and lstat mode; never read their contents or follow links. */
+/** Resolve an owned state directory link, then inspect only immediate regular files. */
 export function scanPrivateFiles(configDir: string, deps: PrivateFilesDeps = {}): PrivateFilesScan {
-  const exists = deps.exists ?? existsSync;
-  if (!exists(configDir)) return { configDir, dirMode: null, loose: [] };
   const lstat = deps.lstat ?? lstatSync;
-  const directory = lstat(configDir);
-  if (directory.isSymbolicLink() || directory.isFile() || (directory.isDirectory && !directory.isDirectory())) throw new Error('config directory is not a directory');
+  const empty = { configDir, dirMode: null, loose: [] };
+  if (deps.exists?.(configDir) === false) return empty;
+  let directory: ReturnType<NonNullable<PrivateFilesDeps['lstat']>>;
+  try {
+    directory = lstat(configDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return empty;
+    throw error;
+  }
+  const linkedRoot = directory.isSymbolicLink();
+  if (linkedRoot) {
+    try {
+      configDir = (deps.realpath ?? realpathSync)(configDir);
+      directory = lstat(configDir);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        return { ...empty, manualReason: 'The state directory link has no accessible directory target.' };
+      }
+      throw error;
+    }
+    if (!directory.isDirectory?.()) return { ...empty, manualReason: 'The state directory link must point to a directory.' };
+    if (directory.uid !== process.getuid?.() || directory.uid === undefined) {
+      return { ...empty, manualReason: 'The state directory link must point to a directory you own.' };
+    }
+  }
+  if (directory.isFile() || directory.isDirectory?.() === false) {
+    return { ...empty, manualReason: 'The state directory path must be a directory.' };
+  }
   const loose: PrivateFilesScan['loose'] = [];
   for (const name of (deps.readdir ?? readdirSync)(configDir).sort()) {
     if (name === '.' || name === '..' || name.includes('/') || name.includes('\\') || !PRIVATE_NAME.test(name)) continue;
@@ -38,7 +65,7 @@ export function scanPrivateFiles(configDir: string, deps: PrivateFilesDeps = {})
     const stat = lstat(path);
     if (stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o044)) loose.push({ path, mode: stat.mode & 0o7777 });
   }
-  return { configDir, dirMode: directory.mode & 0o7777, loose };
+  return { configDir, dirMode: directory.mode & 0o7777, loose, ...(linkedRoot ? { linkedRoot } : {}) };
 }
 
 /** Reinspect just before chmod so stale scan modes cannot restore old owner bits. */
@@ -47,6 +74,7 @@ export function fixPrivateFiles(scan: PrivateFilesScan, deps: PrivateFilesDeps =
   const chmod = deps.chmod ?? chmodSync;
   const dirStat = lstat(scan.configDir);
   if (dirStat.isSymbolicLink() || dirStat.isFile() || (dirStat.isDirectory && !dirStat.isDirectory())) throw new Error('config directory is not a directory');
+  if (scan.linkedRoot && dirStat.uid !== process.getuid?.()) throw new Error('The state directory is no longer owned by the current user.');
   const dirBefore = dirStat.mode & 0o7777;
   const dir = dirBefore === 0o700 ? null : { path: scan.configDir, before: dirBefore, after: 0o700 };
   if (dir) chmod(dir.path, dir.after);

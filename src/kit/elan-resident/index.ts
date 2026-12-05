@@ -102,7 +102,15 @@ export function parseElanResident(raw: unknown, num: (v: unknown, at: string) =>
     const c = isObj(raw.contract) ? raw.contract : null;
     if (!c) errors.push(`${at}.contract must be a mapping { organs · silence_bus_every_min · activation }`);
     else {
-      for (const k of Object.keys(c)) if (!['organs', 'silence_bus_every_min', 'activation'].includes(k)) errors.push(`${at}.contract.${k}: unknown key (organs | silence_bus_every_min | activation)`);
+      for (const k of Object.keys(c)) if (!['organs', 'graph_organs', 'silence_bus_every_min', 'activation'].includes(k)) errors.push(`${at}.contract.${k}: unknown key (organs | graph_organs | silence_bus_every_min | activation)`);
+      const graphOrgans: Record<string, { graph: string; file: string }> = {};
+      if (c.graph_organs !== undefined) {
+        if (!isObj(c.graph_organs)) errors.push(`${at}.contract.graph_organs must map organ → { graph · file }`);
+        else for (const [organ, g] of Object.entries(c.graph_organs)) {
+          if (!isObj(g) || !s(g.graph) || !s(g.file) || s(g.file).includes('..')) errors.push(`${at}.contract.graph_organs.${organ} needs { graph: <trigger id>, file: <path under the agent home> }`);
+          else graphOrgans[organ] = { graph: s(g.graph), file: s(g.file) };
+        }
+      }
       const organs: Record<string, string[]> = {};
       if (!isObj(c.organs)) errors.push(`${at}.contract.organs must map each KPI to its organs (action ids) — [] = none built yet (each breach names the gap)`);
       else for (const [kpi, list] of Object.entries(c.organs)) {
@@ -113,7 +121,7 @@ export function parseElanResident(raw: unknown, num: (v: unknown, at: string) =>
       if (!a) errors.push(`${at}.contract.activation is required { grace_min · repair_to } (each tick proves the running build)`);
       const repairTo = a ? s(a.repair_to).toUpperCase() : '';
       if (a && !repairTo) errors.push(`${at}.contract.activation.repair_to names the address of the repair card`);
-      contract = { organs, silenceBusEveryMin: n(c.silence_bus_every_min, `${at}.contract.silence_bus_every_min`), activationGraceMin: a ? n(a.grace_min, `${at}.contract.activation.grace_min`) : NaN, repairTo };
+      contract = { organs, ...(Object.keys(graphOrgans).length ? { graphOrgans } : {}), silenceBusEveryMin: n(c.silence_bus_every_min, `${at}.contract.silence_bus_every_min`), activationGraceMin: a ? n(a.grace_min, `${at}.contract.activation.grace_min`) : NaN, repairTo };
     }
   }
   return { spec: errors.length ? null : { brain, selfCheck, ...(contract ? { contract } : {}) }, errors };
@@ -365,13 +373,14 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         for (const r of v.records) if (r.kind === 'missing-organ' && !missingRows.some(m => m.organ === r.organ && m.kpi === r.kpi)) missingRows.push({ at, agent: deps.agentId, kpi: r.kpi, organ: r.organ, why: r.why, source: r.source });
         try {
           deps.contract?.write?.({ at, agent: deps.agentId, build: build?.runningSha ?? 'unknown', records: v.records,
-            kpi: { defects: v.defects, silence: v.counts.silence, blind: v.counts.blind, missing_organs: v.counts.missingOrgan, actions: v.counts.action, unobservable: v.counts.unobservable } });
+            kpi: { defects: v.defects, silence: v.counts.silence, blind: v.counts.blind, missing_organs: v.counts.missingOrgan, actions: v.counts.action, unobservable: v.counts.unobservable, observation_defects: v.observationDefects.length } });
         } catch { /* the file is a reading */ }
         if (v.defects > 0) {
           const lastBus = Date.parse(marks[MARK_SILENCE_BUS] ?? '');
           if (!Number.isFinite(lastBus) || nowMs - lastBus >= c.silenceBusEveryMin * 60_000) {
             marks[MARK_SILENCE_BUS] = at;
             const what = v.records.flatMap(r => (r.kind === 'silence' ? [`${r.kpi} 위반인데 기관 ${r.organs.join('·')} 침묵`] : r.kind === 'blind' ? [`${r.kpi} 값도 이유도 없음(?)`] : []));
+            what.push(...v.observationDefects.map(d => `${d.kpi} 관측원 장애: ${d.reason}`));
             const line = `[${ctx.card.address} · 엘란 계약 결함 ${v.defects}] ${what.join(' · ')} — 계약: 위반은 행동 또는 없는 기관, 관측 불가는 이유`;
             incidents.push({ key: `elan-contract-defect:${deps.agentId}`, owner: ctx.card.supervisor, detail: line, refs: [`loop:${deps.agentId}`] });
             try { deps.contract?.bus?.(`elan-contract-defect:${deps.agentId}:${at.slice(0, 13)}`, line); } catch { /* the bus is a reading */ }

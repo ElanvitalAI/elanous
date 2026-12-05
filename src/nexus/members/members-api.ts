@@ -1,3 +1,4 @@
+import { MEMBER_ORG_CODE_PATH } from '../api/rest-route-paths.js';
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { join } from "node:path";
@@ -802,6 +803,9 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       );
       if (connectResponse) return connectResponse;
       const origin = request.headers.get("origin");
+      const orgConnectBearer = path === MEMBER_ORG_CODE_PATH && !origin && !request.headers.has("cookie")
+        ? /^Bearer (aps_[A-Za-z0-9_-]+)$/.exec(request.headers.get("authorization") ?? "")?.[1]
+        : undefined;
       // Native PKCE consumers may issue their own connector key. This exception
       // grants no cookie access and does not apply to key listing or management.
       const appKeyBearer =
@@ -838,7 +842,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         request.method === "POST" &&
         (path === "/v1/members/app-slot" ||
           path === "/v1/members/app-slot/name" ||
-          path === "/v1/members/org-code" ||
+          path === MEMBER_ORG_CODE_PATH ||
           path === "/v1/members/logout");
       if (
         origin &&
@@ -1365,19 +1369,25 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           },
         });
       }
-      if (path === "/v1/members/org-code") {
-        if (request.method !== "POST")
-          return withCors(
-            request,
-            json({ error: "method-not-allowed" }, 405),
-            webOrigin,
-          );
+      if (path === MEMBER_ORG_CODE_PATH) {
+        if (request.method !== "POST" && request.method !== "GET")
+          return withCors(request, json({ error: "method-not-allowed" }, 405), webOrigin);
+        const at = new Date(now()).toISOString();
         const token = sessionFromCookie(request);
-        const member = token
-          ? options.store.memberForSession(token, new Date(now()).toISOString())
-          : null;
-        if (!member)
+        const connectOwner = orgConnectBearer ? connectSessionOwner(orgConnectBearer, null) : undefined;
+        const memberId = orgConnectBearer
+          ? (connectOwner === undefined
+              ? options.resolveVerifiedMemberOwner?.(orgConnectBearer, options.store)
+              : connectOwner)?.memberId
+          : token && options.store.memberForSession(token, at)?.id;
+        if (!memberId)
           return withCors(request, json({ error: "unauthorized" }, 401), webOrigin);
+        if (request.method === "GET") {
+          const memberships = options.store.listOrgsForMember(memberId).map(
+            ({ orgId, slug, displayName, role }) => ({ orgId, slug, displayName, role }),
+          );
+          return withCors(request, json({ memberId, memberships }), webOrigin);
+        }
         let body: unknown;
         try {
           body = await readJson(request);
@@ -1415,9 +1425,9 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             webOrigin,
           );
         const redeemed = options.store.redeemOrgSignupCode(
-          member.id,
+          memberId,
           payload.code,
-          new Date(now()).toISOString(),
+          at,
         );
         if (redeemed.outcome === "member-not-found")
           return withCors(request, json({ error: "unauthorized" }, 401), webOrigin);
@@ -1448,7 +1458,9 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             json({
               ok: true,
               outcome: redeemed.outcome,
-              membership: redeemed.membership,
+              membership: orgConnectBearer
+                ? { orgId: redeemed.membership.orgId, memberId }
+                : redeemed.membership,
             }),
             webOrigin,
           );

@@ -82,7 +82,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
     if (openPrs === null) throw new Error('open PR source unavailable');
     if (openPrs !== undefined) return openPrs;
     try {
-      openPrs = parsePrs(readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), 20_000));
+      openPrs = parsePrs(readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS));
       return openPrs;
     } catch (error) { openPrs = null; throw error; }
   };

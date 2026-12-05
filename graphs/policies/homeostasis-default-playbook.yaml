@@ -1,0 +1,14 @@
+# Kit default playbook (CORE-ELAN-DUTY-SLA-RECOVERY · E8) — what a deputy runs when a duty's own playbook is missing or malformed:
+# load whatever recipe exists, re-tick the owner through its product door, and say so in one card. Never destructive.
+playbook_id: homeostasis-default
+duty: default
+entry_node: recipe
+nodes:
+  - { node_id: recipe, op: recipe.load }
+  - { node_id: retick, op: agent.retick }
+  - { node_id: card, op: card, text: '기본 플레이북으로 대행 — 의무 고유 플레이북을 고쳐 주세요' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: recipe, on: outcome, map: { '*': retick } }
+  - { from: retick, on: outcome, map: { '*': card } }
+  - { from: card, on: outcome, map: { '*': done } }

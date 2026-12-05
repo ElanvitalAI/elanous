@@ -55,6 +55,8 @@ export interface FinishJob {
   avoidHost?: string;
   /** refresh / rebuild run by the SMART-MERGE ladder (absent = an older plain-merge job). */
   smart?: boolean;
+  /** autofix ran after sibling timestamped red.tar lookup existed (legacy raw-log-unreadable rows retry once). */
+  archiveChecked?: true;
   /** LAND-REFUSAL-SELF-HEAL ①: relaunches of this pregate after a launcher refusal · the marker of the last one. */
   relaunches?: number;
   infra?: string;
@@ -70,15 +72,18 @@ export const REFRESH_RETRY_MS = 60 * 60_000;
 /** Refresh jobs written before SMART-MERGE (plain merge, gave up on any conflict) have no `smart` mark: retried once. */
 const staleRefreshJob = (j: FinishJob, nowMs: number) => (j.kind === 'refresh' || j.kind === 'rebuild')
   && (j.state === 'conflict' || j.state === 'failed') && (!j.smart || nowMs - Date.parse(j.settledAt ?? j.at) > REFRESH_RETRY_MS);
+/** Autofix jobs booked before sibling `<dir>-<HHMMSS>/red.tar` reading failed with «raw log unreadable»: retried once. */
+const staleAutofixJob = (j: FinishJob) => j.kind === 'autofix' && j.state === 'failed'
+  && !j.archiveChecked && /raw log unreadable/.test(j.why ?? '');
 const bookPath = (stateRoot: string) => join(stateRoot, 'land-graph', 'finisher.json');
 
 export function readBook(stateRoot: string): FinishBook {
   try { const j = JSON.parse(readFileSync(bookPath(stateRoot), 'utf8')) as FinishBook; return j && typeof j.jobs === 'object' ? j : { jobs: {} }; } catch { return { jobs: {} }; }
 }
-export function writeBook(stateRoot: string, b: FinishBook): void {
+export function writeBook(stateRoot: string, b: FinishBook, now = Date.now()): void {
   mkdirSync(join(stateRoot, 'land-graph'), { recursive: true });
   // Keep the book small: finished jobs older than 7 days go.
-  const cut = Date.now() - 7 * 86_400_000;
+  const cut = now - 7 * 86_400_000;
   for (const [k, j] of Object.entries(b.jobs)) if (j.state !== 'running' && Date.parse(j.at) < cut) delete b.jobs[k];
   writeFileSync(bookPath(stateRoot), JSON.stringify(b, null, 2));
 }
@@ -195,7 +200,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
     // Old book rows: a refresh used to live under `pr@head` too — only a refresh/rebuild row there counts as a refresh.
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;
     let prev: FinishJob | undefined = book.jobs[key] ?? (legacy && (legacy.kind === 'refresh' || legacy.kind === 'rebuild') ? legacy : undefined);
-    if (prev && staleRefreshJob(prev, d.now().getTime())) prev = undefined;
+    if (prev && (staleRefreshJob(prev, d.now().getTime()) || staleAutofixJob(prev))) prev = undefined;
     // LAND-REFUSAL-SELF-HEAL ①: «retry» relaunches (bound checked at settle) · a «failed» pregate booked before this heal whose
     // log shows a launcher refusal is the same never-measured run → relaunched too, under the same bound.
     const neverMeasured = prev?.state === 'retry' || (!!prev && prev.state === 'failed' && (prev.kind === 'pregate' || prev.kind === 'pregate-retry')
@@ -211,11 +216,11 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       const r = d.autofix(pr, red);
       if (r.result === 'fixed') {
         const why = `autofix pushed → ${r.newHead?.slice(0, 12)}${r.why ? ` · ${r.why}` : ''}`;
-        book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'fixed', at, why, ...(r.newHead ? { newHead: r.newHead } : {}) };
+        book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'fixed', at, why, archiveChecked: true, ...(r.newHead ? { newHead: r.newHead } : {}) };
         out.push({ pr: pr.number, head: pr.head, kind, state: 'fixed', why, ...(r.newHead ? { newHead: r.newHead } : {}) });
       } else if (r.result === 'semantic') {
         const why = `not mechanical: ${r.why ?? '?'}`;
-        book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'failed', at, why };
+        book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'failed', at, why, archiveChecked: true };
         out.push({ pr: pr.number, head: pr.head, kind, state: 'failed', why });
       } else out.push({ pr: pr.number, head: pr.head, kind, state: r.result === 'author-active' ? 'author-active' : 'busy', why: `autofix ${r.result}: ${r.why ?? '?'}` });
       continue;
@@ -236,7 +241,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
           }
         } catch { /* speculative tracking never blocks pregate launch */ }
       }
-      const r = d.launchPregate(pr, kind === 'pregate-retry' && avoidHost ? { avoidHost } : undefined);
+      const r = d.launchPregate(pr, avoidHost ? { avoidHost } : undefined);
       if (!r.ok) {
         if (preparedSpec && d.stateRoot) {
           try { cancelSpeculativePregateLive({ stateRoot: d.stateRoot, prNumber: pr.number, head: pr.head, nowMs: d.now().getTime() }); }

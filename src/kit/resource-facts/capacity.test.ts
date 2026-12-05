@@ -37,10 +37,10 @@ describe('HOST-CAPACITY-ORDER (12-04 07:13 «pregate/preflight host = current lo
       host('mbp-like', { priority: 1, ncpu: 18, load1: 44, loadAt: AT, memAvailGb: 91 }),
       host('gcp-like', { priority: 59, ncpu: 32, load1: 10, loadAt: AT, memAvailGb: 74 }),
     ]);
-    expect(hostsFor('pregate', { facts: f, capacity: POL, nowMs: NOW })).toEqual(['gcp-like', 'mbp-like']);
+    expect(hostsFor('pregate', { facts: f, capacity: POL, nowMs: NOW, probe: host => ({ host, reachable: true, load1: 0, ncpu: 8, diskFreeMb: 1000000 }) })).toEqual(['gcp-like', 'mbp-like']);
     expect(hostsFor('tsc', { facts: f, capacity: POL, nowMs: NOW })).toEqual(['gcp-like', 'mbp-like']);
     expect(hostsFor('hand-placement', { facts: f, capacity: POL, nowMs: NOW })).toEqual(['mbp-like', 'gcp-like']);
-    expect(hostsFor('pregate', { facts: f, capacity: null, nowMs: NOW })).toEqual(['mbp-like', 'gcp-like']);
+    expect(hostsFor('pregate', { facts: f, capacity: null, nowMs: NOW, probe: host => ({ host, reachable: true, load1: 0, ncpu: 8, diskFreeMb: 1000000 }) })).toEqual(['mbp-like', 'gcp-like']);
   });
 
   test('land ranking skips a host short of RAM and names why', () => {

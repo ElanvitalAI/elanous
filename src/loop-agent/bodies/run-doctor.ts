@@ -26,7 +26,8 @@ import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scan
 import { pn } from '../policy-context.js';
 import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault } from './loop-exceptions.js';
-import { attemptsOf, moveCase, readCases, type Case } from '../../kit/case-ledger/index.js';
+import { attemptsOf, moveCase, noteCase, readCases, type Case } from '../../kit/case-ledger/index.js';
+import { DEPUTY_PREFIX, deputyDue, escalatedPeer } from '../../kit/case-ledger/episode.js';
 import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
 import { routeDecisionLive } from '../../kit/decision-routing/index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, readHotRows, type HotRow, type OverlapAlert } from '../../kit/feature-overlap/hot-record.js';
@@ -93,6 +94,10 @@ export interface RunDoctorDeps {
   /** COS-LOOP-V4 (kit/loop-threads): loop agents that declare `threads:` whose main tick stopped past their stall_after_min
    *  (COS · steward-mail first) → one incident each (`loop-stalled:<agent>` · owner = the declaration's incident_owner). Absent = lane off. */
   loopStalls?(now: Date): readonly import('../../kit/loop-threads/index.js').LoopStall[] | null;
+  /** RUN-DOCTOR-BLOCKS-SELF-HEAL (kit/block-heal · graphs/policies/block-heal.yaml): every open cell block classified by what it waits
+   *  for → its healer once (disk → hand-wt-age · judge wait → JUDGE-BUTLER · author handover → owner · missing party → re-point ·
+   *  money/security/irreversible → one bundled decision card) → one step up → COS. null = unreadable (unknown). Absent = lane off. */
+  blockHeal?(now: Date): { readonly line: string; readonly acted: number } | null;
   /** RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 «손이 멈춰 있는 것은 누가 확인? 런닥터»): every hand's view (kit/hand-stall/live) ⊕ the
    *  policy · the approval door (OP receipt on the seat TUI's request mail — never keys) · the deadline card post · the ledger.
    *  Absent = lane off. */
@@ -278,6 +283,9 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
         return lt.stalledLoopAgents(stateRoot, join(import.meta.dir, '../../../graphs/loop-agents'), now.getTime());
       } catch { return null; }
     },
+    blockHeal(now) {
+      try { return (require('../../kit/block-heal/live.js') as typeof import('../../kit/block-heal/live.js')).liveBlockHeal(stateRoot, now); } catch { return null; }
+    },
     deskRepeats(now) {
       try {
         const live = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');
@@ -386,7 +394,7 @@ const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
   const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
   // the last observation's loop exceptions (an action only touches what observe just saw)
-  let loops = new Map<string, LoopFault>(); let railAt: number | null = null; let cases: Case[] = [];
+  let loops = new Map<string, LoopFault>(); let liveFaults = new Set<string>(); let railAt: number | null = null; let cases: Case[] = [];
   let hotAlerts = new Map<string, OverlapAlert>();
   /** RUN-DOCTOR-HAND-STALL-OWNER — the last observation's hand verdicts (an action only touches what observe just saw). */
   let stalls = new Map<string, HandStall>();
@@ -605,6 +613,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         stallFacts.push(`루프 에이전트 메인 틱 정지 ${ls.map(s => `${s.agent} ${s.ageMin ?? '?'}분`).join(' · ')}`);
       }
     }
+    // RUN-DOCTOR-BLOCKS-SELF-HEAL: open cell blocks → their healer (kit/block-heal · one fact line per tick)
+    if (deps.blockHeal) {
+      let bh: { readonly line: string; readonly acted: number } | null = null;
+      try { bh = deps.blockHeal(ctx.now); } catch { bh = null; }
+      stallFacts.push(bh ? bh.line : '막힌 칸 자가 치유 읽기 실패(모름)');
+    }
     const extra = [...questionCards, ...loopStallCards];
     const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects, ...boardStallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...boardStallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
     return elanPolicy() ? elanContract(out, ctx) : out;
@@ -673,7 +687,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     } else facts.push('런 원장 읽기 실패(모름)');
     // LOOP-EXCEPTION-WATCH: trigger runs in `exception` (retry once · card the owner with the reason)
-    loops = new Map(); cases = [];
+    loops = new Map(); liveFaults = new Set(); cases = [];
     if (deps.loops) {
       const lf = deps.loops.faults(ctx.now);
       railAt = deps.loops.railAt();
@@ -684,15 +698,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       if (rec?.resolved.length) facts.push(`정상으로 돌아온 루프 사건 ${rec.resolved.length}: ${rec.resolved.slice(0, 3).join(' · ')}`);
       if (rec?.settled.length) facts.push(`은퇴한 루프의 사건 정리 ${rec.settled.length}: ${rec.settled.slice(0, 3).join(' · ')}`);
       for (const f of lf?.faults ?? []) {
-        loops.set(loopTarget(f), f);
+        loops.set(loopTarget(f), f); liveFaults.add(loopTarget(f));
         subjects.push({ id: loopTarget(f), kind: 'loop-exception', summary: `${f.graphId} 예외 (창 ${f.window} · 런 ${f.runId ?? '?'} · 노드 ${f.node ?? '?'})${f.tail ? '' : ' · 이유 없음'}`, ageMin: (nowMs - f.at) / 60_000 });
         if (!f.tail && f.at > lastTick) patterns.push({ key: `loop-no-reason:${f.graphId}`, lesson: `${f.graphId} 가 실패 이유 없이 예외로 끝나는 일이 반복된다 — 그 노드가 {"outcome":"fail","why":…} 를 내도록 고친다(관측 결함).` });
       }
       // an open case whose loop is neither exception nor done (a retry still running) past its SLA → escalate too
+      // FAILURE-REASON: such a case (an older window of a loop that is still failing) carries the loop's CURRENT failing run · node ·
+      // reason — before, it was carded as «런 ? · 실패 노드 ? · no-reason» (#298530 landing-heal 2928분 · 시도 0) while the reason existed
+      const current = new Map((lf?.faults ?? []).map(f => [f.graphId, f] as const));
       for (const c of rec?.open ?? []) {
         if (loops.has(c.id) || nowMs - Date.parse(c.detectedAt) <= c.slaMin * 60_000) continue;
         const [graphId, window] = [c.id.replace(/^loop:/u, '').replace(/@.*$/u, ''), c.id.replace(/^[^@]*@/u, '')];
-        loops.set(c.id, { graphId, owner: c.owner, window, at: Date.parse(c.detectedAt), attempt: 0, runId: null, error: null, node: null, tail: '' });
+        const cur = current.get(graphId);
+        loops.set(c.id, { graphId, owner: c.owner, window, at: Date.parse(c.detectedAt), attempt: cur?.attempt ?? 0, runId: cur?.runId ?? null, error: cur?.error ?? null, node: cur?.node ?? null, tail: cur?.tail ?? '', ...(cur?.supervisor ? { supervisor: cur.supervisor } : {}) });
         subjects.push({ id: c.id, kind: 'loop-exception', summary: `${graphId} 미정상화 사건 SLA ${c.slaMin}분 초과 (${c.state})`, ageMin: (nowMs - Date.parse(c.detectedAt)) / 60_000 });
       }
     }
@@ -747,6 +765,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const d = f ? loopDecision(f, cases.find(c => c.id === s.id) ?? null, cases, railAt, ctx.now.getTime()) : 'wait';
         if (d === 'retry') repairs.push({ action: 'retry-loop', target: s.id, why: `${s.summary} — 레일 재기동 창이거나 첫 실패: 레지스트리로 한 번 다시` });
         else if (d === 'card') cards.push({ action: 'card-loop-owner', target: s.id, why: `${s.summary} — 다시 돌려도 실패했거나 정책 밖: 주인(L0)에게 이유와 함께` });
+        else if (d === 'done' && f && liveFaults.has(s.id) && cases.find(c => c.id === s.id)?.state === 'escalated') {
+          // DEAD-LOOP-DEPUTY: carded and still dead past dead_loop_retry_min → RUN-DOCTOR retries it through the same door
+          const dd = deputyDue(cases.filter(c => c.id.startsWith(`loop:${f.graphId}@`)), pn('dead_loop_retry_min'), ctx.now.getTime());
+          if (dd.due) repairs.push({ action: 'retry-loop', target: s.id, why: `${DEPUTY_PREFIX}: ${f.graphId} 예외 ${dd.ageMin}분 (dead_loop_retry_min ${pn('dead_loop_retry_min')}) — 카드 뒤에도 죽어 있다: 대리(RUN-DOCTOR)가 레지스트리로 다시` });
+        }
         continue;
       }
       if (s.kind === 'hot-overlap') { repairs.push({ action: 'overlap-notice', target: s.id, why: `${s.summary} — 착지 전에 손이 알게` }); continue; }
@@ -793,7 +816,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   };
   const actions: AgentBody['actions'] = {
     'safe-approve': {
-      describe: '승인 창 손: 자리 TUI 의 «[승인 요청]» 우편 명령이 안전(hand-stall.yaml safe_approval · 임시 경로만 지우는 보류)이면 OP 대신 accepted 영수 — 키 입력 없음 · 직전 재확인(결정 영수 없음 · 그 자리 가장 새 요청 · 상태 WAITING_APPROVAL) · 되돌림 없음(승인된 명령은 돈다 — 그래서 안전 목록만)',
+      describe: '승인 창 손: 자리 TUI 의 «[승인 요청]» 우편 명령이 안전(hand-stall.yaml safe_approval · 임시 경로만 지우는 보류)이면 정식 위임 영수(DELEGATED-APPROVAL RUN-DOCTOR · OP 선언 seat-state/OP/delegated-approvers 필요) — 키 입력 없음 · 직전 재확인(결정 영수 없음 · 그 자리 가장 새 요청 · 상태 WAITING_APPROVAL) · 되돌림 없음(승인된 명령은 돈다 — 그래서 안전 목록만)',
       async run(target, ctx): Promise<ActionResult> {
         const s = stalls.get(target);
         if (!s || s.kind !== 'approval' || !s.approval || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 승인 요청이 아니다` };
@@ -904,7 +927,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         if (!f || !deps.loops) return { ok: false, line: `${target}: 방금 관측에서 예외 루프가 아니다` };
         const r = deps.loops.retry(f.graphId, f.window);
         const c = cases.find(x => x.id === target);
-        if (r.ok) moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'acting', { by: env.card.address, why: `normalize ${(c ? attemptsOf(c) : 0) + 1}: registry retry · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
+        // DEAD-LOOP-DEPUTY: an escalated case does not move back to acting — the deputy's retry is a note (its clock · deadLoopDeputyDue)
+        if (r.ok && c?.state === 'escalated') noteCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, { by: env.card.address, why: `${DEPUTY_PREFIX}: dead loop retried through the registry door · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
+        else if (r.ok) moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'acting', { by: env.card.address, why: `normalize ${(c ? attemptsOf(c) : 0) + 1}: registry retry · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
         return { ok: r.ok, line: r.line, ref: `loop:${f.graphId}`, ...(r.ok ? { undo: '없음 — 창을 다시 무장해 한 번 돌린 것뿐 · 정상(done)은 다음 관측에서 확인' } : {}) };
       },
     },
@@ -917,6 +942,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): a loop exception owned by OP (the default trigger owner) is a technical first
         // response (TC) — a trigger a seat owns keeps its owner
         const to = f.owner.toUpperCase() === 'OP' ? routeDecisionLive({ kind: 'loop-exception', from: env.card.address, fallback: f.owner }).to : f.owner;
+        // one continuous dead episode = one card: a newer window of a loop whose earlier window is already escalated folds into it
+        const sib = escalatedPeer(cases.filter(c => c.id.startsWith(`loop:${f.graphId}@`)), target);
+        if (sib) {
+          moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `folded into ${sib.id} — the same dead loop is already carded to its owner · deputy retries it (dead_loop_retry_min)` }, ctx.now);
+          return { ok: true, line: `${f.graphId} 예외 → 이미 올린 사건 ${sib.id} 에 묶음(카드 없음)`, ref: `loop:${f.graphId}`, undo: '없음 — 사건 원장 한 줄' };
+        }
         const id = deps.loops.post(loopCardKey(f), to, loopCardBody(f, c ? attemptsOf(c) : 0, ctx.now.getTime(), to), 'request');
         if (id === false) return { ok: false, line: `${target}: ${to} 카드 우편 실패 — 다음 틱에 다시` };
         moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `escalated to ${to}${typeof id === 'number' || typeof id === 'string' ? ` #${id}` : ''} — ${c && attemptsOf(c) ? `ladder exhausted (${attemptsOf(c)} normalize)` : 'out of policy or SLA'}${f.tail ? '' : ' · no-reason'}` }, ctx.now);

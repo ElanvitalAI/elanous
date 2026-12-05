@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ELAN-TRANSIENT-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-04 ELAN-TRANSIENT-RETRY",
+      "reason": "GitHub push 503 is retried on the same engine at the configured intervals before blocking."
+    }
+  }
+}

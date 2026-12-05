@@ -3,7 +3,7 @@ export const SEAT_SURGE_WINDOW_MS = 30 * 60_000;
 
 export type SeatSurgeEvent =
   | { at: number; type: 'self-wake'; seat: string }
-  | { at: number; type: 'mail'; from: string; to: string };
+  | { at: number; type: 'mail'; from: string; to: string; automated?: boolean };
 
 export interface SeatSurgeThresholds {
   selfWakes: number;
@@ -41,9 +41,10 @@ export function assessSeatSurge(seat: string, events: readonly SeatSurgeEvent[],
     if (event.type === 'self-wake') { if (canonical(event.seat) === id) status.selfWakes++; continue; }
     const from = canonical(event.from), to = canonical(event.to);
     if (from === to) continue;
-    if (from === id) status.sent++;
+    if (from === id && !event.automated) status.sent++;
+    // Arrival pressure is real even when a door sent the message; automated mail is not a human exchange.
     if (to === id) status.received++;
-    if (from !== id && to !== id) continue;
+    if (event.automated || (from !== id && to !== id)) continue;
     const peer = from === id ? to : from;
     if (!peer) continue;
     const outgoing = from === id;

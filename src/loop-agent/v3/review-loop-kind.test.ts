@@ -5,11 +5,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { loadCard } from '../card.js';
-import { agentHome } from '../memory.js';
+import { agentHome, fileAgentMemory } from '../memory.js';
+import { tickAgent } from '../runtime.js';
 import { withPolicies } from '../policy-context.js';
 import type { AgentBody, BodyCtx, Observation } from '../runtime.js';
-import { createReviewLoopBody, readReviewResultView, triagePath, writeTriageFile, type ReviewLoopDeps } from './review-loop-kind.js';
+import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triagePath, writeTriageFile, type ReviewLoopDeps } from './review-loop-kind.js';
 import { emptyReviewLoopState, readReviewLoopState, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 
@@ -20,20 +22,20 @@ const k = (pr: number, head: string) => `${pr}@${head.slice(0, 12)}`;
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: number } = {}) {
+function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: number; freeSlots?: number; unreadableLedger?: boolean; refuseStart?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'review-loop-clear-stale-')); dirs.push(root);
   const stateRoot = join(root, 'state'); const results = join(root, 'review-results'); mkdirSync(results, { recursive: true });
   const rows = waits.map((w, i) => ({ at: new Date(now.getTime() - (10 - i) * 60_000).toISOString(), pr: w.pr, head: w.head, event: 'decision', cls: 'review-required' }));
   const started: number[] = []; const triaged: string[] = [];
   const dec = (pr: number): ReviewDecision => ({ pr, primary: 'terra', reviewer: null, order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' });
   const deps: ReviewLoopDeps = {
-    landRows: () => rows,
+    landRows: () => o.unreadableLedger ? null : rows,
     decide: dec,
-    freeSlots: () => 4,
+    freeSlots: () => o.freeSlots ?? 4,
     result: (pr, head) => { if (pr === o.throwFor) throw new Error('corrupt review result (synthetic)'); return readReviewResultView(results, pr, head); },
     alive: () => false,
     logTail: () => '',
-    start: pr => { started.push(pr); return { ok: true, token: `t${pr}`, pid: 7000 + started.length }; },
+    start: pr => { if (o.refuseStart) return { ok: false, why: 'synthetic slot refusal' }; started.push(pr); return { ok: true, token: `t${pr}`, pid: 7000 + started.length }; },
     release: () => {},
     heartbeat: () => {},
     stop: () => true,
@@ -55,8 +57,69 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
     for (const p of planned) lines.push((await body.actions[p.action]!.run(p.target ?? '', { ...ctx, obs, by: 'test' })).line);
     return { obs, planned: planned.map(p => `${p.action}:${p.target}`), lines };
   });
-  return { tick, save, results, home, started, triaged, state: () => readReviewLoopState(home) };
+  return { tick, save, results, home, started, triaged, body, card, stateRoot, deps, state: () => readReviewLoopState(home) };
 }
+
+test('missing land ledger is unreadable rather than an empty queue', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-loop-missing-ledger-')); dirs.push(root);
+  const deps = liveReviewLoopDeps({ stateRoot: root, card: loadCard('review-loop') });
+  expect(deps.landRows()).toBeNull();
+});
+
+test('unreadable ledger is recorded in tick observation', async () => {
+  const w = world([], { unreadableLedger: true });
+  const { obs } = await w.tick();
+  expect(obs.unreadable).toContain('land-graph ledger unreadable');
+  expect(w.started).toEqual([]);
+});
+
+test('retry-exhausted wait remains visible after its incident has been recorded', async () => {
+  const pr = 51101; const head = headOf(pr); const key = k(pr, head);
+  const w = world([{ pr, head }]);
+  const state = w.state();
+  state.retries[key] = 2;
+  state.incidents.push(key);
+  writeReviewLoopState(w.home, state);
+  const { obs, planned } = await w.tick();
+  expect(planned).toEqual([]);
+  expect(obs.kpi).toBe(1);
+  expect(obs.facts.some(line => line.includes(`#${pr}`) && line.includes('결과 없는 리뷰 2회'))).toBe(true);
+  expect(obs.incidents ?? []).toEqual([]);
+});
+
+test('a refused start leaves its reason in the action result', async () => {
+  const pr = 51100;
+  const w = world([{ pr, head: headOf(pr) }], { refuseStart: true });
+  const tick = await w.tick();
+  expect(w.started).toEqual([]);
+  expect(tick.lines.some(line => line.includes('synthetic slot refusal'))).toBe(true);
+});
+
+test('a tick persists a refused review and its reason in the case ledger', async () => {
+  const pr = 51102;
+  const w = world([{ pr, head: headOf(pr) }], { refuseStart: true });
+  const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
+  await tickAgent(w.card, w.body, { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null }, now, { policies });
+  const cases = readFileSync(join(w.home, 'cases.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(cases.some(row => row.kind === 'act' && row.subject.includes(String(pr)) && row.why.includes('synthetic slot refusal'))).toBe(true);
+  expect(w.started).toEqual([]);
+});
+
+test('five waiting PRs dispatch in one tick with twelve free slots', async () => {
+  const waits = [51101, 51102, 51103, 51104, 51105].map(pr => ({ pr, head: headOf(pr) }));
+  const w = world(waits, { freeSlots: 12 });
+  const tick = await w.tick();
+  expect(w.started).toEqual(waits.map(w => w.pr));
+  expect(tick.planned).toEqual(waits.map(w => `review:${k(w.pr, w.head)}`));
+});
+
+test('runtime dispatches five waiting PRs with twelve free slots', async () => {
+  const waits = [51201, 51202, 51203, 51204, 51205].map(pr => ({ pr, head: headOf(pr) }));
+  const w = world(waits, { freeSlots: 12 });
+  const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
+  await tickAgent(w.card, w.body, { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null }, now, { policies });
+  expect(w.started).toEqual(waits.map(w => w.pr));
+});
 
 describe('review loop settle — same-head older results without a settle record (REVIEW-LOOP-CLEAR-STALE)', () => {
   test('(a) a same-head FAIL result no run owns → settled on the next tick · triage file written (clear · no security) · no new review', async () => {
@@ -137,3 +200,122 @@ describe('review loop settle — same-head older results without a settle record
     expect((await w2.tick()).planned).toEqual([`review:${k(g, hg)}`]);
   });
 });
+
+test('live admission releases failed log opens and retains spawned pid when command record fails', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-loop-admission-')); dirs.push(root);
+  const previous = process.env.ELANOUS_REVIEW_SLOT_ROOT;
+  process.env.ELANOUS_REVIEW_SLOT_ROOT = join(root, 'slots');
+  try {
+    let spawns = 0;
+    const deps = liveReviewLoopDeps({ stateRoot: join(root, 'state'), card: loadCard('review-loop') }, {
+      reviewCap: () => 1,
+      resolveRepo: () => ({ root: null, slug: null }),
+      spawnReview: () => { spawns++; return { pid: 987654, unref: () => {} }; },
+    });
+    const failed = deps.start(51001, headOf(51001), 'terra', join(root, 'missing', 'review.log'));
+    expect(failed.ok).toBe(false);
+    expect(deps.freeSlots()).toBe(1);
+    expect(spawns).toBe(0);
+    const log = join(root, 'review.log');
+    mkdirSync(`${log}.cmd`); // Force EISDIR only after the detached child exists.
+    const started = deps.start(51001, headOf(51001), 'terra', log);
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error('expected child to remain tracked');
+    expect(started.pid).toBe(987654);
+    expect(started.token).toBeTruthy();
+    expect(deps.freeSlots()).toBe(0);
+    expect(deps.start(51002, headOf(51002), 'terra', join(root, 'other.log'))).toEqual({ ok: false, why: 'slot cap-full' });
+    expect(spawns).toBe(1);
+    deps.release(started.token, { test: true });
+    expect(deps.freeSlots()).toBe(1);
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_REVIEW_SLOT_ROOT;
+    else process.env.ELANOUS_REVIEW_SLOT_ROOT = previous;
+  }
+});
+
+test('tick persists the live run even when its command record cannot be written', async () => {
+  const pr = 51200; const head = headOf(pr); const w = world([{ pr, head }]);
+  const previous = process.env.ELANOUS_REVIEW_SLOT_ROOT;
+  process.env.ELANOUS_REVIEW_SLOT_ROOT = join(w.stateRoot, 'slots');
+  try {
+    const live = liveReviewLoopDeps({ stateRoot: w.stateRoot, card: w.card }, {
+      reviewCap: () => 1, resolveRepo: () => ({ root: null, slug: null }),
+      spawnReview: () => ({ pid: 987655, unref: () => {} }),
+    });
+    w.deps.start = live.start.bind(live);
+    const log = join(w.home, 'runs', `${k(pr, head).replace('@', '-')}-${now.getTime()}.log`);
+    mkdirSync(`${log}.cmd`, { recursive: true });
+    const tick = await w.tick();
+    expect(tick.lines.some(line => line.includes('pid 987655'))).toBe(true);
+    const run = w.state().runs[0]!;
+    expect([run.pr, run.head, run.pid, run.log]).toEqual([pr, head, 987655, log]);
+    expect(run.token).toBeTruthy();
+    expect(live.freeSlots()).toBe(0);
+    live.release(run.token, { test: true });
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_REVIEW_SLOT_ROOT;
+    else process.env.ELANOUS_REVIEW_SLOT_ROOT = previous;
+  }
+});
+
+test('two separate ticks racing on one shared slot launch at most one review', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-loop-process-race-')); dirs.push(root);
+  const moduleRoot = import.meta.dir;
+  const script = join(root, 'tick.ts');
+  writeFileSync(script, `
+    import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { loadCard } from ${JSON.stringify(join(moduleRoot, '../card.ts'))};
+    import { withPolicies } from ${JSON.stringify(join(moduleRoot, '../policy-context.ts'))};
+    import { createReviewLoopBody, liveReviewLoopDeps } from ${JSON.stringify(join(moduleRoot, 'review-loop-kind.ts'))};
+    const [root, id] = process.argv.slice(2); const pr = 52000 + Number(id);
+    const head = String(pr).padStart(8, '0') + 'ab'.repeat(16);
+    const stateRoot = join(root, 'state-' + id); const card = loadCard('review-loop');
+    const live = liveReviewLoopDeps({stateRoot, card}, {reviewCap: () => 1, resolveRepo: () => ({root:null, slug:null}), spawnReview: () => ({pid: process.pid, unref: () => {}})});
+    const deps = {...live, landRows: () => [{at:'2027-01-04T00:00:00Z',pr,head,event:'decision',cls:'review-required'}],
+      decide: () => ({pr, primary:'terra', reviewer:null, order:['terra'], fallback:[], blocked:{}, claudeAccount:null, env:{}, slot:0, total:1, fingerprint:'', line:''}),
+      judgeRequests: () => [], authorFamilies: () => [], result: () => null};
+    const body = createReviewLoopBody({stateRoot, card}, deps);
+    await withPolicies(${JSON.stringify(policies)}, async () => {
+      const ctx = {now:new Date('2027-01-04T01:00:00Z'),card};
+      const obs = await body.observe(ctx); const planned = body.plan(obs,ctx);
+      writeFileSync(join(root, 'ready-' + id), JSON.stringify({free:live.freeSlots(), planned}));
+      while (!existsSync(join(root, 'go'))) await Bun.sleep(5);
+      const results = []; for (const p of planned) results.push(await body.actions[p.action].run(p.target ?? '', {...ctx,obs,by:'test'}));
+      writeFileSync(join(root, 'result-' + id), JSON.stringify(results));
+      while (!existsSync(join(root, 'done'))) await Bun.sleep(5);
+    });
+  `);
+  const children = ['1', '2'].map(id => spawn(process.execPath, [script, root, id], {
+    env: { ...process.env, ELANOUS_REVIEW_SLOT_ROOT: join(root, 'slots') }, stdio: ['ignore', 'ignore', 'pipe'],
+  }));
+  let errors = ''; for (const child of children) child.stderr!.on('data', chunk => { errors += String(chunk); });
+  const waitFor = async (names: string[]) => {
+    const deadline = Date.now() + 10_000;
+    while (!names.every(name => existsSync(join(root, name)))) {
+      if (Date.now() > deadline || children.some(c => c.exitCode !== null)) throw new Error(`children failed or timed out: ${errors}`);
+      await Bun.sleep(10);
+    }
+  };
+  try {
+    await waitFor(['ready-1', 'ready-2']);
+    for (const id of ['1', '2']) {
+      const ready = JSON.parse(readFileSync(join(root, `ready-${id}`), 'utf8'));
+      expect(ready.free).toBe(1);
+      expect(ready.planned.map((p: { action: string }) => p.action)).toEqual(['review']);
+    }
+    writeFileSync(join(root, 'go'), '');
+    await waitFor(['result-1', 'result-2']);
+    const results = ['1', '2'].map(id => JSON.parse(readFileSync(join(root, `result-${id}`), 'utf8'))[0]);
+    expect(results.filter(r => r.line.includes('pid '))).toHaveLength(1);
+    expect(results.filter(r => /slot (cap-full|ledger-busy)/.test(r.line))).toHaveLength(1);
+  } finally {
+    writeFileSync(join(root, 'done'), '');
+    await Promise.all(children.map(child => new Promise<void>(resolve => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', () => resolve());
+      setTimeout(() => { child.kill(); resolve(); }, 1000).unref();
+    })));
+  }
+}, 20_000);

@@ -293,6 +293,35 @@ test('a bare number in a knob is refused (numbers live in policies:)', () => {
   expect(r.errors).toEqual(['form.units_at_least: must be a $policies ref (numbers live in policies:)']);
 });
 
+test('ORG-CROSS-HOST: a host outage re-elects the captain and recovers work without disturbing the other host', async () => {
+  const w = world(spec({ id: 'cross-host', priority: 1, max: 2, runs: 4, surge: 2 }));
+  const pending = [{ id: 'a', since: since(-1) }, { id: 'b', since: since(-1) }];
+  const placement = { convener: 'host-a', doctor: 'host-b', 'body:a': 'host-a', 'body:b': 'host-b' };
+  await w.tick(0, { pending, members: UP, hands: ['h1', 'h2'], hosts: { 'host-a': 'up', 'host-b': 'up' }, placement },
+    { assign: (need: { lease: string }) => need.lease === 'slot-1' ? 'body:a' : 'body:b' });
+  const exclusions: string[][] = [];
+  const r = await w.tick(1, { pending, members: UP, hands: ['h1', 'h2'], hosts: { 'host-a': 'down', 'host-b': 'up' }, placement },
+    { assign: async (need: { lease: string; exclude: readonly string[] }) => { exclusions.push([...need.exclude]); return need.lease === 'slot-1' ? 'body:a' : 'body:c'; } });
+  expect(exclusions).toEqual([['body:a'], ['body:a']]);
+  expect(r.state.captain).toEqual({ role: 'repairer', key: 'slot-2' });
+  expect(r.state.slots.map(s => `${s.id}:${s.status}:${s.body}`)).toEqual(['slot-1:down:null', 'slot-2:running:body:b', 'slot-3:running:body:c']);
+  expect(r.board.claims.h1?.slot).toBe('slot-3');
+  expect(r.board.claims.h2?.slot).toBe('slot-2');
+  expect(r.moves.some(m => m.kind === 'reap' && m.slot === 'slot-1')).toBe(true);
+  expect(r.moves.some(m => m.kind === 'elect' && m.by === 'repairer:slot-2')).toBe(true);
+});
+
+test('a busy assignment door does not bind a wait object when replacing a dead body', async () => {
+  const w = world(spec({ ...LR, surge: 1, max: 1, hands: false }));
+  const pending = [{ id: 'p1', since: since(0) }];
+  await w.tick(1, { pending, members: UP, hands: null }, { assign: () => 'body:a' });
+  const r = await w.tick(2, { pending, members: UP, hands: null, bodies: { 'body:a': 'down' } },
+    { assign: () => ({ wait: 'host busy' }) });
+  expect(r.moves.some(m => m.kind === 'rebind')).toBe(false);
+  expect(r.moves.some(m => m.kind === 'reap')).toBe(true);
+  expect(r.state.slots.find(s => s.id === 'slot-1')?.body).toBe(null);
+});
+
 test('live facts: the land ledger lists PRs whose latest event is refused · residents by their contract file age · unknown source = a reason', async () => {
   const root = mkdtempSync(join(tmpdir(), 'elan-organ-src-'));
   try {

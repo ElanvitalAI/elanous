@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs';
 import { requirePosixShell } from '../platform/default-shell.js';
 import { randomBytes } from 'node:crypto';
 import { Terminal as XtermHeadless } from '@xterm/headless';
+import { findRow, logicalLines, markRow, type ReflowBuffer, type ReflowMark } from './scrollback-reflow.js';
 import { trackPtyMouseOutput, forgetPtyMouseMode } from './pty-mouse.js';
 import { getGlobalElementRegistry, publishElementEvent } from '../element-registry/index.js';
 import { getSessionCwd } from '../session/working-dir.js';
@@ -86,6 +87,10 @@ export interface PtyScreenRenderOptions {
    *  it into a scroll-back in the same moment it renders, so output that arrived since does not move a scrolled view.
    *  Wins over `scrollBack`; a line at or past the live top renders the live bottom, one already trimmed clamps to the oldest kept. */
   readonly anchor?: number;
+  /** ELS-SCROLLBACK-REFLOW: which view (one attached client) is rendering. Each view keeps its own logical anchor and its own
+   *  history address space (`historyLines(view)`), so a resize re-wraps every scrolled view to its own text. Absent = the
+   *  default view. */
+  readonly view?: string;
 }
 
 type XtermCell = {
@@ -294,7 +299,7 @@ export interface PtyHandle extends PtyControlTarget {
   wheelRoute?(): WheelRoute;
   /** ELS-SCROLLUP-NO-SNAP: lines that have ever scrolled off the top of the normal screen (trimmed + kept scrollback) — a
    *  monotonic line address, so `anchor` names the same text while new output arrives and old lines are trimmed. */
-  historyLines?(): number;
+  historyLines?(view?: string): number;
   /** Render the current screen as a PNG (xterm grid → SVG → PNG). Returns
    *  null when the emulator or the SVG→PNG renderer is unavailable. For
    *  VISUAL delivery — e.g. a Telegram photo attachment when the user asks
@@ -617,10 +622,25 @@ export function startPty(opts: StartOpts): PtyHandle {
   // (RIS) builds a new list, so the subscription follows the list it is reading.
   let trimmed = 0;
   let trimSource: unknown;
-  const historyLines = (t: XtermHeadless): number => {
+  // ELS-SCROLLBACK-REFLOW: a resize re-wraps the history, which moves every row. Each view (attached client) has its own
+  // address space: `shift` moves its base so its anchor (`address`, the scrolled-back top row it last rendered) lands on the
+  // same text afterwards, and `mark` keeps the logical position (line + cell offset) that address was resolved from — a
+  // view left on a continuation row that a wide re-wrap folded into its line start goes back to that very row when narrow
+  // again. One shift cannot serve two views: lines between them wrap to different row counts at each width.
+  type ReflowView = { shift: number; address?: number; mark?: ReflowMark };
+  const views = new Map<string, ReflowView>();
+  const viewOf = (key: string): ReflowView => {
+    const known = views.get(key);
+    const state = known ?? { shift: 0 };
+    views.delete(key);
+    views.set(key, state);                                 // most recently used last
+    while (views.size > 64) views.delete(views.keys().next().value!);   // an attach that ended is forgotten oldest-first
+    return state;
+  };
+  const historyLines = (t: XtermHeadless, view = ''): number => {
     const lines = (t as unknown as XtermInternals)._core?.buffers?.normal?.lines;
     if (lines && lines !== trimSource && typeof lines.onTrim === 'function') { trimSource = lines; lines.onTrim((amount) => { trimmed += amount; }); }
-    return trimmed + t.buffer.normal.baseY;
+    return trimmed + (views.get(view)?.shift ?? 0) + t.buffer.normal.baseY;
   };
   const cursorOf = (t: XtermHeadless): string => `row ${t.buffer.active.cursorY}, col ${t.buffer.active.cursorX}, visible ${!(t as unknown as XtermInternals)._core?.coreService?.isCursorHidden}`;
   if (term) {
@@ -783,8 +803,20 @@ export function startPty(opts: StartOpts): PtyHandle {
       // (write callbacks fire in order after the parser drains).
       await new Promise<void>(resolve => t.write('', () => resolve()));
       const active = t.buffer.active;
-      const asked = options.anchor !== undefined && Number.isFinite(options.anchor) ? historyLines(t) - Math.floor(options.anchor) : options.scrollBack ?? 0;
+      const view = options.view ?? '';
+      const asked = options.anchor !== undefined && Number.isFinite(options.anchor) ? historyLines(t, view) - Math.floor(options.anchor) : options.scrollBack ?? 0;
       const back = Math.min(Math.max(0, Math.floor(asked)), active.baseY);
+      // ELS-SCROLLBACK-REFLOW: this view's anchor, kept across a resize; a new top row drops the logical mark of the old one.
+      if (back > 0 && active.type === 'normal') {
+        const state = viewOf(view);
+        const address = historyLines(t, view) - back;
+        if (state.address !== address) state.mark = undefined;
+        state.address = address;
+      } else if (back === 0 && views.has(view)) {
+        const state = views.get(view)!;
+        state.address = undefined;
+        state.mark = undefined;
+      }
       // A synchronized-update hold (DECSET 2026) is the live viewport's last complete frame: scrolled back, the view reads history, so no hold.
       const held = back === 0 && syncFrame && Date.now() - syncFrame.at < SYNC_UPDATE_MAX_HOLD_MS ? syncFrame : null;
       const lines = held ? [...(options.ansi ? held.ansi : held.plain)] : grid(t, options.ansi === true, back);
@@ -800,13 +832,9 @@ export function startPty(opts: StartOpts): PtyHandle {
       const t = term;
       await new Promise<void>(resolve => t.write('', () => resolve()));
       const active = t.buffer.active;
-      const from = Math.max(0, active.viewportY - Math.max(0, Math.floor(maxLines)));
-      const lines: string[] = [];
-      for (let y = from; y < active.viewportY; y++) {
-        const line = active.getLine(y);
-        lines.push(line ? line.translateToString(true) : '');
-      }
-      return lines.join('\n');
+      // ELS-SCROLLBACK-REFLOW: logical lines (a wrapped run joined), so the saved history re-wraps at the width it is shown at.
+      const lines = logicalLines(active as unknown as ReflowBuffer, 0, active.viewportY);
+      return lines.slice(Math.max(0, lines.length - Math.max(0, Math.floor(maxLines)))).join('\n');
     },
     // ELS-WHEEL-SCROLLBACK (OP #136704): the pane's own wheel lane — alternate buffer + its own mouse
     // tracking (any DECSET mode ≠ none) means a wheel belongs to the pane program as bytes (the els
@@ -814,7 +842,7 @@ export function startPty(opts: StartOpts): PtyHandle {
     // this per frame and stamps it on the attach frames; the view routes the wheel accordingly.
     wheelPassthrough(): boolean { return wheelRoute().startsWith('mouse'); },
     wheelRoute: () => wheelRoute(),
-    historyLines(): number { return term ? historyLines(term) : 0; },
+    historyLines(view?: string): number { return term ? historyLines(term, view) : 0; },
     async renderScreenPng(): Promise<Buffer | null> {
       if (!term) return null;
       const t = term;
@@ -847,7 +875,25 @@ export function startPty(opts: StartOpts): PtyHandle {
       syncFrame = null;                                      // a held frame has the old size
       if (term) {
         try {
+          // ELS-SCROLLBACK-REFLOW: xterm re-wraps the normal buffer (soft-wrapped rows join, then split at the new width).
+          // A scrolled view's top row is marked by logical line + cell offset first and found again after, so the view
+          // keeps showing the same text (herdr keeps its viewport through libghostty's reflow the same way).
+          // Every scrolled view is marked and found on its own (a view still on the address it was last resolved to keeps
+          // the cell offset of its original mark; the logical line is re-counted from the cursor, which output may have moved).
+          const normal = term.buffer.normal as unknown as ReflowBuffer;
+          historyLines(term);                                // the trim subscription follows the current line list
+          const marked: [ReflowView, ReflowMark][] = [];
+          for (const state of views.values()) {
+            if (state.address === undefined) continue;
+            const fresh = markRow(normal, state.address - trimmed - state.shift);
+            if (!fresh) { state.mark = undefined; continue; }
+            marked.push([state, state.mark ? { linesAboveCursor: fresh.linesAboveCursor, cellOffset: state.mark.cellOffset } : fresh]);
+          }
           term.resize(c, r);
+          for (const [state, mark] of marked) {
+            state.shift = state.address! - trimmed - findRow(normal, mark);
+            state.mark = mark;
+          }
           if (!adapter.resize) { currentCols = c; currentRows = r; resized = true; }
         } catch { /* ignore */ }
       }
@@ -1062,6 +1108,9 @@ function ensurePtyManifestHeartbeat(): void {
   if ([...processes.values()].some((h) => h.isAlive())) startPtyControlPoller();
 }
 
+/** ELN-TUI-TYPING-LATENCY: how often a foreground TUI's stdout byte count reaches the manifest DB. */
+export const TUI_TAP_OUTPUT_FLUSH_MS = 1_000; // not-policy: an observability counter cadence, not a judgement
+
 /** Register a non-child process terminal as a control target. The target is
  * deliberately separate from spawned PTYs: it has no child lifecycle. */
 export function registerPtyControlTarget(handle: PtyControlTarget): () => void {
@@ -1071,6 +1120,23 @@ export function registerPtyControlTarget(handle: PtyControlTarget): () => void {
   const stream = process.stdout;
   const previousWrite = stream.write;
   let tappedWrite: typeof stream.write | undefined;
+  // ELN-TUI-TYPING-LATENCY — the byte count is coalesced in memory and committed at most once per
+  // TUI_TAP_OUTPUT_FLUSH_MS (and on unregister): a synchronous UPDATE on the shared manifest DB (busy_timeout 2 s,
+  // dozens of writers) no longer runs inside every paint.
+  let pendingTapBytes = 0;
+  let tapFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushTapBytes = (): void => {
+    if (tapFlushTimer !== null) { clearTimeout(tapFlushTimer); tapFlushTimer = null; }
+    const bytes = pendingTapBytes;
+    if (bytes <= 0) return;
+    if (addPtyManifestOutputBytes(handle.id, bytes, Date.now())) pendingTapBytes -= bytes;
+    else scheduleTapFlush();
+  };
+  const scheduleTapFlush = (): void => {
+    if (tapFlushTimer !== null) return;
+    tapFlushTimer = setTimeout(flushTapBytes, TUI_TAP_OUTPUT_FLUSH_MS);
+    tapFlushTimer.unref?.();
+  };
   if (handle.id.startsWith('tui:')) {
     // Streaming decode: a multibyte character split across two Buffer writes stays intact.
     const decoder = new TextDecoder('utf-8');
@@ -1081,9 +1147,10 @@ export function registerPtyControlTarget(handle: PtyControlTarget): () => void {
           // The foreground TUI has no child adapter.onData. Count its real
           // terminal writes here, not its self-reported frames (which may be
           // throttled or repeated without producing any terminal output).
-          addPtyManifestOutputBytes(handle.id, typeof chunk === 'string'
+          pendingTapBytes += typeof chunk === 'string'
             ? Buffer.byteLength(chunk, typeof args[1] === 'string' ? args[1] as BufferEncoding : 'utf8')
-            : (chunk as Uint8Array).byteLength, Date.now());
+            : (chunk as Uint8Array).byteLength;
+          scheduleTapFlush();
           tapPtyOutput(handle.id, typeof chunk === 'string' ? chunk : decoder.decode(chunk as Uint8Array, { stream: true }));
         } catch (error) { debug.log('pty.record', 'tap-error', { ptyId: handle.id, error: String(error) }); }
       }
@@ -1093,6 +1160,9 @@ export function registerPtyControlTarget(handle: PtyControlTarget): () => void {
   }
   return () => {
     if (controlTargets.get(handle.id) !== handle) return;
+    try { flushTapBytes(); }
+    catch (error) { debug.log('pty.manifest', 'tap-flush-error', { ptyId: handle.id, error: String(error) }); }
+    if (tapFlushTimer !== null) { clearTimeout(tapFlushTimer); tapFlushTimer = null; }
     try { autoStopPtyRecording(handle.id); }
     catch (error) { debug.log('pty.record', 'auto-stop-error', { ptyId: handle.id, error: String(error) }); }
     controlTargets.delete(handle.id);

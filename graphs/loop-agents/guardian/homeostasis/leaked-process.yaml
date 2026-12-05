@@ -1,0 +1,14 @@
+# GUARDIAN hygiene class `leaked-process` (대표 08:54 §1b) — a prescription names ONE pid (+ a command-line fragment it must still
+# match) on its target host. Exact pid only, never pkill. Prose recipe: knowhow.md K-GUARDIAN-DUTY-RX (§ 새는 프로세스).
+playbook_id: guardian-leaked-process
+duty: leaked-process
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: reap
+nodes:
+  - { node_id: reap, op: proc.reap }
+  - { node_id: card, op: card, text: '정확 PID 회수 실패(또는 명령줄 불일치) — 출처 칸에서 확인' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: reap, on: outcome, map: { done: done, '*': card } }
+  - { from: card, on: outcome, map: { '*': done } }

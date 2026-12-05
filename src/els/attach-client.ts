@@ -172,10 +172,17 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
  *  a dropped socket). A pane that exited, a pane that never existed and a malformed stream are real ends: retrying
  *  them would lie. The strings are the wire's own words (this file's error paths, the request client's no-server and
  *  timeout lines, the server's stopping message). */
-export const RECONNECT_NOTE = '서버 재기동 중 — 다시 붙는 중…';
-/** The status-line note after a frame arrived: the reconnect note goes with the wait, any other note stays. */
-export const noteAfterFrame = (note: string): string => (note === RECONNECT_NOTE ? '' : note);
-const SERVER_AWAY = /no els server is running|closed the connection|did not answer|the server is stopping/;
+export const RECONNECT_NOTE = 'els server restarting — reconnecting…';
+/** The status-line note after a frame arrived: the reconnect note (and its «typed chars held» tail) goes with the wait, any other note stays. */
+export const noteAfterFrame = (note: string): string => (note.startsWith(RECONNECT_NOTE) ? '' : note);
+// ELS-CLIENT-RECONNECT-ON-SERVER-RESTART (P0 · 12-05): a server killed or restarted under a live connection surfaces as the
+// socket's own errno — `els: read ECONNRESET` (the 12-05 kick-out on every rail), `write EPIPE`, `connect ENOENT` (the socket
+// file is gone between the old server's exit and the new one's bind). Those are the server going away, not a real end.
+const SERVER_AWAY = /no els server is running|closed the connection|did not answer|the server is stopping|\bE(?:CONNRESET|PIPE|NOTCONN|CONNREFUSED|CONNABORTED)\b|connect ENOENT|socket hang up/;
 export function isServerAway(reason: string): boolean {
   return SERVER_AWAY.test(reason);
+}
+/** The server announced its own stop (a graceful restart): the client may try again at once, not after a backoff step. */
+export function isRestartAnnounced(reason: string): boolean {
+  return /the server is stopping/.test(reason);
 }

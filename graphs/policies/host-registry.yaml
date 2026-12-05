@@ -1,0 +1,125 @@
+# HOSTS-FROM-REGISTRY-TAGS (0.4.6 P0 · 대표 12-05 15:43 «aws1 하드코드도 문제 · 수호자가 리스트를 관리 · cloud VM 리스트 안에서
+# 캐릭터별 TAG 로 관리해 주제별로 effect 정리 · 스크립트든 그래프든 고정형으로 관리되면 안 됨» · 15:45 «수호자는 원장을 넥서스와
+# 연계해서 관리하고 이것의 CRUD 를 잘 관리» · 15:48 heartbeat·health·sanitize 필드).
+#
+# What this file is: the SCHEMA of the host / cloud VM registry, not the list. The list lives in the nexus world registry
+# (lease ledger `world-actor` rows of kind host|vm · `eln world host ls`) and GUARDIAN writes it. This file says
+#   · which tags exist (axes ⊕ allowed values) and what a tag implies,
+#   · which fields only GUARDIAN writes (health · heartbeat · sanitize · golden image · capacity),
+#   · who may write at all (everyone else only proposes),
+#   · per topic, which consumer follows which tag selector, and the effect it has (the «effects grouped by topic»),
+#   · how GUARDIAN reconciles the registry against the real clouds.
+# Read by src/kit/resource-facts/host-tags.ts (schema · selectors) and src/resource-ledger/host-registry.ts (CRUD · reconcile).
+# Spec: 내부 문서 `WORLD-GUIDE` §호스트 원장 CRUD.
+version: 1
+
+# Writers. A write by anyone else is recorded as a proposal row (`world-host-proposal`) and changes nothing.
+writers: [GUARDIAN, CROWN, 'loop:guardian']
+# Fields only GUARDIAN (or loop:guardian) writes — CROWN included would let a hand-typed «ready» hide a dead host.
+guardian_only_fields: [health, lastHeartbeatAt, lastHeartbeatSource, lastSanitizeAt, sanitizeVerdict, goldenImage, capacity]
+guardian_writers: [GUARDIAN, 'loop:guardian']
+
+# Lifecycle. `retired` and `removed` rows stay in the ledger (nothing is deleted) and disappear from every consumer.
+states: [active, retired, removed]
+# Registry health (GUARDIAN only). Tag selectors require health:ready unless the selector names a health itself.
+health: [ready, degraded, down, sanitizing, onboarding, retired]
+default_selector_health: ready
+# How a registry health maps onto the route health every purpose route already reads (types.ts HostHealth).
+health_to_route:
+  ready: healthy
+  degraded: reserved
+  sanitizing: reserved
+  onboarding: reserved
+  down: unhealthy
+  retired: unhealthy
+# A host with no registry health yet reads its route health back this way (so tag consumers work before the first beat).
+# unknown → onboarding: a host nobody measured (a code-default seed row) is never picked by a tag selector.
+route_to_health:
+  healthy: ready
+  unknown: onboarding
+  reserved: degraded
+  unhealthy: down
+# capacity facts GUARDIAN writes (numbers · each optional)
+capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
+
+# Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
+axes:
+  role:
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els]
+  cloud:
+    values: [gcp, aws, local, runpod]
+  billing:
+    values: [spot, ondemand, owned]
+  os:
+    values: [linux, macos, windows]
+  arch:
+    values: [x86_64, arm64]
+  # The instance name in the cloud when it differs from the registry host name (reconcile matches on it).
+  cloud-name:
+    pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+  zone:
+    pattern: '^[a-z0-9-]{2,40}$'
+
+# Implications, applied when tags are read (never written back). The legacy route roles (types.ts HOST_ROLES) read as
+# role:<r> without a rule. role:gate → role:test-shard keeps today's land-train shard pool (hostsFor('tsc')) unchanged.
+implies:
+  'role:gate': ['role:test-shard']
+
+# Route purposes that select by tag instead of by legacy role (src/kit/resource-facts/route.ts eligibility).
+purpose_tags:
+  tsc: 'role:test-shard'
+
+# Topics: one consumer per row · its selector · what the tag does there. A retire/rm makes the host leave every topic at once.
+topics:
+  codex-mirror:
+    select: 'role:codex-mirror'
+    consumer: graphs/triggers/codex-mirror.yaml (graphs/loop-agents/guardian/nodes/codex-mirror.ts)
+    effect: receives `eln codex mirror push` (access tokens only · refresh never) from the token owner every 30 min.
+  test-shard:
+    select: 'role:test-shard'
+    consumer: land train check shards (src/land-graph/land-check-hosts.ts liveCapacityRanking → hostsFor('tsc'))
+    effect: runs the land-time tsc / isolation / ratchet shards, ranked by capacity.
+  release-traffic:
+    select: 'role:release-host | role:release-absorb'
+    consumer: graphs/triggers/release-traffic.yaml (src/res-graphs/release-traffic.ts)
+    effect: release-host is held to few pregate slots in the release window; release-absorb takes the rest.
+    params:
+      release_host_slots: 1
+      release_host_restore_slots: 5
+      absorb_slots: 5
+  gate-review-hand:
+    select: 'role:gate | role:test | role:review | role:hand | role:burst'
+    consumer: every purpose route (eln route host <purpose> · src/kit/resource-facts/route.ts)
+    effect: pregate · full-gate · test-run · review · ta-launch · hand-placement · burst candidates.
+  els:
+    select: 'role:els'
+    consumer: els host list (~/.elanous/els/hosts.json → derived view · HOSTS-HARDCODE-INVENTORY row)
+    effect: els remote panes and update-all targets.
+  golden-image:
+    select: 'role:golden-image'
+    consumer: guardian daily golden image (graphs/triggers/guardian-*.yaml · inventory row)
+    effect: the one host the daily golden image is cut from.
+  cost:
+    select: 'billing:spot | billing:ondemand'
+    consumer: guardian cost reports (src/resource-ledger/host-cost-per-hour.ts)
+    effect: counted in the paid VM cost table.
+
+# GUARDIAN's cloud reconcile (graphs/triggers/host-registry-reconcile.yaml runs it on its own cron).
+reconcile:
+  providers: [aws, gcp]
+  # A cloud instance in one of these states counts as present (a stopped VM still exists and still bills disk).
+  present_states: [running, pending, stopping, stopped, terminated-pending, staging, provisioning, suspended, repairing]
+  # Instances reconcile never proposes to register (shared infrastructure outside the fleet).
+  ignore_names: [elanous-dream, elanous-members, relay-edge-seoul-1]
+  # A cloud instance named <prefix><host> is that registry host (AWS Name tags read «elanous-<host>») · a `cloud-name:` tag wins.
+  name_prefixes: ['elanous-']
+  # Registry rows matched by `cloud:<provider>` only; a row without a cloud tag is never called «missing in the cloud».
+  # Self-heal (the reconcile graph applies these as GUARDIAN · everything else stays a proposal):
+  #   cloud-unregistered → add the row with health onboarding and only its cloud tag (no role tag = no consumer picks it)
+  #   registry-missing   → retire, only when the row is not the HQ and its route health is not healthy (a host that still
+  #                        answers is a naming drift, not a dead VM — alert, never retire)
+  # A failed act escalates to escalate_to (the OP door relays it to 대표 by Telegram).
+  escalate_to: CROWN
+  # A retired row whose VM still runs bills until 대표 stops it: its estimated cost per day feeds GUARDIAN's remnant_cost_usd_per_day
+  # KPI (organ vm-retire). Estimates: a small on-demand VM ⊕ its disk; `default` for a provider not listed.
+  remnant_usd_per_day: { aws: 4, gcp: 4, default: 4 }

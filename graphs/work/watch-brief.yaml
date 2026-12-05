@@ -1,0 +1,73 @@
+graph_id: work-watch-brief
+version: 1
+launcher: graph-run
+entry_node: watch
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: watch
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-watch@1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: decide
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-decide@1
+    budget: { inner_steps: 2 }
+    input:
+      prior: $watch.result
+      context: { options: [{ key: write-brief, requires: [met] }] }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: make-doc
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-make-doc@1
+    budget: { inner_steps: 16 }
+    input:
+      prior: $decide.result
+    contract: { inputs: [ask, context, prior], tools: worktree-write, outputs: [result, evidence] }
+  - node_id: remember
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-remember@1
+    budget: { inner_steps: 2 }
+    input:
+      prior: $make-doc.result
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: autopsy@1
+    budget: { inner_steps: 2 }
+    input:
+      context: { death: { kind: run-died, text: "A work step failed." } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - from: watch
+    on: outcome
+    map: { done: decide, failed: autopsy, rework: autopsy, needs-human: autopsy }
+    fallback: [{ node: autopsy, requires: [] }]
+  - from: decide
+    on: outcome
+    map: { done: make-doc, failed: autopsy, rework: autopsy, needs-human: autopsy }
+    fallback: [{ node: autopsy, requires: [] }]
+  - from: make-doc
+    on: outcome
+    map: { done: remember, failed: autopsy, rework: autopsy, needs-human: autopsy }
+    fallback: [{ node: autopsy, requires: [] }]
+  - from: remember
+    on: outcome
+    map: { done: done, failed: autopsy, rework: autopsy, needs-human: autopsy }
+    fallback: [{ node: autopsy, requires: [] }]
+  - from: autopsy
+    on: outcome
+    map: { recover: failed, re-author: failed, split: failed, land-repair: failed, needs-human: failed, no-action: failed }
+    fallback: [{ node: failed, requires: [] }]

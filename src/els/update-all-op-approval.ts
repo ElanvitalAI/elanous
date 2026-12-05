@@ -41,6 +41,7 @@ export interface CatchUpOutcome { readonly exitCode: number; readonly reason?: s
 export interface OpPrepareDeps {
   readonly target: string | undefined;
   readonly installedCommit: () => string;
+  readonly containsTarget?: (target: string, installed: string) => boolean;
   readonly desired: () => string | undefined;
   readonly standing: () => StandingApproval | null;
   readonly interactive: boolean;
@@ -58,11 +59,17 @@ const same = (a: string | undefined, b: string): boolean => (a ?? '').toLowerCas
 export async function prepareOpUpdate(deps: OpPrepareDeps): Promise<OpInstallStatus> {
   const target = deps.target;
   if (!target || !/^[a-f0-9]{40}$/i.test(target)) throw new Error('Target build unavailable');
+  const includesTarget = (): boolean => {
+    const installed = deps.installedCommit();
+    if (same(installed, target)) return true;
+    if (!/^[a-f0-9]{40}$/i.test(installed)) return false;
+    try { return deps.containsTarget?.(target, installed) === true; } catch { return false; }
+  };
   const standingFor = (): StandingApproval | null => {
     const record = deps.standing();
-    return record && same(deps.desired(), target) && same(deps.installedCommit(), target) ? record : null;
+    return record && same(deps.desired(), target) && includesTarget() ? record : null;
   };
-  const wasCurrent = same(deps.installedCommit(), target);
+  const wasCurrent = includesTarget();
   if (!deps.interactive && !standingFor()) {
     const reason = deps.standing() && !wasCurrent
       ? `${NEEDS_APPROVAL_MESSAGE}; standing approval covers migration only after ${target.slice(0, 12)} is installed on this host`

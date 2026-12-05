@@ -51,7 +51,7 @@ mkdirSync(dir, { recursive: true });
 writeFileSync(join(dir, id + '.md'), '# ' + id + '\\n3 sources\\n');
 writeFileSync(join(dir, id + '.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id, kind: 'doc', title: id,
   path: join(dir, id + '.md'), producedBy: { elan: 'sim', template: 'sim', role }, version: 1, facts: { headline_value: 3, source_count: 3 } }));
-process.stdout.write(JSON.stringify({ reply: id + ' written', sessionId: 's-' + role, cwd: process.cwd() }) + '\\n');
+process.stdout.write(JSON.stringify({ graphId: 'work-run-research', runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] }) + '\\n');
 `;
 
 export async function userFolderNoGit(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
@@ -87,7 +87,7 @@ export async function userFolderNoGit(): Promise<{ ok: boolean; reason?: string;
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'graph',
-      runtimes: { graph: ['false'], document: [process.execPath, brainJs, '{goal}'] },
+      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brainJs, '{work_input}'] },
       cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const driver = createChildHarnessFleetDriver(host, { afterDone: null });

@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { dailyRegressionPending, dailyRegressionScenarios, type DailyRegressionScenario } from './scenarios.js';
 
-export const SIM_REGRESSION_PACKS = ['daily-regression'] as const;
+// homeostasis = fed/HOMEOSTASIS (src/kit/homeostasis/scenes.ts · CORE-ELAN-DUTY-SLA-RECOVERY) — the weekly chaos drill as well.
+export const SIM_REGRESSION_PACKS = ['daily-regression', 'homeostasis'] as const;
 export type SimRegressionPackId = typeof SIM_REGRESSION_PACKS[number];
 
 export interface SimRegressionRow {
@@ -64,8 +65,9 @@ export async function runSimRegressionPack(options: {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(runId)) throw new Error(`run id is invalid: ${runId}`);
   const runDir = join(options.stateRoot, 'sim-regression', runId);
   mkdirSync(runDir, { recursive: true });
-  const scenarios = (options.scenarios ?? dailyRegressionScenarios).filter((row) => !options.only || row.id === options.only);
-  const pending = options.scenarios ? [] : dailyRegressionPending.filter((row) => !options.only || row.id === options.only);
+  const packRows = options.scenarios ?? (options.pack === 'homeostasis' ? (await import('../../../kit/homeostasis/scenes.js')).homeostasisScenarios : dailyRegressionScenarios);
+  const scenarios = packRows.filter((row) => !options.only || row.id === options.only);
+  const pending = options.scenarios || options.pack !== 'daily-regression' ? [] : dailyRegressionPending.filter((row) => !options.only || row.id === options.only);
   if (scenarios.length + pending.length === 0) throw new Error(`no scenario ${options.only} in pack ${options.pack}`);
   const startedAt = new Date().toISOString();
   const rows: SimRegressionRow[] = [];

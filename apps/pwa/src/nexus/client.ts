@@ -805,8 +805,8 @@ export interface ChannelBotState {
   allowedUsers: string[];
 }
 export interface ChannelBotsResponse { platforms: ChannelBotState[] }
-export interface ChannelBotSetBody { platform: ChannelBotPlatform; token?: string; allowedUsers?: string[] }
-export interface ChannelBotSetResponse { ok: true; botName?: string; restartNeeded: true }
+export interface ChannelBotSetBody { platform: ChannelBotPlatform; token?: string; allowedUsers?: string[]; testDestination?: string }
+export interface ChannelBotSetResponse { ok: true; botName?: string; restartNeeded: true; testDelivered?: boolean }
 
 export type PlatformId = 'discord' | 'telegram' | 'pushcut' | 'acp' | 'tailscale';
 export type PlatformStatus = 'connected' | 'not-configured';

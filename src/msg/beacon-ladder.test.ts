@@ -202,3 +202,27 @@ test('flood: rate cap — 5 fresh causes in one tick → 3 cards to OP, the rest
   expect(beaconHands(w.store, w.deps).fired.length).toBe(2);
   expect(w.toOp().length).toBe(5);
 });
+
+test('cap: independent recipient, exact 10-minute boundary, and preserved overflow recovery', () => {
+  const w = world([]);
+  // A different recipient's beacon must not consume OP's budget.
+  w.store.append({ from: 'TC', to: 'OTHER', kind: 'request', body: 'other beacon', refs: ['hand-beacon'] });
+  const ids: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    ids.push(w.store.append({ from: 'TC-H-CX-6', to: 'TC', kind: 'request', intent: 'decision', body: `[✋ NEED HUMAN] distinct ${i}`,
+      refs: [`block:boundary-${i}`, 'seat:TC-H-CX-6', `reason:BOUNDARY${i}`, 'urgency:urgent'] }).id);
+  }
+  const first = beaconHands(w.store, w.deps);
+  expect(first.fired.length).toBe(3);
+  expect(w.toOp().length).toBe(3);
+  const remaining = ids.filter(id => !first.fired.some(f => f.leadId === id));
+  expect(remaining.length).toBe(1);
+  expect(openHands(w.store, { now: Date.now(), ladder }).some(h => h.id === remaining[0])).toBe(true);
+  w.at(mins(10));
+  expect(beaconHands(w.store, w.deps).fired.length).toBe(0); // inclusive lower bound
+  w.at(mins(10) + 1);
+  const recovered = beaconHands(w.store, w.deps);
+  expect(recovered.fired.map(f => f.leadId)).toEqual(remaining);
+  expect(w.toOp().length).toBe(4);
+  expect(beaconHands(w.store, w.deps).fired.length).toBe(0);
+});

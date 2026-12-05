@@ -75,7 +75,7 @@ export function elanStatusRow(agent: string, dir: string, elanBlock: unknown): E
     last = act ? `act ${String(act.organ)} ${String(act.target)} (${String(act.via)})` : miss ? `missing-organ ${String(miss.organ)}: ${String(miss.why).slice(0, 90)}` : null;
     const k = isObj(c.kpi) ? c.kpi : {};
     const n = (x: unknown): number => (typeof x === 'number' ? x : 0);
-    contract = `defects ${n(k.defects)} (silence ${n(k.silence)} · blind ${n(k.blind)}) · missing ${n(k.missing_organs)} · unobservable ${n(k.unobservable)} · acts ${n(k.actions)} · build ${typeof c.build === 'string' ? c.build.slice(0, 8) : '?'} @${typeof c.at === 'string' ? c.at.slice(11, 16) : '?'}Z`;
+    contract = `defects ${n(k.defects)} (silence ${n(k.silence)} · blind ${n(k.blind)}${typeof k.observation_defects === 'number' ? ` · observation ${n(k.observation_defects)}` : ''}) · missing ${n(k.missing_organs)} · unobservable ${n(k.unobservable)} · acts ${n(k.actions)} · build ${typeof c.build === 'string' ? c.build.slice(0, 8) : '?'} @${typeof c.at === 'string' ? c.at.slice(11, 16) : '?'}Z`;
   }
   if (!last) {   // stall-elan bodies (run-doctor) write kpi-accountability.jsonl instead of elan-contract.json
     const tickRows = tailRows(join(dir, 'kpi-accountability.jsonl'), 40);

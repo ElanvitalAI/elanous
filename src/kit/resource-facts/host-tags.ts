@@ -1,0 +1,185 @@
+// HOSTS-FROM-REGISTRY-TAGS (0.4.6 P0 · 대표 12-05 15:43) — the host registry's tag schema and selectors.
+// S: hosts were chosen from fixed lists (a cron line with five host names · a land-train env · a release graph naming one
+//    absorb VM). Deleting one VM (aws1, 12-05 15:33) meant hand-editing every list — and the ones nobody found kept failing.
+// C: the world registry already held every host with legacy roles, but no tag said «codex mirror target», «test shard»,
+//    «release absorb», so consumers kept their own lists.
+// Q: how does a consumer say «the hosts that do X» once, so a retire in the registry moves every consumer at the same time?
+// A: tags `<axis>:<value>` declared in graphs/policies/host-registry.yaml (axes · implications · topics), stored per host in
+//    the nexus world registry (GUARDIAN writes) and read through `selectHosts(selector)`. A selector is space-separated
+//    terms (AND); a term may hold `a | b` (OR). `state:active` and `health:ready` are implied unless the selector names them.
+// 세 얼굴: 관측 = `eln world host ls --tag <sel>` (each host with its effective tags · state · health) · 판단 근거 = the YAML
+//          schema ⊕ the registry row · 수복과 인계 = an unknown tag is refused at write (validation), a retired host leaves every
+//          selector at once, a consumer that finds no host says so (its own outcome line), never falls back to a list.
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { HOST_ROLES, type HostHealth } from './types.js';
+
+export const REGISTRY_STATES = ['active', 'retired', 'removed'] as const;
+export type RegistryState = typeof REGISTRY_STATES[number];
+export const REGISTRY_HEALTH = ['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired'] as const;
+export type RegistryHealth = typeof REGISTRY_HEALTH[number];
+
+export interface HostTagSchema {
+  readonly writers: readonly string[];
+  readonly guardianWriters: readonly string[];
+  readonly guardianOnlyFields: readonly string[];
+  readonly states: readonly string[];
+  readonly health: readonly string[];
+  readonly defaultSelectorHealth: string;
+  readonly healthToRoute: Readonly<Record<string, HostHealth>>;
+  readonly routeToHealth: Readonly<Record<string, string>>;
+  readonly capacityFields: readonly string[];
+  readonly axes: Readonly<Record<string, { values?: readonly string[]; pattern?: RegExp }>>;
+  readonly implies: Readonly<Record<string, readonly string[]>>;
+  readonly purposeTags: Readonly<Record<string, string>>;
+  readonly topics: Readonly<Record<string, { select: string; consumer: string; effect: string; params: Readonly<Record<string, unknown>> }>>;
+  readonly reconcile: { readonly providers: readonly string[]; readonly presentStates: readonly string[]; readonly ignoreNames: readonly string[]; readonly namePrefixes: readonly string[]; readonly escalateTo: string;
+    /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
+    readonly remnantUsdPerDay: Readonly<Record<string, number>> };
+}
+
+export const hostRegistryPolicyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'host-registry.yaml');
+
+const strs = (v: unknown, key: string): string[] => {
+  if (!Array.isArray(v) || !v.every(x => typeof x === 'string')) throw new Error(`host-registry policy: ${key} must be a string list`);
+  return v as string[];
+};
+const rec = (v: unknown, key: string): Record<string, unknown> => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`host-registry policy: ${key} must be a mapping`);
+  return v as Record<string, unknown>;
+};
+
+/** Strict parse (throws naming the bad key). */
+export function parseHostTagSchema(text: string): HostTagSchema {
+  const d = rec(parseYaml(text), 'document');
+  const axes: Record<string, { values?: readonly string[]; pattern?: RegExp }> = {};
+  for (const [k, v] of Object.entries(rec(d.axes, 'axes'))) {
+    const a = rec(v, `axes.${k}`);
+    if (a.values !== undefined) axes[k] = { values: strs(a.values, `axes.${k}.values`) };
+    else if (typeof a.pattern === 'string') axes[k] = { pattern: new RegExp(a.pattern, 'u') };
+    else throw new Error(`host-registry policy: axes.${k} needs values or pattern`);
+  }
+  const implies: Record<string, readonly string[]> = {};
+  for (const [k, v] of Object.entries(rec(d.implies ?? {}, 'implies'))) implies[k] = strs(v, `implies.${k}`);
+  const purposeTags: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rec(d.purpose_tags ?? {}, 'purpose_tags'))) { if (typeof v !== 'string') throw new Error(`host-registry policy: purpose_tags.${k} must be a tag`); purposeTags[k] = v; }
+  const topics: Record<string, { select: string; consumer: string; effect: string; params: Record<string, unknown> }> = {};
+  for (const [k, v] of Object.entries(rec(d.topics ?? {}, 'topics'))) {
+    const t = rec(v, `topics.${k}`);
+    if (typeof t.select !== 'string' || typeof t.consumer !== 'string' || typeof t.effect !== 'string') throw new Error(`host-registry policy: topics.${k} needs select · consumer · effect`);
+    topics[k] = { select: t.select, consumer: t.consumer, effect: t.effect, params: t.params ? rec(t.params, `topics.${k}.params`) : {} };
+  }
+  const health = strs(d.health, 'health');
+  const htr = rec(d.health_to_route, 'health_to_route') as Record<string, HostHealth>;
+  for (const h of health) if (!htr[h]) throw new Error(`host-registry policy: health_to_route.${h} missing`);
+  const r = rec(d.reconcile ?? {}, 'reconcile');
+  return {
+    writers: strs(d.writers, 'writers'),
+    guardianWriters: strs(d.guardian_writers, 'guardian_writers'),
+    guardianOnlyFields: strs(d.guardian_only_fields, 'guardian_only_fields'),
+    states: strs(d.states, 'states'),
+    health,
+    defaultSelectorHealth: typeof d.default_selector_health === 'string' ? d.default_selector_health : 'ready',
+    healthToRoute: htr,
+    routeToHealth: rec(d.route_to_health, 'route_to_health') as Record<string, string>,
+    capacityFields: strs(d.capacity_fields ?? [], 'capacity_fields'),
+    axes, implies, purposeTags, topics,
+    reconcile: {
+      providers: strs(r.providers ?? [], 'reconcile.providers'),
+      presentStates: strs(r.present_states ?? [], 'reconcile.present_states'),
+      ignoreNames: strs(r.ignore_names ?? [], 'reconcile.ignore_names'),
+      namePrefixes: strs(r.name_prefixes ?? [], 'reconcile.name_prefixes'),
+      escalateTo: typeof r.escalate_to === 'string' ? r.escalate_to : 'CROWN',
+      remnantUsdPerDay: Object.fromEntries(Object.entries(rec(r.remnant_usd_per_day ?? {}, 'reconcile.remnant_usd_per_day')).map(([k, v]) => {
+        if (typeof v !== 'number' || !(v >= 0)) throw new Error(`host-registry policy: reconcile.remnant_usd_per_day.${k} must be a number ≥ 0`);
+        return [k, v];
+      })),
+    },
+  };
+}
+
+let cached: { path: string; schema: HostTagSchema } | null = null;
+/** The schema (cached per path). Throws when the file is unreadable/invalid — the caller decides how to fail. */
+export function loadHostTagSchema(path = hostRegistryPolicyPath()): HostTagSchema {
+  if (cached && cached.path === path) return cached.schema;
+  const schema = parseHostTagSchema(readFileSync(path, 'utf8'));
+  cached = { path, schema };
+  return schema;
+}
+/** Never throws: the schema or null (consumers that only need implications fall back to legacy roles). */
+export function tryHostTagSchema(): HostTagSchema | null { try { return loadHostTagSchema(); } catch { return null; } }
+export function resetHostTagSchemaCache(): void { cached = null; }
+
+/** Pure: is one tag valid under the schema? null = valid, else why not. */
+export function tagError(tag: string, schema: HostTagSchema): string | null {
+  const i = tag.indexOf(':');
+  if (i <= 0 || i === tag.length - 1) return `tag «${tag}» is not <axis>:<value>`;
+  const axis = tag.slice(0, i); const value = tag.slice(i + 1);
+  const a = schema.axes[axis];
+  if (!a) return `unknown axis «${axis}» (axes: ${Object.keys(schema.axes).join(' · ')})`;
+  if (a.values && !a.values.includes(value)) return `unknown ${axis} «${value}» (allowed: ${a.values.join(' · ')})`;
+  if (a.pattern && !a.pattern.test(value)) return `${axis} «${value}» does not match ${a.pattern.source}`;
+  return null;
+}
+
+/** Pure: declared tags ⊕ legacy roles as role:<r> ⊕ implications (transitive) — sorted, unique. */
+export function effectiveTags(declared: readonly string[], roles: readonly string[], schema: HostTagSchema | null): string[] {
+  const out = new Set<string>(declared);
+  for (const r of roles) if ((HOST_ROLES as readonly string[]).includes(r)) out.add(`role:${r}`);
+  const imp = schema?.implies ?? {};
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const t of [...out]) for (const x of imp[t] ?? []) if (!out.has(x)) { out.add(x); grew = true; }
+  }
+  return [...out].sort();
+}
+
+/** Pure: the registry health a host reads as — explicit, else mapped back from its route health. */
+const REG_RANK: Readonly<Record<string, number>> = { ready: 0, onboarding: 1, sanitizing: 1, degraded: 1, down: 2, retired: 3 };
+export function registryHealthOf(explicit: string | null | undefined, routeHealth: HostHealth, schema: HostTagSchema | null): string {
+  const fromRoute = schema?.routeToHealth[routeHealth] ?? (routeHealth === 'healthy' ? 'ready' : routeHealth === 'unknown' ? 'onboarding' : routeHealth === 'unhealthy' ? 'down' : 'degraded');
+  if (!explicit) return fromRoute;
+  // The stronger exclusion wins: a registry «ready» never lifts a policy / ledger route exclusion (reserved · unhealthy).
+  if (routeHealth === 'healthy' || routeHealth === 'unknown') return explicit;
+  return (REG_RANK[fromRoute] ?? 0) > (REG_RANK[explicit] ?? 0) ? fromRoute : explicit;
+}
+
+export interface SelectableHost {
+  readonly host: string;
+  readonly tags: readonly string[];
+  readonly state: string;
+  readonly registryHealth: string;
+}
+
+/** A parsed selector: AND over terms, OR inside a term. `tag:` prefixes are accepted and dropped. */
+export type Selector = readonly (readonly string[])[];
+export function parseSelector(sel: string): Selector {
+  const terms = sel.replace(/\s*\|\s*/gu, '|').trim().split(/\s+/u).filter(Boolean);
+  return terms.map(t => t.split('|').map(x => x.replace(/^tag:/u, '')).filter(Boolean)).filter(t => t.length > 0);
+}
+
+/** Pure: does a host match? `state:` / `health:` terms test the row fields; unless named, state:active ⊕ health:<default>. */
+export function matchesSelector(h: SelectableHost, sel: Selector | string, schema: HostTagSchema | null): boolean {
+  const s = typeof sel === 'string' ? parseSelector(sel) : sel;
+  // The active · ready default is lifted only by a term made purely of that axis (`state:retired`, `health:down|health:degraded`).
+  // A mixed OR term (`role:x | health:down`) keeps the defaults for the whole selector — no branch can widen it to retired rows.
+  const namesState = s.some(t => t.every(x => x.startsWith('state:')));
+  const namesHealth = s.some(t => t.every(x => x.startsWith('health:')));
+  if (!namesState && h.state !== 'active') return false;
+  if (!namesHealth && h.registryHealth !== (schema?.defaultSelectorHealth ?? 'ready')) return false;
+  return s.every(term => term.some(x => {
+    if (x === 'state:*' || x === 'health:*') return true;
+    if (x.startsWith('state:')) return h.state === x.slice(6);
+    if (x.startsWith('health:')) return h.registryHealth === x.slice(7);
+    if (x.startsWith('host:')) return h.host === x.slice(5);
+    return h.tags.includes(x);
+  }));
+}
+
+/** Pure: the hosts a selector picks, in input order. */
+export function selectFrom<T extends SelectableHost>(hosts: readonly T[], sel: string, schema: HostTagSchema | null): T[] {
+  const s = parseSelector(sel);
+  return hosts.filter(h => matchesSelector(h, s, schema));
+}

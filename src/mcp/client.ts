@@ -568,6 +568,8 @@ export interface McpClientOpts {
   oauthTokenEndpoint?: string;
   /** Environment-variable name containing a static HTTP Bearer token fallback. */
   bearerTokenEnv?: string;
+  /** Resolve a secret reference at request time; never log the result. */
+  resolveBearerToken?: () => Promise<string | undefined>;
   /** Initial notification subscriber for server-emitted JSON-RPC notifications (e.g. notifications/resources/updated). */
   onNotification?: McpNotificationHandler;
   /** Clock factory for notification timestamps (DI for tests). */
@@ -655,6 +657,7 @@ export class McpClient {
     oauthStorePath?: string;
     oauthRedirectUri?: string;
     bearerTokenEnv?: string;
+    resolveBearerToken?: () => Promise<string | undefined>;
     now: () => number;
   };
   private readonly notificationHandlers = new Set<McpNotificationHandler>();
@@ -720,6 +723,7 @@ export class McpClient {
       oauthStorePath: opts.oauthStorePath,
       oauthRedirectUri: opts.oauthRedirectUri,
       bearerTokenEnv: opts.bearerTokenEnv?.trim() || undefined,
+      resolveBearerToken: opts.resolveBearerToken,
       now: opts.now ?? Date.now,
     };
     if (opts.onNotification) {
@@ -1252,6 +1256,12 @@ export class McpClient {
   }
 
   private async currentBearer(): Promise<string | null> {
+    if (this.opts.resolveBearerToken) {
+      const token = await this.opts.resolveBearerToken();
+      if (!token?.trim()) throw new Error('MCP bearer secret unavailable');
+      this.bearerSourceState = { kind: 'static', envName: 'secret reference', oauthConfiguredButUnavailable: false };
+      return token.trim();
+    }
     const oauthBearer = this.oauthIssuer
       ? await getValidAccessToken(this.oauthIssuer, {
           ...this.oauthRuntime(),
@@ -1463,6 +1473,11 @@ export class McpClient {
         } else {
           text = await raceAbort(res.text(), controller.signal);
         }
+        if (this.opts.resolveBearerToken && bearer) {
+          text = text.split(bearer).join('[REDACTED]');
+          const escaped = JSON.stringify(bearer).slice(1, -1);
+          if (escaped !== bearer) text = text.split(escaped).join('[REDACTED]');
+        }
         const classified = classifyMcpHttpResponse({
           status: res.status,
           contentType,
@@ -1480,6 +1495,9 @@ export class McpClient {
       } catch (err) {
         if (this.state === 'disposed') {
           throw new Error(`McpClient(${this.opts.id}): disposed`);
+        }
+        if (this.opts.resolveBearerToken && bearer && String(err).includes(bearer)) {
+          throw new Error('MCP HTTP request failed (credential redacted)');
         }
         if (err instanceof McpConnectionError) throw err;
         throw classifyMcpNetworkError(err, url);

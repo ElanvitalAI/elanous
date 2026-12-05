@@ -288,6 +288,10 @@ rail-canary-agent-tick:
 admin-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent admin tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # one v2 tick: observe (instance setting ⊕ one ledger read ⊕ link) + ≤12 cards (local mail only · LLM 0).
+# COORD-PROBE-30M — the diagnosis elan fed-auditor (graphs/loop-agents/fed-auditor · kind coord-homeostasis.observe): one 30-min homeostasis cycle
+fed-auditor-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent fed-auditor tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 300000 # one tick: the light incremental dump (target < 5 s) ⊕ ≤ 3 drills (one agent dump each ⊕ one logs query) ⊕ rows ⊕ ≤ 6 cards ⊕ 1 digest.
 memory-steward-agent-tick:
   # MEMORY-STEWARD-NEVER-RAN(오류 삼킴 수리): 틱의 자체 출력·에러를 /dev/null 대신 상태 루트의 로그에 남긴다 —
   # $HOME = 틱 CLI의 기본 상태 루트 베이스(~/.elanous)와 같은 사용자 홈. outcome echo 는 여전히 그래프 러너의 stdout 으로 간다.
@@ -414,3 +418,48 @@ fleet-conductor-notify:
 fleet-conductor-report:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" report'
   timeout_ms: 30000 # one JSON write ⊕ lock release.
+homeostasis-outer-guardian:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer GUARDIAN'
+  timeout_ms: 240000 # CORE-ELAN-DUTY-SLA-RECOVERY: file reads ⊕ ≤ 1 deputy playbook (ssh df ⊕ relief doors) ⊕ ≤ 1 card.
+homeostasis-outer-run-doctor:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer RUN-DOCTOR'
+  timeout_ms: 240000 # the deputy's playbook runs here (per host ssh df ⊕ relief doors).
+homeostasis-outer-op:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer OP'
+  timeout_ms: 240000 # ⊕ one off-HQ probe push (ssh ≤ 20 s).
+homeostasis-kit-guardian-disk:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian disk-pressure GUARDIAN'
+  timeout_ms: 420000 # per host: ssh df ⊕ two relief doors (hand workspace gc) ⊕ re-measure.
+homeostasis-kit-guardian-keys:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian credential-expiry GUARDIAN'
+  timeout_ms: 120000 # local credential homes scan ⊕ ≤ 1 card.
+homeostasis-kit-guardian-rx:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian consume-prescriptions GUARDIAN'
+  timeout_ms: 420000 # each open prescription runs its class playbook on its target host.
+homeostasis-drill:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" drill'
+  timeout_ms: 1200000 # the whole scene pack in a test universe (real sidecar processes in S1 · S2 · E1).
+# HOSTS-FROM-REGISTRY-TAGS (graphs/triggers/codex-mirror.yaml · graphs/loop-agents/guardian/nodes/codex-mirror.ts) — targets = registry
+# selector (graphs/policies/host-registry.yaml topics.codex-mirror) · LLM 0 · each prints its own outcome line.
+codex-mirror-targets:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" targets'
+  timeout_ms: 30000 # one registry read (resource facts) and one small file write.
+codex-mirror-push:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" push'
+  timeout_ms: 960000 # ≤ 5 targets × one `eln codex mirror push` (ssh ⊕ install · ≤ 180 s each) + one ledger append.
+codex-mirror-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" verify'
+  timeout_ms: 30000 # one ledger read.
+codex-mirror-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" autopsy'
+  timeout_ms: 30000 # one run read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
+# HOSTS-FROM-REGISTRY-TAGS (graphs/triggers/host-registry-reconcile.yaml · graphs/loop-agents/guardian/nodes/host-reconcile.ts).
+host-registry-reconcile:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" reconcile'
+  timeout_ms: 180000 # two read-only provider censuses (≤ 20 s each) ⊕ registry read ⊕ ≤ a few ledger appends ⊕ ≤ a few msg posts.
+host-registry-reconcile-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" verify'
+  timeout_ms: 30000 # one file read.
+host-registry-reconcile-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" autopsy'
+  timeout_ms: 30000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.

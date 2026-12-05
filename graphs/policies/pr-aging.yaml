@@ -56,7 +56,10 @@ triage:
   inactive_days: 7
   candidate_idle_hours: 72
   close_cell_statuses: [green, done]
-  keep_labels: [elanous:keep]
+  # hold:review · elanous:do-not-land = the explicit hold marks of graphs/policies/land-review-hold.yaml (held.labels) — a held draft
+  # is never readied by the triage (12-05: #42826 · #42831 were OP's blocking drafts and the triage readied both at 01:27:07Z).
+  keep_labels: [elanous:keep, 'hold:review', 'elanous:do-not-land']
+  keep_title_markers: ['[verification · do-not-land]', '[hold:review]']   # = land-review-hold.yaml held.title_markers
   incident_signals:
     pregate_red_stages: [merge-main]                               # same-head PREGATE-RED step → class merge-conflict
     land_refusals: [merge-conflict, stale-base-revert]             # same-head land ledger refusal → that class (main-moved-overlap is transient: the land incident policy skips it)

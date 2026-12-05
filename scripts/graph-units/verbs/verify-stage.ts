@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { defaultSeams } from '../../../src/self-implement/seams.js';
 import { streamLLM } from '../../../src/llm.js';
 import { resolveRoleLlm } from '../../../src/user-config.js';
+import { nativeBrain, plainGate, plainReview, plainWorkdir } from './plain-dir.js';
 
 type Context = {
   graphId: string;
@@ -38,6 +39,17 @@ async function run(): Promise<void> {
   const stage = process.argv[2];
   const ctx = context();
   const prepared = ctx.outputs.prepare ?? {};
+  // HETERO-M1-VERB-PLAIN-DIR: a plain folder has no diff — gate = receiveHandoff (handoff@1 · sha256) · review = the native body
+  // reading the handed-over copies (scripts/graph-units/verbs/plain-dir.ts). A worktree keeps the code path below untouched.
+  if (plainWorkdir(ctx)) {
+    if (stage !== 'gate' && stage !== 'review') throw new Error(`unknown verb verify stage: ${stage ?? '<missing>'}`);
+    if (ctx.nodeId !== stage) throw new Error(`verb verify node mismatch: ${ctx.nodeId} / ${stage}`);
+    const intent = required(prepared['review-intent'] ?? ctx.input.ask, 'review-intent');
+    const out = stage === 'gate' ? plainGate(ctx) : await plainReview(ctx, intent, { brain: nativeBrain });
+    const { root: _root, ...line } = out;
+    process.stdout.write(`${JSON.stringify(line)}\n`);
+    return;
+  }
   const cwd = required(prepared.worktree ?? ctx.input.worktree, 'worktree');
   const seams = defaultSeams({
     repoRoot: resolve(cwd),

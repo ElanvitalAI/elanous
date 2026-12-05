@@ -1,0 +1,17 @@
+# DECISION-CARD-UI (LAND-REVIEW-WAIVER-DELEGATION · 대표 12-05 15:52 KST «텔레그램 HITL 인터페이스도 보강») — the numbers of the
+# v2 decision card (a decision carrying the ref `card:v2`): compact 3-line card · reason chips · 🔍 자세히 · ⏸ 나중에 · reminders ·
+# one digest when several cards of a batch group wait · one-time nonce in every button (a replayed callback is refused).
+# Reader: src/decisions/decision-cards.ts (loadDecisionCardUi · the Telegram card service). A malformed file = the v2 extras
+# (snooze · reminders · batch digest) stay off and the load failure is logged; the card itself still works.
+version: 1
+
+# ⏸ 나중에: the card comes back (sent again) after this many minutes.
+snooze_min: 60
+# An unanswered v2 card gets a reminder line every this many minutes …
+reminder_every_min: 120
+# … at most this many times (no spam).
+reminder_max: 2
+# Send one digest message (a button per decision ⊕ «모두 YES» for the eligible ones) when this many cards of one batch group wait.
+batch_min: 2
+# Hex digits of the one-time button nonce (rotated on every accepted tap · Telegram callback data ≤ 64 bytes).
+nonce_hex: 8

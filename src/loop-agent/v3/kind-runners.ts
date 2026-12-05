@@ -191,6 +191,16 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const { sweepMainCellLinks } = await import('../../land-graph/main-cell-link.js');
   const { liveSweepDeps } = await import('../../land-steward/cell-link-live.js');
   const d = { ...defaultLandDeps(), stateRoot };
+  // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31): the review-waiver graph runs first, so a waiver it writes (standing delegation ·
+  // or a 대표 YES on the Telegram card) admits the PR in this same tick. Fail-open: a broken step never stops landing.
+  let waiverLine = '';
+  if (!d.dry) {
+    try {
+      const { liveReviewWaiverPorts } = await import('../../cli/land-graph-cli.js');
+      const { runReviewWaiver, reviewWaiverLine } = await import('../../land-graph/review-waiver.js');
+      waiverLine = reviewWaiverLine(await runReviewWaiver(liveReviewWaiverPorts(d)));
+    } catch (e) { waiverLine = `review-waiver: error ${String(e instanceof Error ? e.message : e).slice(0, 160)}`; }
+  }
   const cellSweep = () => sweepMainCellLinks(liveSweepDeps(d.stateRoot, d.dry ? { dry: true } : {}));
   const raw = await landGraphAgentTick(d, { memory: fileMemory(d.stateRoot), channel: channelPort(d.stateRoot), report: l0MailPort(), cellSweep }, loadCards(),
     { id: STEWARD_ID, address: STEWARD_SEAT, l0Fallback: STEWARD_SUPERVISOR });
@@ -200,7 +210,7 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const text = r.locked ? `${STEWARD_ID}: another tick holds the lock` : [`${STEWARD_ID} ${r.level} · body ${r.mode} · ${r.skipped ? 'skipped (next tick retries)' : r.recordError ? `record-failed (${r.recordError})` : `landed ${r.landed.join(',') || '—'}`}${r.error && !r.recordError ? ` · ${r.error}` : ''}`,
     k ? `lands/h ${k.landsLastHour} · ready ${k.ready}/${k.judged} · finisher p50 ${k.needsFinisherWaitP50Min === null ? '—' : Math.round(k.needsFinisherWaitP50Min)}m · no-next ${k.refusalsWithoutNext.length}` : '',
     ...(r.cellLink ? [`cell-link ${r.cellLink.version ?? '—'} · merged ${r.cellLink.scanned} · ${Object.entries(r.cellLink.counts).map(([n, v]) => `${n} ${v}`).join(' · ') || 'nothing new'}${r.cellLink.error ? ` · ${r.cellLink.error}` : ''}`] : []),
-    ...r.posted, ...(r.slots && r.slots.advise !== r.slots.slots ? [`slots: ${r.slots.why}`] : [])].filter(Boolean).join('\n');
+    ...(waiverLine ? [waiverLine] : []), ...r.posted, ...(r.slots && r.slots.advise !== r.slots.slots ? [`slots: ${r.slots.why}`] : [])].filter(Boolean).join('\n');
   return { summary: r, text };
 };
 

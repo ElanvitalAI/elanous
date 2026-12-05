@@ -55,7 +55,7 @@ rail:
 menu:
   - { id: overview, label: Overview, route: /overview, accelerator: CmdOrCtrl+0, visible: true, requires: [] }
   - { id: chats, label: Chats, route: /chat, accelerator: CmdOrCtrl+1, visible: true, requires: [] }
-  - { id: space, label: Space, route: /space, accelerator: CmdOrCtrl+2, visible: false, requires: [advanced] }
+  - { id: space, label: Space, route: /space, accelerator: CmdOrCtrl+2, visible: true }
   - { id: terminal, label: Terminal, route: /term, accelerator: CmdOrCtrl+3, visible: true, requires: [] }
   - { id: agents, label: Agents, route: /agents, accelerator: CmdOrCtrl+4, visible: false, requires: [advanced] }
   - { id: project, label: Project, route: /project, accelerator: CmdOrCtrl+5, visible: true, requires: [] }

@@ -1,0 +1,49 @@
+// HOSTS-FROM-REGISTRY-TAGS — the codex mirror graph's nodes resolve targets from the registry (test universe · fake push).
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadHostTagSchema } from '../../../../src/kit/resource-facts/host-tags.js';
+import { resolveFacts } from '../../../../src/kit/resource-facts/facts.js';
+import { ledgerPath, runNode, type NodeDeps } from './codex-mirror.js';
+
+const schema = loadHostTagSchema();
+let root: string;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'codex-mirror-node-')); });
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+const deps = (hosts: Record<string, unknown>, fail: string[] = [], hqHost: string | null = null): NodeDeps & { pushed: string[] } => {
+  const pushed: string[] = [];
+  return { pushed, stateRoot: root, now: () => new Date('2026-12-05T07:00:00Z'), schema: () => schema,
+    facts: () => resolveFacts({ actors: null, policy: { hosts } as never, tagSchema: schema, hqHost }),
+    push: h => { pushed.push(h); return fail.includes(h) ? { rc: 1, line: '실패' } : { rc: 0, line: 'codex=3 · 설치 완료' }; } };
+};
+
+test('targets = role:codex-mirror active · ready hosts (never the HQ) → push each → verify against this run\'s ledger line', () => {
+  const d = deps({
+    m1: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+    m2: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+    gone: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'], state: 'retired' },
+    sick: { roles: ['gate'], health: 'unhealthy', tags: ['role:codex-mirror'] },
+    other: { roles: ['gate'], health: 'healthy', tags: ['role:review'] },
+    hq: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+  }, [], 'hq');
+  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', selector: 'role:codex-mirror', targets: ['m1', 'm2'] });
+  expect(runNode('push', d)).toMatchObject({ outcome: 'ok', pushed: 2, failed: [] });
+  expect(d.pushed).toEqual(['m1', 'm2']);
+  expect(runNode('verify', d)).toMatchObject({ outcome: 'ok', mirrored: ['m1', 'm2'] });
+  expect(JSON.parse(readFileSync(ledgerPath(root), 'utf8').trim()).results).toHaveLength(2);
+});
+test('a failed push fails verify · no target is a quiet run', () => {
+  const d = deps({ m1: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] } }, ['m1']);
+  runNode('targets', d);
+  expect(runNode('push', d).outcome).toBe('fail');
+  expect(runNode('verify', d)).toMatchObject({ outcome: 'fail', why: 'not mirrored: m1' });
+  // the failed run goes to the autopsy node: a classified row naming the failing host
+  expect(runNode('autopsy', d)).toMatchObject({ outcome: 'ok', cls: 'push-failed:m1', repeats7d: 1 });
+  expect(readFileSync(join(root, 'loop-agents', 'guardian', 'autopsy.jsonl'), 'utf8')).toContain('push-failed:m1');
+  expect(runNode('targets', deps({ x: { roles: ['gate'], health: 'healthy' } }))).toMatchObject({ outcome: 'none', targets: [] });
+  // targets that never wrote a run still get an autopsy
+  rmSync(join(root, 'host-registry'), { recursive: true, force: true });
+  expect(runNode('autopsy', deps({}))).toMatchObject({ outcome: 'ok', cls: 'targets-failed' });
+});

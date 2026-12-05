@@ -12,7 +12,8 @@
 // 세 얼굴: 관측 = `eln world facts get hosts.pregate` (the order) ⊕ `LAND_CHECK_HOSTS ordered=… skipped=…` · 판단 근거 = the
 //          guardian's host facts ⊕ the policy · 수복과 인계 = a stale or unmeasured fact falls back to priority order; a busy host is
 //          last, never the reason a route is empty.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statfsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
@@ -93,6 +94,17 @@ export function capacityRouteOrder(facts: readonly CapacityFact[], pol: Capacity
   room.sort((a, b) => b.free - a.free || a.lpc - b.lpc || a.host.localeCompare(b.host));
   busy.sort((a, b) => a.lpc - b.lpc || a.host.localeCompare(b.host));
   return [...room.map(r => r.host), ...unmeasured, ...busy.map(b => b.host)];
+}
+
+/** Parse the available 1K blocks from df into MiB; invalid measurements fail closed. */
+export function parseDiskFreeKb(value: string | undefined): number | null {
+  if (!value || !/^\d+$/.test(value.trim())) return null;
+  const kb = Number(value.trim());
+  return Number.isSafeInteger(kb) ? kb / 1024 : null;
+}
+
+export function localDiskFreeMb(): number | null {
+  try { const fs = statfsSync(homedir()); return fs.bavail * fs.bsize / 1024 ** 2; } catch { return null; }
 }
 
 /** One shell line → free RAM in KB (Linux MemAvailable · macOS (free + inactive + speculative) × page size) · empty = unread. */

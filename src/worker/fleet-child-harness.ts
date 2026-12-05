@@ -17,6 +17,10 @@
 // default runtime) = one process walks the harness graph (si-pipeline via runGraph) from a goal file to a terminal, judged by the
 // graph's terminal_status (src/worker/child-harness-graph.ts) · `agent` = the continue loop above. Same worktree · env ·
 // process-group stop · salvage · autopsy for both.
+// HETERO-M1-WORKGRAPH-RUNTIME (hetero-body@1 · graphs/contracts/hetero-body.yaml): a non-code body (document · data · media) runs the
+// contract's work-graph runtime — `eln graph run graphs/work/<completion>.yaml` in its plain work dir (engine graph · judged by that
+// graph's terminal_status · done = ≥1 envelope) — and at its end, BEFORE cleanup, writes its elanous/handoff@1 manifest (full on done ·
+// partial on a goal-timeout/budget stop · none on a supervisor stop). The old one-turn `document` agent runtime is gone (no dual path).
 import { spawn as spawnProcess, execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -52,6 +56,8 @@ import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { capsulePregateAfterDone, type CapsulePregateOutcome } from './capsule-pregate.js';
 import { screenTail } from './fleet-hand.js';
 import { readArtifactEnvelopes } from '../kit/elan-organ/artifact.js';
+import { loadHeteroBodyContract, type HeteroBodyContract } from '../kit/hetero-body/contract.js';
+import { fillWorkGraphArgv, parseWorkGraphRunEnd, pickWorkGraph, workGraphId, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
 import {
   elanWorkdirBody, elanWorkdirCleanupVerdict, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
   resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln, writeElanAutopsyMarker,
@@ -156,6 +162,8 @@ interface Capsule {
   /** The loop's end — set once, after the last turn's process exited. */
   end: ChildHarnessContinueResult | null;
   outputPr: string | null;
+  /** HETERO-M1-WORKGRAPH-RUNTIME: the plain body's elanous/handoff@1 manifest (null = none written). */
+  handoff: string | null;
   ended: Promise<ChildHarnessContinueResult>;
 }
 
@@ -239,6 +247,10 @@ export interface ChildHarnessDriverOptions {
   readonly repairTargetPolicy?: RepairTargetPolicy;
   /** CAPSULE-RULES-GATE-BEFORE-PR policy — default: read from graphs/policies/worker-fleet.yaml · null = never gate. */
   readonly rulesGatePolicy?: RulesGatePolicy | null;
+  /** hetero-body@1 contract — default: graphs/contracts/hetero-body.yaml (read only for a plain body). */
+  readonly heteroContract?: HeteroBodyContract;
+  /** completion → its default composition when graphs/work/<completion>.yaml is missing — default: task-hand DEFAULT_HANDS. */
+  readonly workGraphFallback?: (completion: string) => string | null;
   /** SPOT-SHIP-VIA-HQ policy — default: read from graphs/policies/worker-fleet.yaml · null = never ship mode. */
   readonly shipToHqPolicy?: ShipToHqPolicy | null;
   /** the env ship mode is read from — default: this process's (the conductor launched `eln fleet batch` with it) */
@@ -332,11 +344,25 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       if (!argv || argv.length === 0) throw new Error(`no child-harness runtime ${runtime ?? '(none)'}`);
       const doneArtifact = engineSettings.doneArtifact.runtime[runtime!] ?? engineSettings.doneArtifact.agent;
       const engine = childHarnessEngineFor(engineSettings, runtime!);
-      // the graph engine judges its end by the graph's own terminals — read before anything starts (no graph = refused spawn)
       const codeRoot = dirname(dirname(dirname(policyPath)));
-      const terminals = engine === 'graph' ? (options.graphTerminals ?? graphTerminalStatus(engineSettings.graph, codeRoot)) : null;
-      const nodeKinds = engine === 'graph' ? (options.graphNodeKinds ?? graphNodeKinds(engineSettings.graph, codeRoot)) : null;
-      const graphId = basename(engineSettings.graph).replace(/\.ya?ml$/, '');
+      // HETERO-M1-WORKGRAPH-RUNTIME: a plain body reads the hetero-body contract (handoff · salvage) · the contract's runtime walks the
+      // completion's work graph (params.completion wins over the deliverable kind · a missing file → the completion's default composition)
+      const hetero = doneArtifact === 'envelope' ? (options.heteroContract ?? loadHeteroBodyContract()) : null;
+      let workGraph: string | null = null;
+      if (hetero && runtime === hetero.workGraph.runtime) {
+        const fallbackOf = options.workGraphFallback ?? await (async () => {
+          const { DEFAULT_HANDS } = await import('../task-agent/task-hand.js');
+          return (completion: string) => (DEFAULT_HANDS as Record<string, { composition: string } | undefined>)[completion]?.composition ?? null;
+        })();
+        const pick = pickWorkGraph(hetero, { completion: typeof params.completion === 'string' ? params.completion : null, deliverable: kind }, codeRoot, fallbackOf);
+        if (!pick.ok) throw new Error(pick.refused);
+        workGraph = pick.path;
+      }
+      const runGraphFile = workGraph ?? engineSettings.graph;
+      // the graph engine judges its end by the graph's own terminals — read before anything starts (no graph = refused spawn)
+      const terminals = engine === 'graph' ? (options.graphTerminals ?? graphTerminalStatus(runGraphFile, codeRoot)) : null;
+      const nodeKinds = engine === 'graph' ? (options.graphNodeKinds ?? graphNodeKinds(runGraphFile, codeRoot)) : null;
+      const graphId = workGraph ? workGraphId(workGraph, codeRoot) : basename(engineSettings.graph).replace(/\.ya?ml$/, '');
       const settings = engine === 'agent' ? (options.continueSettings ?? loadChildHarnessContinueSettings(policyPath)) : null;
       const { cap, bound } = settings ? childHarnessContinueCap(settings, parseChildHarnessBudget(input.budget)) : { cap: 0, bound: 'graph engine — one run to a terminal' };
       const id = randomUUID().slice(0, 12);
@@ -374,9 +400,14 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       if (engine === 'graph') {
         const goalPath = join(body.body!.scratchDir, engineSettings.goalFile);
         writeFileSync(goalPath, `${goalText}\n`);
-        template = withContractEln(body, fillGraphRuntimeArgv(argv, goalPath));
+        const handoffIn = typeof params.handoffIn === 'string' && params.handoffIn ? params.handoffIn : null;
+        template = withContractEln(body, workGraph
+          ? fillWorkGraphArgv(argv, isAbsolute(workGraph) ? workGraph : join(codeRoot, workGraph),
+            workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn }))
+          : fillGraphRuntimeArgv(argv, goalPath));
         // the launch stamp: the child's run ledger names the fleet-batch door and this capsule (run-origin row)
-        env = { ...body.env, ELANOUS_HARNESS_ENTRANCE: engineSettings.entrance, ELANOUS_LOOP_NAME: `fleet-capsule:${id}` };
+        env = { ...body.env, ELANOUS_HARNESS_ENTRANCE: engineSettings.entrance, ELANOUS_LOOP_NAME: `fleet-capsule:${id}`,
+          ...(hetero && handoffIn ? { [hetero.handoff.envIn]: handoffIn } : {}) };
       } else {
         template = withContractEln(body, fillRuntimeArgv(argv, { goal: '{goal}', model: typeof params.model === 'string' ? params.model : null }));
         // the end-line instruction rides the child's harness policy (system prompt) — the goal argv stays the goal
@@ -394,7 +425,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const capsule = {
         id, repo, worktree, plain, salvageDir: plain ? join(dirname(worktree), 'salvage') : join(body.salvageRoot!, id), baseSha,
         workdir: { ...body, base: { ref: repair ? `${repairPolicy!.remote}/${repair.branch}` : baseRef, sha: baseSha || null } },
-        current: null, out: '', engine, stopReason: null, end: null, outputPr: null,
+        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, handoff: null,
       } as Omit<Capsule, 'ended'> as Capsule;
       const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null }> => {
         turnNo += 1;
@@ -419,12 +450,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         return { out, exitCode };
       };
       const runGraphOnce = async (): Promise<ChildHarnessContinueResult> => {
-        emit({ kind: 'output', stream: 'stdout', text: `child harness graph run started (${engineSettings.graph})\n` });
+        emit({ kind: 'output', stream: 'stdout', text: `child harness graph run started (${runGraphFile})\n` });
         const startedMs = Date.now();
         const ran = await runTurn(template);
         // the capsule follows its run's LATEST walk (a supervisor re-walk is si-<run>-2 …) and, when the process printed no end
         // (stopped · timed out · crashed), takes the run id and the PR from the ledgers (fleet 12-04 04:4x: 7/8 «run none»)
-        let end = parseGraphRunEnd(ran.out);
+        let end = workGraph ? parseWorkGraphRunEnd(ran.out) : parseGraphRunEnd(ran.out);
         const outputNumber = end.prNumber ?? (end.prUrl ? Number(prRefInReply(end.prUrl)) || null : null);
         try {
           const facts = end.runId ? null : findCapsuleRun(body.stateRoot, id, startedMs - 60_000);
@@ -442,13 +473,18 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         } catch { /* observation never changes the end */ }
         const judged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
         const prRef = end.prNumber !== null ? String(end.prNumber) : (end.prUrl ? prRefInReply(end.prUrl) : null);
-        const artifact = end.stage ? engineSettings.doneArtifact.graph[end.stage] ?? null : null;
+        // a work graph's «done» is the runtime's artifact (envelope) · si-pipeline's is per terminal (pr)
+        const artifact = workGraph ? doneArtifact : end.stage ? engineSettings.doneArtifact.graph[end.stage] ?? null : null;
         let verified = false;
         const result = requireDoneArtifact(judged, artifact, prRef, (ref) => {
           const seen = checkPr(ref);
           verified = seen === true && ref === String(outputNumber);
           return seen;
+        }, () => {
+          try { handbackArtifacts([worktree], body.body!.artifactsDir); } catch { /* the envelope read below decides */ }
+          return readArtifactEnvelopes(body.body!.artifactsDir).envelopes.map((e) => e.id);
         });
+        if (workGraph) return { ...result, reply: `work-graph ${workGraph} · ${result.reply}` };
         if (result.state === 'done' && artifact === 'pr' && verified && repo) capsule.outputPr = `${repo}#${outputNumber}`;
         return result;
       };
@@ -523,7 +559,13 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         // the PR guard then refused the PR «inventory-unknown» and nothing reached the organ): what the body made is handed back to the
         // body's artifacts dir (the contract's ELANOUS_ELAN_ARTIFACTS) before cleanup — whatever the end; the Elan still judges the end.
         try { handbackArtifacts([worktree, ...nestedWorktrees(worktree)], body.body!.artifactsDir); } catch { /* handback never changes the end */ }
-        return end;
+        // HETERO-M1-WORKGRAPH-RUNTIME: the plain body hands its files over BEFORE cleanup (elanous/handoff@1 · sha256 per file) —
+        // done → full · goal timeout / budget stop → partial with the reason · a supervisor stop → none
+        if (!hetero) return end;
+        const h = writeBodyHandoff(hetero, { artifactsDir: body.body!.artifactsDir, node: id, endState: end.state, stopReason: capsule.stopReason });
+        emit({ kind: 'output', stream: 'stdout', text: `child harness ${h.line}\n` });
+        capsule.handoff = h.manifestPath;
+        return { ...end, reply: end.reply ? `${end.reply}\n${h.line}` : h.line, reason: `${end.reason} · ${h.line}` };
       }).then(async (end) => {
         // the capsule's own PR (a salvaged one too) is gated on THIS host before cleanup removes the checkout
         const after = options.afterDone === undefined ? capsulePregateAfterDone : options.afterDone;

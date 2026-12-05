@@ -1,0 +1,11 @@
+schema: 1
+world: worker
+scenarios:
+  - id: BODY-PARITY
+    module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-FALLBACK
+    module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-HANDOFF-CHANGED
+    module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-OUTPUT-LINE
+    module: src/ux-sim/sim-world/worker/body-parity.ts

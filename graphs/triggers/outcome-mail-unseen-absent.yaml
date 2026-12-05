@@ -7,7 +7,7 @@ supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: eln OP reads nothing — no seen receipt from OP in 15 min while its inbox holds unread mail (absent)
-  root: 우체국
+  root: 수호자
   managed_by: trigger-registry
   description: >-
     Condition `absent`: the newest seen-or-later receipt OP left (msg_receipts · recipient OP) is older than 15 min AND

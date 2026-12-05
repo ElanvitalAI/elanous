@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { APPROVAL_APPROVED, type ApprovalOutcome } from '../graph-runner/approval-outcome.js';
 import { MsgStore } from '../msg/msg-store.js';
-import { createSeatApprovalHandler, seatApprovalDecision, seatApprovalLedgerPorts, type SeatApprovalPorts } from './seat-approval-policy.js';
+import { createSeatApprovalHandler, parseDelegatedApprovalReason, readDelegatedApprovers, seatApprovalDecision, seatApprovalLedgerPorts, seatApprovalReceiptDecision, type SeatApprovalPorts } from './seat-approval-policy.js';
+import { approveRequest } from '../kit/hand-stall/live.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -510,5 +511,93 @@ describe('seatApprovalLedgerPorts — 실제 우편 원장 · OP 허용 목록 �
     expect((ports.extraAllowShapes?.() ?? [])).toEqual([]);
     const ignored = events.find(([event]) => event === 'allow-file-ignored')?.[1];
     expect(String(ignored?.reason)).toContain('resurrected');
+  });
+});
+
+describe('DELEGATED-APPROVAL-FORMAL — 정식 위임 승인 (권한 선언 + 원장 기록 + 파괴 제외 통과분만)', () => {
+  let fx: string;
+  let msgPath: string;
+  beforeEach(() => {
+    fx = mkdtempSync(join(tmpdir(), 'seat-deleg-approval-'));
+    msgPath = join(fx, 'msg', 'msg.db');
+  });
+  afterEach(() => { rmSync(fx, { recursive: true, force: true }); });
+
+  const declare = (agents: string): void => {
+    mkdirSync(join(fx, 'OP'), { recursive: true });
+    writeFileSync(join(fx, 'OP', 'delegated-approvers'), agents);
+  };
+  const AT = '2026-12-02T03:00:00.000Z';
+  const row = (over: Partial<{ state: string; source: string; reason?: string }>) => ({ state: 'accepted', source: 'loop-agent', at: AT, ...over });
+
+  test('정식 표식 해석 — «DELEGATED-APPROVAL <AGENT> safe-approve <RULE>» 만', () => {
+    expect(parseDelegatedApprovalReason('DELEGATED-APPROVAL RUN-DOCTOR safe-approve destructive: recursive rm outside temp dirs'))
+      .toEqual({ agent: 'RUN-DOCTOR', rule: 'destructive: recursive rm outside temp dirs' });
+    expect(parseDelegatedApprovalReason('RUN-DOCTOR safe-approve x')).toBe(null);
+    expect(parseDelegatedApprovalReason(undefined)).toBe(null);
+    expect(parseDelegatedApprovalReason('DELEGATED-APPROVAL lower-case safe-approve x')).toBe(null);
+  });
+
+  test('선언 파일 — 한 줄에 agent 하나 · 주석 · 없으면 빈 집합(fail-closed)', () => {
+    declare('# OP 위임 승인자\nRUN-DOCTOR\nTRAIN-MANAGER # 뒤 주석\n');
+    const declared = readDelegatedApprovers(fx);
+    expect(declared.has('RUN-DOCTOR')).toBe(true);
+    expect(declared.has('TRAIN-MANAGER')).toBe(true);
+    expect(declared.size).toBe(2);
+    expect(readDelegatedApprovers(join(fx, 'absent')).size).toBe(0);
+  });
+
+  test('판정(순수) — 선언된 agent 의 정식 합성 영수만 승인 · 나머지 합성은 결정 아님', () => {
+    const declared = new Set(['RUN-DOCTOR']);
+    expect(seatApprovalReceiptDecision([row({ reason: 'DELEGATED-APPROVAL RUN-DOCTOR safe-approve r1' })], declared)?.approved).toBe(true);
+    expect(seatApprovalReceiptDecision([row({ reason: 'RUN-DOCTOR safe-approve r1' })], declared)).toBe(null);
+    expect(seatApprovalReceiptDecision([row({ reason: 'DELEGATED-APPROVAL OTHER-AGENT safe-approve r1' })], declared)).toBe(null);
+    expect(seatApprovalReceiptDecision([row({ state: 'rejected', reason: 'DELEGATED-APPROVAL RUN-DOCTOR safe-approve r1' })], declared)).toBe(null);
+    expect(seatApprovalReceiptDecision([row({ reason: undefined })], declared)).toBe(null);
+  });
+
+  test('판정(순수) — 사람 영수는 그대로 · 사람 거부가 위임 승인 뒤에 오면 이긴다', () => {
+    const declared = new Set(['RUN-DOCTOR']);
+    expect(seatApprovalReceiptDecision([row({ source: 'cli' })], declared)?.approved).toBe(true);
+    const lateHumanReject = [row({ reason: 'DELEGATED-APPROVAL RUN-DOCTOR safe-approve r1' }), row({ state: 'rejected', source: 'cli', reason: 'unsafe' })];
+    expect(seatApprovalReceiptDecision(lateHumanReject, declared)?.approved).toBe(false);
+    // 선언 없는 우회 합성 영수 뒤의 사람 승인도 사람 몫 그대로
+    expect(seatApprovalReceiptDecision([row({ reason: '우회 영수' }), row({ source: 'cli' })], declared)?.approved).toBe(true);
+  });
+
+  test('원장 문 — 정식 위임 영수는 승인 문이 되고 · 선언 없는 합성 영수는 무시·보고(1회)', () => {
+    const { events, log } = { events: [] as [string, Record<string, unknown>][], log: (event: string, data: Record<string, unknown>) => { (events as [string, Record<string, unknown>][]).push([event, data]); } };
+    const ports = seatApprovalLedgerPorts('MVP-B', { msgPath, seatStateRoot: fx, log });
+    const stray = ports.postRequest('body-stray');
+    const store = new MsgStore(msgPath);
+    try {
+      store.recordReceipt({ messageId: stray, recipient: 'OP', state: 'accepted', source: 'loop-agent', reason: '우회 합성 영수' });
+      expect(ports.readDecision(stray)).toBe(null);
+      expect(ports.readDecision(stray)).toBe(null); // 보고도 폴링마다 반복되지 않는다
+      const ignored = events.filter(([event]) => event === 'synthetic-receipt-ignored');
+      expect(ignored.length).toBe(1);
+      expect(ignored[0]?.[1]).toMatchObject({ seat: 'MVP-B', mailId: stray });
+      declare('RUN-DOCTOR\n');
+      const formal = ports.postRequest('body-formal');
+      store.recordReceipt({ messageId: formal, recipient: 'OP', state: 'accepted', source: 'loop-agent', reason: 'DELEGATED-APPROVAL RUN-DOCTOR safe-approve destructive: recursive rm outside temp dirs' });
+      expect(ports.readDecision(formal)?.approved).toBe(true);
+    } finally { store.close(); }
+  });
+
+  test('감독자 몫(approveRequest) — 선언 없으면 영수 자체를 남기지 않는다 · 선언되면 정식 표식 영수', async () => {
+    const req = { mailId: 0, seat: 'HAND-02', command: 'rm -rf /tmp/x', reason: 'destructive: recursive rm outside temp dirs', atMs: 0 };
+    const refused = await approveRequest(req as never, 'destructive: recursive rm outside temp dirs', { msgPath, seatStateRoot: fx });
+    expect(refused.ok).toBe(false);
+    expect(refused.line).toContain('위임 승인자 선언 없음');
+    const store0 = new MsgStore(msgPath);
+    try { expect(store0.listReceipts({ messageId: 0 }).some(r => r.state === 'accepted')).toBe(false); } finally { store0.close(); }
+
+    declare('RUN-DOCTOR\n');
+    const ports = seatApprovalLedgerPorts('HAND-02', { msgPath, seatStateRoot: fx });
+    const mailId = ports.postRequest('[승인 요청 · HAND-02] 본문');
+    const ok = await approveRequest({ ...req, mailId } as never, 'destructive: recursive rm outside temp dirs', { msgPath, seatStateRoot: fx });
+    expect(ok.ok).toBe(true);
+    expect(ok.line).toContain('DELEGATED-APPROVAL RUN-DOCTOR');
+    expect(ports.readDecision(mailId)?.approved).toBe(true); // 자리 TUI 문이 열린다 — 정식 경로 끝까지
   });
 });

@@ -1,0 +1,18 @@
+# GUARDIAN hygiene class `load` (대표 08:54 §1b) — load average / cores over shed_ratio → hold the host out of placement (the same
+# maintenance hold as disk) · back below include_below_ratio → re-admit (per host). Tick jitter stays the trigger registry's own.
+playbook_id: guardian-load-shed
+duty: load
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+for_each: hosts
+inputs: { shed_ratio: 1.5, include_below_ratio: 0.8 }
+entry_node: measure
+nodes:
+  - { node_id: measure, op: load.measure }
+  - { node_id: exclude, op: host.exclude }
+  - { node_id: include, op: host.include }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: measure, on: outcome, map: { pressure: exclude, recovered: include, '*': done } }
+  - { from: exclude, on: outcome, map: { '*': done } }
+  - { from: include, on: outcome, map: { '*': done } }

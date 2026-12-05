@@ -41,6 +41,15 @@ export interface HostFact {
    *  place work with credentials read this fact — never a host-name pattern (a spot host gets no copied codex login). */
   readonly preemptible?: boolean;
   readonly source: FactSource;
+  /** HOSTS-FROM-REGISTRY-TAGS: effective tags (declared ⊕ role:<legacy role> ⊕ implications · graphs/policies/host-registry.yaml).
+   *  Set by resolveFacts on every host; optional only so hand-built facts (tests · sims) stay valid. */
+  readonly tags?: readonly string[];
+  /** Registry lifecycle — only `active` hosts appear in `ResourceFacts.hosts` (retired/removed are in `retiredHosts`). */
+  readonly state?: 'active' | 'retired' | 'removed';
+  /** Registry health (GUARDIAN · ready|degraded|down|sanitizing|onboarding|retired) — explicit, else mapped from `health`. */
+  readonly registryHealth?: string;
+  /** GUARDIAN-only registry fields (heartbeat · sanitize · golden image · capacity) — absent until GUARDIAN writes them. */
+  readonly guardian?: Readonly<Record<string, unknown>>;
 }
 
 export interface LlmAccountFact {
@@ -110,7 +119,10 @@ export interface Caps {
 }
 
 export interface ResourceFacts {
+  /** Active hosts only (HOSTS-FROM-REGISTRY-TAGS: a retired / removed host disappears from every consumer). */
   readonly hosts: readonly HostFact[];
+  /** Retired / removed hosts (kept for audit · cost · reconcile — never routed). */
+  readonly retiredHosts?: readonly HostFact[];
   readonly warmPoolQuotas: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
   readonly accounts: readonly LlmAccountFact[];
   /** Account names per provider (e.g. openai-codex → team · third · default). */
@@ -135,7 +147,7 @@ export interface ResourceFacts {
 /** The policy file (under state) — every field optional; a missing field falls through to the code default. */
 export interface PolicyFile {
   readonly warmPoolQuotas?: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
-  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible'>>>>;
+  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible' | 'tags' | 'state'>>>>;
   readonly accountNames?: Readonly<Record<string, readonly string[]>>;
   readonly review?: Partial<ReviewPolicy>;
   /** Routes / uses replace same-named defaults; alarmTo replaces the default. */

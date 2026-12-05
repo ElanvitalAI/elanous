@@ -1,0 +1,34 @@
+# block-heal — RUN-DOCTOR-BLOCKS-SELF-HEAL (0.4.5 P0 · owner TC · 대표 12-05 08:09 «랜딩 20 초록 10 계속 달리게»).
+# S: open cell blocks (steward/cell-blocks.jsonl) only had a clock (fed-state/block-clock · work-pull.yaml block.clock): notice →
+#    climb → release. Nobody looked at WHAT a block waits for. On 12-05 64 blocks sat on JUDGE-BUTLER, and the disk blocks
+#    («No space left on device» · kind question · about other) sat on GUARDIAN/UX, all waiting for a reply that never came.
+# C: most blocks have a known healer: a full disk has the macrophage's hand-wt-age pass · a judge wait has JUDGE-BUTLER · an
+#    author handover has the cell's owner · a wait on a seat nobody answers has the liaison owner · money / security /
+#    irreversible has one human decision.
+# Q: who classifies a block and runs its healer once, and who notices when the healer does not answer?
+# A: the run doctor (graphs/loop-agents/run-doctor · wakes on cell-blocks.jsonl). Each tick it reads every open block at least
+#    min_age_min old, classifies it by the first class below that matches, and runs that class's action once per block
+#    (ledger: <stateRoot>/loop-agents/run-doctor/block-heal.jsonl). If the block is still open escalate.after_min after an
+#    action, the case climbs one step (the federation ladder's parent of whoever got it), and after that to escalate.top.
+#    Decision blocks are not escalated: all decision blocks found in one tick go out as ONE bundled card.
+#    Code: src/kit/block-heal (pure plan · live ports). Every number and word lives here. Live by default — no shadow mode.
+#
+# The text a class's `match` reads: «on=<seat> kind=<kind> about=<about> cause=<cause> | <reason>» ((?i) = case-insensitive).
+# Actions: disk (mail `to` · the hand-wt-age path) · nudge (mail `to`) · assign-owner (mail the cell's decisionOwner, else the
+# blocker's coordinator) · repoint (rewrite the block's `on` to the party that answers · liaison map / address book) ·
+# decision (one bundled card to decision.to).
+schema: 1
+sender: RUN-DOCTOR
+min_age_min: 10            # a block younger than this belongs to its own clock (the awaited seat may answer at once)
+max_per_tick: 12           # actions per tick (decision blocks count as one card)
+escalate:
+  after_min: 60            # still open this long after the last action → one step up
+  top: COS                 # the last rung (the door OP reads)
+decision:
+  to: COS
+classes:
+  - { class: disk, match: '(?i)no space left|\bENOSPC\b|disk (is )?full|디스크.{0,8}(가득|부족|꽉)', action: disk, to: GUARDIAN }
+  - { class: decision, match: '(?i)about=(security|irreversible|money|budget)\b|\b(money|budget|payment|secret|credential|irreversible)\b|비용|결제|보안|되돌릴 수 없', action: decision }
+  - { class: judge-wait, match: '(?i)on=JUDGE-BUTLER\b|about=receipt\b|판정 대기', action: nudge, to: JUDGE-BUTLER }
+  - { class: author-handover, match: '(?i)about=writer\b|handover|hand-over|인계|작성자', action: assign-owner }
+  - { class: missing-party, missing_party: true, action: repoint }

@@ -41,7 +41,8 @@ export function reblockedCells(rows: readonly CellBlockRow[], version: string): 
 }
 /** `clock` = WORK-BLOCK-CLOCK (default: the live work-pull policy's `block.clock` · null = no clock). */
 export function liveBlockView(version: string, ladder: { parentOf(seat: string): string }, resolve: readonly BlockResolve[], root: string = effectiveInstanceRoot(),
-  clock: BlockClock | null = livePullPolicy().policy.blockClock, reofferAfterReblock: boolean = livePullPolicy().policy.reofferAfterReblock): LiveBlockView {
+  clock: BlockClock | null = livePullPolicy().policy.blockClock, reofferAfterReblock: boolean = livePullPolicy().policy.reofferAfterReblock,
+  judgeLanes?: () => Readonly<Record<string, string>> | null): LiveBlockView {
   let open: Map<string, CellBlockRow> = new Map();
   let reblocked = new Set<string>();
   try {
@@ -87,9 +88,27 @@ export function liveBlockView(version: string, ladder: { parentOf(seat: string):
     }
     return at.length ? Math.min(...at) : undefined;
   };
+  let lanes: Readonly<Record<string, string>> | null | undefined;
+  const awaitingJudge = (block: CellBlockRow): boolean => {
+    if (block.on.toUpperCase() !== 'JUDGE-BUTLER') return false;
+    if (lanes === undefined) {
+      try {
+        if (judgeLanes) lanes = judgeLanes();
+        else {
+          const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+          const { liveCellLanes } = require('../../steward/space/sources.js') as typeof import('../../steward/space/sources.js');
+          const items = listChecklist(version).items;
+          lanes = items.length ? liveCellLanes(version, items).cells : null;
+        }
+      } catch { lanes = null; }
+    }
+    return lanes === null || lanes[block.cell] === 'judge';
+  };
   const clockOf: LiveBlockView['clockOf'] = (cell, nowMs) => {
     const block = open.get(cell.id);
-    return block ? blockClockStage(block.at, nowMs, answeredAt(cell) !== undefined, clock) : undefined;
+    if (!block) return undefined;
+    const stage = blockClockStage(block.at, nowMs, answeredAt(cell) !== undefined, clock);
+    return stage === 'released' && awaitingJudge(block) ? 'unanswered' : stage;
   };
   return {
     open,

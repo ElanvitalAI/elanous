@@ -33,3 +33,77 @@
 - 종류: playbook
 - 검증: 2026-12-04 참 (실주행 스팟 1대 온보딩 → 과제 3 → 합성 선점 → 드레인 → 종료 ≈ $0.04)
 - 출처: graphs/policies/guardian-spot-workers.yaml · 대표 12-04 05:46·06:38·06:39·06:41·07:02 · 상태: active
+
+## K-GUARDIAN-DUTY-DISK 디스크가 차면 재생성 가능한 캐시부터 · 오래된 워크트리는 패치를 건지고 · 그래도 낮으면 호스트를 뺀다 (2026-12-05)
+- 의무: disk-pressure · 플레이북: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml (결정적 · 두뇌 없이 · 대리 RUN-DOCTOR 도 같은 것을 돈다)
+- 상황: 손이 ENOSPC 로 막힌다(12-04 밤 손 호스트 하나 100% 5시간+ · 116MB 남음 · 손 워크트리 62GB · 손 막힘 9회). 수호자는 살아 있었지만 이 의무를 안 했다.
+- 증상: 손 로그 «No space left on device» · pregate install 실패 · `df -P /` 사용률 92% 이상 · 같은 호스트에 배치된 손이 연달아 막힘.
+- 먼저 볼 것: `ssh <host> df -P /` · `eln hand workspace gc --worktrees`(dry run — 무엇을 지울지 먼저 본다) · `eln loop homeostasis status guardian`.
+- 처방(힐링): ① 재생성 가능한 캐시만 비운다 — tsc-dts(~/.cache/elanous-tsc-dts) · pregate bun 캐시(~/.cache/res-pregate-bun-cache) · bun 캐시(~/.bun/install/cache) · 오래된 worktree-deps 저장소(가장 새 것 하나는 남기고 · 먼저 `chmod -R u+w`). ② 오래된(이틀+) 손 워크트리는 지우기 전에 패치를 건진다(.patch · .status · .head → <root>/_salvage/<날짜>/). ③ 다시 재서 97% 이상이면 그 호스트를 배치에서 뺀다(world 행 reserved · 복귀는 85% 아래에서 자동 · 호스트마다 따로). ④ 인프라 실패로 카드가 된 함대 목표는 공간이 돌아온 뒤 되살린다(fleet infra-failure goal revive 의 문).
+- 하지 말 것: 개인 앱 캐시(브라우저 · 메신저 · IDE)와 휴지통은 절대 건드리지 않는다 · ~/.elanous 상태 · 미push 가지 · 쓰는 중인 워크트리(프로세스 argv·cwd)는 지우지 않는다 · pkill 금지(정확 PID 만) · 공유 저장소 git gc --prune=now 금지.
+- 올릴 곳: 같은 호스트가 하루 두 번 이상 차면 GUARDIAN L0(OP) 에 «용량·배치 구조» 카드 · 캐시 경로가 바뀌었으면 macrophage-hygiene.yaml 주인.
+- 재는 명령: eln loop homeostasis kit guardian disk-pressure --by OP · eln hand workspace gc --worktrees
+- 종류: playbook
+- 검증: 2026-12-05 참 (12-04 밤 실측 · #42812 HAND-WORKTREE-AGE-HYGIENE 문)
+- 출처: 대표 12-05 08:27·08:35 · CORE-ELAN-DUTY-SLA-RECOVERY · 상태: active
+
+## K-GUARDIAN-DUTY-PULSE 맥박이 늦으면 두뇌를 고치지 말고 문으로 다시 틱한다 (2026-12-05)
+- 의무: pulse · 플레이북: graphs/loop-agents/guardian/homeostasis/pulse.yaml
+- 증상: last-pulse.json 의 at 이 10분 넘게 안 바뀜 · 화면 «멈춤» · 맥박 p95 가 주기보다 느림.
+- 먼저 볼 것: eln loop homeostasis status guardian (안쪽 와치독의 turn_running_min · rss_mb) · eln loop trigger fires guardian.
+- 처방(힐링): 안쪽 와치독이 멈춘 턴을 정확 PID 로 끊고 다시 틱한다(eln loop guardian pulse). 재기동이 같은 실패로 max_restarts 번 돌면 멈추고 사다리가 대리로 올린다.
+- 하지 말 것: 대리는 수호자의 LLM 두뇌를 돌리지 않는다 · 재기동 무한 반복 금지.
+- 올릴 곳: 대리 예산(45분) 안에 회복이 없으면 텔레그램 카드 한 장(COS 는 알림만).
+- 재는 명령: eln loop homeostasis status guardian
+- 종류: playbook
+- 검증: 2026-12-05 참 (시뮬 S1 · E4)
+- 출처: 대표 12-05 08:31 · 상태: active
+
+## K-GUARDIAN-DUTY-HOSTS 호스트 사실이 낡으면 답 없는 호스트부터 뺀다 — 호스트마다 따로 (2026-12-05)
+- 의무: host-facts · 플레이북: graphs/loop-agents/guardian/homeostasis/host-facts.yaml
+- 증상: world 행의 factsAt 이 30분 넘게 그대로 · 죽은 호스트에 손이 계속 배치됨.
+- 먼저 볼 것: eln loop guardian world · ssh <host> true.
+- 처방(힐링): 3회 연속 답이 없는 호스트만 배치에서 뺀다(다른 호스트는 건드리지 않는다 · 전역 뒤집기 없음). 맥박이 아직 움직이면(진척 신호) 대신 잡지 않는다.
+- 하지 말 것: 한 호스트 문제로 전체를 unhealthy 로 만들지 않는다 · 유료 VM 을 켜지 않는다(대표 결정).
+- 올릴 곳: 본부(HQ) 자신이 답이 없으면 off-HQ 탐침이 카드를 낸다.
+- 재는 명령: eln loop homeostasis kit guardian host-facts --by OP
+- 종류: playbook
+- 검증: 2026-12-05 참 (시뮬 E7)
+- 출처: 대표 12-05 08:27 · 상태: active
+
+## K-GUARDIAN-DUTY-KEYS 자격 만료는 경고까지 — 갱신은 열쇠지기의 문, 재로그인은 사람 (2026-12-05)
+- 의무: credential-expiry · 플레이북: graphs/loop-agents/guardian/homeostasis/credential-expiry.yaml
+- 증상: keys 서브가 3시간 넘게 안 돎 · 48시간 안에 만료되는 codex 홈.
+- 먼저 볼 것: eln loop guardian keys · cases.jsonl 의 keys-* 행.
+- 처방(힐링): 만료 임박 묶음마다 카드 한 장(하루 한 번). 갱신은 eln loop guardian keys 의 갱신 문.
+- 하지 말 것: 토큰 값 출력 금지 · 계정 전환은 대표 수동.
+- 올릴 곳: 재로그인이 필요하면 대표 (보안 · 일급).
+- 재는 명령: eln loop homeostasis kit guardian credential-expiry --by OP
+- 종류: playbook
+- 검증: 2026-12-05 참
+- 출처: 대표 12-05 08:27 · 상태: active
+
+## K-GUARDIAN-DUTY-RX 감사 엘란의 처방은 기한 안에 집행만 — 채점은 감사가 한다 (2026-12-05)
+- 의무: consume-prescriptions · 플레이북: graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml
+- 상황: 진단 엘란 FED-AUDITOR(kit/coord-homeostasis · COORD-PROBE-30M)가 desired-state 처방 행을 덧붙인다(finding · kind · agent · host · sign · action · deadline · state open→verified/escalated).
+- 증상: 기한이 지났는데 소비 행이 없는 처방(<state>/coord-homeostasis/prescriptions-consumed.jsonl · 처방 행의 최신 state 가 open 인 것만) → duty:late.
+- 처방(힐링): 위생 분류에 맞는 플레이북으로 대상 호스트에서 집행하고 소비 행 하나(executed / unsupported + 흔적)를 남긴다. 모르는 분류는 unsupported 로 소비해 감사가 다시 보낸다.
+- 하지 말 것: 자기 결과를 «해결됨»으로 채점하지 않는다 — 검증은 감사의 다음 주기.
+- 인프라 위생 분류(대표 08:54 §1b · consume-prescriptions.yaml map): disk/disk-pressure → disk-pressure.yaml(#42812 문) · leaked-process → 정확 PID 회수(명령줄 일치 확인 · pkill 금지) · load → 부하/코어 초과 호스트 배치 보류·회복 시 복귀 · host-unreachable/host-exclude → host-facts.yaml · brain-key/credential → 만료 검사 + 카드(계정 전환은 대표) · ledger-git → 허용된 제품 문만(git worktree prune · git fetch --prune · hand workspace gc · credentials restore · sim world restore) · service → 허용된 제품 문만(nexus restart · nexus pwa restart · els restart · loop agent · loop trigger fire). 허용 밖 argv 는 refused 로 소비 행에 남는다.
+- 올릴 곳: 같은 분류가 계속 unsupported 면 감사 엘란 주인에게 분류 지도 갱신 제안.
+- 재는 명령: eln loop homeostasis kit guardian consume-prescriptions --by OP
+- 종류: playbook
+- 검증: 2026-12-05 참
+- 출처: 대표 12-05 08:50 · 상태: active
+
+## K-GUARDIAN-HOST-REGISTRY 호스트 원장 절차 — 원장 한 곳 · 태그로 소비 · 대조는 안전 수복만 · VM 삭제는 대표 (2026-12-05)
+- 의무: 원장 CRUD 주인 · 절차: graphs/triggers/host-registry-reconcile.yaml (organ registry-reconcile · vm-retire) · graphs/triggers/codex-mirror.yaml · 정의: graphs/policies/host-registry.yaml · 설계: 내부 문서 `GUARDIAN` §3a
+- 상황: 호스트 이름을 스크립트 · env · cron 에 박아 두면 VM 하나를 지울 때마다 여러 군데가 함께 깨진다(12-05 지운 AWS VM 하나). 소비자는 태그로 묻는다(`eln world host ls --tag role:<주제>`).
+- 증상: host_registry_drift > 0 (원장 ≠ 클라우드) · remnant_cost_usd_per_day > 0 (퇴역했는데 아직 과금되는 VM).
+- 처방(힐링): 미등록 클라우드 VM → onboarding 행(클라우드 태그만 · 소비자 0) · 클라우드에 없는 활성 행 → 본부도 아니고 건강하지도 않을 때만 retire · 그 밖은 제안 행(하루 한 번). 퇴역 VM 이 아직 돌면 대표 에 정지 요청(전달돼야 제안 표시 · 실패하면 다음 실행이 다시 보낸다).
+- 하지 말 것: 클라우드 자원 정지·삭제(never_auto · 대표 결정) · 원장 밖 파일에 호스트 목록 · 코드에 호스트 이름(scripts/ratchets/host-literals-new.ts).
+- 부검: 실패한 실행마다 autopsy 노드가 꼴(census-unavailable · heal-refused · push-failed:<호스트> · escalation-undelivered)을 남기고 교훈을 기억에 넣는다. 같은 꼴이 7일 3회면 정책 YAML 후보가 올라가니 그 절차 단계를 고친다.
+- 재는 명령: eln world host ls --all · eln world host reconcile (보고만) · eln world host proposals
+- 종류: playbook
+- 검증: 2026-12-05 참 (aws·gcp 실측 드리프트 0)
+- 출처: 대표 12-05 15:43 · 15:45 · 15:48 · 16:19 · 16:21 · 상태: active

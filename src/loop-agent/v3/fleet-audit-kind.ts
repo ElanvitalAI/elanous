@@ -267,7 +267,7 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
           const r = lintSupervisor(id, root);
           const hb = r.compiled?.policies.heartbeat_every_min;
           const d = r.ok && r.compiled
-            ? { l0: supervisorSeat(r.compiled.supervisor, card?.supervisor ?? env.card.supervisor), trigger: r.compiled.wake.registeredAs, cadence: typeof hb === 'number' ? hb : card?.heartbeatEveryMin ?? null, v3: card ? null : r.compiled }
+            ? { l0: supervisorSeat(r.compiled.supervisor, card?.supervisor ?? env.card.supervisor, {}, r.compiled.address), trigger: r.compiled.wake.registeredAs, cadence: typeof hb === 'number' ? hb : card?.heartbeatEveryMin ?? null, v3: card ? null : r.compiled }
             : { l0: card?.supervisor ?? null, trigger: null, cadence: card?.heartbeatEveryMin ?? null, v3: null };
           defs.set(id, d); return d;
         };

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-WORK-GRAPH": {
+      "expect": "green",
+      "reason": "A document body runs its completion's work graph in a plain folder, is judged by the graph's terminals and writes a sha256 handoff the next body receives ready.",
+      "greenSince": "2026-12-06"
+    },
+    "fleet/CHILD-WORK-GRAPH-HASH-MISMATCH": {
+      "expect": "green",
+      "reason": "A handed-over file changed after the maker finished is sent back for rework.",
+      "greenSince": "2026-12-06"
+    },
+    "fleet/CHILD-WORK-GRAPH-TIMEOUT-PARTIAL": {
+      "expect": "green",
+      "reason": "A goal timeout keeps a partial handoff, a supervisor stop keeps none, and unknown or code work is refused at spawn.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

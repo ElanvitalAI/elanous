@@ -1,0 +1,355 @@
+// HOSTS-FROM-REGISTRY-TAGS (0.4.6 P0 · 대표 12-05 15:43 · 15:45 «수호자는 원장을 넥서스와 연계해서 관리하고 이것의 CRUD 를 잘 관리»).
+// The host / cloud VM registry's one write door and GUARDIAN's cloud reconcile.
+//
+// S: the registry rows already lived in the nexus world registry (lease ledger `world-actor` · kind host|vm), but any seat could
+//    write them with free text, and hosts.json · cloud-vm.sh · a cron line · an env list each kept their own copy.
+// C: deleting aws1 (12-05 15:33) needed a hand edit per copy; nobody owned «the cloud says X, the registry says Y».
+// Q: what does a write look like so the registry stays the one source, and how does GUARDIAN keep it equal to the clouds?
+// A: `writeHost(…)` — one function behind `eln world host add|tag|retire|rm|restore|set` (and the nexus API):
+//      · actor check   — writers = host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian); anyone else only proposes
+//                        (a `world-host-proposal` row · result proposed); GUARDIAN-only fields refuse even CROWN
+//      · validation    — every tag against the YAML axes, state/health against their lists, capacity keys against capacity_fields
+//      · idempotent    — the planned row is compared with the folded row; equal = `noop`, nothing appended
+//      · audit         — an applied write is one `world-actor` row (by · at · meta.registryOp · meta.registryReason); a non-applied
+//                        write is one `world-host-proposal` row. Nothing is ever deleted: rm = state removed (retire=never).
+//    `detectDrift(…)` (pure) ⊕ `reconcileClouds(…)` (live · src/fleet/cloud-host-inventory.ts) — GUARDIAN's reconcile; the safe
+//    self-heals apply, the rest stay proposals, a failed act escalates.
+// 세 얼굴: 관측 = `eln world host ls|show|proposals` ⊕ `eln world host reconcile --json` · 판단 근거 = graphs/policies/host-registry.yaml ⊕
+//          the folded row ⊕ the provider census · 수복과 인계 = retire moves every consumer (tag selectors drop the host); drift →
+//          proposal or safe self-heal; a failed act → escalate_to (OP door → 대표 Telegram).
+import { loadHostTagSchema, tagError, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
+import type { HostFact } from '../kit/resource-facts/types.js';
+import type { WorldActorFields, WorldHostProposalEvent, WorldLedgerEvent } from './world-ledger-events.js';
+import type { WorldActor } from './world-types.js';
+
+export const HOST_OPS = ['add', 'tag', 'set', 'retire', 'rm', 'restore'] as const;
+export type HostOp = typeof HOST_OPS[number];
+
+export interface HostWrite {
+  readonly op: HostOp;
+  readonly host: string;
+  /** The writer (seat / actor id). */
+  readonly by: string;
+  /** Why — required on every write (the audit row carries it). */
+  readonly reason: string;
+  /** add only: host (a machine we own / office) or vm (a cloud VM). Default vm when a cloud:<p> tag is given, else host. */
+  readonly kind?: 'host' | 'vm';
+  readonly addTags?: readonly string[];
+  readonly removeTags?: readonly string[];
+  /** GUARDIAN-only fields. */
+  readonly health?: string;
+  readonly lastHeartbeatAt?: string;
+  readonly lastHeartbeatSource?: string;
+  readonly lastSanitizeAt?: string;
+  readonly sanitizeVerdict?: string;
+  readonly goldenImage?: string;
+  readonly capacity?: Readonly<Record<string, number>>;
+}
+
+export interface HostWritePlan {
+  readonly result: 'applied' | 'noop' | 'proposed' | 'refused';
+  readonly why: string;
+  readonly events: WorldLedgerEvent[];
+  readonly before: HostRow | null;
+  readonly after: HostRow | null;
+}
+
+/** The registry view of one host row (what the CRUD compares). */
+export interface HostRow {
+  readonly host: string;
+  readonly kind: 'host' | 'vm';
+  readonly registered: boolean;
+  readonly tags: readonly string[];
+  readonly state: string;
+  readonly health: string | null;
+  readonly guardian: Readonly<Record<string, unknown>>;
+}
+
+const GUARDIAN_FIELDS = ['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity'] as const;
+const HOST_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/iu;
+const norm = (s: string): string => s.trim();
+const isWriter = (by: string, list: readonly string[]): boolean => list.some(w => w.toLowerCase() === by.trim().toLowerCase());
+
+export const hostActorId = (kind: 'host' | 'vm', host: string): string => `${kind}:${host}`;
+
+/** Pure: the registry row of a host from folded actors (host:<h> preferred over vm:<h>), or null. */
+export function hostRowOf(actors: readonly Pick<WorldActor, 'id' | 'kind' | 'host' | 'registered' | 'meta'>[], host: string): HostRow | null {
+  const rows = actors.filter(a => (a.kind === 'host' || a.kind === 'vm') && (a.host === host || a.id === `host:${host}` || a.id === `vm:${host}`));
+  const a = rows.find(r => r.kind === 'host') ?? rows[0];
+  if (!a) return null;
+  const m = a.meta ?? {};
+  const guardian: Record<string, unknown> = {};
+  for (const k of GUARDIAN_FIELDS) if (k !== 'health' && m[k] !== undefined) guardian[k] = m[k];
+  return {
+    host, kind: a.kind as 'host' | 'vm', registered: a.registered,
+    tags: Array.isArray(m.tags) ? (m.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [],
+    state: typeof m.registryState === 'string' ? m.registryState : 'active',
+    health: typeof m.registryHealth === 'string' ? m.registryHealth : null,
+    guardian,
+  };
+}
+
+const sameRow = (a: HostRow | null, b: HostRow): boolean => !!a && a.registered === b.registered && a.state === b.state && a.health === b.health
+  && JSON.stringify([...a.tags].sort()) === JSON.stringify([...b.tags].sort()) && JSON.stringify(a.guardian) === JSON.stringify(b.guardian);
+
+/** Pure: validate a write against the schema · null = valid. */
+export function validateHostWrite(w: HostWrite, schema: HostTagSchema): string | null {
+  if (!(HOST_OPS as readonly string[]).includes(w.op)) return `unknown op ${w.op}`;
+  if (!HOST_NAME.test(w.host)) return `bad host name «${w.host}»`;
+  if (!w.reason?.trim()) return 'a reason is required on every registry write';
+  for (const t of [...(w.addTags ?? []), ...(w.removeTags ?? [])]) { const e = tagError(t, schema); if (e) return e; }
+  if (w.health !== undefined && !schema.health.includes(w.health)) return `unknown health «${w.health}» (allowed: ${schema.health.join(' · ')})`;
+  for (const k of ['lastHeartbeatAt', 'lastSanitizeAt'] as const) if (w[k] !== undefined && !Number.isFinite(Date.parse(w[k]!))) return `${k} is not a timestamp`;
+  if (w.capacity) for (const [k, v] of Object.entries(w.capacity)) {
+    if (!schema.capacityFields.includes(k)) return `unknown capacity field «${k}» (allowed: ${schema.capacityFields.join(' · ')})`;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return `capacity.${k} must be a number ≥ 0`;
+  }
+  return null;
+}
+
+const guardianFieldsIn = (w: HostWrite): string[] => GUARDIAN_FIELDS.filter(k => w[k] !== undefined);
+
+/** Pure: plan one write against the current row — the whole CRUD contract (authority · validation · idempotency · audit). */
+export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string): HostWritePlan {
+  const by = norm(w.by);
+  const change: Record<string, unknown> = {};
+  for (const k of ['addTags', 'removeTags', 'kind', ...GUARDIAN_FIELDS] as const) if (w[k] !== undefined) change[k] = w[k];
+  const proposal = (result: 'proposed' | 'refused', why: string): HostWritePlan => {
+    const ev: WorldHostProposalEvent = { event: 'world-host-proposal', at, by: by || 'unknown', host: w.host, op: w.op, change, reason: w.reason?.trim() || '(none)', result, why };
+    return { result, why, events: [ev], before: current, after: null };
+  };
+  const invalid = validateHostWrite(w, schema);
+  if (invalid) return proposal('refused', invalid);
+  if (!isWriter(by, schema.writers)) return proposal('proposed', `${by} is not a registry writer (${schema.writers.join(' · ')}) — recorded as a proposal for GUARDIAN`);
+  const gf = guardianFieldsIn(w);
+  if (gf.length && !isWriter(by, schema.guardianWriters)) return proposal('refused', `${gf.join(' · ')} ${gf.length > 1 ? 'are' : 'is'} written by GUARDIAN only`);
+  if (w.op !== 'add' && (!current || !current.registered)) return proposal('refused', `${w.host} is not in the registry — add it first`);
+
+  const kind = current?.kind ?? w.kind ?? ((w.addTags ?? []).some(t => /^cloud:(gcp|aws|runpod)$/u.test(t)) ? 'vm' : 'host');
+  const tags = new Set(current?.tags ?? []);
+  for (const t of w.addTags ?? []) tags.add(t);
+  for (const t of w.removeTags ?? []) tags.delete(t);
+  let state = current?.state ?? 'active';
+  if (w.op === 'add' || w.op === 'restore') state = 'active';
+  if (w.op === 'retire') state = 'retired';
+  if (w.op === 'rm') state = 'removed';
+  let health = w.health ?? current?.health ?? null;
+  if ((w.op === 'retire' || w.op === 'rm') && isWriter(by, schema.guardianWriters)) health = 'retired';
+  if (w.op === 'add' && !current?.registered && health === null && isWriter(by, schema.guardianWriters)) health = 'onboarding';
+  // A restored row is no longer retired: it comes back onboarding until GUARDIAN says ready (never straight into consumers).
+  if (w.op === 'restore' && (health === 'retired' || health === null)) health = 'onboarding';
+  const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
+  for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? { ...(guardian.capacity as object ?? {}), ...w.capacity } : w[k];
+  const after: HostRow = { host: w.host, kind, registered: true, tags: [...tags].sort(), state, health, guardian };
+  if (sameRow(current, after)) return { result: 'noop', why: `${w.host} already ${w.op === 'tag' || w.op === 'set' ? 'has that' : state} — nothing written`, events: [], before: current, after };
+
+  const meta: Record<string, unknown> = { tags: after.tags, registryState: state, registryOp: w.op, registryReason: w.reason.trim(), registryBy: by, ...guardian };
+  if (health !== null) meta.registryHealth = health;
+  const actor: WorldActorFields = {
+    id: hostActorId(kind, w.host), kind, mode: 'owner', host: w.host, meta,
+    ...(current?.registered ? {} : { registered: true, owner: 'GUARDIAN', purpose: `${kind === 'vm' ? 'cloud VM' : 'machine'} ${w.host}`, heartbeatSource: 'host-registry' }),
+    // A retired / removed row is declared off: the world registry judges it off and pre-tag consumers (declaredState) drop it too.
+    ...(state === 'active' ? (current && current.state !== 'active' ? { declaredState: 'live' as const } : {}) : { declaredState: 'off' as const }),
+  };
+  return { result: 'applied', why: `${w.op} ${w.host} · state ${state}${health ? ` · health ${health}` : ''} · tags ${after.tags.join(',') || '-'}`,
+    events: [{ event: 'world-actor', at, by, actor }], before: current, after };
+}
+
+// ── live write ──
+export interface WriteDeps { readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema }
+
+/** Apply one write to the live ledger (one lock · one append, or none on noop). Never throws on refusal — returns the plan. */
+export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const r = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const wr = require('./world-registry.js') as typeof import('./world-registry.js');
+  const now = deps.now ?? new Date();
+  const path = deps.ledgerPath ?? r.resourceLedgerPath();
+  const schema = deps.schema ?? loadHostTagSchema();
+  // Read · plan · append under one ledger lock: two concurrent tag writes never plan from the same stale row.
+  let plan = null as HostWritePlan | null;
+  r.recordWorldEventsWith(path, events => {
+    plan = planHostWrite(hostRowOf(wr.foldWorld(events, now).actors, w.host), w, schema, now.toISOString());
+    return plan.events;
+  });
+  if (!plan) throw new Error('host registry: the ledger lock was refused (test-to-production guard?)');
+  const done: HostWritePlan = plan;
+  try { // observe: one logs.db row per registry write (applied · noop · proposed · refused)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('host-registry', done.result, { op: w.op, host: w.host, by: w.by, why: done.why }, { level: done.result === 'refused' ? 'warn' : 'info' });
+  } catch { /* observation never breaks a write */ }
+  return done;
+}
+
+/** Proposal / refusal rows (newest first) — what GUARDIAN reviews. */
+export function hostProposals(events: readonly { event: string }[], host?: string): WorldHostProposalEvent[] {
+  return (events.filter(e => e.event === 'world-host-proposal') as WorldHostProposalEvent[]).filter(e => !host || e.host === host).reverse();
+}
+
+// ── reconcile (GUARDIAN · cloud reality) ──
+export interface CloudInstance { readonly provider: string; readonly id: string; readonly name: string; readonly state: string }
+export type DriftKind = 'cloud-unregistered' | 'registry-missing' | 'retired-still-running';
+export interface Drift {
+  readonly kind: DriftKind;
+  readonly host: string;
+  readonly provider: string;
+  readonly detail: string;
+  /** The registry write that heals it (GUARDIAN applies it when `safe`; otherwise it is recorded as a proposal). */
+  readonly heal: Omit<HostWrite, 'by'>;
+  readonly safe: boolean;
+  /** retired-still-running: the estimated cost per day it keeps billing (YAML reconcile.remnant_usd_per_day). */
+  readonly costUsdPerDay?: number;
+}
+
+/** Pure: the registry host a cloud instance is (exact name · `cloud-name:` tag · name minus a declared prefix), or null. */
+export function registryHostFor(inst: CloudInstance, allHosts: readonly Pick<HostFact, 'host' | 'tags'>[], schema: HostTagSchema): string | null {
+  // A row that names its cloud only matches an instance of that cloud (same name in aws and gcp are two machines).
+  const hosts = allHosts.filter(h => { const c = (h.tags ?? []).find(t => t.startsWith('cloud:'))?.slice(6); return !c || c === inst.provider; });
+  for (const h of hosts) if ((h.tags ?? []).includes(`cloud-name:${inst.name}`)) return h.host;
+  for (const h of hosts) if (h.host === inst.name) return h.host;
+  for (const p of schema.reconcile.namePrefixes) if (inst.name.startsWith(p)) { const n = inst.name.slice(p.length); const h = hosts.find(x => x.host === n); if (h) return h.host; }
+  return null;
+}
+const cloudTagOf = (h: Pick<HostFact, 'tags'>): string | null => (h.tags ?? []).find(t => t.startsWith('cloud:'))?.slice(6) ?? null;
+
+/** Pure: registry (active ⊕ retired) vs the provider census → drift rows. Only measured providers are judged. */
+export function detectDrift(input: {
+  active: readonly HostFact[]; retired: readonly HostFact[]; instances: readonly CloudInstance[]; measured: readonly string[]; schema: HostTagSchema;
+}): Drift[] {
+  const { schema } = input;
+  const all = [...input.active, ...input.retired];
+  const present = input.instances.filter(i => schema.reconcile.presentStates.includes(i.state.toLowerCase()) && !schema.reconcile.ignoreNames.includes(i.name));
+  const out: Drift[] = [];
+  const matched = new Set<string>();
+  for (const inst of present) {
+    const host = registryHostFor(inst, all, schema);
+    if (host) {
+      matched.add(`${inst.provider}:${host}`);
+      const r = input.retired.find(h => h.host === host);
+      if (r) out.push({ kind: 'retired-still-running', host, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} but the registry says ${r.state ?? 'retired'} — it still bills`,
+        heal: { op: 'restore', host, reason: `reconcile: ${inst.name} ${inst.state} in ${inst.provider}` }, safe: false,
+        costUsdPerDay: schema.reconcile.remnantUsdPerDay[inst.provider] ?? schema.reconcile.remnantUsdPerDay.default ?? 0 });
+      continue;
+    }
+    const name = schema.reconcile.namePrefixes.reduce((n, p) => (n.startsWith(p) ? n.slice(p.length) : n), inst.name);
+    // A registry row of the same name in another cloud is a different machine: never merge it by an add — a proposal names the clash.
+    const clash = all.find(h => h.host === name);
+    if (clash) {
+      out.push({ kind: 'cloud-unregistered', host: name, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} but registry row ${name} is ${cloudTagOf(clash) ? `cloud:${cloudTagOf(clash)}` : 'another machine'} — name clash, register it under its own name`,
+        heal: { op: 'add', host: `${name}-${inst.provider}`, kind: 'vm', addTags: [`cloud:${inst.provider}`, `cloud-name:${inst.name}`], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) clashes with ${name}` },
+        safe: false });
+      continue;
+    }
+    out.push({ kind: 'cloud-unregistered', host: name, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} and not in the registry`,
+      heal: { op: 'add', host: name, kind: 'vm', addTags: [`cloud:${inst.provider}`, ...(name !== inst.name ? [`cloud-name:${inst.name}`] : [])], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) ${inst.state}` },
+      safe: true });
+  }
+  for (const h of input.active) {
+    const p = cloudTagOf(h);
+    if (!p || !input.measured.includes(p) || matched.has(`${p}:${h.host}`)) continue;
+    // A host that still answers (route health healthy) or is the HQ is a naming drift, never a dead VM: alert, do not retire.
+    const safe = !h.hq && h.health !== 'healthy';
+    out.push({ kind: 'registry-missing', host: h.host, provider: p, detail: `registry row ${h.host} (cloud:${p}) has no instance in ${p}${safe ? '' : ` — not retired automatically (${h.hq ? 'HQ' : 'still healthy'})`}`,
+      heal: { op: 'retire', host: h.host, reason: `reconcile: no ${p} instance for ${h.host}` }, safe });
+  }
+  return out;
+}
+
+export interface ReconcileReport {
+  readonly at: string;
+  readonly measured: string[];
+  readonly unavailable: string[];
+  readonly drift: Drift[];
+  readonly applied: Array<{ host: string; kind: DriftKind; result: string; why: string }>;
+  readonly proposed: Array<{ host: string; kind: DriftKind }>;
+  readonly escalations: string[];
+  /** Escalations whose delivery failed (the graph fails the run so the next tick retries). */
+  readonly escalationFailures: string[];
+}
+
+export interface ReconcileDeps {
+  readonly census?: () => Promise<{ instances: CloudInstance[]; measured: string[]; unavailable: string[] }>;
+  readonly facts?: () => { active: HostFact[]; retired: HostFact[] };
+  readonly write?: (w: HostWrite) => HostWritePlan;
+  /** Deliver one escalation · return false when the delivery failed (reported, and the reconcile run fails). */
+  readonly escalate?: (body: string) => boolean | void;
+  readonly schema?: HostTagSchema;
+  readonly now?: Date;
+  /** Apply the safe heals (the graph does) · false = report only. */
+  readonly apply?: boolean;
+  readonly by?: string;
+  /** Was the same (host · op) proposed within the last day? (dedupe — a standing drift writes and escalates once a day). */
+  readonly recentlyProposed?: (host: string, op: string) => boolean;
+}
+
+const DAY_MS = 24 * 3600_000;
+function liveRecentlyProposed(now: Date): (host: string, op: string) => boolean {
+  let rows: WorldHostProposalEvent[] | null = null;
+  return (host, op) => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      rows ??= hostProposals((require('./resource-ledger.js') as typeof import('./resource-ledger.js')).readResourceLedger());
+      return rows.some(e => e.host === host && e.op === op && now.getTime() - Date.parse(e.at) < DAY_MS);
+    } catch { return false; }
+  };
+}
+
+/** GUARDIAN's reconcile: census → drift → safe heals applied as loop:guardian, the rest proposed, a failed act escalated. */
+export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<ReconcileReport> {
+  const schema = deps.schema ?? loadHostTagSchema();
+  const now = deps.now ?? new Date();
+  const by = deps.by ?? 'loop:guardian';
+  const census = deps.census ?? (async () => {
+    const { cloudHostInventory } = await import('../fleet/cloud-host-inventory.js');
+    const snap = await cloudHostInventory();
+    const want = new Set(schema.reconcile.providers);
+    return {
+      instances: snap.hosts.filter(h => want.has(h.provider)).map(h => ({ provider: h.provider, id: h.id, name: h.name, state: h.state })),
+      measured: snap.providers.filter(p => p.status === 'measured' && want.has(p.provider)).map(p => p.provider),
+      unavailable: snap.providers.filter(p => p.status !== 'measured' && want.has(p.provider)).map(p => p.provider),
+    };
+  });
+  const facts = deps.facts ?? (() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+    rf.resetResourceFactsCache();
+    const f = rf.resourceFacts({ now });
+    return { active: [...f.hosts], retired: [...(f.retiredHosts ?? [])] };
+  });
+  const write = deps.write ?? ((w: HostWrite) => writeHost(w, { now, schema }));
+  const recent = deps.recentlyProposed ?? (deps.write ? () => false : liveRecentlyProposed(now));
+  const c = await census();
+  const f = facts();
+  const drift = detectDrift({ active: f.active, retired: f.retired, instances: c.instances, measured: c.measured, schema });
+  const applied: ReconcileReport['applied'] = []; const proposed: ReconcileReport['proposed'] = []; const escalations: string[] = [];
+  const pending: { d: Drift; escalation: string | null }[] = [];
+  for (const d of drift) {
+    if (deps.apply && d.safe) {
+      const plan = write({ ...d.heal, by });
+      applied.push({ host: d.host, kind: d.kind, result: plan.result, why: plan.why });
+      if (plan.result === 'refused' || plan.result === 'proposed') escalations.push(`[수호자 · CROWN 검토 요청] host registry self-heal failed — ${d.kind} ${d.host}: ${d.detail} · ${plan.why}`);
+    } else {
+      // Not safe to act alone: a proposal row GUARDIAN / 대표 reviews (by a non-writer name so it always lands as a proposal) — once a day.
+      proposed.push({ host: d.host, kind: d.kind });
+      if (recent(d.host, d.heal.op)) continue;
+      pending.push({ d, escalation: d.kind === 'retired-still-running' ? `[수호자 · CROWN 검토 요청] ${d.detail} — stop/delete is a CROWN decision (no cloud deletes from reconcile)` : null });
+    }
+  }
+  const escalationFailures: string[] = [];
+  const deliver = (e: string): boolean => {
+    if (!deps.apply || !deps.escalate) return true;
+    let ok: boolean | void = false;
+    try { ok = deps.escalate(e); } catch { ok = false; }
+    if (ok === false) { escalationFailures.push(e); return false; }
+    return true;
+  };
+  for (const e of escalations) deliver(e);
+  // The proposal row is the once-a-day dedupe mark, so it is written only after its escalation was delivered —
+  // an undelivered escalation leaves no mark and the next run retries it.
+  for (const { d, escalation } of pending) {
+    if (escalation) { escalations.push(escalation); if (!deliver(escalation)) continue; }
+    if (deps.apply) write({ ...d.heal, by: `reconcile-proposal(${by})` });
+  }
+  return { at: now.toISOString(), measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures };
+}

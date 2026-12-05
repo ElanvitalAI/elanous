@@ -19,6 +19,7 @@ import { nextMessageBlockDetailLevel } from './chat/message-block-view.js';
 import { addTranscriptMarker, missionArrivalText } from './chat/mission-arrival.js';
 import { compactMarkerText, displayRowsAfterReload, mergeDisplayAfterCompact, newStoreSummaryId, previousAttemptMarker } from './core/compact-display.js';
 import { restoreDisplayFromSnapshot, writeDisplaySnapshot } from './core/display-snapshot.js';
+import { loadTuiTypingLatencyPolicy, reloadWaitMs } from './typing-latency-policy.js';
 import { createMessageBlockSessionStore, upsertMessageBlock } from './core/message-block-session.js';
 import { formatMessageBlockRawTrace, resolveMessageBlockRawTrace } from './core/message-block-raw-ref.js';
 import { BackgroundJobStatus } from './chat/background-job-status.js';
@@ -157,6 +158,7 @@ import { createDeadWaitTracker, nextTuiHeaderRows } from './dead-wait.js';
 import { setBackgroundPendingProbe } from '../turn-capsule/background-pending.js';
 import { wireNoticeEvents } from './agent-event-notice-wire.js';
 import { createWakeupBusConsumer, openLateWakeupTurn, type WakeupBusConsumer } from './turn-events/wakeup-consumer.js';
+import { nextTuiAuthFailureKindOf as authFailureKindOf } from '../tui-client/next-auth-preflight.js';
 
 let nextTuiRouteRegistry: typeof import('./core/registry.js') | undefined;
 /** Full picker chrome: title + four candidates + hint (the previous fixed default). */
@@ -453,7 +455,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const lastAnsweredModel = (sessionId: string): string | null => { try { return (require('../tui-client/local-chat-turn.js') as typeof import('../tui-client/local-chat-turn.js')).localChatModel(sessionId); } catch { return null; } };
   const { statusModelWithFallback } = await import('../llm/fallback-active.js');
   const dashboardRuntime = await (await import('../tui-client/next-dashboard-runtime.js')).loadNextTuiDashboardRuntime();
-  const { appendMessage, createSession, loadSession, resolveSessionId, rewriteSessionMessages, sessionRoot, setActiveSessionId, updateSessionMeta } = await import('../session/index.js');
+  const { appendMessage, createSession, loadSession, loadSessionIncremental, resolveSessionId, rewriteSessionMessages, sessionRoot, setActiveSessionId, updateSessionMeta } = await import('../session/index.js');
   const simWorldId = process.env.ELANOUS_SIM_WORLD_ID?.trim();
   const simWorld = simWorldId ? (await import('../ux-sim/world.js')).loadWorld(simWorldId) : null;
   const simWorldWatch = simWorld ? await import('../ux-sim/world-watch.js') : null;
@@ -917,36 +919,61 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     debug.log('tui.transcript', 'display-snapshot-restored', { at, sessionId, restored: restored.restored, shown: restored.rows.length, stored: stored.length });
     return restored.rows;
   };
+  const typingLatencyPolicy = loadTuiTypingLatencyPolicy();
   /** Save what the screen shows for the session on screen, when it differs from the store (a compaction was merged). */
   const saveDisplaySnapshot = (at: string): void => {
     if (!id || !compactedDisplaySessions.has(id)) return;
     try {
-      const outcome = writeDisplaySnapshot(id, messages, loadSession(id)?.messages ?? [], sessionRoot());
+      const outcome = writeDisplaySnapshot(id, messages, loadSessionIncremental(id)?.messages ?? [], sessionRoot());
       if (outcome !== 'none') debug.log('tui.transcript', 'display-snapshot-saved', { at, sessionId: id, outcome, rows: messages.length });
     } catch { /* display snapshot is fail-open */ }
   };
+  // ELN-TUI-TYPING-LATENCY — the end-of-turn snapshot (store read ⊕ every shown row serialized ⊕ a 24 MB write on the OP
+  // seat) left the settle path: it runs settle_defer_ms later, and not while a new turn runs (that turn's settle
+  // schedules it again). Exit and session switch still save at once.
+  let displaySnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDisplaySnapshot = (at: string): void => {
+    if (displaySnapshotTimer !== null) clearTimeout(displaySnapshotTimer);
+    displaySnapshotTimer = setTimeout(() => {
+      displaySnapshotTimer = null;
+      if (busy || tuiClosed) return;
+      saveDisplaySnapshot(at);
+    }, typingLatencyPolicy.displaySnapshot.settleDeferMs);
+    displaySnapshotTimer.unref?.();
+  };
   if (id && session) messages = paintSessionRows(id, session.messages, 'boot');
-  const MESSAGE_BLOCK_RELOAD_MS = 500;
-  let messageBlockReloadAt = 0;
+  // ELN-TUI-TYPING-LATENCY — a turn's message blocks (~170 ms apart) reload the store. The reload reads only the
+  // appended rows (loadSessionIncremental), waits max(min gap, cost × multiplier) from the previous reload's END
+  // (graphs/policies/tui-typing-latency.yaml) and always runs from a timer — never inside the child's line loop
+  // (readLines), so keys and timers get their turn between reloads. The latest block still lands (trailing reload).
+  let messageBlockReloadEndAt = -Infinity;
+  let messageBlockReloadCostMs = 0;
   let messageBlockReloadTimer: ReturnType<typeof setTimeout> | null = null;
   const reloadForMessageBlock = (sessionId: string): void => {
-    messageBlockReloadAt = performance.now();
     if (id !== sessionId || tuiClosed) return;
-    session = loadSession(sessionId);
-    const reloaded = session ? displayAfterReload(sessionId, session.messages, 'message-block') : messages;
-    observeTranscriptReload(messages, reloaded, 'message-block', sessionId);
-    if (reloaded !== messages) vanishReload ??= 'session-reload';
-    messages = reloaded;
+    const started = performance.now();
+    loopWatchdog.phase('reload');
+    try {
+      session = loadSessionIncremental(sessionId);
+      const reloaded = session ? displayAfterReload(sessionId, session.messages, 'message-block') : messages;
+      observeTranscriptReload(messages, reloaded, 'message-block', sessionId);
+      if (reloaded !== messages) vanishReload ??= 'session-reload';
+      messages = reloaded;
+    } finally {
+      messageBlockReloadEndAt = performance.now();
+      messageBlockReloadCostMs = messageBlockReloadEndAt - started;
+      loopWatchdog.frame(messageBlockReloadCostMs);
+      loopWatchdog.phase('idle');
+    }
   };
   const scheduleMessageBlockReload = (sessionId: string): void => {
-    const wait = MESSAGE_BLOCK_RELOAD_MS - (performance.now() - messageBlockReloadAt);
-    if (wait <= 0 && messageBlockReloadTimer === null) { reloadForMessageBlock(sessionId); return; }
     if (messageBlockReloadTimer !== null) return;
+    const wait = reloadWaitMs(typingLatencyPolicy, performance.now(), messageBlockReloadEndAt, messageBlockReloadCostMs);
     messageBlockReloadTimer = setTimeout(() => {
       messageBlockReloadTimer = null;
       reloadForMessageBlock(sessionId);
-      render();
-    }, Math.max(0, wait));
+      if (busy) renderBusyCapped(); else render();
+    }, wait);
   };
   const displayAfterReload = (sessionId: string, reloaded: SerializedMessage[] | undefined, at: string): SerializedMessage[] => {
     const merged = displayRowsAfterReload({ sameSession: id === sessionId, compacted: compactedDisplaySessions.has(sessionId),
@@ -2117,7 +2144,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         } catch { /* background status has its own validator */ }
       }
       if (id === sessionId && !busy) {
-        session = loadSession(sessionId);
+        session = loadSessionIncremental(sessionId);
         vanishReload ??= 'session-reload';
         messages = session ? displayAfterReload(sessionId, session.messages, 'background') : messages;
       }
@@ -2209,8 +2236,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     at: number; promptMaxRows: number; promptLineCount: number; promptRow: number;
     before: readonly string[]; after: readonly string[];
     compact?: { rowsAbove: number; headerLen: number; retained: number | undefined };
+    // ELN-TUI-TYPING-LATENCY — the cache always mirrors the last paint (renderFrame takes it and puts it back only
+    // after an eligible paint). `idle` = the idle fast path may use it (sig ⊕ refs ⊕ TTL as before); a busy prompt
+    // edit only needs the same geometry: the rows around the prompt are exactly what is on screen now.
+    idle: boolean; geo: string; welcome: boolean;
   };
   let inputLineFastFrame: InputLineFastFrame | null = null;
+  /** Set by the key loop for a render whose only change is the composer text (a typed or erased character). */
+  let promptEditRender = false;
   const INPUT_LINE_FAST_TTL_MS = 1_000; // 캐시 수명(ms) — 배경 재칠 상한 (출처: #132091)
   const inputLineFastSig = (columns: number, rows: number, chatColumns: number, statusText: string, messagesLength: number,
     noticesJoined: string, internalJoined: string, activityJoined: string, queueCount: number, queueItems: number,
@@ -2286,6 +2319,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     }
   };
   const renderFrame = (): void => {
+    const promptEdit = promptEditRender;
+    promptEditRender = false;
+    const fastCandidate = inputLineFastFrame;
+    inputLineFastFrame = null;
     composePinBlock();
     slashPickerVisible = false;
     const nextCompactMode = (process.stdout.rows || 24) <= compactHeight;
@@ -2335,31 +2372,37 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // ⌨️ TUI-NEXT-KEYSTROKE-COST (OP #132091 PR-1): idle 입력줄-only 빠른 칠 — 서명·참조·TTL 이 모두 맞으면
     // 프롬프트 행만 다시 조립해 칠하고 전신 재조립을 건너뛴다(키→칠 p95 < 5ms 목표). 줄 수가 바뀌는 편집
     // (줄바꿈 발생)은 프레임 줄 수가 흔들리므로 느긋한 전신 경로로 돌아간다.
-    if (inputLineFastFrame && !busy && !sidetabOpen && graphDetailColumns === 0 && scroll === 0 && focus === 'input'
+    // ELN-TUI-TYPING-LATENCY — while a turn runs, a prompt-only edit (promptEdit) takes the same path: the cached rows
+    // around the prompt are the last paint, so only the prompt rows change. Newer turn output arrives with the next
+    // capped busy frame (renderBusyCapped), which repaints everything and refreshes the cache.
+    const fastLayout = fastCandidate !== null && !sidetabOpen && graphDetailColumns === 0 && scroll === 0 && focus === 'input'
       && !slashPicker && stopConfirmationSelection === null && !queuePanel && !providerPicker?.panel && !atFileInput.current?.panel
-      && !shellApproval.active() && !harnessAskUser.active() && !streamPreview && !pendingEcho && !sidetabAttachments?.hasModal()
-      && (compactMode ? inputLineFastFrame.compact !== undefined : inputLineFastFrame.compact === undefined)
-      && inputLineFastFrame.refs.messages === messages && inputLineFastFrame.refs.agents === agents
-      && inputLineFastFrame.refs.streamPreview === (streamPreview ?? null) && inputLineFastFrame.refs.visibleToolActivity === visibleToolActivity
-      && inputLineFastFrame.refs.healthSnapshot === (healthSnapshot ?? null)
-      && performance.now() - inputLineFastFrame.at < INPUT_LINE_FAST_TTL_MS) {
-      const bgFast = backgroundJobs.snapshot();
-      if (inputLineFastFrame.sig === inputLineFastSig(columns, rows, chatColumns, status, messages.length,
+      && !shellApproval.active() && !harnessAskUser.active() && !sidetabAttachments?.hasModal()
+      && (compactMode ? fastCandidate.compact !== undefined : fastCandidate.compact === undefined);
+    const idleFast = fastLayout && fastCandidate!.idle && !busy && !streamPreview && !pendingEcho
+      && fastCandidate!.refs.messages === messages && fastCandidate!.refs.agents === agents
+      && fastCandidate!.refs.streamPreview === (streamPreview ?? null) && fastCandidate!.refs.visibleToolActivity === visibleToolActivity
+      && fastCandidate!.refs.healthSnapshot === (healthSnapshot ?? null)
+      && performance.now() - fastCandidate!.at < INPUT_LINE_FAST_TTL_MS
+      && ((bgFast) => fastCandidate!.sig === inputLineFastSig(columns, rows, chatColumns, status, messages.length,
         notices.join('·'), internalNotices.join('·'), activity.join('·'), queue.count, queue.items.length,
-        bgFast?.running ?? -1, bgFast?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}│${toolRunsExpanded ? 1 : 0}`)) {
-        const promptFast = composerViewport(input.editor, { columns: chatColumns, maxRows: inputLineFastFrame.promptMaxRows });
-        if (promptFast.lines.length === inputLineFastFrame.promptLineCount) {
-          const linesFast = [...inputLineFastFrame.before, ...promptFast.lines, ...inputLineFastFrame.after];
-          if (compactMode && inputLineFastFrame.compact) {
-            // Compact 칠도 같은 원리: 프롬프트 줄만 갈아끼워 캐시된 칠 인자로 viewport painter 를 통과시킨다.
-            compactPainter.paint(linesFast, promptFast.cursorCol, rows, columns, inputLineFastFrame.compact.rowsAbove,
-              inputLineFastFrame.promptRow + promptFast.cursorRow, inputLineFastFrame.compact.headerLen,
-              undefined, undefined, inputLineFastFrame.compact.retained);
-          } else {
-            paintScreen(linesFast, inputLineFastFrame.promptRow + promptFast.cursorRow, promptFast.cursorCol, columns, rows);
-          }
-          return;
+        bgFast?.running ?? -1, bgFast?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}│${toolRunsExpanded ? 1 : 0}`))(backgroundJobs.snapshot());
+    const busyFast = fastLayout && !idleFast && busy && promptEdit
+      && fastCandidate!.geo === `${columns}│${rows}│${chatColumns}` && fastCandidate!.welcome === welcomePending;
+    if (fastCandidate && (idleFast || busyFast)) {
+      const promptFast = composerViewport(input.editor, { columns: chatColumns, maxRows: fastCandidate.promptMaxRows });
+      if (promptFast.lines.length === fastCandidate.promptLineCount) {
+        const linesFast = [...fastCandidate.before, ...promptFast.lines, ...fastCandidate.after];
+        if (compactMode && fastCandidate.compact) {
+          // Compact 칠도 같은 원리: 프롬프트 줄만 갈아끼워 캐시된 칠 인자로 viewport painter 를 통과시킨다.
+          compactPainter.paint(linesFast, promptFast.cursorCol, rows, columns, fastCandidate.compact.rowsAbove,
+            fastCandidate.promptRow + promptFast.cursorRow, fastCandidate.compact.headerLen,
+            undefined, undefined, fastCandidate.compact.retained);
+        } else {
+          paintScreen(linesFast, fastCandidate.promptRow + promptFast.cursorRow, promptFast.cursorCol, columns, rows);
         }
+        inputLineFastFrame = fastCandidate;
+        return;
       }
     }
     const backgroundLine = noticeGate.backgroundRow(backgroundJobs.line());
@@ -2683,7 +2726,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         noticeOpenView = { from: displayedMessages, key: openKey, view: withNoticeOpenParts(displayedMessages, expandedNoticeRows) };
       displayedMessages = noticeOpenView.view;
     }
-    const reconciledAgents = reconcileAgentOutputStatuses(agents, messages, backgroundJobs.snapshot()?.tasks);
+    // ELN-TUI-TYPING-LATENCY — only the log view shows agent lines; the chat view never pays the all-rows scan.
+    const reconciledAgents = basicChat ? [] : reconcileAgentOutputStatuses(agents, messages, backgroundJobs.snapshot()?.tasks);
     const previewText = streamPreview?.assistantText
       ? nextAssistantPreviewText(streamPreview.text) : streamPreview?.text;
     // Keep a completed call until its corresponding saved result can render in detail.
@@ -2838,11 +2882,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     } catch { /* observability is fail-open */ }
     // ⌨️ TUI-NEXT-KEYSTROKE-COST (OP #132091 PR-1): idle 프레임(팝업 없음·스크롤 0·입력 포커스)이면
     // 다음 idle 키를 위해 프롬프트 주변(앞/뒤 줄)을 저장한다 — 서명 재료는 fast 경로와 동일 튜플.
-    if (!busy && !sidetabOpen && graphDetailColumns === 0 && scroll === 0 && focus === 'input'
+    if (!sidetabOpen && graphDetailColumns === 0 && scroll === 0 && focus === 'input'
       && !slashPicker && stopConfirmationSelection === null && !queuePanel && !providerPicker?.panel && !atFileInput.current?.panel
-      && !activeShellApproval && !interviewCall && !streamPreview && !pendingEcho && !sidetabAttachments?.hasModal()) {
+      && !activeShellApproval && !interviewCall && !sidetabAttachments?.hasModal()) {
       const bgSlow = backgroundJobs.snapshot();
       inputLineFastFrame = {
+        idle: !busy && !streamPreview && !pendingEcho, geo: `${columns}│${rows}│${chatColumns}`, welcome: welcomePending,
         sig: inputLineFastSig(columns, rows, chatColumns, status, messages.length,
           notices.join('·'), internalNotices.join('·'), activity.join('·'), queue.count, queue.items.length,
           bgSlow?.running ?? -1, bgSlow?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}│${toolRunsExpanded ? 1 : 0}`),
@@ -3646,6 +3691,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const selfInitiated = driveTurn || (end.from?.kind === 'system' && end.from.origin === 'scheduled' && ownWake !== undefined && !scheduled.some((entry) => entry.id === ownWake));
       const verdict = autopilot.turnEnded({ selfInitiated, fingerprint: end.fingerprint, failed: end.failed,
         ...(end.failureSig !== undefined ? { failureSig: end.failureSig } : {}), openWork: end.openWork, rhythmActive: autopilotRhythm,
+        // CODEX-OWNER-SELF-REFRESH — a fixed auth failure text is a structured class: repeats go to GUARDIAN as a repair.
+        ...(() => { const kind = end.failed ? authFailureKindOf(end.failureSig) : undefined; return kind ? { failureKind: kind } : {}; })(),
         backgroundRunning: (() => { const bg = backgroundJobs.snapshot(); return bg ? bg.running + bg.pending : 0; })(), stateChanged: end.stateChanged,
         ...(end.tokens !== undefined ? { tokens: end.tokens } : {}), ...(end.toolSigs ? { toolSigs: end.toolSigs } : {}), ...(end.waitingOn !== undefined ? { waitingOn: end.waitingOn } : {}),
         // AUTOPILOT-GOAL-DRIVE — structured facts: a person's queued line · an open needs-human block · the model's own wake.
@@ -3730,6 +3777,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         })(),
         ...(id ? { sessionId: id } : {}),
         raiseDecision: ap.raiseAutopilotDecision,
+        raiseRepair: ap.raiseAutopilotAuthRepair,
         postProgress: (goal, due) => { const cardId = ap.raiseGoalProgressCard(goal, due, id ?? undefined); pushNotice(`🚗 목표 임박 · ${goal.title} · ${due} — 진행 카드 ${cardId}`); },
         notify: (line) => { pushNotice(line); render(); },
         // AUTOPILOT-GOAL-CLEARING — loss ledger = seat-state/<SEAT>/LOSS-LEDGER.md when that file exists (else the log).
@@ -4150,7 +4198,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               debug.log('tui.transcript', 'steer-persisted', { sessionId, ledgerIndex: persisted.messageCount - 1, ts: row.ts });
             }
             if (joinedLines.length > 0) {
-              session = loadSession(sessionId);
+              session = loadSessionIncremental(sessionId);
               vanishReload ??= 'session-reload';
               messages = session ? displayAfterReload(sessionId, session.messages, 'steer') : messages;
               const joinedAt = liveJoinedSteerIndexes(messages, runningTurnStartedAt ?? 0).at(-1);
@@ -4320,7 +4368,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // drops both the count and Turn done from the 24-row footer.
         if (/^Compacted \d+→\d+ messages$/.test(compactStatus)) lastCompactCount = compactStatus;
         status = projectUserReplyStatus(compactStatus);
-        session = loadSession(turnSessionId);
+        session = loadSessionIncremental(turnSessionId);
         // A status without counts (not fired · failed) is no compaction point — reload as any other reload.
         const compactedDisplay = /^Compacted\b/.test(compactStatus)
           ? displayAfterCompaction(turnSessionId, session?.messages, compactStatus)
@@ -4411,7 +4459,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           role: 'assistant', content: failure, ts: new Date().toISOString(), replyFinal: false, replyFailure: true,
           ...(outcome.authFailureKind ? { replyFailureKind: outcome.authFailureKind } : {}),
         });
-        session = loadSession(turnSessionId);
+        session = loadSessionIncremental(turnSessionId);
         // HAND-LLM-ERROR-AUTO-RESUME — a transient provider failure retries itself (backoff 2s→8s→30s, ≤3)
         // without a person's Enter; after the cap the failure card stands and the run-doctor graph
         // (hand-tab-health) takes over: detection, resume input, provider-switch proposal.
@@ -4463,14 +4511,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               : foldLedgerReply(session.messages, noticeTurn !== null || (from !== undefined && from.kind !== 'human'));
             if (folded) {
               rewriteSessionMessages(turnSessionId, folded.messages, undefined, 'reply-delta-fold');
-              session = loadSession(turnSessionId);
+              session = loadSessionIncremental(turnSessionId);
               debug.log('tui.reply', 'delta-folded', { similarity: folded.fold.similarity, sameFirstLine: folded.fold.sameFirstLine, sessionId: turnSessionId });
             }
           } catch (error) { debug.log('tui.reply', 'delta-fold-failed', { error: String(error).slice(0, 200) }, { level: 'warn' }); }
         }
         vanishReload ??= 'session-reload';
         messages = displayAfterReload(turnSessionId, session?.messages, 'settled');
-        if (turnSessionId === id) saveDisplaySnapshot('settled');
+        if (turnSessionId === id) scheduleDisplaySnapshot('settled');
         if (ceoTurn && outcome.kind === 'completed' && outcome.goalStopReason !== 'max_turns') {
           const reply = messages.slice(messagesAtTurnStart).filter((row) => row.role === 'assistant' && row.replyFinal === true).at(-1)?.content;
           if (reply) {
@@ -4847,7 +4895,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           read: (now) => withLedger((store) => surgeModule.readSeatSurge(store, feedSeat, now)),
           coordinator: () => (require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js')).loadFederationLadder({ cwd: process.cwd() }).parentOf(feedSeat),
           selfCheck: (prompt) => startContinuationTurn(prompt, { origin: 'retro', reason: 'seat surge self-check' }).opened,
-          notify: (to, body) => { withLedger((store) => store.post({ from: feedSeat, to, kind: 'notice', body, needsAck: false })); return true; },
+          notify: (to, body) => { withLedger((store) => store.post({ from: feedSeat, to, kind: 'notice', body, needsAck: false, door: 'seat-surge' })); return true; },
           status: (line) => { if (lastSurgeStatus !== line) { lastSurgeStatus = line; status = line; render(); } },
         });
         divertedFeedTick = setInterval(() => { try { divertedFeed?.tick(); } catch { /* fail-open */ } try { surge.tick(); } catch (error) { debug.log('seat.surge', 'tick-failed', { error: String(error).slice(0, 160) }); } }, DIVERTED_FEED_TICK_MS);
@@ -6641,6 +6689,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           status = '작업 중 · 다음 턴으로 대기';
         } else startChatTurn(submittedFull, undefined, { kind: 'human' }); // SEAT-HUMAN-GOAL-PIN ① — 사람 제출 경로는 출처를 명시 전달(미전달은 fail-closed · OP #130461)
       }
+      // ELN-TUI-TYPING-LATENCY — a typed or erased character with no picker open is a prompt-only edit (busy fast path).
+      promptEditRender = result.action === 'edit' && !slashPicker && !atFileInput.current?.panel;
       render();
     }
   } finally {
@@ -6650,6 +6700,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     loopWatchdog.dispose();
     (loopWatchdogWorker as LoopWatchdogWorkerHandle | null)?.dispose(); // assigned in an async callback (TS narrows the let to null)
     if (messageBlockReloadTimer !== null) clearTimeout(messageBlockReloadTimer);
+    if (displaySnapshotTimer !== null) clearTimeout(displaySnapshotTimer);
     if (turnElapsedTimer !== null) clearInterval(turnElapsedTimer);
     if (queueIdleTimer !== null) clearInterval(queueIdleTimer);
     clearInterval(personYieldTimer);

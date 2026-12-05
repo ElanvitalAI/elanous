@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-PROMOTE-LINUX-SERVICES
+    module: src/ux-sim/sim-world/ops/hq-promote-linux-services.ts

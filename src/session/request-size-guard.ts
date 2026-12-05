@@ -228,6 +228,14 @@ export function createRequestSizeGuard(opts: CreateRequestSizeGuardOptions): Req
         ...(options.archiveDir !== undefined ? { archiveDir: options.archiveDir } : {}),
       });
     },
+    shrinkOverCap: async (messages, measure, maxChars) => {
+      const options = opts.compactOptions();
+      return shrinkOverCapMessages(messages, measure, maxChars, {
+        ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+        ...(options.archiveEnabled !== undefined ? { archiveEnabled: options.archiveEnabled } : {}),
+        ...(options.archiveDir !== undefined ? { archiveDir: options.archiveDir } : {}),
+      });
+    },
     compactMessages: async (currentMessages, info) => {
       const hasToolResults = currentMessages.some(message => Array.isArray(message.content)
         && message.content.some(block => block.type === 'tool_result'));
@@ -519,4 +527,102 @@ export async function trimOldestMessages(
   // historical prefix cut cannot reach their completed tool rounds. Only this
   // fallback may discard those rounds, pair-safely, and it archives first.
   return trimCurrentTurnToolPairs(messages, measure, targetChars, { sessionId, dir, keepTail: opts.keepTail ?? 2 });
+}
+
+
+function heldBackLine(kind: 'tool output' | 'earlier text', text: string, sessionId: string, dir: string): string {
+  const first = text.split('\n', 1)[0]!.slice(0, 160);
+  if (kind === 'tool output') {
+    return `[tool output held back — over the request size cap · ${text.length.toLocaleString('en-US')} chars · first line: ${first}] Re-run the tool if you still need it.`;
+  }
+  return `[earlier text held back — over the request size cap · ${text.length.toLocaleString('en-US')} chars · first line: ${first} · saved to: ${archiveReferencePath(sessionId, dir)}] Ask for it or read the archive if you need it.`;
+}
+
+/**
+ * Last rung for COMPACT-OVERCAP-ARCHIVE-TOOL-RESULT. Compaction is a no-op when every text is under 8k, and
+ * trim-to-70% returns null when the current turn's assistant text (not tool output) is what keeps the wire
+ * over the cap — the 12-05 incidents were only 2.6k and 4.1k over, with tool results already small.
+ * Archive and replace the largest non-protected tool results, then texts, until `measure <= maxChars`.
+ * System, the current user turn, and the last `keepTail` messages stay whole. null when nothing archived
+ * could fit (fail closed).
+ */
+export async function shrinkOverCapMessages(
+  messages: readonly LLMMessage[],
+  measure: (messages: LLMMessage[]) => number,
+  maxChars: number,
+  opts: { sessionId?: string; archiveEnabled?: boolean; archiveDir?: string; keepTail?: number } = {},
+): Promise<{ messages: LLMMessage[]; reason: string; shrunk: number } | null> {
+  if (opts.archiveEnabled === false) return null;
+  if (measure(messages as LLMMessage[]) <= maxChars) return null;
+  const sessionId = opts.sessionId ?? 'default';
+  const dir = opts.archiveDir ?? getDefaultArchiveDir();
+  const keepTail = opts.keepTail ?? 2;
+  const current = currentUserTextIndex(messages as LLMMessage[]);
+  const protectedIndex = (index: number) => messages[index]!.role === 'system' || index === current || index >= messages.length - keepTail;
+  const out: LLMMessage[] = messages.map(message => (
+    Array.isArray(message.content)
+      ? { ...message, content: message.content.map(block => ({ ...block })) }
+      : { ...message }
+  ));
+  type Cand = { index: number; block?: number; kind: 'tool' | 'text'; size: number; raw: string; toolUseId?: string };
+  const candidates: Cand[] = [];
+  out.forEach((message, index) => {
+    if (protectedIndex(index)) return;
+    if (typeof message.content === 'string') {
+      if (message.content.length >= FLOOR_STUB_MIN_CHARS) candidates.push({ index, kind: 'text', size: message.content.length, raw: message.content });
+      return;
+    }
+    message.content.forEach((block, blockIndex) => {
+      if (block.type === 'tool_result') {
+        const raw = typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
+        if (raw.length >= FLOOR_STUB_MIN_CHARS) candidates.push({ index, block: blockIndex, kind: 'tool', size: raw.length, raw, toolUseId: block.tool_use_id });
+      } else if (block.type === 'text' && block.text.length >= FLOOR_STUB_MIN_CHARS) {
+        candidates.push({ index, block: blockIndex, kind: 'text', size: block.text.length, raw: block.text });
+      }
+    });
+  });
+  candidates.sort((a, b) => (a.kind === b.kind ? b.size - a.size : a.kind === 'tool' ? -1 : 1));
+  let shrunk = 0;
+  let toolShrunk = 0;
+  let chars = measure(out);
+  for (const candidate of candidates) {
+    if (chars <= maxChars) break;
+    const stub = heldBackLine(candidate.kind === 'tool' ? 'tool output' : 'earlier text', candidate.raw, sessionId, dir);
+    if (stub.length >= candidate.raw.length) continue;
+    const archived = appendArchiveEntry({
+      ts: Date.now(),
+      layer: candidate.kind === 'tool' ? 'tool-output-budget' : 'truncate-proportional',
+      sessionId,
+      origin: candidate.kind === 'tool'
+        ? { kind: 'tool_result', tool_use_id: candidate.toolUseId, messageIndex: candidate.index }
+        : { kind: 'truncated_tail', messageIndex: candidate.index },
+      content: candidate.raw,
+      replacement: stub,
+    }, dir);
+    if (!archived) continue;
+    const message = out[candidate.index]!;
+    if (typeof message.content === 'string') {
+      out[candidate.index] = { ...message, content: stub };
+    } else {
+      const content = message.content.slice();
+      const block = content[candidate.block!]!;
+      if (block.type === 'tool_result') {
+        content[candidate.block!] = { ...block, content: stub };
+      } else if (block.type === 'text') {
+        content[candidate.block!] = { ...block, text: stub };
+      } else {
+        continue;
+      }
+      out[candidate.index] = { ...message, content };
+    }
+    shrunk++;
+    if (candidate.kind === 'tool') toolShrunk++;
+    chars = measure(out);
+  }
+  if (shrunk === 0 || chars > maxChars) return null;
+  return {
+    messages: out,
+    reason: toolShrunk === shrunk ? 'archive-tool-result' : 'shrink-over-cap-text',
+    shrunk,
+  };
 }

@@ -1,11 +1,13 @@
 // Done when: a relevant memory from another project appears in the Home Noticed panel.
 // Done when: the displayed suggestion identifies its source and target projects and its evidence.
+// Done when: Use writes it into project B's memory and Ignore keeps it from coming back; both leave an event line.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateCrossProjectProposals, ingestExternalCliSessions, listCrossProjectProposals } from '../../../context-bus/cross-project-memory.js';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { handleDecisions } from '../../../nexus/api/decisions-route.js';
 import { handleDesktopHome } from '../../../nexus/api/desktop-home-route.js';
+import { applyNoticedAction, readNoticedEvents } from '../../../nexus/api/desktop-noticed.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -39,6 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       authorize: () => true,
       stateRoot,
       listCrossProjectProposals: () => listCrossProjectProposals(stateRoot),
+      resolveProjectId: () => 'payroll-project',
       listOpenDecisions: async () => {
         const answer = await handleDecisions(new Request('http://localhost/v1/decisions?status=open'), { authorize: () => true, ledger, signer: null });
         if (!answer.ok) throw new Error(`decisions ${answer.status}`);
@@ -60,6 +63,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const suggestion = body.noticed.items[0];
     if (suggestion?.sourceProject?.name !== 'invoice' || suggestion.targetProject?.name !== 'payroll' || suggestion.evidence?.excerpt !== 'Decision: Excel payroll CSV export requires UTF-8 BOM to prevent corruption.') {
       return { ok: false, reason: 'Home suggestion lacks source target or memory evidence', diff: `expected invoice → payroll with the original memory; observed ${JSON.stringify(suggestion)}` };
+    }
+    ctx.recorder.step('use-suggestion');
+    // Project B's memory is its instructions; a Map stands in for the knowledge store here (the real one is covered by
+    // src/nexus/api/desktop-noticed.test.ts).
+    const memory = new Map<string, string>([['payroll-project', 'Answer in Korean.']]);
+    const noticedDeps = {
+      stateRoot,
+      listProposals: () => listCrossProjectProposals(stateRoot),
+      resolveProjectId: () => 'payroll-project',
+      readInstructions: (id: string) => memory.get(id) ?? '',
+      writeInstructions: (id: string, text: string) => { memory.set(id, text); },
+    };
+    const used = applyNoticedAction(noticedDeps, { id: (suggestion as { id?: string }).id, action: 'use' });
+    ctx.recorder.event('suggestion-used', { used, memory: memory.get('payroll-project') });
+    const expectedMemory = 'Answer in Korean.\nFrom invoice: Decision: Excel payroll CSV export requires UTF-8 BOM to prevent corruption.';
+    if (!used.ok || memory.get('payroll-project') !== expectedMemory) {
+      return { ok: false, reason: 'accepting the suggestion did not persist into project B memory', diff: `expected ${JSON.stringify(expectedMemory)}; observed ${JSON.stringify(memory.get('payroll-project'))}` };
+    }
+    ctx.recorder.step('ignore-suggestion');
+    // Ignoring the same card after use is still logged; regenerating it must not bring it back.
+    const ignored = applyNoticedAction(noticedDeps, { id: (suggestion as { id?: string }).id, action: 'ignore' });
+    generateCrossProjectProposals({ stateRoot, targetProjectPath: target, contextText: 'Excel payroll CSV export', now: new Date('2026-12-03T00:01:00.000Z') });
+    const events = readNoticedEvents(stateRoot).map((event) => event.kind);
+    ctx.recorder.event('suggestion-events', { ignored, events });
+    if (events.join(',') !== 'suggested,used,ignored') {
+      return { ok: false, reason: 'suggestion event log is incomplete', diff: `expected suggested,used,ignored; observed ${events.join(',')}` };
     }
     return { ok: true };
   },

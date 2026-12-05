@@ -46,8 +46,8 @@ afterEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = originals.actEnvironment;
 });
 
-async function mount(fetchJson: (path?: string) => Promise<unknown>) {
-  const daemonClient = { fetchJson } as unknown as DaemonClient;
+async function mount(fetchJson: (path?: string) => Promise<unknown>, fetchResponse?: DaemonClient['fetchResponse']) {
+  const daemonClient = { fetchJson, fetchResponse } as unknown as DaemonClient;
   const daemon = {
     client: daemonClient,
     config: { baseUrl: '', token: '', provider: '' },
@@ -387,4 +387,49 @@ test('MARKET-CORE-GOAL-TAB: opens Goal tab, runs one-line goals through TA graph
   const graceRunId = runsBySpace.org_grace![0]!.runId;
   expect(host.querySelector(`[data-testid="goal-status-${graceRunId}"]`)?.textContent).toBe('completed');
   expect(host.querySelector(`[data-testid="goal-run-${graceRunId}"]`)?.textContent).toContain('external effects: 0');
+});
+
+test('desktop fallback displays the confirmed company and role and retries only the confirmation read', async () => {
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { userAgent: 'Electron/37.2.0' },
+  });
+  try {
+    const calls: string[] = [];
+    await mount(async path => {
+      if (path === '/v1/apps') return { apps: [] };
+      throw new Error('Space details unavailable');
+    }, async (_path, init) => {
+      calls.push(init?.method ?? 'GET');
+      if (calls.length === 1) {
+        expect(JSON.parse(String(init?.body))).toEqual({ code: 'JOIN-K', consentAdminVisibility: true });
+        return Response.json({ ok: true, membership: { orgId: 'org-k', memberId: 'company-user' } });
+      }
+      if (calls.length === 2) return Response.json({ error: 'unavailable' }, { status: 503 });
+      return Response.json({ memberId: 'company-user', memberships: [
+        { orgId: 'org-k', slug: 'kyungdong', displayName: 'Kyungdong', role: 'member' },
+      ] });
+    });
+
+    const form = host.querySelector<HTMLFormElement>('form[aria-label="Join a company space"]')!;
+    form.querySelector<HTMLInputElement>('[name="company-code"]')!.value = ' JOIN-K ';
+    form.querySelector<HTMLInputElement>('[name="company-consent"]')!.checked = true;
+    const submit = () => act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await submit();
+    expect(form.textContent).toContain('Cannot confirm your company space or role');
+    expect(host.querySelector('h1')?.textContent?.trim()).toBe('Personal Space');
+    expect(host.querySelector('[data-testid="space-role-badge"]')).toBeNull();
+
+    await submit();
+    expect(calls).toEqual(['POST', 'GET', 'GET']);
+    expect(host.querySelector('h1')?.textContent?.trim()).toBe('Kyungdong');
+    expect(host.querySelector('[data-testid="space-role-badge"]')?.textContent).toBe('Member');
+    expect(host.querySelector('[data-testid="space-tab-org-k"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(host.querySelector('[data-testid="space-storage-card"]')).toBeNull();
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
 });

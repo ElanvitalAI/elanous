@@ -1,0 +1,9 @@
+schema: 1
+world: graph
+scenarios:
+  - id: VERB-PLAIN-DIR
+    module: src/ux-sim/sim-world/graph/verb-plain-dir.ts
+  - id: VERB-PLAIN-DIR-NO-HANDOFF
+    module: src/ux-sim/sim-world/graph/verb-plain-dir.ts
+  - id: VERB-PLAIN-DIR-CHANGED
+    module: src/ux-sim/sim-world/graph/verb-plain-dir.ts

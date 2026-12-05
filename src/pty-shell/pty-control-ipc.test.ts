@@ -308,6 +308,9 @@ describe('pty-control-ipc round-trip', () => {
       } finally {
         process.stdout.write = writer;
       }
+      // ELN-TUI-TYPING-LATENCY: paints do not write the manifest DB one by one — the count is coalesced (1 s flush)
+      // and committed on unregister at the latest.
+      expect(getPtyManifest(id)?.outputBytesTotal).toBe(0);
       unregister();
       expect(process.stdout.write).toBe(original);
       expect(readFileSync(castPath, 'utf8')).toContain('"o","hello"');

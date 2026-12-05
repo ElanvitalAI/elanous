@@ -36,6 +36,17 @@ describe('BASELINE-FAIL-NONBLOCK · decide', () => {
   });
 });
 
+test('book retention uses the supplied clock rather than the wall clock', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-clock-'));
+  const now = Date.parse('2026-01-10T00:00:00Z');
+  const book = { jobs: {
+    recent: { pr: 1, head: 'a', kind: 'pregate' as const, state: 'failed' as const, at: '2026-01-09T00:00:00Z' },
+    old: { pr: 2, head: 'b', kind: 'pregate' as const, state: 'failed' as const, at: '2026-01-01T00:00:00Z' },
+  } };
+  writeBook(root, book, now);
+  expect(Object.keys(readBook(root).jobs)).toEqual(['recent']);
+});
+
 describe('finishKindFor', () => {
   test('receipt gaps → pregate · stale base → refresh (same-repo only) · others → none', () => {
     expect(['no-receipt', 'stale-head'].map(c => finishKindFor(c as never, {}))).toEqual(['pregate', 'pregate']);

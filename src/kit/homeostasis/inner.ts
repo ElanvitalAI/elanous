@@ -1,0 +1,90 @@
+// kit/homeostasis/inner — the inner layer: one self-homeostasis watchdog per loop-agent runtime (대표 08:31 «쓰레드 하나를 자기 항상성
+// 와치독 용도로»). It runs as a SIDECAR PROCESS (`eln loop homeostasis inner <id>`), not a Bun Worker: a Worker lives inside the
+// runtime it watches, so an OOM kill, a native hang or process.exit takes the watchdog down with it, and it cannot signal the turn
+// it shares a process with. A sidecar keeps sampling while the main event loop is blocked and cancels the stuck turn by exact PID.
+//
+// One sample: duties (facts → lag) ⊕ vitals (tick lag · inbox depth/age · duty lag · last action · turn running · rss/cpu) against
+// adaptive bands → at most ONE ordered self-heal action (cancel-turn · fold-backlog · re-tick · request-restart) → the homeostasis
+// heartbeat (duty status, not «alive») ⊕ duty facts on transition ⊕ one case row and one lesson per action.
+//
+// 세 얼굴: 관측 = <state>/homeostasis/heartbeats/<id>.json ⊕ facts.jsonl ⊕ the agent's cases.jsonl (kind homeostasis) /
+//          판단 근거 = judge.ts pickHeal over the spec bands / 수복과 인계 = the action's line in the heartbeat; what self-heal cannot fix
+//          the outer ladder (outer.ts) takes to the deputy and a person.
+import type { HealAction, HomeostasisSpec, Observe } from './spec.js';
+import { dutyLagRatio, emptyHealState, judgeDuty, judgeVitals, nextHealState, nextHistory, pickHeal, type DutyRow, type FactRead, type HealState } from './judge.js';
+import { statusOf, type Heartbeat } from './ledger.js';
+
+export interface InnerState { readonly seq: number; readonly startedAt: string; readonly heal: HealState; readonly history: Readonly<Record<string, readonly number[]>>; readonly duties: ReadonlyArray<Pick<DutyRow, 'id' | 'state'>> }
+export interface InnerPorts {
+  now(): Date;
+  readonly pid: number;
+  fact(o: Observe): FactRead;
+  inbox(): { depth: number | null; oldestMin: number | null };
+  /** The turn that holds the tick lock now (null = no turn running). */
+  turn(): { pid: number; ageMin: number } | null;
+  proc(pid: number): { rssMb: number | null; cpuPct: number | null } | null;
+  cancelTurn(pid: number): { ok: boolean; line: string };
+  fold(): { ok: boolean; line: string };
+  door(argv: readonly string[]): { ok: boolean; line: string };
+  readState(): InnerState | null;
+  writeState(s: InnerState): void;
+  heartbeat(hb: Heartbeat): void;
+  facts(prev: InnerState['duties'], rows: readonly DutyRow[], at: string): void;
+  /** One case row ⊕ one lesson for an action that fired (the learn loop counts them). */
+  record(action: HealAction, why: string, line: string, at: string): void;
+}
+
+const fill = (argv: readonly string[], id: string): string[] => argv.map(a => a.replaceAll('{id}', id));
+
+/** One inner sample. Returns the heartbeat it published. Never throws (a port failure becomes the action's line). */
+export function innerSample(spec: HomeostasisSpec, p: InnerPorts): Heartbeat {
+  const now = p.now(); const nowMs = now.getTime(); const at = now.toISOString();
+  const st: InnerState = p.readState() ?? { seq: 0, startedAt: at, heal: emptyHealState(), history: {}, duties: [] };
+  const duties = spec.duties.map(d => judgeDuty(d, p.fact(d.observe), d.progress ? p.fact(d.progress) : null, nowMs));
+  const lagOf = (o: Observe): number | null => { const f = p.fact(o); return f.atMs === null ? null : Math.max(0, (nowMs - f.atMs) / 60_000); };
+  let inbox: { depth: number | null; oldestMin: number | null } = { depth: null, oldestMin: null };
+  try { inbox = p.inbox(); } catch { /* unmeasured */ }
+  let turn: { pid: number; ageMin: number } | null = null;
+  try { turn = p.turn(); } catch { /* unmeasured */ }
+  const proc = turn ? p.proc(turn.pid) : null;
+  const vitals = judgeVitals({
+    tick_lag_min: lagOf(spec.tick), inbox_depth: inbox.depth, inbox_oldest_min: inbox.oldestMin, duty_lag_ratio: dutyLagRatio(duties),
+    last_action_min: lagOf(spec.actions), turn_running_min: turn ? turn.ageMin : 0, rss_mb: proc?.rssMb ?? null, cpu_pct: proc?.cpuPct ?? null,
+  }, spec.vitals, st.history);
+  const action = pickHeal(spec, vitals, st.heal, nowMs);
+  let line: string | null = null;
+  if (action) {
+    const r = action === 'cancel-turn' ? (turn ? p.cancelTurn(turn.pid) : { ok: false, line: 'no turn' })
+      : action === 'fold-backlog' ? p.fold()
+      : action === 're-tick' ? p.door(fill(spec.doors.tick, spec.agent))
+      : p.door(fill(spec.doors.restart, spec.agent));
+    line = `${r.ok ? 'ok' : 'fail'} · ${r.line}`.slice(0, 300);
+    const why = vitals.filter(v => v.state === 'high').map(v => `${v.id} ${v.value}>${v.high}`).join(' · ');
+    try { p.record(action, why, line, at); } catch { /* the heartbeat still carries it */ }
+  }
+  const heal = nextHealState(st.heal, action, vitals, nowMs);
+  const restartsExhausted = heal.restarts >= spec.maxRestarts;
+  const hb: Heartbeat = {
+    schema: 'homeostasis.heartbeat/1', agent: spec.agent, at, pid: p.pid, seq: st.seq + 1, startedAt: st.startedAt,
+    status: statusOf(duties, vitals, !!action), duties, vitals,
+    healed: action ? { action, line, at } : { action: null, line: null, at: null }, restarts: heal.restarts, restartsExhausted,
+  };
+  try { p.facts(st.duties, duties, at); } catch { /* best effort */ }
+  p.writeState({ seq: hb.seq, startedAt: st.startedAt, heal, history: nextHistory(st.history, vitals, spec.inner.history), duties: duties.map(d => ({ id: d.id, state: d.state })) });
+  p.heartbeat(hb);
+  return hb;
+}
+
+/** The sidecar loop: sample every sample_sec until max_runtime_h (the outer pass respawns it) or `stop()`. */
+export async function runInner(spec: HomeostasisSpec, p: InnerPorts, o: { sleep?: (ms: number) => Promise<void>; stop?: () => boolean; maxSamples?: number } = {}): Promise<number> {
+  const sleep = o.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+  const end = p.now().getTime() + spec.inner.maxRuntimeH * 3_600_000;
+  let n = 0;
+  while (p.now().getTime() < end && !(o.stop?.()) && (o.maxSamples === undefined || n < o.maxSamples)) {
+    try { innerSample(spec, p); } catch { /* a sample never kills the watchdog */ }
+    n++;
+    if (o.maxSamples !== undefined && n >= o.maxSamples) break;
+    await sleep(spec.inner.sampleSec * 1000);
+  }
+  return n;
+}

@@ -1,0 +1,12 @@
+# Prescription action `hand-duty-to-deputy` (ladder step ② · 대표 11:41) — the prescribed agent's declared deputy (agent.yaml
+# homeostasis.deputy · RUN-DOCTOR for GUARDIAN and the reverse) runs that agent's late duties' playbooks under the single-writer lease.
+playbook_id: guardian-agent-deputy
+duty: hand-duty-to-deputy
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: deputy
+nodes:
+  - { node_id: deputy, op: agent.deputy }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: deputy, on: outcome, map: { '*': done } }

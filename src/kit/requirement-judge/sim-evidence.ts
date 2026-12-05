@@ -22,6 +22,11 @@
 //    main-also failures. `main_red` (judging.yaml) decides: such a scene is no gap of this cell — «main 기존 빨강 · PR 새 실패 0»
 //    — and it is handed back (`mainRed`) so the body routes it to one «main 빨강» cell. A PR comment / body that carries a sim
 //    world summary JSON of the PR head is read as a summary too (simSummariesInText).
+// JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL (12-04 · greens 7/h): 82 of 240 refusals in 10 h were «regression 2 (infra-error@legacy·s1
+//    infra-error@graph·s1)» — the sim RUNNER failed (the host had no `unshare -rn` / `bwrap --unshare-net`), and the cell was
+//    refused as if its scene had regressed. `infra` (judging.yaml) decides: an infra verdict is no measurement — never a
+//    regression; a scene left short only by infra records is `need: 'missing'` with `infra` set, which the butler retries on
+//    another host (retry_max) and past that raises ONE infra card — never a refusal of the cell.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -58,6 +63,9 @@ export interface SimEvidencePolicy {
   /** JUDGE-MAIN-RED-NOT-BLOCKING: `knownRedVerdicts` = verdicts that mean «registered red on main» (xfail) · `baselineRunId` = the
    *  run id prefix of a main baseline run («main-{head12}» · same roots) — counts only on a main commit that does not carry the PR. */
   readonly mainRed: { readonly knownRedVerdicts: readonly string[]; readonly baselineRunId: string };
+  /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: `verdicts` = runner failures (no measurement) · `retryMax` = butler re-runs on another
+   *  host before ONE card · `cardTo` = the seat that owns the sim runner hosts. */
+  readonly infra: { readonly verdicts: readonly string[]; readonly retryMax: number; readonly cardTo: string };
 }
 const defaultSyntheticMarkers = (): readonly string[] => {
   const fromPrinciples = principlesSyntheticMarkers();
@@ -72,6 +80,7 @@ export const DEFAULT_SIM_POLICY: SimEvidencePolicy = {
   simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },
   syntheticAsLive: { layers: ['test', 'sim'], liveMarkers: [], noPrCell: false },
   mainRed: { knownRedVerdicts: ['xfail'], baselineRunId: 'main-{head12}' },
+  infra: { verdicts: ['infra-error'], retryMax: 2, cardTo: 'GUARDIAN' },
 };
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -113,6 +122,13 @@ export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePol
         // a pass verdict is never «red»
         return { knownRedVerdicts: known.filter(v => !['pass', 'promoted'].includes(v)),
           baselineRunId: typeof m.baseline_run_id === 'string' && m.baseline_run_id.includes('{head12}') && !m.baseline_run_id.includes('{pr}') ? m.baseline_run_id : d.baselineRunId };
+      })(),
+      infra: (() => {
+        const i = isRecord(s.infra) ? s.infra : {};
+        const d = DEFAULT_SIM_POLICY.infra;
+        return { verdicts: strings(i.verdicts, d.verdicts).filter(v => !['pass', 'promoted'].includes(v)),
+          retryMax: typeof i.retry_max === 'number' && Number.isInteger(i.retry_max) && i.retry_max >= 0 ? i.retry_max : d.retryMax,
+          cardTo: typeof i.card_to === 'string' && /^[A-Z][A-Z0-9-]*$/u.test(i.card_to) ? i.card_to : d.cardTo };
       })(),
     };
   } catch { return DEFAULT_SIM_POLICY; }
@@ -309,6 +325,8 @@ export type SimEvidenceResult =
   | { readonly need: 'none' }
   | { readonly need: 'met'; readonly rows: BoardEvidence[]; readonly note: string; /** scenes red on main the same way (no gap · routed to a main-red cell) */ readonly mainRed?: readonly MainRedScene[] }
   | { readonly need: 'missing'; readonly why: string; readonly request: string;
+      /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: every gap is a scene short only by runner failures — retry / infra card, never a refusal. */
+      readonly infra?: { readonly scenes: readonly string[]; readonly records: number };
       /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the runs that would close it — scenes (world · scene) bound to the PR head the runIds
        *  must carry · absent = the cell's own E4 run (`request.e4`). */
       readonly runs?: { readonly pr: number; readonly head: string; readonly scenes: ReadonlyArray<{ readonly world: string; readonly scene: string }> } };
@@ -362,8 +380,17 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   };
   if (named.length) {
     const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
+    const infraScenes: string[] = []; let infraRecords = 0;
     for (const scene of named) {
-      const recs = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
+      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
+      // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a runner failure measured nothing — it is set aside, never counted as the scene's regression
+      const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict));
+      const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
+      const infraGap = (why: string): void => { gaps.push(why); infraScenes.push(scene); infraRecords += infraRecs.length; };
+      if (!recs.length && infraRecs.length) {
+        infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님`);
+        continue;
+      }
       if (!recs.length) {
         const old = refusedCarry.filter(x => (x.s.summary.scenarios ?? []).some(r => r.scenario === scene));
         const why = old.length ? ` · 옛 head ${[...new Set(old.map(x => x.head12))].sort().join('·')} 영수 승계 불가 — ${[...new Set(old.map(x => x.reason))].join(' · ')}` : '';
@@ -392,14 +419,27 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         continue;
       }
       if (bad.length) { gaps.push(`장면 ${scene} regression ${bad.length} (${[...new Set(bad.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')})`); continue; }
-      if (seeds.size < policy.minSeeds) { gaps.push(`장면 ${scene} 시드 ${seeds.size}/${policy.minSeeds}`); continue; }
-      if (lacking.length) { gaps.push(`장면 ${scene} 엔진 ${lacking.join('·')} 없음`); continue; }
+      // the shortfall is infra only when the infra records COVER the missing slots: counted as if measured, the seeds reach
+      // min_seeds and every lacking engine is there — an infra record beside a real gap (another seed · engine) leaves it a gap
+      // slot = seed × engine: infra only when every required slot of the counted seeds is passed or infra — a missing seed needs
+      // all its engines filled (Terra r2: seeds and engines unioned apart let s5@graph cover s5@legacy)
+      const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
+      const filled = (sd: number, e: string): boolean => slot(good, sd, e) || slot(infraRecs, sd, e);
+      const coverSeeds = [...new Set(infraRecs.map(x => x.r.seed))].filter(sd => !seeds.has(sd) && policy.engines.every(e => filled(sd, e)));
+      // … and every slot of the passing seeds too (r3: s4 passed on legacy only + s5 infra on both → s4@graph is a real hole)
+      const covered = infraRecs.length > 0 && seeds.size + coverSeeds.length >= policy.minSeeds && [...seeds].every(sd => policy.engines.every(e => filled(sd, e)));
+      const infraNote = infraRecs.length ? ` · 인프라 오류 ${infraRecs.length} 측정 없음${covered ? '' : '(빈 자리 밖)'}` : '';
+      const gapOf = covered ? infraGap : (t: string): void => { gaps.push(t); };
+      if (seeds.size < policy.minSeeds) { gapOf(`장면 ${scene} 시드 ${seeds.size}/${policy.minSeeds}${infraNote}`); continue; }
+      if (lacking.length) { gapOf(`장면 ${scene} 엔진 ${lacking.join('·')} 없음${infraNote}`); continue; }
       const runs = [...new Set(recs.map(x => x.runId))].sort();
       rows.push({ id: `SIM-${scene}`, text: JSON.stringify({ scene, world: index.get(scene) ?? null, seeds: [...seeds].sort((a, b) => a - b), engines: [...engines].sort(), regression: 0, runs }) });
       const from = [...new Set(recs.map(x => x.carriedFrom).filter((x): x is string => !!x))].sort();
       notes.push(`${scene} 시드 ${seeds.size}·${[...engines].sort().join('+')}·regression 0${from.length ? ` (승계 ← ${from.join('·')} · PR 고유 변경 동일)` : ''}`);
     }
-    if (gaps.length) return { need: 'missing', why: `시뮬 영수 미충족${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+    const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
+    if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+      ...(infraOnly ? { infra: { scenes: infraScenes, records: infraRecords } } : {}),
       ...(first?.head ? { runs: { pr: first.pr, head: first.head, scenes: named.filter(s => index.has(s)).map(scene => ({ world: index.get(scene)!, scene })) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };
   }

@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { lintGraphShape, loadGraphShapePolicy } from '../graph-wizard/graph-shape.js';
+import { lintFailureReasonsYaml, loadFailureReasonPolicy } from '../graph-wizard/failure-reason-lint.js';
 import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import { debug } from '../debug/log.js';
 import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, listGraphRuns, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
@@ -78,9 +79,18 @@ export function registerGraphCommands(program: Command, runsDeps: {
         const yaml = readFileSync(resolve(file), 'utf8');
         const loaded = loadGraphShapePolicy();
         if (!loaded.policy) throw new Error(loaded.errors.join('; '));
-        const result = lintGraphShape(yaml, loaded.policy);
+        const shape = lintGraphShape(yaml, loaded.policy);
+        // FAILURE-REASON: a failure path without a reason source is an error (exit 1), not advisory
+        const reasonPolicy = loadFailureReasonPolicy();
+        if (!reasonPolicy.policy) throw new Error(reasonPolicy.errors.join('; '));
+        const errors = lintFailureReasonsYaml(yaml, reasonPolicy.policy);
+        const result = { ...shape, errors };
         if (opts.json) await writeStdoutJson(JSON.stringify(result) + '\n');
-        else for (const warning of result.warnings) console.log(`${warning.code}${warning.nodeId ? ` (${warning.nodeId})` : ''}: ${warning.message}`);
+        else {
+          for (const warning of result.warnings) console.log(`${warning.code}${warning.nodeId ? ` (${warning.nodeId})` : ''}: ${warning.message}`);
+          for (const error of errors) console.error(`✗ ${error.code} (${error.nodeId}): ${error.message}`);
+        }
+        if (errors.length) process.exitCode = 1;
       } catch (error) {
         console.error(`graph lint: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;

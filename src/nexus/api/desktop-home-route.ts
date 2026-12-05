@@ -4,11 +4,13 @@
 //   Needs you          ← open decisions (the decisions ledger) · closed choices only (2–3 options) · the rest is counted
 //   Working now        ← worker registry (working · needs-approval · stalled) ⊕ active Elans (elan ledger · `eln elan ls`)
 //                         ⊕ organs at work (organ-event@1 store · `eln organs list`) — each with Watch → the Work view
-//   Noticed            ← no cross-project suggestion source yet → DESKTOP-NOTICED-CROSS-PROJECT
-// Read-only: no ledger is written, no tick is started.
+//   Noticed            ← cross-project memory proposals (desktop-noticed.ts · DESKTOP-NOTICED-CROSS-PROJECT); no source wired → null
+// No decision/worker/Elan ledger is written and no tick is started. Noticed alone records a one-time `suggested` event per card.
 
 import type { OpenDecisionLike } from './desktop-home-types.js';
 import type { WorkerRegistrySnapshot } from '../worker-registry/types.js';
+import type { CrossProjectProposalCard } from '../../context-bus/cross-project-memory.js';
+import { noticedItems, type DesktopHomeNoticed } from './desktop-noticed.js';
 
 export const DESKTOP_HOME_PATH = '/v1/desktop/home';
 
@@ -42,6 +44,13 @@ export interface DesktopHomeDeps {
   readonly listElans?: () => readonly DesktopHomeElan[];
   /** Organs at work (DESKTOP-ORGAN-WATCH-VIEW): not dissolved · progress n/m from the Work board fold. */
   readonly listOrgans?: () => readonly DesktopHomeOrgan[];
+  /** Cross-project proposal cards (DESKTOP-NOTICED-CROSS-PROJECT) — with `stateRoot` (where the suggestion events go). */
+  readonly listCrossProjectProposals?: () => readonly CrossProjectProposalCard[];
+  readonly stateRoot?: string;
+  /** Nexus project id of the card's target folder; absent = the suggestion shows but cannot be used. */
+  readonly resolveProjectId?: (card: CrossProjectProposalCard) => string | null;
+  /** The project the person has open (Home's destination). Noticed then shows only suggestions for it; absent = all. */
+  readonly activeProjectId?: string;
   readonly now?: () => Date;
 }
 
@@ -80,7 +89,7 @@ export interface DesktopHomeBody {
   readonly at: string;
   readonly needsYou: Panel<DesktopHomeCard> & { readonly otherOpen?: number };
   readonly working: { readonly workers: Panel<DesktopHomeWork>; readonly elans: Panel<DesktopHomeWork>; readonly organs?: Panel<DesktopHomeWork> };
-  readonly noticed: Panel<never>;
+  readonly noticed: Panel<DesktopHomeNoticed>;
 }
 
 /** Closed, actionable alternatives only. Generic permission prompts are not decision cards. */
@@ -170,11 +179,28 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
         body: row.captain ?? 'organ',
         since: row.lastAt,
         needsYou: row.needsYou,
-        watch: `/work/?organ=${encodeURIComponent(row.organ)}`,
+        watch: `/work/?organ=${encodeURIComponent(row.organ)}&view=canvas`,
       }));
       organs = { source: 'organ-events', ok: true, items, total: items.length };
     } catch (error) {
       organs = { source: 'organ-events', ok: false, items: [], total: 0, error: message(error) };
+    }
+  }
+
+  let noticed: Panel<DesktopHomeNoticed> = { source: null, cell: 'DESKTOP-NOTICED-CROSS-PROJECT', ok: true, items: [], total: 0 };
+  if (deps.listCrossProjectProposals && deps.stateRoot) {
+    try {
+      const items = noticedItems({
+        stateRoot: deps.stateRoot,
+        listProposals: deps.listCrossProjectProposals,
+        resolveProjectId: deps.resolveProjectId ?? (() => null),
+        readInstructions: () => '',
+        writeInstructions: () => undefined,
+        now: () => now,
+      }, deps.activeProjectId);
+      noticed = { source: 'cross-project-memory', ok: true, items, total: items.length };
+    } catch (error) {
+      noticed = { source: 'cross-project-memory', ok: false, items: [], total: 0, error: message(error) };
     }
   }
 
@@ -183,12 +209,13 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
     at: now.toISOString(),
     needsYou,
     working: { workers, elans, ...(organs ? { organs } : {}) },
-    noticed: { source: null, cell: 'DESKTOP-NOTICED-CROSS-PROJECT', ok: true, items: [], total: 0 },
+    noticed,
   };
 }
 
 export async function handleDesktopHome(req: Request, deps: DesktopHomeDeps & { authorize: (req: Request) => boolean }): Promise<Response> {
   if (!deps.authorize(req)) return Response.json({ error: 'unauthorized' }, { status: 401 });
   if (req.method !== 'GET') return Response.json({ error: 'method-not-allowed' }, { status: 405 });
-  return Response.json(await desktopHomeBody(deps), { headers: { 'cache-control': 'no-store' } });
+  const project = new URL(req.url).searchParams.get('project');
+  return Response.json(await desktopHomeBody({ ...deps, ...(project ? { activeProjectId: project } : {}) }), { headers: { 'cache-control': 'no-store' } });
 }

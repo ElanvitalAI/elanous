@@ -32,13 +32,24 @@ export interface HomeWork {
   /** DESKTOP-ORGAN-WATCH-VIEW — the Work view route for this row (organs). */
   watch?: string;
 }
+/** DESKTOP-NOTICED-CROSS-PROJECT — one suggestion: a memory from another project, with where it came from and why. */
+export interface HomeNoticed {
+  id: string;
+  title: string;
+  proposal: string;
+  category: 'decision' | 'failure' | 'artifact';
+  matchedTerms: string[];
+  sourceProject: { name: string };
+  targetProject: { name: string; id: string | null };
+  evidence: { source: string; excerpt: string };
+}
 type Panel<T> = { source: string | null; ok: boolean; items: T[]; total: number; error?: string; cell?: string };
 export interface HomeBody {
   ok: true;
   at: string;
   needsYou: Panel<HomeCard> & { otherOpen?: number };
   working: { workers: Panel<HomeWork>; elans: Panel<HomeWork>; organs?: Panel<HomeWork> };
-  noticed: Panel<never>;
+  noticed: Panel<HomeNoticed>;
 }
 
 export interface UsageRow {
@@ -64,7 +75,7 @@ export function workingNow(body: HomeBody): HomeWork[] {
 
 /** Panels whose source could not be read — they are shown as «could not load», not as empty. */
 export function failedSources(body: HomeBody): string[] {
-  const panels = [body.needsYou, body.working.workers, body.working.elans, ...(body.working.organs ? [body.working.organs] : [])];
+  const panels = [body.needsYou, body.noticed, body.working.workers, body.working.elans, ...(body.working.organs ? [body.working.organs] : [])];
   return panels.filter((panel) => !panel.ok && panel.source).map((panel) => panel.source as string);
 }
 
@@ -136,11 +147,18 @@ export function routeHint(
   picked: string | null | undefined,
   now: number,
   recentMs: number,
+  /** The folder the desktop app has open (File → Open Folder as Project…) and when it was opened. */
+  active?: { id: string; atMs: number } | null,
 ): RouteHint {
   const byId = new Map(projects.map((project) => [project.id, project]));
   if (picked === null) return { projectId: null, label: 'Chat', reason: 'you picked no project' };
   if (picked && byId.has(picked)) return { projectId: picked, label: byId.get(picked)!.name, reason: 'you picked this project' };
   if (picked) return { projectId: null, label: 'Chat', reason: 'the selected project is unavailable — choose a destination' };
+  // A folder opened after the newest conversation is where the person is now — even with no conversation in it yet.
+  const newestAt = Math.max(0, ...sessions.filter((session) => session.projectId && byId.has(session.projectId)).map((session) => Date.parse(session.updatedAt) || 0));
+  if (active && byId.has(active.id) && active.atMs >= newestAt && now - active.atMs <= recentMs) {
+    return { projectId: active.id, label: byId.get(active.id)!.name, reason: 'you just opened this folder' };
+  }
   const newest = [...sessions]
     .filter((session) => session.projectId && byId.has(session.projectId))
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
@@ -167,4 +185,33 @@ export function sinceLabel(iso: string, now: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
+}
+
+const NOTICED_KIND: Record<HomeNoticed['category'], string> = { failure: 'Lesson from a failure', decision: 'An earlier decision', artifact: 'Something you can reuse' };
+
+/** The sentence a suggestion says: «<A> → <B> · <kind>». */
+export function noticedHeadline(item: HomeNoticed): string {
+  return `${item.sourceProject.name} → ${item.targetProject.name} · ${NOTICED_KIND[item.category]}`;
+}
+
+/** The one evidence line under a suggestion: the memory itself and the words that matched. */
+export function noticedEvidence(item: HomeNoticed): string {
+  const terms = item.matchedTerms.slice(0, 4).join(', ');
+  return `${item.evidence.source === 'codex' ? 'Codex' : 'Claude'} in ${item.sourceProject.name}${terms ? ` · matches ${terms}` : ''}`;
+}
+
+export type NoticedFetcher = (path: string, init?: RequestInit) => Promise<Response>;
+
+/** Use → B's memory · Ignore → never again. Throws the daemon's one-line English reason on failure. */
+export async function actOnNoticed(fetcher: NoticedFetcher, id: string, action: 'use' | 'ignore', projectId?: string | null): Promise<void> {
+  const res = await fetcher('/v1/desktop/noticed', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, action, ...(projectId ? { projectId } : {}) }) });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { error?: string } | null;
+    throw new Error(body?.error || `Could not ${action} this suggestion (${res.status}).`);
+  }
+}
+
+/** The Home read for the project the person has open: suggestions are for that project only. */
+export function homePath(projectId: string | null): string {
+  return projectId ? `/v1/desktop/home?project=${encodeURIComponent(projectId)}` : '/v1/desktop/home';
 }

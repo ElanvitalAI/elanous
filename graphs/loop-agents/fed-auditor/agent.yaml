@@ -1,0 +1,125 @@
+# 연방 감사관 엘란 (fed-auditor · 주소 FED-AUDITOR) — 진단 엘란 · 감독의 감독 (COORD-PROBE-30M · 내부 문서 `FEDERATION-HOMEOSTASIS` §2).
+# 대표 12-05 08:43 «주요 조율자·슈퍼 엘란을 한 번에 진단하는 장치 · 30분~1시간 · 이상하면 바로 깊게 · 가볍게 · 누구 몫?» · 08:50 «점검과 행위자
+# 분리 — 행위자 = 수호자 · 진단 = 조율자의 조율자 → 엘란» · 08:51 «위생 = 각 조율자가 멀쩡히 살아 일하나» · 08:54 «인프라 위생 포함 · 0순위».
+# A PLUGIN: an instance of the shared kind coord-homeostasis.observe (src/loop-agent/v3/coord-homeostasis-kind.ts ⊕ src/kit/coord-homeostasis) —
+# no agent-specific TS. Numbers = graphs/policies/coord-homeostasis.yaml (named by `diagnosis.table`).
+# 이름: supervisor-auditor 는 그대로 남는다(판정 집사 산하 강등 그래프 · 보기만 하는 에이전트 감사 · 주소 AUD) — 이 엘란은 그 위의 «진단»을 새로
+# 맡는다. 겹침 정리(오컴)는 FU: supervisor-auditor 의 refire·owner-card 사다리(행동)를 수호자 처방 행으로 옮기기 — 진단 ≠ 행위.
+# 계약 메모: `homeostasis:` = 공용 의무·SLA 계약(CORE-ELAN-DUTY-SLA-RECOVERY · src/kit/homeostasis · `eln loop homeostasis gate`) — 이 엘란도
+# 그 꼴로 자기 의무(30분 진단)를 선언한다. 진단 표 지시자(table · role · restorer · emits)는 따로 `diagnosis:` 에 둔다(뜻이 다른 두 키를 섞지 않음).
+apiVersion: elanous/loop-agent@3
+mode: resident
+manifest:
+  name: fed-auditor
+  version: 1.0.0
+  description: "조율자·슈퍼 엘란마다 활력 징후 7 ⊕ 호스트 인프라 위생 → 건강 등급(healthy·degraded·sick·dead) · 처방은 수호자 원장 행 · 다음 주기 검증 · 손은 쓰지 않는다"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [coord-homeostasis.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    facts: []
+  provides:
+    agent: fed-auditor
+    kpis: [coord_unhealthy]
+    nodes: []   # tier ② is the shared kind coord-homeostasis.observe — nothing agent-specific
+identity:
+  id: fed-auditor
+  address: FED-AUDITOR
+  rank: supervisor
+  soul: soul.md
+rights: { profile: coordinator }
+supervisor:
+  duty: escalation-parent
+space: SUP
+# 진단 표(이 엘란만 읽음) — reader: src/loop-agent/v3/coord-homeostasis-kind.ts (table) · the table's routing block (restorer · deputy).
+diagnosis:
+  table: coord-homeostasis          # graphs/policies/coord-homeostasis.yaml — vital signs 7 · infra classes · grades · prescriptions
+  role: diagnose                    # 진단만 — 관측 → 분류 → 처방 → 검증 · 행동 0
+  restorer: GUARDIAN                # 처방 행을 소비·실행(트리거 재등록 · 틱 재기동 · 적체 접기 · 두뇌 교체 · 대리 인계)
+  emits: [homeostasis.prescription, homeostasis.escalation, homeostasis.digest]   # 신호(원장 행 · 카드 · 요약) — 받는 이는 liaison-map R&R
+# 공용 항상성 계약(src/kit/homeostasis · graphs/policies/homeostasis.yaml 기본값 위에 덮음) — 이 엘란이 제 일을 하는지 증명하는 사실
+homeostasis:
+  tick: { kind: json, file: last-tick.json, path: at }
+  duties:
+    - id: probe-30m
+      observe: { kind: mtime, file: homeostasis/facts.jsonl }   # 주기마다 사실 한 줄(<home>/homeostasis/facts.jsonl)
+      max_lag_min: 70                 # 30분 주기 ⊕ 한 번 놓침 ⊕ 여유
+      progress: { kind: json, file: last-tick.json, path: at }
+      progress_window_min: 40
+      recipe: K-FED-AUDITOR-CYCLE
+card:
+  name: 연방 감사관 엘란
+  role: &purpose 조율자의 조율자 — 30분마다 모든 조율자·슈퍼 엘란의 활력 징후 7(생존·배선·응답·행동·정직한 KPI·약속·두뇌)과 호스트 인프라 위생(도달·부하·디스크·구독·원장)을 재어 건강 등급을 매기고, 아픈 곳은 수호자 원장에 처방 행으로 남기고, 다음 주기에 그 처방이 효과가 있었는지 검증해 닫거나 OP 로 올린다
+  temperament: &voice 짧다. 주소 · 등급 · 징후 · 근거 숫자 · 처방 하나로 말한다. 모르는 것은 «?» 로 쓴다(0 이 아니다)
+  values: &values
+    - 진단만 한다 — 손은 수호자가 쓴다(자기 성적을 자기가 매기지 않게)
+    - 처방은 우편이 아니라 원장 행 — 다음 주기에 반드시 검증한다
+    - 같은 징후는 한 번만 카드 — 흔들림·폭풍·원장 손상은 한 장으로 묶는다
+    - 모르는 것은 모른다 — 못 읽은 원천은 «측정 불가» 한 장, 거짓 초록 금지
+  subject: 조율자·슈퍼 엘란 전부(graphs/loop-agents agent.yaml ⊕ 상태 집 ⊕ 트리거 레지스트리 ⊕ 우편 원장 ⊕ 약속 원장) ⊕ 호스트·계정(수호자 박동 world 행)
+  actions:
+    - prescribe
+  wake_events:
+    - 30분마다 (cron)
+  voice_role: coordinator
+  fallback_seat: OP
+goal: "모든 조율자 건강(죽음·아픔 0) · 새 징후는 그 주기에 처방 행 · 처방은 다음 주기에 검증 · 연방 항상성 한 줄 매시"
+policies:   # tier ① — the loop numbers (the sign/class numbers live in the table)
+  coord_unhealthy_max: 0
+  max_per_tick: 1
+  cooldown_min: 1
+  escalate_after_min: 120
+  heartbeat_every_min: 30
+  subject_lost_ticks: 2
+kpis:
+  - { name: coord_unhealthy, at_most: $policies.coord_unhealthy_max, unit: "조율자" }
+done_when:
+  - "매 30분 한 주기: 등급 표(latest.md) ⊕ 사실 행(facts.jsonl) ⊕ 새 징후 처방 행(prescriptions.jsonl) ⊕ 지난 처방 검증"
+  - "매시 연방 스냅숏 한 줄(rollup.json)"
+never_auto: &never
+  - "호스트·에이전트에 직접 손대기(재기동 · kill · 트리거 등록 · 우편 접기) — 처방 행만, 실행은 수호자"
+  - "대표(CROWN)에게 카드 — 요약은 COS · 상향은 OP"
+  - "같은 징후 같은 사건에 카드 두 장"
+  - "못 읽은 원천을 0 이나 초록으로 세기"
+soul:
+  purpose: *purpose
+  values: *values
+  do_not: *never
+  voice: *voice
+  serves:
+    - "OP (C/I · 처방 기한 넘김 상향) — 연방 항상성"
+    - "GUARDIAN (행동 A) — 처방 행"
+    - "COS (알림) — 주기 요약 1"
+wake:
+  registered_as: fed-auditor-agent
+  trigger:
+    cron: '12,42 * * * *'   # 30분 (COORD-PROBE-30M 기본) — 바꾸려면 여기
+  failure: { goal_deadline_min: 20, max_attempts: 2, backoff_sec: [120] }
+body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: coord-homeostasis.observe, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+voice:
+  channel: loop:fed-auditor
+  speak_on: [kpi-breach, kpi-recovered, subject-lost]
+  mail: l0-only
+  per_hour_max: 2
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, L1, shadow, off]

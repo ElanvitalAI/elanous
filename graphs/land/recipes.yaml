@@ -3,3 +3,20 @@
 # security car is still unresolved (its review gave no verdict · the brain held a red hub car).
 land-train-human:
   approval: 'Land train: a hub or security car is still unresolved after review (see the run ledger train.human lines). Approve = board it in the next train · reject = keep it on HOLD.'
+
+# graphs/land/review-waiver-reason.yaml: the AI reason of a review waiver (src/land-graph/review-waiver.ts draftAiReason).
+review-waiver-reason:
+  prompt: |
+    You write the reason for waiving an automated code review FAIL on one pull request. The input (JSON) holds the PR title, the
+    residual review findings (security ones are marked), the PR owner's rationale comment (may be null), the diff stats and the
+    allowed finding classes.
+    Write `reason`: one or two short English sentences, plain text, no markdown, stating why the findings do not need to block this
+    PR (or, when a security finding is present, that it must be checked before signing). Do not invent facts beyond the input.
+    Write `classes`: one class id per finding in the same order, comma-separated, each one of the allowed class ids or `unknown`.
+    Set `outcome` to ok.
+    Input:
+    $ARGUMENTS
+  output:
+    fields: { reason: string, classes: string, outcome: [ok] }
+    outcome: outcome
+    retries: 1

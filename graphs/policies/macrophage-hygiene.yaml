@@ -39,3 +39,31 @@ host_orphan_pty:
 host_gc:
   stale_cache_days: 7
   max_entries_per_tick: 20
+# HAND-WORKTREE-AGE-HYGIENE (0.4.6 P0 · 대표 12-05 08:09 «공격적으로 워크트리 정리 · 이틀 이상된 워크트리 정리»).
+# S: minih sat at 100% disk for 5h+ (116MB free) — hand worktrees were 62GB and hands blocked 9 times overnight.
+# C: wt_hygiene above walks the shared repo's registrations (14 days · clean only) — hand folders under the hand root
+#    (graphs/policies/hand-workspace.yaml · <root>/<SEAT>/{worktrees,work}/<tree>) were nobody's, on any host.
+# A: one host pass (kit src/kit/reap/hand-wt-age.ts · `eln hand workspace gc --worktrees`), run per host by the guardian's
+#    macrophage sub every spawn: a hand tree with no file changed for max_age_days and no live process in it is removed;
+#    a dirty one leaves a patch ⊕ status ⊕ head under <root>/<salvage_dir>/<yyyymmdd>/ first. Free space under
+#    pressure.free_mb_below = pressure mode (shorter age ⊕ the regenerable build caches below). Still under hold.free_mb_below
+#    after the pass → the host's world row is reserved (out of hand placement and pregate) until it is back over
+#    hold.release_free_mb_at_least — released by the same pass, no hand.
+hand_wt_age:
+  max_age_days: 2
+  mtime_scan_depth: 3                    # how deep the «any file changed?» walk goes (the scratch cleaner's find -maxdepth 3)
+  mtime_skip_dirs: ['.git', 'node_modules']
+  tree_dirs: [worktrees, work]           # per-seat folders whose children are hand trees (plus any <SEAT>/<x> holding a .git)
+  max_remove_per_run: 40
+  salvage_dir: _salvage
+  salvage_max_mb: 256                    # a dirty tree whose patch is bigger is kept (reported), never removed unsaved
+  host_timeout_sec: 40                   # one host's «last receipt ⊕ start the next pass» call (the pass itself runs detached)
+  run_stale_min: 60                      # a pass lock older than this (its pid gone) is taken over
+  pressure:
+    free_mb_below: 20480
+    max_age_hours: 12
+    # regenerable build caches only (whole folder) — never a personal app cache. `~/` = the host user's home.
+    caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache']
+  hold:
+    free_mb_below: 20480
+    release_free_mb_at_least: 30720

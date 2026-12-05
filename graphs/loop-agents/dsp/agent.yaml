@@ -116,6 +116,8 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   elan_contract_defects_max: 0
   unhealthy_lease_stale_min: 20     # a hand holding a cell with no turn this long = a stale lease holder (organ release-unhealthy-lease)
   unhealthy_lease_release_min: 30   # the RULE (fallback only — Jev site elan.dsp.lease-holder decides first) releases at this age
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  assign_to_pr_45m_ratio_min: 0.7   # Source: 12-05 실측 배정 202 · 실패 108(≈0.47) — 사실 필터(임대·WIP 손 제외) 뒤 첫 목표 · 45분 = 점유 임대(work-pull)
 # DSP-TO-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i). brain.model = a uses.yaml loop-voice grade, a route id
 # or an ACP ref (e.g. agy:gemini-4-hydrogen-high · claude:claude-opus-5-5 — the vendor CLI under its subscription). Brain tier
 # (대표 12-03 «핵심 3 apex · 나머지 terra»): DSP = brain-high (terra subscription first). Brain blocked = the rules' plan alone.
@@ -140,12 +142,16 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
     idle_floor_min:       { NORMAL: 30, ACCEL: 15, SURGE: 10, MAINT: 60, BUDGET-TIGHT: 30, RECOVERY: 60 }   # … this long → the guardian incident
   capacity:
     queue: { file: '{stateRoot}/loop-agents/dsp/blocked-hands.json', path: [kpi, blocked_hands] }   # 대기=주인에게 막힌 손 (bodies/hand-steward.ts writeStuck)
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: idle_hands_with_ready_cells, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
-  - { name: blocked_hands, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
-  - { name: working_hands_ratio, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
-  - { name: hand_switch_p50_min, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
-  - { name: elan_contract_defects, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
+  - { name: idle_hands_with_ready_cells, tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
+  - { name: blocked_hands, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
+  - { name: working_hands_ratio, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
+  - { name: hand_switch_p50_min, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
+  - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
+  - { name: assign_to_pr_45m_ratio, tier: info, at_least: $policies.assign_to_pr_45m_ratio_min, unit: "비율", source: pending, note: "배정 → 45분 안 PR 비율 · 측정원 없음(DSP-LESSON-FILTER-DIRECT-ASSIGN 후속)" }
 done_when:
   - "idle_hands_with_ready_cells == 0 for one tick"
 never_auto: &never

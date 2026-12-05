@@ -28,6 +28,7 @@
 //     daemon exit.
 
 import type { AsideConfig, McpServerSpec } from '../../user-config/types.js';
+import { getSecretAsync } from '../config/secrets.js';
 import { asideTargetSshCommand, beginAsideRemoteTargetsConfiguration, createAsideRemoteRouter, sanitizeAsideObservabilityValue, sanitizeAsideObservabilityText, setAsideRemoteRouter, setAsideRemoteTargetsConfigured, type AsideTargetHealth } from '../../aside/remote-targets.js';
 import { McpClient, McpConnectionError, type McpCallMeta, type McpTool, type McpToolCallResult } from '../../mcp/client.js';
 import {
@@ -379,6 +380,13 @@ export async function registerMcpClients(
         ...(spec.oauthIssuer ? { oauthIssuer: spec.oauthIssuer } : {}),
         ...(spec.oauthTokenEndpoint ? { oauthTokenEndpoint: spec.oauthTokenEndpoint } : {}),
         ...(spec.bearerTokenEnv ? { bearerTokenEnv: spec.bearerTokenEnv } : {}),
+        ...(spec.bearerToken ? { resolveBearerToken: async () => {
+          let value: string | undefined;
+          try { value = await getSecretAsync(spec.bearerToken!.slice('ref:secret:'.length)); }
+          catch { throw new Error('MCP bearer secret unavailable'); }
+          if (value) injectedValuesByServer.set(spec.id, [value]);
+          return value;
+        } } : {}),
       });
       const root = elanousStateRoot();
       const installed = listInstalledPlugins(root);

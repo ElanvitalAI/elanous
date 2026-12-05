@@ -1131,6 +1131,10 @@ const ATTACH_POLL_MS = 100;
 const ATTACH_LIVENESS_MS = 1_000;
 // 출처: 내부 문서 `ELS-SIDETAB-SERVER` «attach» — a client that does not read stops getting frames once this much is queued.
 const ATTACH_MAX_QUEUED_BYTES = 1_048_576;
+/** ELS-SCROLLBACK-REFLOW: names each attach's view of a pane (its own reflow anchor in the PTY). A holder outlives this
+ *  server, so the name carries this server generation too — a restarted server never reuses an old view's address space. */
+let attachViewSeq = 0;
+const attachViewGeneration = `${process.pid.toString(36)}.${Date.now().toString(36)}`;
 
 // 출처: serveConnection 의 «els: the server is stopping» 과 같은 어휘 — attach-client.ts 의 SERVER_AWAY 가 기다려 넘기는
 // 서버 떠남 말(코드 1: attach-app 과 `els attach` 뷰 모두 이 end 를 재기동 대기로 탄다).
@@ -1185,6 +1189,9 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   // Follow resumes only when the person scrolls back down to the live bottom or types. A pane that cannot tell its
   // history (an older holder) keeps the offset from the bottom — it may drift with output but never snaps down.
   let anchor: number | undefined;
+  // ELS-SCROLLBACK-REFLOW: this attach's own view of the pane — its anchor lives in its own address space, so a resize
+  // re-wraps it to its own text whatever another client attached to the same pane is looking at.
+  const reflowView = `attach-${attachViewGeneration}-${++attachViewSeq}`;
   let pendingScroll = 0;         // wheel / ctrl+b [ ] lines asked since the last frame (positive = older)
   let returns = 0;               // typing's return-to-bottom count — a return that lands mid-render wins over that render's offset
   let busy = false;
@@ -1262,10 +1269,10 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       const lines = pendingScroll;
       const returnsAsked = returns;
       pendingScroll = 0;
-      const historyBefore = core.historyLines?.(paneId);
+      const historyBefore = core.historyLines?.(paneId, reflowView);
       if (historyBefore === undefined) { anchor = undefined; back = Math.max(0, back + lines); }
       else if (lines !== 0 || anchor !== undefined) anchor = (anchor ?? historyBefore) - lines;
-      const screen = await core.frame(paneId, historyBefore !== undefined && anchor === undefined ? 0 : back, anchor);
+      const screen = await core.frame(paneId, historyBefore !== undefined && anchor === undefined ? 0 : back, anchor, reflowView);
       if (closed) return;
       if (screen.exitCode !== 0) { send({ type: 'end', exitCode: 1, message: screen.message }); socket.end(); return; }
       const size = core.paneSize(paneId);
@@ -1277,7 +1284,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       // A resize alone is a change too: the client repaints at the new size even when the text is the same.
       const shown = Number(/^\[screen \d+x\d+ scrolled-back=(\d+)\]\n/.exec(screen.message)?.[1] ?? 0);
       // The emulator resolved the anchor (clamped to what it kept): re-anchor on the row actually shown; at the live bottom, follow.
-      const historyAfter = core.historyLines?.(paneId);
+      const historyAfter = core.historyLines?.(paneId, reflowView);
       if (returns !== returnsAsked) { back = 0; anchor = undefined; }   // typed meanwhile: the next frame (already poked) is live
       else { back = shown; anchor = shown > 0 && historyAfter !== undefined && anchor !== undefined ? historyAfter - shown : undefined; }
       const key = `${size.cols}x${size.rows}\n${wheelRoute}\n${screen.message}`;

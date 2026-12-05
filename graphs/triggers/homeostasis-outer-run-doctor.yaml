@@ -1,0 +1,32 @@
+graph_id: homeostasis-outer-run-doctor
+version: 1
+# CORE-ELAN-DUTY-SLA-RECOVERY — the outer homeostasis pass AS RUN-DOCTOR (graphs/policies/homeostasis.yaml ring · mutual watch
+# GUARDIAN ⇄ RUN-DOCTOR ⇄ OP). KPI-OWNERS: the supervising loop agent's agent.yaml supervises: names this graph back.
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 항상성 바깥 층 — RUN-DOCTOR 가 보는 의무 SLA · 사다리(자가 치유 → 대리 → 사람) · 안쪽 와치독 맥박 · 감시자 맥박
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    RUN-DOCTOR watches GUARDIAN (and deputises for its duties). One pass: each watched agent's homeostasis heartbeat (stale = dead or hung → exact-PID kill ⊕ respawn), each duty from
+    its own fact (duty:late · duty:unmeasured facts), the recovery ladder per duty (inner self-heal → the deputy's playbook under a
+    single-writer lease → one Telegram card ⊕ one COS digest row), the other watchers' outer heartbeats. Deterministic — no LLM.
+  owner: RUN-DOCTOR
+  trigger:
+    cron: '1-59/3 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/homeostasis/outer/RUN-DOCTOR.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: pass
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: pass, kind: agent, recipe: 'cmd:homeostasis-outer-run-doctor', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: pass, on: outcome, map: { ok: done, fail: failed, error: failed } }

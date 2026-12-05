@@ -1619,15 +1619,8 @@ hqCmd.command('fence-audit').description('운영 crontab 의 HQ 울타리 밖 �
       else for (const row of rows) console.log(`${row.raw}\n  role: ${row.recommendedRole}\n  suggested: ${row.suggestedLine}`);
     } catch (error) { console.error(`hq fence-audit: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
   });
-hqCmd.command('fence').description('이 호스트가 임대를 쥐었을 때만 명령 실행(아니면 건너뜀 · exit 0)')
-  .requiredOption('--role <role>', 'telegram-poller|cron|seat-loop|release-run|conatus|git-push')
-  .argument('<command...>', '-- 뒤의 명령')
-  .action(async (command: string[], opts: { role: string }) => {
-    const { FENCE_ROLES, hqFenceRun } = await import('./hq/hq.js');
-    if (!(FENCE_ROLES as readonly string[]).includes(opts.role)) throw new CliUserError(`hq fence: unknown role ${opts.role}`, FENCE_ROLES.join('|'));
-    await hqSink();
-    process.exitCode = hqFenceRun(opts.role as 'cron', command);
-  });
+// CLI-SPAWN-LIGHT — one registrar shared with the light lane (src/light-cli.ts route `hq-fence`).
+(require('./hq/hq-fence-cli.js') as typeof import('./hq/hq-fence-cli.js')).registerHqFenceCommand(hqCmd);
 const seatCmd = program.command('seat').description('분배된 자리의 하루 루프와 보고');
 registerSeatBootCommands(seatCmd);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') {
@@ -1916,19 +1909,8 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 // QA-LEDGER-3H-RETRO (대표 11-30 09:3x) — `eln qa ledger|retro`: the question ⊕ answer ledger (a view over ✋ · blocks · mail · judge · land).
 (await import('./kit/qa-ledger/qa-cli.js')).registerQaCommands(program);
 const fedCmd = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
-fedCmd.command('record <type>').description('Append one typed fact (land|green|cell|hand|judge|slot|mail|turn|beat|phase|steward|work) — fail-open, for scripts')
-  .option('--seat <seat>').option('--cell <id>').option('--state <s>').option('--from <seat>').option('--to <seat>').option('--kind <k>').option('--ref <ref>')
-  .option('--work-ready', 'hand idle with READY work waiting').option('--at <iso>', 'fact time (default now)').option('--source <id>')
-  .action(async (type: string, opts: Record<string, string | boolean | undefined>) => {
-    process.exitCode = (await import('./fed-state/fed-cli.js')).runFedRecordCli(type, opts as never);
-  });
-fedCmd.command('kpi').description('The four federation KPIs: idle-with-work hands · landed/h · OP inbound/h · % OP turns opened by mail (+aux)')
-  .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output').option('--advanced', 'git ⊕ live board walk (heavy · single flight · cached); default = light (no git)')
-  .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-state/fed-cli.js')).runFedKpiCli(opts); });
-fedCmd.command('show <id>').description('Latest facts for a cell or seat').option('--limit <n>', 'rows', '20').option('--json', 'JSON output')
-  .action(async (id: string, opts: { limit?: string; json?: boolean }) => { process.exitCode = (await import('./fed-state/fed-cli.js')).runFedShowCli(id, opts); });
-fedCmd.command('backfill').description('Backfill mail posts (msg store) and lands (origin/main «(#N)») for a window — idempotent').option('--window <w>', 'lookback', '24h').option('--repo <dir>', 'git repo for lands').option('--dry-run')
-  .action(async (opts: { window?: string; repo?: string; dryRun?: boolean }) => { process.exitCode = await (await import('./fed-state/fed-cli.js')).runFedBackfillCli(opts); });
+// CLI-SPAWN-LIGHT — record · kpi · show · backfill: one registrar shared with the light lane (src/light-cli.ts route `fed`).
+(require('./fed-state/fed-ledger-commands.js') as typeof import('./fed-state/fed-ledger-commands.js')).registerFedLedgerCommands(fedCmd);
 // FED-OBSERVE (대표 11-26 23:3x) — whole-federation snapshot ⊕ the all-seat chat log, from structured sources (read-only).
 fedCmd.command('snapshot').description('One call, whole federation: per seat pane · build · queue · last turn · errors · mail; ✋ · holds · land · judge · loops · release; saved to <state>/fed-state/snapshots/latest.json')
   .option('--json', 'JSON output').option('--anomalies', 'only what is abnormal, one line why each').option('--no-save', 'do not write the snapshot file').option('--quiet', 'save only, print nothing').option('--all', 'table: include declared hands without a pane')
@@ -9747,7 +9729,9 @@ loginCmd
     }
     ui.header('OAuth providers');
     for (const name of names) {
-      const state = loadTokens(name)!;
+      const state = loadTokens(name);
+      // CODEX-OWNER-SELF-REFRESH — a row without `tokens` (account home only) is listed, not a crash.
+      if (!state?.tokens) { console.log(`  ${name.padEnd(14)} ${state?.authMode ?? '-'}  (no tokens on file)`); continue; }
       const exp = state.tokens.expiresAt;
       const when = exp
         ? (Date.now() > exp ? 'EXPIRED' : `~${Math.round((exp - Date.now()) / 60000)}min left`)

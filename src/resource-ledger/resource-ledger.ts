@@ -1152,6 +1152,21 @@ export function recordAllocEventsWith(path: string, build: (events: ResourceLedg
   return appended;
 }
 
+/** HOSTS-FROM-REGISTRY-TAGS — read · plan · append world events under ONE ledger lock (a registry write planned from a stale
+ *  read would drop a concurrent tag change). `build` sees the ledger as it is inside the lock. */
+export function recordWorldEventsWith(path: string, build: (events: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[] {
+  let appended: WorldLedgerEvent[] = [];
+  withLedgerLock(path, () => {
+    const lines = build(readResourceLedger(path));
+    if (lines.length === 0) return;
+    const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
+    parseResourceLedgerEvents(text);
+    appendFileSync(path, text, { encoding: 'utf8', flag: 'a' });
+    appended = [...lines];
+  });
+  return appended;
+}
+
 /** Persist one admitted proxy invocation before the response is returned. */
 export function recordLlmProxyCall(event: Extract<ResourceLedgerEvent, { event: 'llm-proxy-call' }>, path = resourceLedgerPath()): void {
   withLedgerLock(path, () => appendEvent(event, path));

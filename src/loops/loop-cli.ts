@@ -35,6 +35,8 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
   const loop = program.command('loop').description('Inspect and control graph-backed loop agents');
   // LOOP-AGENT v2 generic shell (대표 11-27 «감독자들을 루프 에이전트 v2 로»): eln loop agent list | <id> card|status|tick|voice|memory|knowhow|lesson.
   (require('../loop-agent/cli.js') as typeof import('../loop-agent/cli.js')).registerAgentCommands(loop);
+  // CORE-ELAN-DUTY-SLA-RECOVERY: eln loop homeostasis spec|gate|inner|outer|kit|status|ladder|probe (src/kit/homeostasis).
+  (require('../kit/homeostasis/cli.js') as typeof import('../kit/homeostasis/cli.js')).registerHomeostasisCommands(loop);
   loop.command('list').option('--all', 'Show the full loop registry').option('--json', 'Print JSON')
     .action((opts: { all?: boolean; json?: boolean }) => handle(async () => {
       if (!opts.all) { await output(listLoops(checkerDeps.registryOptions), !!opts.json); return; }
@@ -128,6 +130,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
   (require('../loop-agent/v3/loop-view-cli.js') as typeof import('../loop-agent/v3/loop-view-cli.js')).registerViewCommand(loop);
   // LOOP-DUMP (대표 12-01 17:0x «조율자·루프 에이전트 활동 덤프 · 탭 수준의 디버깅 정보») — every coordinator ⊕ loop agent, one page each.
   (require('../loop-agent/v3/loop-dump-cli.js') as typeof import('../loop-agent/v3/loop-dump-cli.js')).registerDumpCommand(loop);
+  (require('../loop-agent/v3/coord-probe-cli.js') as typeof import('../loop-agent/v3/coord-probe-cli.js')).registerProbeCommand(loop);
   // 판정 집사 (JUD-BUTLER · 0.3.38) — first loop agent v2.
   (require('../judge-butler/butler-cli.js') as typeof import('../judge-butler/butler-cli.js')).registerButlerCommands(loop);
   // 수호자 (guardian · 0.3.38) — second loop agent v2.

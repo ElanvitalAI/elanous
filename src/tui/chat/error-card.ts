@@ -10,11 +10,12 @@ function safeErrorText(text: string): string {
 /** A failed turn's public receipt and the next useful action. */
 export function nextTuiErrorCard(
   error: string,
-  authFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'glm-auth-missing' | 'llm-unset',
+  authFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset',
 ): string[] {
   const authDetails = {
     'codex-auth-missing': 'Codex authentication is not ready.',
     'codex-auth-failed': 'Codex authentication failed.',
+    'codex-owner-auth-failed': 'Codex authentication failed on the owner host (refresh and account fallback both failed).',
     'glm-auth-missing': 'GLM authentication is not ready.',
     'llm-unset': 'No LLM is set up yet.',
   } as const;

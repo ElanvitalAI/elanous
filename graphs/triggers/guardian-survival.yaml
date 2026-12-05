@@ -1,0 +1,46 @@
+graph_id: guardian-survival
+version: 1
+# CORE-ELAN-DUTY-SLA-RECOVERY ③ — GUARDIAN's survival duties as a deterministic graph that needs no LLM brain: the emergency kit
+# playbooks run from a plain scheduler trigger AS GUARDIAN (the deputy RUN-DOCTOR runs the same playbooks when a duty goes late).
+# KPI-OWNERS: graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 수호자 생존 의무 — 디스크 압박 · 자격 만료 · 감사 처방 소비 (결정적 · 두뇌 없이)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 10 minutes: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml (per host — relief doors, re-measure, exclude a
+    host that stays low, re-admit below the hysteresis line), credential-expiry.yaml (expiry scan → one card), then consume-prescriptions.yaml (the auditor's open prescriptions →
+    the playbook of their hygiene class → one consumption row each · never graded here). Each run takes the single-writer lease
+    of its duty; while the deputy holds it the run yields. Rows: {stateRoot}/homeostasis/emergency.jsonl.
+  owner: GUARDIAN
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/homeostasis/emergency.jsonl'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: disk
+terminal_nodes: [done, failed]
+# Review #42826 must-fix 1: a disk or credential duty that fails still lets the later duties run (a broken disk relief must not
+# starve credential expiry or the prescriptions), but the failure is CARRIED: after the first fail/error the run continues on the
+# tainted lane (keys-after-fail · rx-after-fail — the same recipes) whose every exit ends in `failed`. Only a run whose three duties
+# all ended ok/yielded reaches `done`.
+nodes:
+  - { node_id: disk, kind: agent, recipe: 'cmd:homeostasis-kit-guardian-disk', max_visits: 1 }
+  - { node_id: keys, kind: agent, recipe: 'cmd:homeostasis-kit-guardian-keys', max_visits: 1 }
+  - { node_id: rx, kind: agent, recipe: 'cmd:homeostasis-kit-guardian-rx', max_visits: 1 }
+  - { node_id: keys-after-fail, kind: agent, recipe: 'cmd:homeostasis-kit-guardian-keys', max_visits: 1 }
+  - { node_id: rx-after-fail, kind: agent, recipe: 'cmd:homeostasis-kit-guardian-rx', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: disk, on: outcome, map: { ok: keys, yielded: keys, fail: keys-after-fail, error: keys-after-fail } }
+  - { from: keys, on: outcome, map: { ok: rx, yielded: rx, fail: rx-after-fail, error: rx-after-fail } }
+  - { from: rx, on: outcome, map: { ok: done, yielded: done, fail: failed, error: failed } }
+  - { from: keys-after-fail, on: outcome, map: { ok: rx-after-fail, yielded: rx-after-fail, fail: rx-after-fail, error: rx-after-fail } }
+  - { from: rx-after-fail, on: outcome, map: { ok: failed, yielded: failed, fail: failed, error: failed } }

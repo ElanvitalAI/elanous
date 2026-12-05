@@ -22,6 +22,7 @@ import { parse } from 'yaml';
 import type { ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import type { PrInfo, TickResult } from './land-graph.js';
+import { CLOSE_PROPOSAL_ACTION } from './conflict-route.js';
 
 export interface RepairCellPolicy {
   perTickMax: number;
@@ -143,6 +144,8 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   for (const x of decisions) {
     const pr = prs.get(x.pr);
     if (x.action === 'land' || !x.cls || !pr || pr.head !== x.head) continue;
+    // LAND-AUTOFIX-ON-MERGE-CONFLICT: an old PR with many conflicting files got a close-proposal card instead of a hand's cell.
+    if (x.next?.action === CLOSE_PROPOSAL_ACTION) continue;
     const fin = x.next?.owner === 'land-graph' && x.next.action.startsWith('finisher ') ? x.next.action.slice('finisher '.length).split(' ')[0]! : null;
     // LAND-REFUSAL-SELF-HEAL ④: a pregate RED goes to the fleet repair capsule with the red line itself, not only the step name.
     const r = x.cls === 'pregate-red' ? red?.get(x.pr) : undefined;

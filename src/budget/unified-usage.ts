@@ -26,7 +26,7 @@ import { listCodexAccountsInStore } from '../oauth/codex-account-store.js';
 import { loadTokens } from '../oauth/store.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { describeResetCreditExpiry } from './codex-reset-credit-state.js';
-import { visibleWidth } from '../tui.js';
+import { visibleWidth } from '../tui-string-width.js';
 import { debug } from '../debug/log.js';
 import { listCodexResetCredits, type CodexResetCreditsResult } from './codex-reset-credits.js';
 import {

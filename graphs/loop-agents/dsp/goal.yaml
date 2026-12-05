@@ -92,6 +92,7 @@ policies:
   elan_contract_defects_max: 0
   unhealthy_lease_stale_min: 20
   unhealthy_lease_release_min: 30
+  assign_to_pr_45m_ratio_min: 0.7
 authority:
   executes:
     - assign

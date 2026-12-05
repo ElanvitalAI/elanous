@@ -1237,6 +1237,8 @@ export interface McpHttpServerSpec extends McpServerSpecBase {
   oauthTokenEndpoint?: string;
   /** Environment-variable name containing a static HTTP Bearer token. */
   bearerTokenEnv?: string;
+  /** Secret store reference, e.g. ref:secret:RUNPOD_API_KEY. */
+  bearerToken?: string;
   /** Opposite-transport field is not representable. */
   command?: never;
 }

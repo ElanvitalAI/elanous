@@ -46,7 +46,8 @@ edges:
     map: { gate: gate, review: review, rework: rework-loop, failed: failed }
   - from: gate
     on: outcome
-    map: { pass: review, fail: rework-loop, needs-human: needs-human, failed: failed }
+    # rework = a plain folder's handoff is missing / changed / partial (HETERO-M1-VERB-PLAIN-DIR) → back to the maker
+    map: { pass: review, fail: rework-loop, rework: rework, needs-human: needs-human, failed: failed }
   - from: review
     on: outcome
     map: { pass: done, fail: rework-loop, needs-human: needs-human, failed: failed }

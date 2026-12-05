@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/BODY-PARITY": { "expect": "green", "reason": "Every body runs the same node through its door (mission · acp · child harness · native) and returns the same receipt with a ready sha256 handoff.", "greenSince": "2026-12-06" },
+    "worker/BODY-FALLBACK": { "expect": "green", "reason": "A body that is not installed or is rate-limited hands the node to the next body by copilot fit.", "greenSince": "2026-12-06" },
+    "worker/BODY-HANDOFF-CHANGED": { "expect": "green", "reason": "A handed-over file changed after the maker finished is refused before any body runs.", "greenSince": "2026-12-06" },
+    "worker/BODY-OUTPUT-LINE": { "expect": "green", "reason": "A reply past the inline line is written to a file and the receipt names its path instead of truncating it.", "greenSince": "2026-12-06" }
+  }
+}

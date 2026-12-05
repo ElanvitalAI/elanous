@@ -6,7 +6,7 @@
 // 세 얼굴: 관측 = debug lines agent.spawn/overflow-* ⊕ the session ledger (remote live · dispatched) ·
 //          판단 근거 = subagent-scale-out.yaml ⊕ the census byHost ·
 //          수복과 인계 = re-dispatch on an offline host · local fallback when no host is left · one failure line on a crash.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
@@ -102,19 +102,34 @@ export function remoteChildHarnessCommand(argv: readonly string[], env: Subagent
 export type SshRun = (host: string, command: string, stdin: string | null, opts: { readonly timeoutMs: number; readonly signal?: AbortSignal }) =>
   Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>;
 
-const liveSsh: SshRun = (host, command, stdin, opts) => new Promise((resolve, reject) => {
-  const cap = 16 * 1024 * 1024;
-  const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, command],
-    { stdio: ['pipe', 'pipe', 'pipe'], ...(opts.signal ? { signal: opts.signal } : {}) });
-  let out = '', err = '';
-  child.stdout.on('data', (b: Buffer) => { if (out.length < cap) out += b.toString('utf8'); });
-  child.stderr.on('data', (b: Buffer) => { if (err.length < cap) err += b.toString('utf8'); });
-  const timer = setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs);
-  child.on('error', (e) => { clearTimeout(timer); reject(e); });
-  child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout: out, stderr: err }); });
-  child.stdin.on('error', () => { /* the host closed early — its exit code says why */ });
-  child.stdin.end(stdin ?? '');
-});
+/** Collect one child's output. Past `capBytes` on either stream the child is stopped and the run REJECTS — a truncated
+ *  output is never returned as the child's answer (the old execFile maxBuffer failed the same way). */
+export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number }):
+  Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolve, reject) => {
+    let out = '', err = '', overflow: string | null = null;
+    const take = (which: 'stdout' | 'stderr', b: Buffer): void => {
+      if (overflow) return;
+      if (which === 'stdout') out += b.toString('utf8'); else err += b.toString('utf8');
+      if ((which === 'stdout' ? out : err).length > opts.capBytes) { overflow = which; child.kill('SIGTERM'); }
+    };
+    child.stdout?.on('data', (b: Buffer) => take('stdout', b));
+    child.stderr?.on('data', (b: Buffer) => take('stderr', b));
+    const timer = setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (overflow) reject(new Error(`child ${overflow} exceeded ${opts.capBytes} bytes — output truncated, run failed`));
+      else resolve({ code, stdout: out, stderr: err });
+    });
+    child.stdin?.on('error', () => { /* the host closed early — its exit code says why */ });
+    child.stdin?.end(stdin ?? '');
+  });
+}
+
+const liveSsh: SshRun = (host, command, stdin, opts) => collectChild(
+  spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, command], { stdio: ['pipe', 'pipe', 'pipe'], ...(opts.signal ? { signal: opts.signal } : {}) }),
+  stdin, { timeoutMs: opts.timeoutMs, capBytes: 16 * 1024 * 1024 });
 
 export interface LiveOverflowOptions {
   readonly timeoutMs: number;
@@ -254,32 +269,4 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
   };
 }
 
-// ---------- KPI recorder (one per process · bound at TUI boot next to the port) ----------
-
-/** Task id → the worker host a remote child runs on (set by the Agent tool's overflow, read by the KPI recorder). */
-export const remoteTaskHosts = new Map<string, string>();
-
-let kpiWatch: { dispose(): void } | null = null;
-/** Append a start/end row per background subagent of this process to the KPI ledger (src/worker/subagent-kpi.ts). */
-export async function watchSubagentKpi(): Promise<void> {
-  if (kpiWatch) return;
-  const { globalAgentRegistry } = await import('../agent/registry.js');
-  const { appendSubagentKpi, subagentKpiPath } = await import('./subagent-kpi.js');
-  const { loadSubagentScaleOutPolicy } = await import('./subagent-scale-out.js');
-  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
-  const path = subagentKpiPath(effectiveInstanceRoot());
-  const max = loadSubagentScaleOutPolicy().kpiLedgerMaxLines;
-  const session = (t: { parentSessionId?: string }): string => t.parentSessionId ?? `pid-${process.pid}`;
-  const started = new Set<string>();
-  const a = globalAgentRegistry.onTaskStart((t) => {
-    if (!t.background || started.has(t.id)) return;
-    started.add(t.id);
-    appendSubagentKpi(path, { at: Date.now(), ev: 'start', session: session(t), taskId: t.id, where: remoteTaskHosts.get(t.id) ?? 'local' }, max);
-  });
-  const b = globalAgentRegistry.onTaskDone((t) => {
-    if (!started.delete(t.id)) return;
-    appendSubagentKpi(path, { at: Date.now(), ev: 'end', session: session(t), taskId: t.id, where: remoteTaskHosts.get(t.id) ?? 'local', ok: t.state === 'done' }, max);
-    remoteTaskHosts.delete(t.id);
-  });
-  kpiWatch = { dispose: () => { a.dispose(); b.dispose(); } };
-}
+export { remoteTaskHosts, watchSubagentKpi } from './subagent-overflow-kpi.js';

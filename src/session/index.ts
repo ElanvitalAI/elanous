@@ -59,6 +59,7 @@ import {
   type SessionLockHandle,
 } from './session-lock.js';
 import type { TurnUri } from '../mss/uri/brand.js';
+import { readSessionTail, type SessionTailKind, type SessionTailState } from './tail-reader.js';
 import type { ContentBlock } from '../llm.js';
 
 export {
@@ -398,7 +399,7 @@ export interface SerializedMessage {
   /** A fixed public failure marker persisted after a failed turn; partial reply text stays private. */
   replyFailure?: boolean;
   /** Trusted Next TUI preflight kind; arbitrary provider error text never sets this. */
-  replyFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'glm-auth-missing' | 'llm-unset';
+  replyFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset';
   /** Per-turn stable identifier. Auto-populated by `appendMessage` when the
    *  caller omits it (SAM S0 seed · M1.2 narrow). The wire format stays a
    *  bare 26-char ULID; external inputs should pass through `asTurnUri()`
@@ -972,6 +973,36 @@ export function loadSession(id: string, root: string = sessionRoot()): LoadedSes
         })()
       : meta;
   return { meta: hydratedMeta, messages };
+}
+
+// ELN-TUI-TYPING-LATENCY — the TUI's hot reload paths (message blocks every ~170 ms during a turn, background frames)
+// read only the bytes appended since the last read (src/session/tail-reader.ts). Same rows as `loadSession`; rows
+// already read keep their object identity, so the display merge and the row caches downstream hit.
+const TAIL_CACHE_LIMIT = 4; // not-policy: a TUI shows one session at a time; a few recent switches stay warm
+const tailCache = new Map<string, SessionTailState>();
+
+/** `loadSession` for a reader that reloads the same session repeatedly: only appended rows are parsed. The returned
+ *  `messages` is a fresh array (safe to mutate); its row objects are shared with later reads — do not mutate rows. */
+export function loadSessionIncremental(id: string, root: string = sessionRoot()): LoadedSession & { readonly readKind: SessionTailKind } | null {
+  const idx = readIndex(root);
+  const meta = idx.find(m => m.id === id);
+  if (!meta) return null;
+  const file = sessionFile(id, root);
+  const read = readSessionTail(file, tailCache.get(file));
+  tailCache.delete(file);
+  if (read.state) {
+    tailCache.set(file, read.state);
+    while (tailCache.size > TAIL_CACHE_LIMIT) tailCache.delete(tailCache.keys().next().value!);
+  }
+  const messages = [...read.rows];
+  const hydratedMeta =
+    isPlaceholderSessionTitle(meta.title) && messages.length > 0
+      ? (() => {
+          const derived = deriveSessionTitleFromMessages(messages);
+          return derived ? { ...meta, title: derived } : meta;
+        })()
+      : meta;
+  return { meta: hydratedMeta, messages, readKind: read.kind };
 }
 
 /** 리스트 프리뷰용 — 마지막 대화(비-tool·본문 있음) 메시지 1건. 파일 끝에서 역스캔(전체 파싱 회피).

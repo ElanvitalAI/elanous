@@ -79,6 +79,8 @@ policies:
   land_merge_race_retries: 3
   land_merge_race_gap_sec: 10
   land_merge_lock_wait_sec: 600
+  lands_per_hour_min: 20
+  landing_heal_stall_max_min: 60
 authority:
   executes:
     - apply-pin

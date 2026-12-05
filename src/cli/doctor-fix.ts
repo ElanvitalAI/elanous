@@ -13,7 +13,7 @@ import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
-import { checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
+import { checkInstallPath, checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
 
 export interface GitInstallResult {
   ran: boolean;
@@ -138,7 +138,7 @@ export interface DoctorFixDeps {
   writeFile?: (path: string, text: string, mode?: number) => void;
   appendFile?: (path: string, text: string) => void;
   mkdir?: (path: string) => void;
-  lstat?: (path: string) => { mode: number; isFile: () => boolean; isSymbolicLink: () => boolean };
+  lstat?: (path: string) => { mode: number; uid?: number; isDirectory?: () => boolean; isFile: () => boolean; isSymbolicLink: () => boolean };
   chmod?: (path: string, mode: number) => void;
   rename?: (from: string, to: string) => void;
   remove?: (path: string) => void;
@@ -292,7 +292,7 @@ function backupAndAppend(fs: IO, path: string, block: string, backupSuffix: stri
 }
 
 function pathItem(fs: IO): DoctorFixItem | undefined {
-  const readiness = checkReadiness(fs.readiness).items.find((item) => item.id === 'install-path');
+  const readiness = checkInstallPath(fs.readiness);
   if (readiness?.status !== 'fixable' || typeof fs.readiness.installPrefix !== 'string') return undefined;
   const path = startupFile(fs);
   const prefix = fs.readiness.installPrefix.trim().replace(/[\\/]+$/, '');
@@ -579,29 +579,46 @@ function nodePtyItem(deps: DoctorFixDeps): InternalFixItem | undefined {
   return { id: 'node-pty-rebuild', path: plan.versionDir, action: `${envText}bun add ${plan.spec} (in ${plan.versionDir}) — then require('node-pty')`, status: 'fixable' };
 }
 
-function privateFilesItem(deps: DoctorFixDeps, fs: IO): DoctorFixItem | undefined {
-  const configDir = deps.configDir ?? (deps.home ? join(deps.home, '.elanous') : getElanousConfigDir());
-  const scan = scanPrivateFiles(configDir, fs);
-  if (scan.dirMode === null || (scan.dirMode === 0o700 && scan.loose.length === 0)) return undefined;
-  return { id: 'private-files', path: configDir, action: 'chmod directory 700 and restrict private files', status: 'fixable',
-    reason: `directory ${scan.dirMode.toString(8)} · files ${scan.loose.length}` };
-}
-
 export function planDoctorFixes(deps: DoctorFixDeps = {}): DoctorFixPlan {
   const fs = io(deps);
-  const privateFiles = privateFilesItem(deps, fs);
-  const path = pathItem(fs);
-  const tmpdir = tmpdirItem(fs);
-  const service = serviceItem(fs);
-  const secrets = serviceSecretsItem(fs);
-  const nodePty = nodePtyItem(deps);
-  const python = pythonEnvItem(deps);
-  const staticTools = staticToolsItem(deps, fs);
-  const pythonManaged = pythonManagedItem(deps, fs);
-  return {
-    items: [...(path ? [path] : []), ...(tmpdir ? [tmpdir] : []), ...(secrets ? [secrets] : []), ...(service ? [service] : []), ...(nodePty ? [nodePty] : []), ...(staticTools ? [staticTools] : []), ...(pythonManaged ? [pythonManaged] : []), ...(python ? [python] : []), ...cacheItems(fs), ...(privateFiles ? [privateFiles] : [])],
-    manual: checkReadiness(fs.readiness).items.filter((item) => item.status === 'manual'),
-  };
+  const items: DoctorFixItem[] = [];
+  const manual: ReadinessItem[] = [];
+  function inspect(id: DoctorFixItem['id'], plan: () => DoctorFixItem | DoctorFixItem[] | undefined) {
+    try {
+      const result = plan();
+      if (result) items.push(...(Array.isArray(result) ? result : [result]));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      items.push({ id, path: '', action: 'Inspect the reported error', status: 'failed', reason });
+    }
+  }
+  inspect('install-path', () => pathItem(fs));
+  inspect('bun-tmpdir', () => tmpdirItem(fs));
+  inspect('service-secrets', () => serviceSecretsItem(fs));
+  inspect('service-file', () => serviceItem(fs));
+  inspect('node-pty-rebuild', () => nodePtyItem(deps));
+  inspect('static-tools', () => staticToolsItem(deps, fs));
+  inspect('python-managed', () => pythonManagedItem(deps, fs));
+  inspect('python-env', () => pythonEnvItem(deps));
+  inspect('key-cache-permissions', () => cacheItems(fs));
+  inspect('private-files', () => {
+    const configDir = deps.configDir ?? getElanousConfigDir(fs.env, deps.home);
+    const scan = scanPrivateFiles(configDir, { ...fs, exists: deps.exists, realpath: deps.realpath });
+    if (scan.manualReason) {
+      manual.push({ id: 'private-files', status: 'manual', evidence: configDir, remedy: scan.manualReason });
+      return undefined;
+    }
+    if (scan.dirMode === null || (scan.dirMode === 0o700 && scan.loose.length === 0)) return undefined;
+    return { id: 'private-files', path: configDir, action: 'chmod directory 700 and restrict private files', status: 'fixable',
+      reason: `directory ${scan.dirMode.toString(8)} · files ${scan.loose.length}` };
+  });
+  try {
+    manual.push(...checkReadiness(fs.readiness).items.filter((item) => item.status === 'manual'));
+  } catch (error) {
+    const evidence = error instanceof Error ? error.message : String(error);
+    manual.push({ id: 'readiness', status: 'manual', evidence, remedy: `Could not complete the readiness checks (${evidence}).` });
+  }
+  return { items, manual };
 }
 
 function defaultVerifyNodePty(packageDir: string): boolean {
@@ -657,13 +674,17 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
     }
     try {
       if (item.id === 'private-files') {
-        const scan = scanPrivateFiles(item.path, fs);
+        const scan = scanPrivateFiles(item.path, { ...fs, exists: deps.exists, realpath: deps.realpath });
+        if (scan.manualReason) {
+          items.push({ ...item, result: 'failed', reason: scan.manualReason });
+          continue;
+        }
         if (scan.dirMode === null || (scan.dirMode === 0o700 && !scan.loose.length)) {
           items.push({ ...item, result: 'skipped', reason: 'permissions already private' });
           continue;
         }
         fixPrivateFiles(scan, fs);
-        const after = scanPrivateFiles(item.path, fs);
+        const after = scanPrivateFiles(item.path, { ...fs, exists: deps.exists, realpath: deps.realpath });
         const repaired = after.dirMode === 0o700 && after.loose.length === 0;
         items.push({ ...item, result: repaired ? 'fixed' : 'failed', reason: repaired ? 'permissions restricted' : 'permissions remain loose' });
       } else if (item.id === 'install-path') {
@@ -679,7 +700,7 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         // persisted block, not the unchanged PATH of this doctor process.
         const verified = after === `${old}\n${item.action}\n` &&
           pathItem(fs)?.reason === 'installer PATH block already exists; open a new shell';
-        const currentReadiness = checkReadiness(fs.readiness).items.find((entry) => entry.id === 'install-path');
+        const currentReadiness = checkInstallPath(fs.readiness);
         items.push({ ...item, result: verified ? 'fixed' : 'failed', reason: verified
           ? `startup file repaired; current process readiness is ${currentReadiness?.status ?? 'unknown'} until a new shell loads it`
           : 'PATH block was not present on recheck' });

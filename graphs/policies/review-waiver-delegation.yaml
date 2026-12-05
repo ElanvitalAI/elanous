@@ -1,0 +1,112 @@
+# LAND-REVIEW-WAIVER-DELEGATION (0.4.6 P0 · owner TC · 대표 12-05 15:31 KST «위임도 자동승인으로 되게끔 하고 필요시 텔레그램으로
+# 대표 결정 플랫폼에서 YES, NO 버튼으로 서명이 되게끔»).
+# Reader: src/land-graph/review-waiver.ts (one reader · the graph graphs/land/review-waiver.yaml, run at the start of every land tick).
+#
+# S: #42837 made a review FAIL on the PR head block the land train until a waiver row exists. The waiver door
+#    (`eln land graph waive-review`) takes only a person's terminal (CROWN) or the verified CLAUDE-OP proxy — and that proxy was never
+#    wired, so every over-strict review cost 대표 one terminal command (12-05: #42834 · #42849 · #42852).
+# C: 대표 already gave a standing delegation (12-05 11:43 KST «과한 지적은 알아서 진행»); real security-4 defects still bind.
+# Q: how does the standing delegation waive an over-strict FAIL without any agent holding the waiver authority, and how does
+#    confirmed security findings reach the Crown?
+# A: this file records the signed delegation (who · when · directive id · scope · expiry). The land graph auto-waives a FAIL only
+#    when ALL `require` facts hold, writes the waiver row as `DELEGATION:<id>` ⊕ one audit row, and lists every auto-waiver in a
+#    daily digest to 대표. A confirmed security finding can raise one decision card on the existing Crown decision platform (decision ledger → Telegram
+#    card · YES / NO): YES = a crown-signed waiver for exactly that head (actor CROWN · via telegram · the card message id);
+#    NO = the PR goes back to its owner with the findings. Other blockers go to the landing ledger for repair.
+#    Agents never call `waive-review`: the authority is this policy plus the crown signature, not the agent.
+# 세 얼굴: 관측 = audit rows (audit.ledger) ⊕ land ledger events `review-waiver.*` ⊕ the decision ledger card ·
+#          판단 근거 = this file ⊕ the review ledger (existing classifier: readTerraReview securityFindings) ⊕ the pregate receipt ·
+#          수복과 인계 = auto-waiver → the land train boards it · card → 대표 YES / NO · NO → the owner fixes on a new head.
+version: 1
+
+delegations:
+  - id: crown-1205-1143-over-strict
+    # Who granted it and how it was signed: 대표's own words, indexed by `elanous directives` (claude-code source).
+    granted_by: CROWN
+    granted_at: '2026-12-05T11:43:00+09:00'
+    directive: 'crown-directive 2026-12-05 11:43 KST «앞으로 이런 과한 지적은 알아서 진행»'
+    approval: 'crown-directive 2026-12-05 15:31 KST «위임도 자동승인으로 되게끔 하고 필요시 텔레그램으로 대표 결정 플랫폼에서 YES, NO 버튼으로 서명»'
+    # Expiry is a policy value — renew it here (a new row or a later date).
+    expires_at: '2027-01-05T00:00:00+09:00'
+    scope:
+      # Residual review findings may be functional must-fix items (the over-strict class) — a security-4 finding never is.
+      functional_must_fix: true
+      # The PR may touch a security-4 path (that is why the review was asked) as long as the review found no security-4 defect.
+      security4_path_contact: true
+
+require:
+  # The pregate receipt the land graph uses for this head (same head, or carried by an equal PR-own diff) must carry one of these
+  # receipt.json `status` values.
+  pregate_status: [GREEN, LIGHT_PASS, LIGHT_PASS_NOT_FULL_GATE]
+  # A pregate GREEN measured on an older head of the same PR-own diff (patch-id · kit/receipt-identity) counts.
+  pregate_carried_ok: true
+  # The PR must hold a comment recording why the residual findings are over-strict: one of these markers (case-insensitive) …
+  rationale_markers: ['[review-over-strict]', '과한 지적', 'over-strict']
+  # … written at or after the FAIL it answers.
+  rationale_after_review: true
+  # A FAIL with no rationale comment yet waits this long (minutes after the FAIL) before it is recorded for repair.
+  rationale_grace_min: 30
+  # A marker alone is no rationale: at least this many characters of reason besides the markers (otherwise wait or repair).
+  rationale_min_chars: 12
+  # GitHub logins whose rationale comment counts (the OP / owner accounts that post from the seats) — anyone can comment on a PR,
+  # so a marker comment from any other login never enables an auto-waiver.
+  rationale_authors: [joosung80]
+
+# 대표 15:52 «리뷰 웨이버는 이유도 넣어야»: OP classifies each residual (non-security) finding in the rationale comment — one line per
+# finding, in the review's order, carrying one tag `[<class id>]`, e.g.
+#   [review-over-strict]
+#   1. [over-strict] Missing edge-case test for an empty list
+#   2. [test-already-exists] covered by src/x.test.ts
+# The classes feed the auto-waiver reason, the card (each finding shows its class) and the repair record when classification is missing.
+# 대표 16:36 «이유는 AI 자동 생성도» · 16:37 «기본이 자동생성 · custom 하게 이유를 넣을 수 있게»: the AI reason node
+# (graphs/land/review-waiver-reason.yaml). brain = a loop-voice grade or route (graphs/policies/llm/uses.yaml · brain-base = luna ·
+# never GLM for review/authoring) · timeout_ms = hard cap per draft (a late or failed draft = the template reason) · reason_chars cap.
+ai:
+  brain: brain-base
+  timeout_ms: 45000
+  reason_chars: 240
+
+classes:
+  over-strict: Overly strict
+  out-of-scope: Out of scope
+  test-already-exists: Test already exists
+  design-preference: Design preference
+unclassified_label: Unclassified
+# Only confirmed security findings can reach the Crown.
+crown_escalation_classes: [security]
+
+card:
+  # The decision card (decision ledger → the Telegram card service · src/decisions/decision-cards.ts · the v2 card: 3-line summary ·
+  # reason chips · 🔍 자세히 · ⏸ 나중에 · reminders · batch digest · one-time nonce — numbers in graphs/policies/decision-card-ui.yaml).
+  raised_by: TRAIN-MANAGER
+  # Card refs: tier (desktop-hitl-card.yaml · first class reaches Telegram) and the private-chat signing marker.
+  tier: first_class
+  # true = an open card is void (withdrawn) the moment the PR head changes (a YES signs exactly one head) · the card then reads:
+  void_on_head_change: true
+  void_reason: 'head 바뀜 · 무효'
+  # Signing surfaces that count as a crown signature (decidedBy.via of a human decision by the Telegram decision owner).
+  crown_via: [telegram]
+  # Reason chips (the reason is mandatory · «기타 (답장으로 입력)» is always offered: the typed reply becomes the reason).
+  yes_reasons: ['과한 지적', '범위 밖 · FU 칸으로', '이미 시험 있음', '설계 선호 차이']
+  no_reasons: ['실결함 맞음 · 고쳐라', '보안 우려']
+  # Findings on the card: at most max_findings, each collapsed to finding_lines lines of line_chars (🔍 자세히 = every finding in full).
+  max_findings: 5
+  finding_lines: 3
+  line_chars: 48
+  rationale_chars: 300
+  # Batch group of these cards (one digest with «모두 YES» when several wait).
+  batch_group: review-waiver
+  # Decision kind ref on every card (`kind:review-waiver`) — operators read them with `eln decisions list --kind review-waiver`.
+  kind: review-waiver
+
+audit:
+  # JSON lines under the land state root: {at, pr, head, actor, outcome, …}.
+  ledger: land-graph/review-waiver-audit.jsonl
+  # Per-run memory (cards settled · digest day) under the land state root.
+  state: land-graph/review-waiver-state.json
+
+digest:
+  # One Telegram report line to 대표 per KST day with the previous day's auto-waivers (kind = telegram-report route kind).
+  hour_kst: 9
+  kind: op-report
+  send_when_empty: false

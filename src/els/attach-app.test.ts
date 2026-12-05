@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Terminal } from '@xterm/headless';
 import type { AttachHandlers, Attached } from './attach-client.js';
-import { createAttachApp } from './attach-app.js';
+import { RECONNECT_NOTE } from './attach-client.js';
+import { createAttachApp, type AttachAppDeps } from './attach-app.js';
+import type { ReconnectPolicy } from './reconnect.js';
 import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { buildSidebar, composeView, parsePaneRows, parseRemoteRows, wordOfState } from './attach-view.js';
 import type { ElsResult } from './core.js';
@@ -117,7 +119,10 @@ async function renderedRow(screen: string, y: number): Promise<string> {
 }
 
 // ---- the controller, with a scripted server and a fake attach ----------------------------------------------------------
-function harness(initial: string, size = { cols: 80, rows: 24 }, remembered: { sidebar?: boolean; lastPane?: string } = {}, sidebar?: boolean) {
+// ELS-CLIENT-RECONNECT: the view tests drive the poll by hand (tick), so the default harness retries on every tick (no backoff
+// wait) and never gives up; the reconnect tests below pass the YAML-shaped schedule and their own clock through `extra`.
+const TICK_EVERY_TIME: ReconnectPolicy = { backoffInitialMs: 0, backoffFactor: 1, backoffMaxMs: 0, giveUpAfterMs: Number.MAX_SAFE_INTEGER, inputHoldMaxBytes: 65_536 };
+function harness(initial: string, size = { cols: 80, rows: 24 }, remembered: { sidebar?: boolean; lastPane?: string } = {}, sidebar?: boolean, extra: Partial<AttachAppDeps> = {}) {
   const saved: { sidebar: boolean; lastPane?: string }[] = [];
   let listing = initial;
   let lsAway: string | undefined;                                 // D1a: what `ls` answers while the els server is away
@@ -161,6 +166,8 @@ function harness(initial: string, size = { cols: 80, rows: 24 }, remembered: { s
     chatCommand: ['/opt/elanous/bin/elanous'],
     memory: { load: () => remembered, save: (state) => { saved.push(state); } },
     ...(sidebar === undefined ? {} : { sidebar }),
+    reconnect: TICK_EVERY_TIME,
+    ...extra,
   });
   return { app, saved, requests, attachments, writes, setMoveResponse: (next: ElsResult) => { moveResponse = next; }, setNewResponse: (next: (() => Promise<ElsResult>) | undefined) => { newResponse = next; }, setListing: (next: string) => { listing = next; }, setLsAway: (message: string | undefined) => { lsAway = message; }, tick: () => { poll?.(); }, lastScreen: () => plain(writes.at(-1) ?? '') };
 }
@@ -574,7 +581,7 @@ test('app: the selected pane exits with another pane left → the focus moves to
   h.attachments.at(-1)!.handlers.onEnd(1, 'els: the els server closed the connection');
   // D1a(ELS-SERVER-RESTART-SURVIVE): a server lost after a good list no longer ends the view — the screen stays and
   // the status line says it is coming back (the dedicated D1a test below rides the whole cycle).
-  expect(h.lastScreen()).toContain('서버 재기동 중 — 다시 붙는 중…');
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
   expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(30).then(() => 'still running')])).toBe('still running');
 });
 
@@ -1126,12 +1133,12 @@ test('D1a: the server going away mid-session keeps the view and the screen; the 
   // the els server is killed under the attach: the socket closes, the attach ends
   h.attachments[0]!.handlers.onEnd(1, 'els: the els server closed the connection');
   expect(h.lastScreen()).toContain('SAME CHILD STILL RUNNING');          // the screen it had is kept, not blanked
-  expect(h.lastScreen()).toContain('서버 재기동 중 — 다시 붙는 중…');
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
   expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(30).then(() => 'still running')])).toBe('still running');
   // while the server is away the poll keeps asking and nothing ends; no blind re-attach attempts either
   h.setLsAway('els: no els server is running — start it with `els serve` (or `elanous side serve`)');
   h.tick(); await Bun.sleep(10);
-  expect(h.lastScreen()).toContain('서버 재기동 중 — 다시 붙는 중…');
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
   expect(h.attachments).toHaveLength(1);
   expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(30).then(() => 'still running')])).toBe('still running');
   // the server is back: the next poll re-attaches the same pane without clearing the screen, and its first frame repaints it
@@ -1156,7 +1163,7 @@ test('D1a: a graceful server stop ends the attach as «the server is stopping» 
   // the server is stopped on purpose (els serve SIGTERM → close()): the attach ends as the server going away
   h.attachments[0]!.handlers.onEnd(1, 'the server is stopping');
   expect(h.lastScreen()).toContain('CHILD BEFORE THE GRACEFUL STOP');   // the screen it had is kept, not blanked
-  expect(h.lastScreen()).toContain('서버 재기동 중 — 다시 붙는 중…');
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
   expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(30).then(() => 'still running')])).toBe('still running');
   // the new server answers: the next poll re-attaches the same pane and its first frame repaints it
   h.tick(); await Bun.sleep(10);
@@ -1252,4 +1259,126 @@ test('ctrl+b comma renames the selected tab without sending its name to the pane
   await Bun.sleep(20);
   expect(h.requests.filter(r => r.op === 'rename')).toEqual([{ op: 'rename', kind: 'tab', id: 't1', name: 'New name' }]);
   expect(h.attachments[0]!.typed).toEqual([]);
+});
+
+// ---- ELS-CLIENT-RECONNECT-ON-SERVER-RESTART (P0 · 12-05 «els: read ECONNRESET» on every rail) -------------------------------
+
+const RAIL_POLICY: ReconnectPolicy = { backoffInitialMs: 250, backoffFactor: 2, backoffMaxMs: 5_000, giveUpAfterMs: 600_000, inputHoldMaxBytes: 65_536 };
+
+test('reconnect: the server killed mid-session (read ECONNRESET) → the view stays, typing is held, the poll re-attaches the SAME tab, scroll and keys come back', async () => {
+  let clock = 0;
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle'), row('w1', 'p2', 'two', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: RAIL_POLICY, now: () => clock });
+  await h.app.start('p2');
+  expect(h.attachments.at(-1)!.pane).toBe('p2');
+  h.attachments.at(-1)!.handlers.onFrame({ pane: 'p2', seq: 1, cols: 51, rows: 22, back: 12, screen: '[screen 51x22 scrolled-back=12]\nOLD LINES' });
+  // the rail restarts the server: the in-flight poll and the attach both see the socket reset (the 12-05 line, verbatim)
+  h.setLsAway('els: read ECONNRESET');
+  h.attachments.at(-1)!.handlers.onEnd(1, 'els: read ECONNRESET');
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
+  expect(h.lastScreen()).toContain('OLD LINES');                              // the screen is kept
+  // the person keeps typing: nothing goes anywhere yet, the status line says it is held
+  h.app.key('git status');
+  h.app.key('\r');
+  expect(h.lastScreen()).toContain('11 keys held');
+  // backoff from the policy: a poll before the step is due does not even ask
+  const asked = h.requests.filter((r) => r.op === 'ls').length;
+  clock += 100; h.tick(); await Bun.sleep(5);
+  expect(h.requests.filter((r) => r.op === 'ls').length).toBe(asked);
+  clock += 200; h.tick(); await Bun.sleep(5);                                  // 300 ms ≥ 250: asks, still away
+  expect(h.requests.filter((r) => r.op === 'ls').length).toBe(asked + 1);
+  expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(20).then(() => 'still running')])).toBe('still running');
+  // the new server answers: the same tab (p2, not the first pane) is re-attached
+  h.setLsAway(undefined);
+  clock += 1_000; h.tick(); await Bun.sleep(5);
+  const again = h.attachments.at(-1)!;
+  expect(h.attachments.filter((a) => a.pane === 'p2')).toHaveLength(2);
+  expect(again.pane).toBe('p2');
+  expect(again.typed).toEqual([]);                                             // nothing before the pane is back on screen
+  again.handlers.onFrame({ pane: 'p2', seq: 1, cols: 51, rows: 22, back: 0, screen: 'LIVE AFTER RESTART' });
+  expect(again.scrolls).toEqual([12]);                                         // the scroll offset is put back
+  expect(again.typed).toEqual(['git status\r']);                               // the held keys, once, in order
+  expect(h.lastScreen()).not.toContain(RECONNECT_NOTE);
+  again.handlers.onFrame({ pane: 'p2', seq: 2, cols: 51, rows: 22, back: 12, screen: '[screen 51x22 scrolled-back=12]\nOLD LINES' });
+  expect(again.typed).toEqual(['git status\r']);                               // never sent twice
+  expect(again.scrolls).toEqual([12]);
+  h.app.key('\u0002q');
+});
+
+test('reconnect: keys held for one tab never go to another tab the view moves to', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: RAIL_POLICY });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P1' });
+  h.attachments[0]!.handlers.onEnd(1, 'els: write EPIPE');
+  h.app.key('rm -rf build\r');
+  // the restarted server lists p1 as exited: the view moves on, and the keys typed for p1 are dropped, not replayed elsewhere
+  h.setListing(listOf({ ...row('w1', 'p1', 'one', 'exited') }, row('w1', 'p3', 'three', 'idle')));
+  await Bun.sleep(300); h.tick(); await Bun.sleep(10);
+  const moved = h.attachments.at(-1)!;
+  expect(moved.pane).toBe('p3');
+  moved.handlers.onFrame({ pane: 'p3', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P3' });
+  expect(moved.typed).toEqual([]);
+  h.app.key('\u0002q');
+});
+
+test('reconnect: a server that never returns → the view ends cleanly after the YAML window with one clear line (exit 1)', async () => {
+  let clock = 0;
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: { ...RAIL_POLICY, giveUpAfterMs: 60_000 }, now: () => clock });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P1' });
+  h.setLsAway('els: no els server is running — start it with `els serve` (or `elanous side serve`)');
+  h.attachments[0]!.handlers.onEnd(1, 'els: read ECONNRESET');
+  for (let i = 0; i < 11; i++) { clock += 5_000; h.tick(); await Bun.sleep(2); }   // 55 s: still waiting
+  expect(await Promise.race([h.app.done.then(() => 'ended'), Bun.sleep(20).then(() => 'still running')])).toBe('still running');
+  expect(h.attachments).toHaveLength(1);                                        // no blind re-attach while the list fails
+  clock += 5_000; h.tick();                                                     // 60 s: the window is over
+  const result = await h.app.done;
+  expect(result.code).toBe(1);
+  expect(result.message).toContain('did not come back within 1 min');
+  expect(result.message).toContain('els serve');
+});
+
+test('reconnect: a list that answers while every re-attach keeps failing does not reset the window — the view still gives up', async () => {
+  let clock = 0;
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: { ...RAIL_POLICY, giveUpAfterMs: 30_000 }, now: () => clock });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P1' });
+  h.attachments[0]!.handlers.onEnd(1, 'els: read ECONNRESET');
+  for (let i = 0; i < 6; i++) {                                     // 30 s of: list OK → re-attach → attach dies again
+    clock += 5_000; h.tick(); await Bun.sleep(2);
+    const last = h.attachments.at(-1)!;
+    expect(last.pane).toBe('p1'); last.handlers.onEnd(1, 'els: read ECONNRESET');
+  }
+  const result = await Promise.race([h.app.done, Bun.sleep(50).then(() => undefined)]);
+  expect(result?.code).toBe(1);
+  expect(result?.message).toContain('did not come back within 30 s');
+});
+
+test('reconnect: the first retries run at their YAML times, not only at the next poll (no tick here at all)', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: { ...RAIL_POLICY, backoffInitialMs: 40, backoffMaxMs: 80 } });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P1' });
+  const asked = (): number => h.requests.filter((r) => r.op === 'ls').length;
+  const before = asked();
+  h.setLsAway('els: connect ENOENT /tmp/x/els.sock');
+  h.attachments[0]!.handlers.onEnd(1, 'els: read ECONNRESET');
+  await Bun.sleep(20);
+  expect(asked()).toBe(before);                                     // 40 ms not yet due
+  await Bun.sleep(40);
+  expect(asked()).toBe(before + 1);                                 // tried at ~40 ms, failed → next step 80 ms
+  h.setLsAway(undefined);
+  await Bun.sleep(120);
+  expect(h.attachments.at(-1)!.pane).toBe('p1');                    // back without a single poll tick
+  expect(h.attachments).toHaveLength(2);
+  h.app.key('\u0002q');
+});
+
+test('reconnect: a restart the server announced («the server is stopping») is tried at once, before any backoff step', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')), { cols: 80, rows: 24 }, {}, undefined, { reconnect: { ...RAIL_POLICY, backoffInitialMs: 500, backoffMaxMs: 500 } });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'P1' });
+  h.attachments[0]!.handlers.onEnd(1, 'the server is stopping');
+  await Bun.sleep(30);                                              // far below the 500 ms step: the announced restart is tried already
+  expect(h.attachments).toHaveLength(2);
+  expect(h.attachments[1]!.pane).toBe('p1');
+  h.app.key('\u0002q');
 });

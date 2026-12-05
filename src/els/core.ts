@@ -40,6 +40,7 @@ import { masterRank, masterSortKey, readMasterTabsPolicy } from './master-tabs.j
 import { ELN_BUSY_SCREEN, elnApprovalPending } from './runtime-adapters/eln.js';
 import { mapAgentEventToWorkerState, type ElsWorkerRegistryReporter } from '../nexus/worker-registry/els-report.js';
 import type { UnifiedWorkerRegistry } from './worker-registry.js';
+import { wrapText } from '../pty-shell/scrollback-reflow.js';
 import {
   createPodTabUnifiedWorker,
   extractPodRunId,
@@ -74,7 +75,7 @@ export interface ElsPty {
   writeAll?(text: string): Promise<void>;
   bracketedPasteEnabled?(): boolean;
   /** The visible screen; `ansi: true` keeps colours/attributes as SGR sequences (the attach view paints them). */
-  renderScreen(options?: { readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number }): Promise<string>;
+  renderScreen(options?: { readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number; readonly view?: string }): Promise<string>;
   onExit(cb: () => void): void;
   /** DEMO-PANE-EXIT-VISIBLE: after exit — the exit code (null = signal/unknown) and a one-line reason. */
   exitInfo?(): { readonly code: number | null; readonly reason: string };
@@ -100,7 +101,7 @@ export interface ElsPty {
   wheelRoute?(): WheelRoute;
   /** ELS-SCROLLUP-NO-SNAP: the emulator's history line address (lines ever scrolled off the top); undefined = not known
    *  (an older holder) — a scrolled view then keeps its offset from the bottom instead of its text. */
-  historyLines?(): number | undefined;
+  historyLines?(view?: string): number | undefined;
   /** The shell's process id (ELS-PANE-AGENT-DETECT reads its terminal's foreground group); absent = not known. */
   readonly pid?: number;
   /** OS identity captured when the holder's PTY generation was bound. */
@@ -1356,12 +1357,13 @@ export function createElsCore(deps: ElsCoreDeps) {
 
     /** The pane's screen for an attached view: ANSI-coloured while the PTY runs, the saved text otherwise. Unlike `read` it
      *  never writes the journal — an attach asks ten times a second. */
-    async frame(ref: string, scrollBack = 0, anchor?: number): Promise<ElsResult> {
+    async frame(ref: string, scrollBack = 0, anchor?: number, view?: string): Promise<ElsResult> {
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els attach: unknown pane ${ref}` };
       const pty = livePty(hit.pane);
-      if (!pty) return { exitCode: 0, message: unavailableScreen(hit.pane) };
-      try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}), ...(anchor !== undefined ? { anchor } : {}) }) }; }
+      // ELS-SCROLLBACK-REFLOW: a saved screen holds logical lines (holder snapshot) — shown wrapped at the pane's width now, not clipped.
+      if (!pty) return { exitCode: 0, message: wrapText(unavailableScreen(hit.pane), (sizes.get(hit.pane.id) ?? { cols: DEFAULT_PANE_COLS }).cols) };
+      try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}), ...(anchor !== undefined ? { anchor } : {}), ...(view !== undefined ? { view } : {}) }) }; }
       catch (error) { return { exitCode: 1, message: `els attach: cannot render ${hit.pane.id}: ${message(error)}` }; }
     },
 
@@ -1432,10 +1434,10 @@ export function createElsCore(deps: ElsCoreDeps) {
     },
 
     /** ELS-SCROLLUP-NO-SNAP: the live PTY's history line address (undefined = not known — no live PTY or an older holder). */
-    historyLines(ref: string): number | undefined {
+    historyLines(ref: string, view?: string): number | undefined {
       const hit = resolve(ref);
       const pty = hit ? livePty(hit.pane) : undefined;
-      try { return pty?.historyLines?.(); } catch { return undefined; }
+      try { return pty?.historyLines?.(view); } catch { return undefined; }
     },
 
     /** ELS-WHEEL-HISTORY: the pane's wheel route from its live PTY's current modes ('host' when not known). */

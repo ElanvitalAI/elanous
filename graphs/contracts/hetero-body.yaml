@@ -1,0 +1,79 @@
+# HETERO-BODY CONTRACT · 이종 몸 계약 (HETERO-CONTRACT · 이종 연합 M1·M2 첫 조각 · 대표 12-05 20:04 «네 계획대로 진행»).
+# 세 축 = A 7동사(graphs/units/verbs/verbs.yaml) × B 단계 × C 몸. 이 파일은 C 축이 A 축을 만나는 자리의 계약 셋이다.
+#
+# S: 12-05 HETERO-M1-VERBS-DEFAULT · HETERO-M2-BODY-ADAPTER 두 미션이 같은 이유로 «needs-decompose» 로 돌아왔다 —
+#    공유 그래프 런타임이 비코드 일을 어느 그래프로 도는지, 만든 몸의 파일을 다음 몸(검증)에 어떻게 넘기는지,
+#    시간 초과·도구 한도에서 무엇을 남기는지가 정해져 있지 않았다(자식 하니스 문서 몸 = `eln agent --json` 한 턴 · 작업 폴더 따로).
+# C: 몸마다 문(미션 · ACP · 자식 하니스 · native)이 다르고 산출물 자리도 달라, 검증 몸은 만든 몸의 파일을 «믿고» 읽을 근거가 없었다.
+# Q: 어떤 몸이 만들든 다음 몸이 같은 파일을 같은 내용으로 받고, 끊겨도 받은 만큼은 남게 하려면?
+# A: 이 파일 — (1) 비코드 일 = 그 종결 종류의 작업 그래프(graphs/work/<completion>.yaml)를 평범한 폴더에서 그래프로 돈다 ·
+#    (2) 몸 사이 인계 = handoff@1 목록(상대 경로 · sha256 · 바이트)을 실행의 artifacts 아래에 쓰고 다음 몸은 그 목록만 믿는다 ·
+#    (3) 시간 초과·예산 끝 = 정리 «전에» 받은 만큼 partial 목록을 쓴다(감독의 중단은 쓰지 않는다) ·
+#    (4) 몸 이름 → 문 하나(몸 목록 자체는 copilot-goal.yaml bodies 한 곳 · 두 번째 등록부 없음).
+# 읽는 곳 = src/kit/hetero-body/contract.ts (parse · workGraphFor · writeHandoffManifest · verifyHandoffManifest · salvageWritesHandoff · doorFor).
+# 시뮬 = src/ux-sim/worlds/packs/elan-organ/hetero-body-contract.yaml (`eln sim run elan-organ/hetero-body-contract`).
+schema: hetero-body@1
+
+# (1) 작업 그래프 고르기 — task-hand 가 카드를 고르는 그 파일(graphSelectedBy: completion)을 자식 하니스도 고른다.
+work_graph:
+  # {completion} = 종결 종류(src/task-agent/task-hand.ts COMPLETION_KINDS). 파일이 없으면 그 종류의 DEFAULT_HANDS 조합으로 내려간다.
+  path: graphs/work/{completion}.yaml
+  # 자식 하니스 목표가 종결 종류를 대지 않을 때 — 엘란이 선언한 산출물 종류(deliverable)가 정한다.
+  deliverable_completion: { document: content, data: artifact, media: artifact }
+  # 코드 종결은 작업 그래프가 아니라 기존 si-pipeline 그래프 런타임(worktree · PR)에 남는다.
+  code_completions: [code-pr]
+  # 비코드 작업 그래프를 걷는 자식 하니스 런타임 이름(worker-fleet.yaml drivers.child-harness.runtimes 에 그 행이 생긴다 · engine graph).
+  runtime: work-graph
+  # 비코드 몸의 작업 폴더 = 평범한 폴더(repo 없음 · git 호출 없음 · ELAN-BODY-NO-GIT-WORKDIR). 끝 = elan-artifact@1 봉투 ≥1.
+  workdir: plain
+  done_artifact: envelope
+
+# 도구 한도 — 동사 단위 안의 agent 노드 한 턴이 interim 으로 끝나면 같은 세션을 이어간다. 상한은 새 숫자가 아니라
+# worker-fleet.yaml drivers.child-harness.continue(max_continues · per_turn_wall_min) 그대로다. 다 쓰고도 interim 이면 아래 결과로 노드가 끝난다.
+tool_cap:
+  spent_outcome: rework
+  spent_reason: 'tool cap: the continue budget is spent while the reply is still interim'
+
+# (2) 몸 사이 인계 — 만든 몸의 파일을 다음 몸이 받는 유일한 길.
+handoff:
+  api: elanous/handoff@1
+  # 실행 artifacts 디렉터리 아래 — {node} = 만든 노드 id. 목록 파일과 파일 사본이 이 아래에 함께 있다.
+  dir: handoff/{node}
+  manifest: handoff.json
+  # 다음 몸이 받는 목록 경로(읽기 전용 입력) · 몸이 자기 파일과 봉투를 쓰는 자리(기존 엘란 계약 그대로)
+  env_in: ELANOUS_HANDOFF_IN
+  env_out: ELANOUS_ELAN_ARTIFACTS
+  hash: sha256
+  # 목록 한 장에 담는 파일 수 — 넘으면 쓰기가 거부된다(조용히 자르지 않는다).
+  max_files: 2000
+  refusals:
+    outside: 'handoff file {file} is outside the handoff root — refused'
+    missing: 'handoff file {file} is missing — the maker said it wrote it'
+    changed: 'handoff file {file} changed after the maker handed it over (sha256 {want} → {got})'
+    too_many: 'handoff lists {count} files — more than max_files {max}'
+    bad_manifest: 'handoff manifest {path} is not elanous/handoff@1: {why}'
+
+# (3) 끊긴 몸의 수확 — 이 이유로 멈춘 몸은 정리(cleanup) 전에 받은 만큼 partial 목록을 쓴다.
+salvage:
+  # 멈춤 이유가 이 접두어로 시작하면 partial 인계를 쓴다(worker-fleet.yaml CHILD-HARNESS-TIMEOUT-SALVAGE · 예산 끝과 같은 꼴).
+  on_stop_prefixes: ['goal timeout:', 'budget']
+  # 감독·배치의 중단은 쓰지 않는다 — 그 일은 버려진 일이다(작업 폴더는 부검용으로 남는다).
+  never_on_prefixes: ['supervisor stop:', 'abort']
+  # partial 목록을 받은 다음 몸(검증)은 판정 대신 이 결과를 낸다 — 다시 만들기로 간다.
+  partial_outcome: rework
+
+# (4) 몸 → 문. 몸 행(fit · supply · bin)은 graphs/policies/copilot-goal.yaml bodies 한 곳에만 있다 — 여기는 «어느 문으로 가나»만.
+#   mission = `eln mission run --agent <body>` (src/copilot/live.ts drive 재사용) · acp = ACP LLM 공급자(구독) ·
+#   fleet-child-harness = src/worker/fleet-child-harness.ts 드라이버 · native = Elanous 자기 몸(eln agent --json)
+doors:
+  codex: mission
+  claude: mission
+  agy: mission
+  claude-acp: acp
+  child-harness: fleet-child-harness
+  elanous: native
+refuse_unknown_body: 'body {body} has no door in graphs/contracts/hetero-body.yaml doors ({known})'
+
+# 영수 — 어느 몸이든 같은 꼴(copilot 영수와 같은 칸 ⊕ body ⊕ handoff). 그래프 끝은 kit:receipt 로 한 실행 영수에 모은다.
+receipt:
+  fields: [part, body, door, ok, artifacts, handoff, runId]

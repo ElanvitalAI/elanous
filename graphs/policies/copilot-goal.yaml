@@ -40,6 +40,11 @@ bodies:
   codex: { via: structured, supply: codex, bin: codex, fit: { code: 0.95, doc: 0.8, data: 0.85, research: 0.7, design: 0.7, ops: 0.85 } }
   claude: { via: structured, supply: claude, bin: claude, fit: { code: 0.9, doc: 0.95, data: 0.85, research: 0.85, design: 0.9, ops: 0.8 } }
   agy: { via: structured, supply: agy, bin: agy, fit: { code: 0.8, doc: 0.85, data: 0.8, research: 0.9, design: 0.85, ops: 0.7 } }
+  # HETERO-M2-BODY-HANDLER: two more bodies a graph node may pin with `handler:body` (door = graphs/contracts/hetero-body.yaml doors).
+  # copilot's own modes below do not list them — copilot keeps its four bodies; the handler reads every row here (the ONE body list).
+  # claude-acp = the Claude subscription through ACP (claude-agent-acp) · child-harness = the fleet child-harness driver (a work graph)
+  claude-acp: { via: structured, supply: claude, bin: claude-agent-acp, fit: { code: 0.9, doc: 0.9, data: 0.8, research: 0.85, design: 0.85, ops: 0.75 } }
+  child-harness: { via: native, supply: null, bin: eln, fit: { code: 0.85, doc: 0.85, data: 0.85, research: 0.8, design: 0.7, ops: 0.8 } }
 
 modes:
   # which bodies a run may use (the parity scene runs the same goals in `elanous` and `mixed`)
@@ -69,6 +74,9 @@ drive:
   tries_per_body: 2
   # artifacts larger than this are listed without a preview copy
   preview_max_bytes: 2000000
+  # a body's reply past this many bytes is written to a file and the `handler:body` receipt names its path — never truncated
+  # (the #42575 line: a remote child's output past 16 MiB fails rather than being cut)
+  output_inline_max_bytes: 16777216
   # the folder snapshot (before/after each part) walks at most this many files
   snapshot_max_files: 5000
   # files the receipt never lists as artifacts (folder snapshot before/after) · __pycache__/ = Python's byte-code cache a check

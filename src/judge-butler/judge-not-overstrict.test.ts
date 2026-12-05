@@ -80,8 +80,8 @@ describe('sign decision — the kit (graphs/policies/judging.yaml)', () => {
   });
   test('YAML decides: fallback «refuse» for a kind makes that doubt a refusal again (no TS change)', async () => {
     const strict = loadJudgingSignPolicy(policyFile('version: 1\nfallback:\n  empty_criterion: refuse\n'));
-    expect(strict.fallback).toEqual({ empty_criterion: 'refuse', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' });
-    expect(loadJudgingSignPolicy().fallback).toEqual({ empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' }); // the shipped judging.yaml
+    expect(strict.fallback).toEqual({ empty_criterion: 'refuse', judge_unavailable: 'sign-with-note', judge_unmeasured: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' });
+    expect(loadJudgingSignPolicy().fallback).toEqual({ empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', judge_unmeasured: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' }); // the shipped judging.yaml
     expect(loadJudgingSignPolicy(policyFile('version: 1\nfallback:\n  judge_unavailable: sign-with-fu\n')).fallback.judge_unavailable).toBe('sign-with-note'); // the old word reads as the new rule
     expect(await assessCriterionForSign({ cellId: 'C1', criterion: '', evidence: ev }, { decompose, judge: judgeWith([]), policy: strict })).toEqual({ sign: false, why: 'doneCriterion 비어 있음', cited: [] });
     expect(loadJudgingSignPolicy('/no/such/judging.yaml').fallback.decomposition_uncertain).toBe('sign-with-note'); // unreadable policy = the 대표 rule
@@ -119,7 +119,7 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
       publish: { root: loadSimEvidencePolicy().roots.at(-1) ?? null, host: 'hq' },
       scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6, simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },
       syntheticAsLive: { layers: ['test', 'sim', 'ops-synthetic'], liveMarkers: ['운영 실측', '실측', '실운영', '실가동', '운영 우주', '운영에서', '실제 사건', '실사건', '발생 대기', '회 연속', 'live', '라이브', '24h', '24시간'], noPrCell: true },
-      mainRed: { knownRedVerdicts: ['xfail'], baselineRunId: 'main-{head12}' } });
+      mainRed: { knownRedVerdicts: ['xfail'], baselineRunId: 'main-{head12}' }, infra: { verdicts: ['infra-error'], retryMax: 2, cardTo: 'GUARDIAN' } });
   });
   test('receipt name ↔ PR head (pr-binding kit)', () => {
     expect(receiptNameBindsPrHead(`40700-${H.slice(0, 12)}-s1`, 40700, H)).toBe(true);

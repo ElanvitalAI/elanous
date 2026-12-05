@@ -54,8 +54,14 @@ function resolveWatchPredicate(input: WatchUnitInput): { predicate?: Predicate; 
     return { predicate: { kind: 'watch', watch: ctx.watch.trim() }, onUnmet, sinceIso };
   }
 
-  if (typeof input.ask === 'string' && WATCH_GRAMMAR.test(input.ask.trim())) {
-    return { predicate: { kind: 'watch', watch: input.ask.trim() }, onUnmet, sinceIso };
+  if (typeof input.ask === 'string') {
+    // Task Hand can append completion metadata to a standalone watch request.
+    // Keep rejecting multiline prose that is not a completion footer.
+    const ask = input.ask.trim().replace(
+      /(?:\r?\n[ \t]*(?:[-*][ \t]*)?완료 경계 (?:코드|실물|증거 명령)[ \t]*:[^\r\n]*)+$/u,
+      '',
+    ).trimEnd();
+    if (WATCH_GRAMMAR.test(ask)) return { predicate: { kind: 'watch', watch: ask }, onUnmet, sinceIso };
   }
 
   return { error: 'verb-watch requires context.condition (structured predicate), context.watch, or watch grammar in ask', onUnmet, sinceIso };

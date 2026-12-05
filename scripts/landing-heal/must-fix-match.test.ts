@@ -313,11 +313,25 @@ test('outside a git checkout the loop takes GH_REPO from the single App installa
   const { ghRepoEnv } = await import('./run-mission.js');
   const outside = mkdtempSync(join(tmpdir(), 'landing-heal-cwd-'));
   try {
-    expect((await ghRepoEnv({ GH_TOKEN: 't' }, outside, async () => ['o/r'])).GH_REPO).toBe('o/r');
-    expect((await ghRepoEnv({ GH_TOKEN: 't', GH_REPO: 'x/y' }, outside, async () => ['o/r'])).GH_REPO).toBe('x/y');
-    expect((await ghRepoEnv({ GH_TOKEN: 't' }, root, async () => { throw new Error('must not list inside a checkout'); })).GH_REPO).toBeUndefined();
-    await expect(ghRepoEnv({ GH_TOKEN: 't' }, outside, async () => ['a/b', 'c/d'])).rejects.toThrow('2 repositories');
-    await expect(ghRepoEnv({}, outside, async () => ['o/r'])).rejects.toThrow('set GH_REPO');
+    const noLand = async () => null;
+    expect((await ghRepoEnv({ GH_TOKEN: 't' }, outside, async () => ['o/r'], noLand)).GH_REPO).toBe('o/r');
+    expect((await ghRepoEnv({ GH_TOKEN: 't', GH_REPO: 'x/y' }, outside, async () => ['o/r'], noLand)).GH_REPO).toBe('x/y');
+    expect((await ghRepoEnv({ GH_TOKEN: 't' }, root, async () => { throw new Error('must not list inside a checkout'); }, noLand)).GH_REPO).toBeUndefined();
+    await expect(ghRepoEnv({ GH_TOKEN: 't' }, outside, async () => ['a/b', 'c/d'], noLand)).rejects.toThrow('2 repositories');
+    await expect(ghRepoEnv({}, outside, async () => ['o/r'], noLand)).rejects.toThrow('set GH_REPO');
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE: no App token outside a checkout → the land graph repository (same target as the repair node), never «set GH_REPO» death', async () => {
+  const { ghRepoEnv } = await import('./run-mission.js');
+  const outside = mkdtempSync(join(tmpdir(), 'landing-heal-cwd-'));
+  try {
+    // 12-02 08:00Z → 12-04: GH_TOKEN absent (no App key on the HQ host) · the land repo known → collect must not die
+    expect((await ghRepoEnv({}, outside, async () => { throw new Error('must not list without a token'); }, async () => 'owner/land-repo')).GH_REPO).toBe('owner/land-repo');
+    // the land repo wins over the App listing (one source with eln land repair)
+    expect((await ghRepoEnv({ GH_TOKEN: 't' }, outside, async () => ['a/b', 'c/d'], async () => 'owner/land-repo')).GH_REPO).toBe('owner/land-repo');
+    // an explicit GH_REPO still wins over both
+    expect((await ghRepoEnv({ GH_REPO: 'x/y' }, outside, async () => ['o/r'], async () => 'owner/land-repo')).GH_REPO).toBe('x/y');
   } finally { rmSync(outside, { recursive: true, force: true }); }
 });
 

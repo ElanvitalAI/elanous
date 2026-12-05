@@ -1,0 +1,80 @@
+// HOSTS-FROM-REGISTRY-TAGS — the tag schema (graphs/policies/host-registry.yaml), selectors, and facts carrying tags/state.
+import { describe, expect, test } from 'bun:test';
+import { effectiveTags, loadHostTagSchema, matchesSelector, parseSelector, selectFrom, tagError } from './host-tags.js';
+import { resolveFacts } from './facts.js';
+import { hostsByTag, hostsFor } from './route.js';
+
+const schema = loadHostTagSchema();
+
+describe('host tag schema', () => {
+  test('the YAML parses and declares the fields GUARDIAN owns', () => {
+    expect(schema.writers).toContain('GUARDIAN');
+    expect(schema.writers).toContain('CROWN');
+    expect(schema.guardianOnlyFields).toEqual(expect.arrayContaining(['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity']));
+    expect(schema.health).toEqual(['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired']);
+    expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror');
+    expect(schema.purposeTags.tsc).toBe('role:test-shard');
+  });
+  test('tags validate against the axes', () => {
+    expect(tagError('role:codex-mirror', schema)).toBeNull();
+    expect(tagError('cloud:aws', schema)).toBeNull();
+    expect(tagError('cloud-name:elanous-x1', schema)).toBeNull();
+    expect(tagError('role:wizard', schema)).toContain('unknown role');
+    expect(tagError('colour:red', schema)).toContain('unknown axis');
+    expect(tagError('nocolon', schema)).toContain('<axis>:<value>');
+  });
+  test('legacy roles read as role:<r> and implications apply (role:gate → role:test-shard)', () => {
+    expect(effectiveTags(['cloud:gcp'], ['gate'], schema)).toEqual(['cloud:gcp', 'role:gate', 'role:test-shard']);
+  });
+  test('selectors: AND over terms · OR inside · state:active and health:ready implied', () => {
+    const rows = [
+      { host: 'a', tags: ['role:codex-mirror', 'cloud:aws'], state: 'active', registryHealth: 'ready' },
+      { host: 'b', tags: ['role:codex-mirror', 'cloud:gcp'], state: 'retired', registryHealth: 'retired' },
+      { host: 'c', tags: ['role:codex-mirror', 'cloud:gcp'], state: 'active', registryHealth: 'down' },
+      { host: 'd', tags: ['role:review', 'cloud:gcp'], state: 'active', registryHealth: 'ready' },
+    ];
+    expect(selectFrom(rows, 'role:codex-mirror', schema).map(r => r.host)).toEqual(['a']);
+    expect(selectFrom(rows, 'tag:role:codex-mirror health:*', schema).map(r => r.host)).toEqual(['a', 'c']);
+    expect(selectFrom(rows, 'role:codex-mirror state:retired health:*', schema).map(r => r.host)).toEqual(['b']);
+    expect(selectFrom(rows, 'cloud:gcp role:codex-mirror | role:review', schema).map(r => r.host)).toEqual(['d']);
+    expect(parseSelector('role:a | role:b cloud:x')).toEqual([['role:a', 'role:b'], ['cloud:x']]);
+    expect(matchesSelector(rows[0]!, '', schema)).toBe(true);
+    // a mixed OR term never widens the active · ready default (a retired / down host does not leak through a health: branch)
+    expect(selectFrom(rows, 'role:codex-mirror | health:down', schema).map(r => r.host)).toEqual(['a']);
+    expect(selectFrom(rows, 'role:codex-mirror | state:retired', schema).map(r => r.host)).toEqual(['a']);
+  });
+});
+
+describe('facts carry tags · state · registry health', () => {
+  const facts = (policyHosts: Record<string, unknown>, actors: unknown[] | null = null) => resolveFacts({ actors: actors as never, policy: { hosts: policyHosts } as never, tagSchema: schema, now: new Date('2026-12-05T07:00:00Z') });
+  test('a retired host disappears from hosts, purpose routes and tag selectors (kept in retiredHosts)', () => {
+    const f = facts({
+      vmA: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy', tags: ['role:codex-mirror', 'cloud:aws'], state: 'retired' },
+      vmB: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy', tags: ['role:codex-mirror', 'cloud:aws'] },
+    });
+    expect(f.hosts.map(h => h.host)).not.toContain('vmA');
+    expect(f.retiredHosts!.map(h => h.host)).toContain('vmA');
+    expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual(['vmB']);
+    expect(hostsFor('tsc', { facts: f, capacity: null })).toContain('vmB');
+    expect(hostsFor('tsc', { facts: f, capacity: null })).not.toContain('vmA');
+    expect(hostsFor('pregate', { facts: f, capacity: null })).not.toContain('vmA');
+  });
+  test('registry health from the ledger maps onto the route health (stronger exclusion wins)', () => {
+    const actors = [{ id: 'vm:vmC', kind: 'vm', host: 'vmC', declaredState: 'live', state: 'live', reason: null,
+      meta: { roles: ['gate'], paid: true, paidApproved: true, health: 'healthy', tags: ['role:codex-mirror'], registryHealth: 'down', lastHeartbeatAt: '2026-12-05T06:59:00Z' } }];
+    const f = facts({}, actors);
+    const c = f.hosts.find(h => h.host === 'vmC')!;
+    expect(c.health).toBe('unhealthy');
+    expect(c.registryHealth).toBe('down');
+    expect(c.guardian).toEqual({ lastHeartbeatAt: '2026-12-05T06:59:00Z' });
+    expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual([]);
+  });
+  test('no registry health yet: healthy reads as ready · unknown as onboarding · an unapproved paid VM is never picked', () => {
+    const f = facts({ vmD: { roles: ['review'], health: 'healthy', tags: ['role:codex-mirror'] },
+      seedOnly: { roles: ['gate'], tags: ['role:codex-mirror'] },
+      unpaid: { roles: ['gate'], health: 'healthy', paid: true, paidApproved: false, tags: ['role:codex-mirror'] } });
+    expect(f.hosts.find(h => h.host === 'vmD')!.registryHealth).toBe('ready');
+    expect(f.hosts.find(h => h.host === 'seedOnly')!.registryHealth).toBe('onboarding');
+    expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual(['vmD']);
+  });
+});

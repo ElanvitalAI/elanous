@@ -1,0 +1,267 @@
+// HOSTS-FROM-REGISTRY-TAGS — the registry CRUD door (authority · validation · idempotency · audit) and GUARDIAN's cloud reconcile.
+// Test universe only: a temp lease ledger and a temp policy file; no live ledger, no cloud call.
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
+import { resetResourceFactsCache, resourceFacts } from '../kit/resource-facts/facts.js';
+import { hostsByTag, hostsFor } from '../kit/resource-facts/route.js';
+import { mirrorTargets } from '../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
+import { trafficHostsFromRegistry } from '../res-graphs/release-traffic.js';
+import { detectDrift, hostProposals, reconcileClouds, writeHost, type HostWrite } from './host-registry.js';
+import { readResourceLedger } from './resource-ledger.js';
+import { foldWorld } from './world-registry.js';
+import { reconcileStep, verifyStep } from '../../graphs/loop-agents/guardian/nodes/host-reconcile.js';
+import { handleHostRegistryGet, handleHostRegistryPost } from '../nexus/world/hosts-api.js';
+import type { HostFact } from '../kit/resource-facts/types.js';
+
+const schema = loadHostTagSchema();
+let dir: string; let ledger: string; let policy: string;
+const now = new Date('2026-12-05T07:00:00Z');
+const w = (x: Partial<HostWrite> & Pick<HostWrite, 'op' | 'host'>) => writeHost({ by: 'GUARDIAN', reason: 'test', ...x }, { ledgerPath: ledger, now, schema });
+const facts = () => { resetResourceFactsCache(); return resourceFacts({ ledgerPath: ledger, policyFile: policy, now }); };
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'host-registry-'));
+  ledger = join(dir, 'events.jsonl'); policy = join(dir, 'policy.json');
+  writeFileSync(ledger, ''); writeFileSync(policy, JSON.stringify({ hosts: {} }));
+});
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
+
+describe('CRUD verbs', () => {
+  test('add creates a GUARDIAN-owned row with tags (onboarding until GUARDIAN says ready) · add again = noop', () => {
+    const a = w({ op: 'add', host: 'vmx', addTags: ['cloud:aws', 'role:codex-mirror'] });
+    expect(a.result).toBe('applied');
+    expect(a.after).toMatchObject({ kind: 'vm', state: 'active', health: 'onboarding', tags: ['cloud:aws', 'role:codex-mirror'] });
+    const row = foldWorld(readResourceLedger(ledger), now).actors.find(x => x.id === 'vm:vmx')!;
+    expect(row).toMatchObject({ registered: true, owner: 'GUARDIAN' });
+    expect(row.meta).toMatchObject({ registryOp: 'add', registryReason: 'test', registryBy: 'GUARDIAN' });
+    const again = w({ op: 'add', host: 'vmx', addTags: ['cloud:aws', 'role:codex-mirror'] });
+    expect(again.result).toBe('noop');
+    expect(readResourceLedger(ledger).filter(e => e.event === 'world-actor')).toHaveLength(1);
+  });
+  test('ls by tag (read) · tag (update) · set GUARDIAN fields · retire · rm · restore', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { vmx: { paid: true, paidApproved: true } } })); // OP/RES approve the paid VM (policy layer)
+    w({ op: 'add', host: 'vmx', addTags: ['cloud:aws', 'role:codex-mirror'] });
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).toEqual([]); // onboarding ≠ ready
+    expect(w({ op: 'set', host: 'vmx', health: 'ready', lastHeartbeatAt: '2026-12-05T06:59:00Z', lastHeartbeatSource: 'guardian-pulse', capacity: { cores: 16, memGb: 128 } }).result).toBe('applied');
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).toEqual(['vmx']);
+    expect(facts().hosts.find(h => h.host === 'vmx')!.guardian).toMatchObject({ lastHeartbeatSource: 'guardian-pulse', capacity: { cores: 16, memGb: 128 } });
+    expect(w({ op: 'tag', host: 'vmx', addTags: ['billing:spot'], removeTags: ['role:codex-mirror'] }).after!.tags).toEqual(['billing:spot', 'cloud:aws']);
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).toEqual([]);
+    w({ op: 'tag', host: 'vmx', addTags: ['role:codex-mirror'] });
+    expect(w({ op: 'retire', host: 'vmx', reason: 'deleted in aws' }).after).toMatchObject({ state: 'retired', health: 'retired' });
+    expect(facts().hosts.map(h => h.host)).not.toContain('vmx');
+    expect(facts().retiredHosts!.map(h => h.host)).toContain('vmx');
+    expect(foldWorld(readResourceLedger(ledger), now).actors.find(x => x.id === 'vm:vmx')!.declaredState).toBe('off');
+    expect(w({ op: 'retire', host: 'vmx' }).result).toBe('noop');
+    expect(w({ op: 'rm', host: 'vmx' }).after!.state).toBe('removed');
+    expect(foldWorld(readResourceLedger(ledger), now).actors.some(x => x.id === 'vm:vmx')).toBe(true); // nothing deleted
+    expect(w({ op: 'restore', host: 'vmx', reason: 'came back' }).after!.state).toBe('active');
+    expect(foldWorld(readResourceLedger(ledger), now).actors.find(x => x.id === 'vm:vmx')!.declaredState).toBe('live');
+  });
+});
+
+describe('authority and validation', () => {
+  test('a non-writer only proposes (audit row · nothing changes)', () => {
+    const p = writeHost({ op: 'add', host: 'vmy', by: 'OP', reason: 'new box', addTags: ['cloud:gcp'] }, { ledgerPath: ledger, now, schema });
+    expect(p.result).toBe('proposed');
+    expect(foldWorld(readResourceLedger(ledger), now).actors.some(x => x.host === 'vmy')).toBe(false);
+    expect(hostProposals(readResourceLedger(ledger))[0]).toMatchObject({ host: 'vmy', by: 'OP', op: 'add', result: 'proposed', reason: 'new box' });
+  });
+  test('CROWN writes tags and lifecycle but GUARDIAN-only fields are refused', () => {
+    expect(writeHost({ op: 'add', host: 'vmz', by: 'CROWN', reason: 'r', addTags: ['cloud:gcp'] }, { ledgerPath: ledger, now, schema }).result).toBe('applied');
+    const r = writeHost({ op: 'set', host: 'vmz', by: 'CROWN', reason: 'r', health: 'ready' }, { ledgerPath: ledger, now, schema });
+    expect(r.result).toBe('refused');
+    expect(r.why).toContain('GUARDIAN only');
+  });
+  test('unknown tags · health · capacity keys · missing reason · unknown host are refused', () => {
+    expect(w({ op: 'add', host: 'vmq', addTags: ['role:wizard'] }).result).toBe('refused');
+    w({ op: 'add', host: 'vmq', addTags: ['cloud:aws'] });
+    expect(w({ op: 'set', host: 'vmq', health: 'great' }).result).toBe('refused');
+    expect(w({ op: 'set', host: 'vmq', capacity: { gpus: 1 } }).result).toBe('refused');
+    expect(writeHost({ op: 'tag', host: 'vmq', by: 'GUARDIAN', reason: '', addTags: ['os:linux'] }, { ledgerPath: ledger, now, schema }).result).toBe('refused');
+    expect(w({ op: 'retire', host: 'never-added' }).result).toBe('refused');
+    expect(hostProposals(readResourceLedger(ledger)).filter(p => p.result === 'refused')).toHaveLength(5); // wizard tag · bad health · bad capacity key · no reason · unknown host
+  });
+});
+
+describe('one retire moves every consumer', () => {
+  test('codex mirror targets · test shards · release absorb · purpose routes all drop the retired host', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: {
+      vmA: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy' },
+      vmB: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy' },
+      boxR: { roles: ['gate'], health: 'healthy' },
+    } }));
+    for (const h of ['vmA', 'vmB']) w({ op: 'add', host: h, kind: 'vm', addTags: ['cloud:aws', 'role:codex-mirror', 'role:release-absorb'] });
+    w({ op: 'add', host: 'boxR', kind: 'host', addTags: ['cloud:local', 'role:release-host'] });
+    for (const h of ['vmA', 'vmB', 'boxR']) w({ op: 'set', host: h, health: 'ready' });
+    let f = facts();
+    expect(mirrorTargets(f, schema).targets).toEqual(['vmA', 'vmB']);
+    expect(hostsFor('tsc', { facts: f, capacity: null })).toEqual(expect.arrayContaining(['vmA', 'vmB']));
+    expect(trafficHostsFromRegistry(f, schema)).toMatchObject({ release: 'boxR', absorb: 'vmA' });
+
+    w({ op: 'retire', host: 'vmA', reason: 'VM deleted' });
+    f = facts();
+    expect(mirrorTargets(f, schema).targets).toEqual(['vmB']);
+    expect(hostsFor('tsc', { facts: f, capacity: null })).not.toContain('vmA');
+    expect(hostsFor('pregate', { facts: f, capacity: null })).not.toContain('vmA');
+    expect(trafficHostsFromRegistry(f, schema).absorb).toBe('vmB');
+    w({ op: 'retire', host: 'vmB', reason: 'VM deleted' });
+    expect(trafficHostsFromRegistry(facts(), schema).absorb).toBeNull(); // → release-traffic takes the local fallback path
+  });
+});
+
+describe('drift detection (GUARDIAN reconcile)', () => {
+  const host = (h: string, x: Partial<HostFact> = {}): HostFact => ({ host: h, roles: [], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 50, ncpu: null, note: null, source: 'ledger', tags: [], state: 'active', registryHealth: 'ready', ...x });
+  test('cloud VM unregistered · registry row with no VM · retired row still running', () => {
+    const drift = detectDrift({
+      active: [host('aws7', { tags: ['cloud:aws'] }), host('gone1', { tags: ['cloud:aws'], health: 'unhealthy' }), host('hqbox', { tags: ['cloud:gcp'], hq: true }), host('office', {})],
+      retired: [host('old1', { tags: ['cloud:aws'], state: 'retired' })],
+      instances: [
+        { provider: 'aws', id: 'i-1', name: 'elanous-aws7', state: 'running' },
+        { provider: 'aws', id: 'i-2', name: 'elanous-newbox', state: 'running' },
+        { provider: 'aws', id: 'i-3', name: 'elanous-old1', state: 'stopped' },
+        { provider: 'aws', id: 'i-4', name: 'elanous-dead', state: 'terminated' },
+        { provider: 'gcp', id: 'g-1', name: 'elanous-dream', state: 'running' },
+      ],
+      measured: ['aws', 'gcp'], schema,
+    });
+    const by = Object.fromEntries(drift.map(d => [`${d.kind}:${d.host}`, d]));
+    expect(Object.keys(by).sort()).toEqual(['cloud-unregistered:newbox', 'registry-missing:gone1', 'registry-missing:hqbox', 'retired-still-running:old1']);
+    expect(by['cloud-unregistered:newbox']!).toMatchObject({ safe: true, heal: { op: 'add', addTags: ['cloud:aws', 'cloud-name:elanous-newbox'] } });
+    expect(by['registry-missing:gone1']!.safe).toBe(true);
+    expect(by['registry-missing:hqbox']!.safe).toBe(false); // the HQ is never retired by reconcile
+    expect(by['retired-still-running:old1']!.safe).toBe(false);
+  });
+  test('an unmeasured provider judges nothing missing', () => {
+    expect(detectDrift({ active: [host('aws7', { tags: ['cloud:aws'], health: 'unhealthy' })], retired: [], instances: [], measured: ['gcp'], schema })).toEqual([]);
+  });
+  test('reconcile applies safe heals as loop:guardian, proposes the rest once, escalates a still-billing retired VM', async () => {
+    const writes: HostWrite[] = []; const esc: string[] = [];
+    const rep = await reconcileClouds({
+      schema, now, apply: true,
+      census: async () => ({ instances: [{ provider: 'aws', id: 'i-2', name: 'elanous-newbox', state: 'running' }, { provider: 'aws', id: 'i-3', name: 'elanous-old1', state: 'running' }], measured: ['aws'], unavailable: ['gcp'] }),
+      facts: () => ({ active: [], retired: [host('old1', { tags: ['cloud:aws'], state: 'retired' })] }),
+      write: x => { writes.push(x); return { result: x.by === 'loop:guardian' ? 'applied' : 'proposed', why: 'ok', events: [], before: null, after: null }; },
+      escalate: b => { esc.push(b); },
+    });
+    expect(rep.applied).toEqual([{ host: 'newbox', kind: 'cloud-unregistered', result: 'applied', why: 'ok' }]);
+    expect(writes.map(x => `${x.op}:${x.host}:${x.by}`)).toEqual(['add:newbox:loop:guardian', 'restore:old1:reconcile-proposal(loop:guardian)']);
+    expect(esc).toHaveLength(1);
+    expect(esc[0]).toContain('CROWN 검토 요청');
+  });
+  test('a failed self-heal escalates', async () => {
+    const esc: string[] = [];
+    await reconcileClouds({ schema, now, apply: true,
+      census: async () => ({ instances: [{ provider: 'gcp', id: 'g', name: 'newgcp', state: 'RUNNING' }], measured: ['gcp'], unavailable: [] }),
+      facts: () => ({ active: [], retired: [] }),
+      write: () => ({ result: 'refused', why: 'ledger locked', events: [], before: null, after: null }),
+      escalate: b => { esc.push(b); } });
+    expect(esc[0]).toContain('self-heal failed');
+  });
+});
+
+describe('review round 1 (terra) — failures stay failures · one lock · API door', () => {
+  test('concurrent tag writes from two processes both land (read · plan · append under one ledger lock)', async () => {
+    w({ op: 'add', host: 'vmc', addTags: ['cloud:aws'] });
+    const script = (tag: string) => `const m = await import(${JSON.stringify(join(import.meta.dir, 'host-registry.ts'))}); const s = (await import(${JSON.stringify(join(import.meta.dir, '../kit/resource-facts/host-tags.ts'))})).loadHostTagSchema();
+      const go = (x) => m.writeHost({ op: 'tag', host: 'vmc', by: 'GUARDIAN', reason: 'race', ...x }, { ledgerPath: ${JSON.stringify(ledger)}, schema: s });
+      for (let i = 0; i < 8; i++) { go({ addTags: ['${tag}'] }); go({ removeTags: ['${tag}'] }); }
+      go({ addTags: ['${tag}'] });`;
+    const procs = ['os:linux', 'arch:arm64'].map(t => Bun.spawn([process.execPath, '-e', script(t)], { stdout: 'pipe', stderr: 'pipe' }));
+    const codes = await Promise.all(procs.map(p => p.exited));
+    expect(codes).toEqual([0, 0]);
+    const row = foldWorld(readResourceLedger(ledger), new Date()).actors.find(x => x.id === 'vm:vmc')!;
+    expect(row.meta.tags).toEqual(['arch:arm64', 'cloud:aws', 'os:linux']);
+  }, 60_000);
+  test('the reconcile judge keeps a failed self-heal and an undelivered escalation as failures', async () => {
+    const census = async () => ({ instances: [{ provider: 'aws', id: 'i-9', name: 'elanous-nb', state: 'running' }], measured: ['aws'], unavailable: [] });
+    const out = await reconcileStep(dir, { schema, now: new Date(), census, facts: () => ({ active: [], retired: [] }),
+      write: () => ({ result: 'refused', why: 'ledger locked', events: [], before: null, after: null }), escalate: () => false, recentlyProposed: () => false });
+    expect(out).toMatchObject({ outcome: 'fail', failedHeals: ['cloud-unregistered:nb'], escalationFailures: 1 });
+    expect(verifyStep(dir, Date.now() - 60_000)).toMatchObject({ outcome: 'fail' });
+    const okOut = await reconcileStep(dir, { schema, now: new Date(), census, facts: () => ({ active: [], retired: [] }),
+      write: () => ({ result: 'applied', why: 'ok', events: [], before: null, after: null }), escalate: () => true, recentlyProposed: () => false });
+    expect(okOut.outcome).toBe('ok');
+    expect(verifyStep(dir, Date.now() - 60_000).outcome).toBe('ok');
+  });
+  test('API POST refuses a GUARDIAN-only field whole (nothing written) · GET never hands out an unapproved paid VM', async () => {
+    const before = readResourceLedger(ledger).length;
+    const r = await handleHostRegistryPost(new Request('http://x/v1/ops/world/hosts', { method: 'POST', body: JSON.stringify({ op: 'tag', host: 'vmz', reason: 'r', addTags: ['os:linux'], health: 'ready' }) }));
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe('guardian-only-fields');
+    expect(readResourceLedger(ledger).length).toBe(before);
+    writeFileSync(policy, JSON.stringify({ hosts: { okvm: { paid: true, paidApproved: true, health: 'healthy', tags: ['role:codex-mirror'] }, badvm: { paid: true, paidApproved: false, health: 'healthy', tags: ['role:codex-mirror'] } } }));
+    process.env.RESOURCE_FACTS_POLICY = policy; process.env.RESOURCE_FACTS_LEDGER = ledger; resetResourceFactsCache();
+    try {
+      const g = await handleHostRegistryGet(new URL('http://x/v1/ops/world/hosts?tag=role:codex-mirror')).json() as { hosts: { host: string }[] };
+      expect(g.hosts.map(h => h.host)).toEqual(['okvm']);
+    } finally { delete process.env.RESOURCE_FACTS_POLICY; delete process.env.RESOURCE_FACTS_LEDGER; resetResourceFactsCache(); }
+  });
+});
+
+describe('review round 2 (terra) — census · matching · retry · API fields', () => {
+  const hf = (host: string, tags: string[], extra: Partial<HostFact> = {}): HostFact => ({ host, roles: [], paid: true, paidApproved: true, hq: false, health: 'unknown', priority: 10, tags, ...extra } as HostFact);
+  test('a same-named VM in another cloud does not match a row that names its cloud', () => {
+    const d = detectDrift({ active: [hf('box', ['cloud:aws'])], retired: [], instances: [{ provider: 'gcp', id: 'g1', name: 'box', state: 'RUNNING' }], measured: ['aws', 'gcp'], schema });
+    expect(d.map(x => `${x.kind}:${x.provider}`).sort()).toEqual(['cloud-unregistered:gcp', 'registry-missing:aws']);
+  });
+  test('an undelivered retired-VM escalation leaves no dedupe mark — the next run retries it', async () => {
+    const writes: string[] = []; let deliver = false; const sent: string[] = [];
+    const deps = { schema, now, apply: true, census: async () => ({ instances: [{ provider: 'aws', id: 'i-1', name: 'old1', state: 'running' }], measured: ['aws'], unavailable: [] }),
+      facts: () => ({ active: [], retired: [hf('old1', ['cloud:aws'], { state: 'retired' } as Partial<HostFact>)] }),
+      write: (x: HostWrite) => { writes.push(`${x.op}:${x.host}`); return { result: 'proposed', why: 'p', events: [], before: null, after: null } as never; },
+      escalate: (b: string) => { sent.push(b); return deliver; }, recentlyProposed: () => writes.length > 0 };
+    const r1 = await reconcileClouds(deps);
+    expect(r1.escalationFailures).toHaveLength(1); expect(writes).toEqual([]);
+    deliver = true;
+    const r2 = await reconcileClouds(deps);
+    expect(r2.escalationFailures).toEqual([]); expect(writes).toEqual(['restore:old1']); expect(sent).toHaveLength(2);
+  });
+  test('a census with an unavailable cloud fails the reconcile run', async () => {
+    const out = await reconcileStep(dir, { schema, now: new Date(), census: async () => ({ instances: [], measured: ['aws'], unavailable: ['gcp'] }), facts: () => ({ active: [], retired: [] }), recentlyProposed: () => false });
+    expect(out.outcome).toBe('fail');
+    expect(verifyStep(dir, Date.now() - 60_000).outcome).toBe('fail');
+  });
+  test('API POST refuses malformed addTags / kind before any write', async () => {
+    for (const body of [{ op: 'tag', host: 'vmz', reason: 'r', addTags: 'os:linux' }, { op: 'add', host: 'vmz', reason: 'r', kind: 'pod' }]) {
+      const r = await handleHostRegistryPost(new Request('http://x/v1/ops/world/hosts', { method: 'POST', body: JSON.stringify(body) }));
+      expect(r.status).toBe(400);
+      expect((await r.json()).error).toBe('invalid-fields');
+    }
+  });
+});
+
+describe('review round 3 (terra) — restore · stronger exclusion · name clash', () => {
+  test('restore brings a GUARDIAN-retired row back as onboarding; GUARDIAN ready puts it back in the selector', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { vmr: { paid: true, paidApproved: true } } }));
+    w({ op: 'add', host: 'vmr', addTags: ['cloud:aws', 'role:codex-mirror'] });
+    w({ op: 'set', host: 'vmr', health: 'ready' });
+    w({ op: 'retire', host: 'vmr' });
+    expect(w({ op: 'restore', host: 'vmr' }).after).toMatchObject({ state: 'active', health: 'onboarding' });
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).not.toContain('vmr');
+    w({ op: 'set', host: 'vmr', health: 'ready' });
+    writeFileSync(policy, JSON.stringify({ hosts: { vmr: { paid: true, paidApproved: true, health: 'healthy' } } }));
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).toContain('vmr');
+  });
+  test('a registry «ready» never lifts a policy exclusion (reserved / unhealthy) out of the selector', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { vmq: { paid: true, paidApproved: true } } }));
+    w({ op: 'add', host: 'vmq', addTags: ['cloud:aws', 'role:codex-mirror'] });
+    w({ op: 'set', host: 'vmq', health: 'ready' });
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).toContain('vmq');
+    writeFileSync(policy, JSON.stringify({ hosts: { vmq: { paid: true, paidApproved: true, health: 'reserved' } } }));
+    expect(hostsByTag('role:codex-mirror', { facts: facts(), schema })).not.toContain('vmq');
+    writeFileSync(policy, JSON.stringify({ hosts: { vmq: { paid: true, paidApproved: true, health: 'unhealthy' } } }));
+    const f = facts();
+    expect(f.hosts.find(h => h.host === 'vmq')!.registryHealth).toBe('down');
+    expect(hostsByTag('role:codex-mirror', { facts: f, schema })).not.toContain('vmq');
+  });
+  test('a same-named VM in another cloud is a proposal under its own name — never merged into the existing row', () => {
+    const d = detectDrift({ active: [{ host: 'box', roles: [], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 10, tags: ['cloud:aws'] } as unknown as HostFact], retired: [],
+      instances: [{ provider: 'aws', id: 'i-1', name: 'box', state: 'running' }, { provider: 'gcp', id: 'g1', name: 'box', state: 'RUNNING' }], measured: ['aws', 'gcp'], schema });
+    expect(d).toHaveLength(1);
+    expect(d[0]).toMatchObject({ kind: 'cloud-unregistered', provider: 'gcp', safe: false, heal: { op: 'add', host: 'box-gcp', addTags: ['cloud:gcp', 'cloud-name:box'] } });
+  });
+});

@@ -299,6 +299,7 @@ export function writeTriageFile(dir: string, pr: number, head: string, row: Verd
 }
 
 export interface ReviewLoopLiveIo {
+  reviewCap?: () => number | null;
   resolveRepo?: () => { root: string | null; slug: string | null };
   runGh?: (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => { ok: boolean; stdout: Buffer | string };
   spawnReview?: (
@@ -324,6 +325,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
   // STAGE-SLOTS-AUTO (#41001): the guardian's review cap when fresh, else the K-EAST cap file (ReviewSlotLedger.cap — the same
   // source scripts/review-runner-guard.ts uses), so the loop never runs more reviews than the guardian allows.
   const guardianCap = (): number | null => {
+    if (io.reviewCap) return io.reviewCap();
     try { return (require('../../kit/stage-slots/live.js') as typeof import('../../kit/stage-slots/live.js')).liveReviewSlots()?.cap ?? null; } catch { return null; }
   };
   const ledgerDeps = { root, capFile, capOverride: guardianCap, now: () => Date.now(), host: hostname(), pid: process.pid, pidAlive };
@@ -333,7 +335,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
     landRows() {
       const p = join(env.stateRoot, 'land-graph', 'ledger.jsonl');
       try {
-        if (!existsSync(p)) return [];
+        if (!existsSync(p)) return null;
         const size = statSync(p).size; const fd = openSync(p, 'r');
         try {
           const len = Math.min(size, LEDGER_TAIL_BYTES); const buf = Buffer.alloc(len);
@@ -434,7 +436,10 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         }
       } catch (e) { ledger().release(a.token, { refused: String(e) }); return { ok: false, why: `reviewer args: ${e instanceof Error ? e.message : String(e)}` }; }
       if (args.some(x => /glm|z-?ai|zhipu/iu.test(x))) { ledger().release(a.token, { refused: 'forbidden reviewer' }); return { ok: false, why: 'forbidden reviewer (GLM)' }; }
-      const fd = openSync(log, 'a');
+      let fd: number;
+      try { fd = openSync(log, 'a'); }
+      catch (e) { ledger().release(a.token, { refused: String(e) }); return { ok: false, why: `log open: ${e instanceof Error ? e.message : String(e)}` }; }
+      let pid: number | undefined;
       try {
         const repo = resolveRepo();
         const spawnOpts = {
@@ -446,11 +451,18 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         const child = io.spawnReview
           ? io.spawnReview(['self', 'review', String(pr), '--json', ...args], spawnOpts)
           : (require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js')).spawnElanous(['self', 'review', String(pr), '--json', ...args], spawnOpts);
+        pid = child.pid;
+        if (!pid) { ledger().release(a.token, { refused: 'spawn failed' }); return { ok: false, why: 'spawn failed' }; }
         child.unref();
-        if (!child.pid) { ledger().release(a.token, { refused: 'spawn failed' }); return { ok: false, why: 'spawn failed' }; }
-        writeFileSync(`${log}.cmd`, `self review ${pr} --json ${args.join(' ')}\n`);
-        return { ok: true, token: a.token, pid: child.pid };
-      } finally { closeSync(fd); }
+        try { writeFileSync(`${log}.cmd`, `self review ${pr} --json ${args.join(' ')}\n`); }
+        catch (e) { console.error(`review-loop: command record ${log}.cmd failed: ${String(e)}`); }
+        return { ok: true, token: a.token, pid };
+      } catch (e) {
+        // Once spawned, keep the token and return the pid so the loop tracks the live child.
+        if (pid) { console.error(`review-loop: post-spawn setup failed: ${String(e)}`); return { ok: true, token: a.token, pid }; }
+        ledger().release(a.token, { refused: String(e) });
+        return { ok: false, why: `spawn failed: ${e instanceof Error ? e.message : String(e)}` };
+      } finally { try { closeSync(fd); } catch { /* Do not lose a spawned child's identity. */ } }
     },
     release(token, outcome) { if (token) ledger().release(token, outcome); },
     heartbeat(token) { if (token) ledger().heartbeat(token); },

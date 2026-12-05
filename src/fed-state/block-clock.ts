@@ -52,10 +52,17 @@ export interface OpenBlockIn {
   readonly answeredAtMs?: number;
   /** BLOCK-CLOCK-CLOSE-ANSWERED — the cell is green/done or gone from its (readable) board: the block holds nothing. */
   readonly cellClosed?: boolean;
+  /** A merged, evidence-ready cell is waiting for judge, not available hand supply. */
+  readonly awaitingJudge?: boolean;
   /** QA-BLOCK-QUESTION-STRUCTURED — structured cause · dependency target · decision owner (legacy absent → 'unknown'). */
   readonly cause?: BlockQuestionCause;
   readonly dependsOn?: string;
   readonly decisionOwner?: string;
+}
+
+/** Keep judge-bound blocks when classification is unavailable; do not protect ordinary supply. */
+export function isAwaitingJudge(block: Pick<OpenBlockIn, 'on' | 'cell'>, lanes: Readonly<Record<string, string>> | null): boolean {
+  return block.on.toUpperCase() === 'JUDGE-BUTLER' && (lanes === null || lanes[block.cell] === 'judge');
 }
 
 export interface BlockClockDeps {
@@ -133,7 +140,7 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
           `[block 무응답 · ${clock.answerMin}분] ${subject} — ${b.reason ?? ''}. ${owner} 조치: 칸에 답한다(우편 refs cell:${b.cell} 또는 칸 갱신). ${clock.escalateMin}분이면 ${climbTarget(owner, clock.escalateLadder) ?? owner} 로 오르고, ${clock.releaseMin}분이면 block 은 풀리고 칸은 풀로 간다.`);
       }
     }
-    if (stage === 'released') {
+    if (stage === 'released' && !b.awaitingJudge) {
       if (!deps.release(b, 'clock-release', metaOf(b, 'closed-unanswered'))) { live.add(id); continue; }
       deps.note(b, releaseLine(b, now, clock));
       res.released.push(id);
@@ -223,6 +230,7 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
   const { liveBlockView } = require('../kit/work-pull/block-view.js') as typeof import('../kit/work-pull/block-view.js');
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   const { listChecklist, setItemIfSnapshot } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+  const { liveCellLanes } = require('../steward/space/sources.js') as typeof import('../steward/space/sources.js');
   const { appendFileSync } = require('node:fs') as typeof import('node:fs');
   const { MsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
@@ -238,6 +246,11 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
   const inputs: OpenBlockIn[] = [];
   for (const v of versions) {
     const view = liveBlockView(v, { parentOf: (s) => ladder.parentOf(s) }, policy.blockResolve, root, clock);
+    // Reuse the assignment door's merged-PR/receipt classification; never infer it from block prose.
+    let judgeCells: Readonly<Record<string, string>> | null = null;
+    if (open.some((b) => b.version === v && b.on.toUpperCase() === 'JUDGE-BUTLER')) {
+      try { judgeCells = liveCellLanes(v, items(v)).cells; } catch { /* unknown: keep judge waits blocked until classification is readable */ }
+    }
     for (const b of open.filter((x) => x.version === v)) {
       const board = items(v);
       const found = board.find((i) => i.id === b.cell);
@@ -245,7 +258,8 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
       const answeredAtMs = view.answeredAt(cell);
       // a readable board without the cell, or a green/done cell = closed (an unreadable board = [] → never «gone»)
       const cellClosed = found ? found.status === 'green' || found.status === 'done' : boardRead.get(v) === true;
-      inputs.push({ ...b, answered: answeredAtMs !== undefined, ...(answeredAtMs !== undefined ? { answeredAtMs } : {}), ...(cellClosed ? { cellClosed } : {}) });
+      inputs.push({ ...b, answered: answeredAtMs !== undefined, ...(answeredAtMs !== undefined ? { answeredAtMs } : {}), ...(cellClosed ? { cellClosed } : {}),
+        ...(isAwaitingJudge(b, judgeCells) ? { awaitingJudge: true } : {}) });
     }
   }
   const store = new MsgStore();

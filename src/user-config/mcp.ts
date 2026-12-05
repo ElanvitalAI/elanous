@@ -88,6 +88,9 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
   const bearerTokenEnv = typeof r.bearerTokenEnv === 'string' && r.bearerTokenEnv.trim().length > 0
     ? r.bearerTokenEnv.trim()
     : undefined;
+  // Never silently drop an invalid credential and connect anonymously.
+  if (r.bearerToken !== undefined && (typeof r.bearerToken !== 'string' || !/^ref:secret:[A-Za-z0-9_.:-]+$/.test(r.bearerToken))) return undefined;
+  const bearerToken = r.bearerToken as string | undefined;
   const command = parseMcpCommand(r.command);
 
   // 1. Field combination validity — before transport inference.
@@ -131,6 +134,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       ...spreadIfDefined('oauthIssuer', oauthIssuer),
       ...spreadIfDefined('oauthTokenEndpoint', oauthTokenEndpoint),
       ...spreadIfDefined('bearerTokenEnv', bearerTokenEnv),
+      ...spreadIfDefined('bearerToken', bearerToken),
       ...spreadIfDefined('os', os),
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),

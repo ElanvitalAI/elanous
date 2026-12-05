@@ -1,4 +1,5 @@
 import { RELEASE_CUT_NODE_IDS, RELEASE_RECEIPT_COMMIT_NODE_IDS } from '../../scripts/release-loop/release-node-ids.js';
+import { failedRunReason } from './failure-reason.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
@@ -40,9 +41,8 @@ import { createLLMGrowthProposer } from './graph-grow-llm.js';
 import type { ResearchEdgeDecisionRegistry } from '../research/edge-decision.js';
 import { graphVersionHash, parseGraphTemplateYaml, type GraphNodeSpec, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { evaluateOverlayCondition } from '../self-implement/graph-overlay-condition.js';
-import { createGraphUnitResolver, resolveGraphUnit, UnitNotFoundError, type ResolvedGraphUnit } from '../self-implement/graph-unit-resolver.js';
-import { assertGraphUnitDepth, flattenGraphUnits } from '../self-implement/graph-unit-flatten.js';
-import { shapeGraphUnit } from './unit-shape.js';
+import { createGraphUnitResolver, resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
+import { flattenGraphUnits } from '../self-implement/graph-unit-flatten.js';
 import { createGraphEventBus, createScopedGraphEventBus, publishNodeGraphEvent, type GraphEvent, type GraphEventBus } from './graph-events.js';
 import { appendGraphRunEvent, graphRunEventLedgerPath, readGraphRunEvents } from './graph-run-event-ledger.js';
 import { createNodeProgressReporter, NODE_HEARTBEAT_EVENT, NODE_PROGRESS_EVENT, type GraphNodeProgress,
@@ -72,7 +72,7 @@ import {
 } from './kgs-pack-binding.js';
 import { classifyJsonOutput } from './classify-json-output.js';
 import { requireInProcessHandler, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
-import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches, isCapabilityRecipe } from './capabilities.js';
+import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
 import { assertLoopRelationsRegistered } from './loop-relations.js';
@@ -98,10 +98,9 @@ import { resolveChildAllowance } from './arg-allowance.js';
 import { withGraphProviderContextExtensions } from './provider-context.js';
 import { createGraphProgressCollector } from './graph-progress-observation.js';
 import { SUPERVISOR_TOTAL_VISIT_LIMIT } from './app-build/supervisor-consumer.js';
-import { s2CatalogSnapshotDigest, S2_DECLARATION_RULES, S2_GRAPH_IDENTITY } from './app-build/s2-declaration-rules.js';
+import { s2CatalogSnapshotDigest, S2_GRAPH_IDENTITY } from './app-build/s2-declaration-rules.js';
 import { lowerGraphV2, type LowerGraphV2Result } from '../graph-v2/lower.js';
 import { bindGraphV2NodeInput, bindGraphV2StoreWriteInput } from '../graph-v2/input-bindings.js';
-import { evaluateGraphV2MapWhere, validateGraphV2MapWhere } from '../graph-v2/map-where.js';
 import { executeGraphV2DataObserve, graphV2DataObserveMode } from '../graph-v2/data-observe.js';
 import { emitReleaseStageTransition, postReleaseStageMail, type ReleaseStageState } from '../release-loop/stage-mail.js';
 import { applyReleaseOpCommand, emptyReleaseOpState, parseReleaseOpBufferedEvent, parseReleaseOpCommand, recordReleaseOpEvent, shadowReleaseOpDecision, type ReleaseOpEvent, type ReleaseOpState } from '../release-loop/op-channel.js';
@@ -110,7 +109,7 @@ import type { MsgStore } from '../msg/msg-store.js';
 import { consumeWaiverEventFromLedger, gateWaiverEvidence, hasExactWaiverEvidence } from '../release-loop/waiver-events.js';
 import { fanOutGraphSource, graphWhenConditionState, nextNode, planHarnessLoopRoute, releaseRouteReachesKnownIssues, selectNextEdge, topLevelTerminalStatus, type PlannedStep } from './runner-routing.js';
 import { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
-import { parsePromptOutputSpec, runStructuredPrompt, type PromptOutputSpec } from './prompt-output.js';
+import { runStructuredPrompt } from './prompt-output.js';
 import { declaredHealEdges, graphHealManifest, type DeclaredHealEdge } from './declared-heal-edges.js';
 import { executeMapChildRuns, isSeparateChildRunFanOutNode, parseMapChildRunsSpec } from './map-child-runs.js';
 import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
@@ -121,6 +120,38 @@ import type { GraphGrowthScope, GraphLoopBudgetScope, GraphNodeLifecycleEvent, G
 import { capsulePolicyKindForTool, capsuleRequestedBackground, createCapsulePolicy } from '../core-turn/capsule-policy.js';
 import { readUserConfigObject } from '../user-config/read.js';
 import { userConfigPath } from '../nexus/config/paths.js';
+import {
+  approvalMessage,
+  recipesFor,
+  requiredContractForNode,
+  resolveNodeRecipe,
+  roleCommand,
+  type CommandRecipe,
+  type PromptRecipe,
+  type Recipe,
+} from './runner/handler-call.js';
+import {
+  approvalDecisionPath,
+  applyRecordedDecision,
+  approvedInputBinding,
+  decideGraphApprovalWithReader,
+  graphInputAtPath,
+  hasApprovedGraphNodeInputWithReader,
+  hitlChoiceDecision,
+  pendingHitlChoices,
+  type ApprovedGraphNodeInputCheck,
+  type ExpectedGraphApprovalVisit,
+} from './runner/approval.js';
+export { hitlChoiceDecision, type ApprovedGraphNodeInputCheck, type ExpectedGraphApprovalVisit } from './runner/approval.js';
+import {
+  graphLoopBudget,
+  isS2CorrectionBudget,
+  kstCalendarDay,
+  reportedCostUsd,
+  reserveDailyGraphRun,
+  reserveGraphProviderCalls,
+  validKstCalendarDay,
+} from './runner/budget.js';
 
 /** RELEASE-RESUME-AFTER-CUT-PUSHED: cut node ids live in scripts/release-loop/release-node-ids.ts (plugin layer). */
 function findReleaseCutNode<T extends { nodeId: string }>(nodes: readonly T[]): T | undefined {
@@ -131,6 +162,10 @@ export { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
 export { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
+import { resolveUnit, resolveUnitInputBinding, validateUnitCalls, validateUnitCallsWithResolver, type ResolvedUnit } from './runner/subgraph.js';
+export { resolveUnit, validateUnitCalls } from './runner/subgraph.js';
+import { bindGraphV2StaticMapItemWithInput, fanOutFailureDiagnostics } from './runner/fan-out.js';
+export { bindGraphV2StaticMapItem } from './runner/fan-out.js';
 export { appendGraphCorrection, drainPendingNodeCorrections, formatNodeCorrectionsPromptBlock, graphRunCorrectionsPath, readGraphCorrections, type AppliedNodeCorrectionRecord, type GraphNodeCorrection } from './node-corrections.js';
 export type { GraphGrowthScope, GraphNodeLifecycleEvent, GraphNodeLifecyclePhase, GraphRun, GraphRunOptions, GraphRunState } from './runner-types.js';
 
@@ -200,65 +235,6 @@ function signedT6PostGateResume(state: GraphRunState, root: string, from: string
   return true;
 }
 
-function requiredContractForNode(node: GraphNodeSpec): string | undefined {
-  if (node.requires !== undefined) {
-    if (node.kind !== 'capability') throw new Error(`requires is only valid on capability nodes: ${node.nodeId}`);
-    if (node.recipe !== 'none') throw new Error(`contract capability node must not name a provider recipe: ${node.nodeId}`);
-    if (!/^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*@[1-9]\d*$/.test(node.requires))
-      throw new Error(`invalid capability contract id for ${node.nodeId}: ${node.requires}`);
-    return node.requires;
-  }
-  if (node.kind === 'capability') {
-    if (!isCapabilityRecipe(node.recipe)) throw new Error(`capability node requires a contract id or legacy cap:<name> recipe: ${node.nodeId}`);
-    if (!capabilityNameFromRecipe(node.recipe)) throw new Error(`unknown graph capability for ${node.nodeId}: ${node.recipe.slice(4)}`);
-  } else if (isCapabilityRecipe(node.recipe)) {
-    throw new Error(`cap:<name> recipe requires kind capability: ${node.nodeId}`);
-  }
-  return undefined;
-}
-
-function bindGraphV2StaticMapItemWithInput(
-  nodeInput: unknown,
-  outputs: Readonly<Record<string, unknown>>,
-  graphInput?: unknown,
-): { readonly nodeInput: unknown; readonly skipped?: { readonly index: number; readonly count: number; readonly filteredOut?: true } } {
-  if (!nodeInput || typeof nodeInput !== 'object' || Array.isArray(nodeInput)) return { nodeInput };
-  const input = nodeInput as Record<string, unknown>;
-  const mapItem = input.__graphV2MapItem;
-  if (!mapItem || typeof mapItem !== 'object' || Array.isArray(mapItem)) return { nodeInput };
-  const declaration = mapItem as Record<string, unknown>;
-  const match = typeof declaration.over === 'string'
-    ? /^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result\.items$/.exec(declaration.over) : null;
-  const index = declaration.index;
-  const maxParallel = declaration.maxParallel;
-  const as = declaration.as;
-  if (!match || !Number.isSafeInteger(index) || (index as number) < 0 || !Number.isSafeInteger(maxParallel)
-    || (maxParallel as number) < 2 || typeof as !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(as))
-    throw new Error('invalid lowered static-map item metadata');
-  const where = declaration.where === undefined ? undefined : validateGraphV2MapWhere(declaration.where, as);
-  if (declaration.where !== undefined && !where) throw new Error('invalid lowered static-map where metadata');
-  const rawOutput = outputs[match[1]!];
-  const source = typeof rawOutput === 'string' ? lastJsonObject(rawOutput) : rawOutput;
-  const result = source && typeof source === 'object' && !Array.isArray(source) ? (source as Record<string, unknown>).result : undefined;
-  const items = result && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>).items : undefined;
-  if (!Array.isArray(items)) throw new Error(`static-map source has no result.items array: ${match[1]}`);
-  if (items.length > (maxParallel as number))
-    throw new Error(`static-map input has ${items.length} items but this static branches+join graph is bounded to ${maxParallel}`);
-  if ((index as number) >= items.length) return { nodeInput, skipped: { index: index as number, count: items.length } };
-  const currentItem = items[index as number];
-  if (where && !evaluateGraphV2MapWhere(where, { alias: as, item: currentItem, index: index as number, graphInput, outputs })) {
-    return { nodeInput, skipped: { index: index as number, count: items.length, filteredOut: true } };
-  }
-  const { __graphV2MapItem: _metadata, ...declaredInput } = input;
-  return { nodeInput: { ...declaredInput, [as]: structuredClone(currentItem), mapIndex: index, mapCount: items.length } };
-}
-
-export function bindGraphV2StaticMapItem(
-  nodeInput: unknown,
-  outputs: Readonly<Record<string, unknown>>,
-): { readonly nodeInput: unknown; readonly skipped?: { readonly index: number; readonly count: number; readonly filteredOut?: true } } {
-  return bindGraphV2StaticMapItemWithInput(nodeInput, outputs);
-}
 function completionCommit(state: GraphRunState): string | undefined {
   const releaseCommit = findReleaseCutNode(state.nodes)?.output;
   const commit = lastJsonObject(releaseCommit)?.commit;
@@ -273,41 +249,6 @@ function actualSourceCommit(root: string, git?: (args: string[]) => string): str
     const value = commit.trim();
     return /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : undefined;
   } catch { return undefined; }
-}
-
-function resolveUnitInputBinding(reference: unknown, outputs: Readonly<Record<string, unknown>>, graphInput?: unknown): unknown {
-  if (typeof reference !== 'string') return undefined;
-  if (reference === '$input') return graphInput;
-  if (reference.startsWith('$input.')) {
-    let value: unknown = graphInput;
-    for (const key of reference.slice('$input.'.length).split('.')) {
-      if (key === '__proto__' || key === 'prototype' || key === 'constructor' || value === null || typeof value !== 'object' || !Object.hasOwn(value, key))
-        return undefined;
-      value = (value as Record<string, unknown>)[key];
-    }
-    return value;
-  }
-  const outputId = Object.keys(outputs)
-    .filter(id => reference.startsWith(`$${id}.result`) && (reference.length === id.length + 8 || reference[id.length + 8] === '.'))
-    .sort((a, b) => b.length - a.length)[0];
-  if (outputId) {
-    let value: unknown = outputs[outputId];
-    for (const key of reference.slice(outputId.length + 2).split('.')) {
-      if (key === '__proto__' || key === 'prototype' || key === 'constructor' || value === null || typeof value !== 'object' || !Object.hasOwn(value, key))
-        return undefined;
-      value = (value as Record<string, unknown>)[key];
-    }
-    return value;
-  }
-  const match = /^\$([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(reference);
-  if (!match) return undefined;
-  let value: unknown = outputs[match[1]!];
-  for (const key of match[2]!.split('.')) {
-    if (key === '__proto__' || key === 'prototype' || key === 'constructor' || value === null || typeof value !== 'object' || !Object.hasOwn(value, key))
-      return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value;
 }
 
 function completionArtifactSnapshot(output: unknown, baseDir: string): { sha256: string; valid: boolean } {
@@ -469,17 +410,6 @@ export function releaseNodeFailureDetail(output: unknown, rootDir: string, redac
     ? 'timeout' : markers.length ? 'export-detection' : 'tool-error';
   const tail = typeof result.tail === 'string' && result.tail.trim() ? result.tail : diagnostics.join('\n');
   return { kind, ...(tail.trim() ? { stderrTail: scrubReleaseFailureText(tail, rootDir, redact).slice(-1_000) } : {}), markers, locations };
-}
-
-function fanOutFailureDiagnostics(fanout: NonNullable<GraphRunState['fanOuts']>[string]) {
-  return Object.entries(fanout.branches).flatMap(([nodeId, branch]) => {
-    if (branch.status !== 'failed') return [];
-    const renderedOutput = typeof branch.output === 'string' ? branch.output
-      : branch.output === undefined ? '' : JSON.stringify(branch.output) ?? String(branch.output);
-    const outputFirstLine = renderedOutput.split(/\r?\n/, 1)[0];
-    return [{ nodeId, runId: branch.runId, ...(branch.error ? { error: branch.error } : {}),
-      outputFirstLine: outputFirstLine || null }];
-  });
 }
 
 export interface GraphClassifyInput {
@@ -727,162 +657,7 @@ function readGraphRunIfPresent(graphId: string, runId: string, root: string): Gr
   }
 }
 
-/** A finite, non-negative `costUsd` in a node's JSON output; anything else is unmeasured. */
-function reportedCostUsd(output: unknown): { costUsd: number } | { invalid: boolean } {
-  const value = lastJsonObject(output)?.costUsd;
-  if (value === undefined) return { invalid: false };
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? { costUsd: value } : { invalid: true };
-}
 
-/** N-way HITL: options pinned into `pending` only for 3+ declared choices, so 2-option records stay byte-identical. */
-function pendingHitlChoices(node: GraphNodeSpec | undefined): Pick<NonNullable<GraphRunState['pending']>, 'choices'> {
-  return node?.kind === 'hitl' && node.hitl && node.hitl.options.length >= 3
-    ? { choices: node.hitl.options.map(option => ({ key: option.key, exit: option.exit, ...(option.default === true ? { default: true } : {}) })) }
-    : {};
-}
-
-/** Declared HITL option count of the pending node in the run's own graph snapshot (0 when unknown). */
-function snapshotHitlOptionCount(state: GraphRunState): number {
-  let raw: unknown;
-  try { raw = parseYaml(readFileSync(join(`${state.statePath}.graph`, 'graph.yaml'), 'utf8')); }
-  catch { return 0; }
-  const nodes = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).nodes : undefined;
-  const node = Array.isArray(nodes) ? nodes.find((candidate: unknown) => candidate && typeof candidate === 'object'
-    && ((candidate as Record<string, unknown>).node_id ?? (candidate as Record<string, unknown>).id) === state.pending?.nodeId) : undefined;
-  const hitl = node && typeof node === 'object' ? (node as Record<string, unknown>).hitl : undefined;
-  const options = hitl && typeof hitl === 'object' ? (hitl as Record<string, unknown>).options : undefined;
-  return Array.isArray(options) ? options.length : 0;
-}
-
-export function hitlChoiceDecision(option: { default?: boolean }): 'approved' | 'rejected' {
-  // Same rule as the 2-option map: the declared default is the refusal exit.
-  return option.default === true ? 'rejected' : 'approved';
-}
-
-type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number };
-/** GRAPH-LLM-JSON-OUTPUT — `output` declares the reply JSON (prompt-output.ts); without it the reply is stored as text. */
-type PromptRecipe = { prompt: string; output?: PromptOutputSpec };
-type Recipe = CommandRecipe | PromptRecipe | ({ approval: string } & Partial<CommandRecipe>);
-
-/** 접두 없는 recipe 가 카탈로그 역할이고, 그래프 옆 recipes.yaml 에 같은 키의 `{ command }` 가 있을 때만 cmd 처럼 실행한다. */
-function roleCommand(recipe: string, recipes: Record<string, Recipe>, catalogRoles: ReadonlySet<string>): CommandRecipe | undefined {
-  if (!recipe || recipe === 'none' || recipe.includes(':') || !catalogRoles.has(recipe)) return undefined;
-  const entry = recipes[recipe];
-  // An entry that carries an approval only runs through `approval:` — never as a bare command.
-  return entry && 'command' in entry && !('approval' in entry) && typeof entry.command === 'string' ? { command: entry.command,
-    ...(entry.dry_run_command ? { dry_run_command: entry.dry_run_command } : {}),
-    ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}) } : undefined;
-}
-
-function resolveNodeRecipe(node: GraphNodeSpec, recipes: Record<string, Recipe>, catalogRoles: ReadonlySet<string>,
-  manifest?: GraphManifestDeclaration | null): { command?: CommandRecipe; prompt?: PromptRecipe; approval?: { approval: string } } {
-  if (node.recipe.startsWith('hitl:')) {
-    if (node.kind !== 'hitl' || !manifest?.hitl.includes(node.nodeId) || !/^hitl:[a-z][a-z0-9-]*$/.test(node.recipe)) return {};
-    const input = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
-      ? node.input as Record<string, unknown> : undefined;
-    if (input?.approval !== undefined && (typeof input.approval !== 'string' || !input.approval.trim()))
-      throw new Error(`invalid HITL approval prompt: ${node.nodeId}`);
-    const prompt = typeof input?.approval === 'string'
-      ? input.approval : `Approve graph action ${node.recipe.slice('hitl:'.length)}?`;
-    const choices = node.hitl && node.hitl.options.length >= 2
-      ? ` Choose one graph option: ${node.hitl.options.map(option => `${option.key} → ${option.exit}${option.default ? ' (default)' : ''}`).join(', ')}` : '';
-    return { approval: { approval: prompt + choices } };
-  }
-  if (node.kind === 'hitl' && node.hitl && node.hitl.options.length >= 2) {
-    const choices = node.hitl.options.map(option => `${option.key} → ${option.exit}${option.default ? ' (default)' : ''}`).join(', ');
-    const input = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
-      ? node.input as Record<string, unknown> : undefined;
-    // 3+ options keep an `approval:` recipe's prompt and command (2-option resolution stays byte-identical).
-    const entry = node.hitl.options.length >= 3 && node.recipe.startsWith('approval:') ? recipes[node.recipe.slice(9)] : undefined;
-    const approvalEntry = entry && 'approval' in entry ? entry : undefined;
-    const prompt = typeof input?.approval === 'string' && input.approval.trim() ? input.approval
-      : approvalEntry?.approval.trim() ? approvalEntry.approval : 'Choose one graph option:';
-    return { approval: { approval: `${prompt} ${choices}` },
-      ...(approvalEntry && typeof approvalEntry.command === 'string' ? { command: { command: approvalEntry.command,
-        ...(approvalEntry.dry_run_command ? { dry_run_command: approvalEntry.dry_run_command } : {}),
-        ...(approvalEntry.timeout_ms !== undefined ? { timeout_ms: approvalEntry.timeout_ms } : {}) } } : {}) };
-  }
-  if (node.recipe === 'none') return {};
-  if (node.recipe === 'cmd:gate-repair' && /^gate-repair-[a-f0-9]{12}$/.test(node.nodeId))
-    return { command: { command: 'bun scripts/release-loop/gate-repair-node.ts', timeout_ms: 30 * 60 * 1_000 } };
-  if (node.recipe === 'cmd:gate-image-repair' && /^gate-image-repair-[a-f0-9]{12}$/.test(node.nodeId))
-    return { command: { command: 'bun scripts/release-loop/gate-image-repair-node.ts', timeout_ms: 30 * 60 * 1_000 } };
-  if (node.kind === 'prompt' && node.recipe.startsWith('prompt:')) {
-    const entry = recipes[node.recipe.slice('prompt:'.length)];
-    return entry && 'prompt' in entry ? { prompt: entry } : {};
-  }
-  if (node.recipe.startsWith('cmd:')) {
-    const id = node.recipe.slice(4);
-    const entry = recipes[id];
-    return entry && 'command' in entry && !('approval' in entry) && typeof entry.command === 'string' ? { command: { command: entry.command,
-      ...(entry.dry_run_command ? { dry_run_command: entry.dry_run_command } : {}),
-      ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}) } } : {};
-  }
-  if (node.recipe.startsWith('approval:')) {
-    const id = node.recipe.slice(9);
-    const entry = recipes[id];
-    return entry && 'approval' in entry ? { approval: entry,
-      ...('command' in entry && typeof entry.command === 'string' ? { command: { command: entry.command,
-        ...(entry.dry_run_command ? { dry_run_command: entry.dry_run_command } : {}),
-        ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}) } } : {}) } : {};
-  }
-  const command = roleCommand(node.recipe, recipes, catalogRoles);
-  return command ? { command } : {};
-}
-
-function approvalMessage(template: string, input: unknown, releaseGraph: boolean): string {
-  return template.replace(/\{\{input\.([A-Za-z][A-Za-z0-9_.-]*)\}\}/g, (_match, path: string) => {
-    let value: unknown = input;
-    for (const key of path.split('.')) {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key))
-        throw new Error(`approval input.${path} is missing`);
-      value = (value as Record<string, unknown>)[key];
-    }
-    if (releaseGraph && path === 'version' && (typeof value !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(value)))
-      throw new Error('approval input.version must be a release version');
-    const rendered = typeof value === 'string' ? value : JSON.stringify(value);
-    if (!rendered || rendered.length > 8_192) throw new Error(`approval input.${path} is empty or too large`);
-    return rendered;
-  });
-}
-
-function recipesFor(path: string, recipeSource: string): Record<string, Recipe> {
-  const file = join(dirname(path), 'recipes.yaml');
-  const parsed: unknown = parseYaml(recipeSource);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`invalid recipes: ${file}`);
-  const recipes: Record<string, Recipe> = Object.create(null);
-  for (const [id, raw] of Object.entries(parsed)) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`invalid recipe: ${id}`);
-    const item = raw as Record<string, unknown>;
-    if (Object.hasOwn(item, 'prompt')) {
-      if (typeof item.prompt !== 'string' || !item.prompt.trim() || Object.keys(item).some(key => key !== 'prompt' && key !== 'output')) throw new Error(`invalid recipe: ${id}`);
-      const output = item.output === undefined ? undefined : parsePromptOutputSpec(item.output);
-      if (typeof output === 'string') throw new Error(`invalid recipe: ${id}: ${output}`);
-      recipes[id] = { prompt: item.prompt, ...(output ? { output } : {}) };
-    } else if (Object.hasOwn(item, 'approval')) {
-      if (typeof item.approval !== 'string' || !item.approval.trim() ||
-        (item.command !== undefined && (typeof item.command !== 'string' || !item.command.trim())) ||
-        (item.timeout_ms !== undefined && (!Number.isSafeInteger(item.timeout_ms) || (item.timeout_ms as number) < 0)) ||
-        (item.dry_run_command !== undefined && (typeof item.dry_run_command !== 'string' || !item.dry_run_command.trim())) ||
-        (item.command === undefined && (item.timeout_ms !== undefined || item.dry_run_command !== undefined)) ||
-        Object.keys(item).some(key => !['approval', 'command', 'dry_run_command', 'timeout_ms'].includes(key))) throw new Error(`invalid recipe: ${id}`);
-      recipes[id] = { approval: item.approval,
-        ...(item.command === undefined ? {} : { command: item.command as string }),
-        ...(item.dry_run_command === undefined ? {} : { dry_run_command: item.dry_run_command as string }),
-        ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };
-    } else {
-      if (typeof item.command !== 'string' || !item.command.trim() ||
-        (item.timeout_ms !== undefined && (!Number.isSafeInteger(item.timeout_ms) || (item.timeout_ms as number) < 0)) ||
-        (item.dry_run_command !== undefined && (typeof item.dry_run_command !== 'string' || !item.dry_run_command.trim()))) {
-        throw new Error(`invalid recipe: ${id}`);
-      }
-      recipes[id] = { command: item.command,
-        ...(item.dry_run_command === undefined ? {} : { dry_run_command: item.dry_run_command as string }),
-        ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };
-    }
-  }
-  return recipes;
-}
 
 /** Grace between SIGTERM and SIGKILL when a cmd node's process group is stopped (timeout · abort). */
 export const NODE_KILL_GRACE_MS = 5_000; // not-policy: SIGTERM→SIGKILL signal-protocol grace for an exiting process group, not a tunable knob
@@ -968,49 +743,7 @@ function graphRunPath(graphId: string, runId: string, root: string): string {
   return join(root, 'graph-runs', safeSegment(graphId), `${safeSegment(runId)}.json`);
 }
 
-function approvalDecisionPath(state: GraphRunState): string {
-  return `${state.statePath}.${state.path.length}.decision.json`;
-}
 
-function applyRecordedDecision(state: GraphRunState): GraphRunState {
-  if (!state.pending) return state;
-  // A legacy card had no pinned input. Its claim is archived and a fresh card is issued on resume.
-  if (!state.pending.inputSha256) return state;
-  let recorded: { nodeId: string; decision: 'approved' | 'rejected'; outcome?: string; choice?: string; decidedBy?: string; decidedAt: string; inputSha256?: string };
-  try { recorded = JSON.parse(readFileSync(approvalDecisionPath(state), 'utf8')); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return state;
-    throw error;
-  }
-  if (recorded.nodeId !== state.pending.nodeId || !['approved', 'rejected'].includes(recorded.decision) ||
-    typeof recorded.decidedAt !== 'string' || (recorded.decidedBy !== undefined && typeof recorded.decidedBy !== 'string') ||
-    (recorded.outcome !== undefined && (recorded.decision !== 'approved' || recorded.outcome !== 'waived-known-issue' ||
-      state.graphId !== KNOWN_ISSUE_ROUTE.graph || state.pending.nodeId !== KNOWN_ISSUE_ROUTE.approval)) ||
-    (state.pending.decision && state.pending.decision !== recorded.decision) ||
-    (state.pending.outcome && state.pending.outcome !== recorded.outcome) ||
-    (recorded.choice !== undefined && !state.pending.choices?.some(option => option.key === recorded.choice && hitlChoiceDecision(option) === recorded.decision)) ||
-    (state.pending.choices !== undefined && recorded.choice === undefined) ||
-    (state.pending.choice !== undefined && state.pending.choice !== recorded.choice) ||
-    (state.pending.inputSha256 !== undefined && state.pending.inputSha256 !== stableSha256(state.input)) ||
-    (recorded.inputSha256 !== undefined && (recorded.inputSha256 !== stableSha256(state.input) ||
-      recorded.inputSha256 !== state.pending.inputSha256))) {
-    throw new Error(`approval decision mismatch: ${state.graphId}/${state.runId}`);
-  }
-  state.pending = { ...state.pending, ...recorded };
-  return state;
-}
-
-function isS2CorrectionBudget(value: unknown): value is S2CorrectionBudget {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const budget = value as Record<string, unknown>;
-  return Object.keys(budget).sort().join() === 'catalogSnapshotDigest,deadlineAtMs,maxCorrections,maxTotalVisits'
-    && Number.isSafeInteger(budget.maxCorrections) && Number(budget.maxCorrections) > 0
-    && Number(budget.maxCorrections) <= S2_DECLARATION_RULES.limits.maxCorrections
-    && Number.isSafeInteger(budget.maxTotalVisits) && Number(budget.maxTotalVisits) > 0
-    && Number(budget.maxTotalVisits) <= S2_DECLARATION_RULES.limits.maxTotalVisits
-    && Number.isSafeInteger(budget.deadlineAtMs) && Number(budget.deadlineAtMs) > 0
-    && typeof budget.catalogSnapshotDigest === 'string' && /^[a-f0-9]{64}$/u.test(budget.catalogSnapshotDigest);
-}
 
 const VALID_GRAPH_RUN_STATUSES: ReadonlySet<GraphRunState['status']> = new Set([
   'running', 'done', 'failed', 'budget-exceeded', 'awaiting-approval', 'paused', 'cancelled',
@@ -1057,68 +790,9 @@ export function readGraphRun(graphId: string, runId: string, root: string): Grap
   return applyRecordedDecision(restored);
 }
 
-export interface ApprovedGraphNodeInputCheck {
-  graphId: string;
-  runId: string;
-  nodeId: string;
-  /** Dot-separated path within the immutable graph run input, e.g. cloudElastic. */
-  inputPath: string;
-  inputSha256: string;
-  maxAgeMs: number;
-  root?: string;
-  now?: number;
-}
-
-interface ApprovedInputBinding { nodeId: string; inputPath: string; maxAgeMs: number }
-
-function approvedInputBinding(node: GraphNodeSpec): ApprovedInputBinding | undefined {
-  const input = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
-    ? node.input as Record<string, unknown> : undefined;
-  const raw = input?.approvedInput;
-  if (raw === undefined) return undefined;
-  if (!node.recipe.startsWith('cmd:') || !raw || typeof raw !== 'object' || Array.isArray(raw))
-    throw new Error(`invalid approved input binding: ${node.nodeId}`);
-  const binding = raw as Record<string, unknown>;
-  if (Object.keys(binding).sort().join(',') !== 'inputPath,maxAgeMs,nodeId' ||
-    typeof binding.nodeId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(binding.nodeId) ||
-    typeof binding.inputPath !== 'string' || !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(binding.inputPath) ||
-    !Number.isSafeInteger(binding.maxAgeMs) || (binding.maxAgeMs as number) <= 0)
-    throw new Error(`invalid approved input binding: ${node.nodeId}`);
-  return binding as unknown as ApprovedInputBinding;
-}
-
-function graphInputAtPath(input: unknown, path: string): { found: boolean; value?: unknown } {
-  let value = input;
-  for (const key of path.split('.')) {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) return { found: false };
-    value = (value as Record<string, unknown>)[key];
-  }
-  return { found: true, value };
-}
-
 /** Check the saved input, completed HITL visit, and its separate durable decision claim. */
 export function hasApprovedGraphNodeInput(check: ApprovedGraphNodeInputCheck): boolean {
-  try {
-    const { graphId, runId, nodeId, inputSha256, maxAgeMs } = check;
-    const now = check.now ?? Date.now();
-    if (!/^[a-f0-9]{64}$/.test(inputSha256) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0 ||
-      !Number.isFinite(now) || !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(check.inputPath)) return false;
-    const state = readGraphRun(graphId, runId, check.root ?? effectiveInstanceRoot());
-    const pinned = graphInputAtPath(state.input, check.inputPath);
-    if (!pinned.found || stableSha256(pinned.value) !== inputSha256) return false;
-    const index = state.nodes.map(record => record.nodeId).lastIndexOf(nodeId);
-    const record = state.nodes[index];
-    if (index < 0 || !record?.ok || state.path[index] !== nodeId || record.output === undefined || !record.decidedAt) return false;
-    const output = lastJsonObject(record.output);
-    if (output?.outcome !== 'approved' || output.graphId !== graphId || output.runId !== runId ||
-      output.nodeId !== nodeId || output.decidedAt !== record.decidedAt) return false;
-    const decision = JSON.parse(readFileSync(`${state.statePath}.${index + 1}.decision.json`, 'utf8')) as
-      { nodeId?: string; decision?: string; decidedAt?: string; inputSha256?: string };
-    const decidedAt = Date.parse(record.decidedAt);
-    return decision.nodeId === nodeId && decision.decision === 'approved' && decision.decidedAt === record.decidedAt &&
-      decision.inputSha256 === stableSha256(state.input) &&
-      Number.isFinite(decidedAt) && decidedAt <= now && now - decidedAt <= maxAgeMs;
-  } catch { return false; }
+  return hasApprovedGraphNodeInputWithReader(readGraphRun, check);
 }
 
 function persistGraphRun(state: GraphRunState): void {
@@ -1212,132 +886,6 @@ function withRunWriteLock<T>(file: string, work: () => T): T {
   }
 }
 
-interface GraphLoopBudgetLedger {
-  version: 1;
-  runsPerDay: Record<string, Record<string, string[]>>;
-  llmCalls: Record<string, number>;
-}
-
-function readGraphLoopBudgetLedger(file: string, initializedMarker: string): GraphLoopBudgetLedger {
-  try {
-    const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
-    const ledger = value as Partial<GraphLoopBudgetLedger>;
-    if (ledger.version !== 1 || !ledger.runsPerDay || typeof ledger.runsPerDay !== 'object' || Array.isArray(ledger.runsPerDay) ||
-        !ledger.llmCalls || typeof ledger.llmCalls !== 'object' || Array.isArray(ledger.llmCalls)) throw new Error('invalid shape');
-    const runsPerDay = Object.create(null) as GraphLoopBudgetLedger['runsPerDay'];
-    for (const [graphId, rawDays] of Object.entries(ledger.runsPerDay)) {
-      if (!rawDays || typeof rawDays !== 'object' || Array.isArray(rawDays) || Object.values(rawDays).some((runs) =>
-        !Array.isArray(runs) || !runs.every((runId) => typeof runId === 'string'))) throw new Error('invalid daily run entries');
-      runsPerDay[graphId] = Object.assign(Object.create(null), rawDays);
-    }
-    if (Object.values(ledger.llmCalls).some((count) => !Number.isSafeInteger(count) || count < 0)) throw new Error('invalid provider call entries');
-    const safeLedger = { version: 1 as const, runsPerDay, llmCalls: Object.assign(Object.create(null), ledger.llmCalls) };
-    // A ledger may predate the marker (or the process may have crashed between
-    // publishing the first ledger and its marker), so a valid ledger can seed it.
-    ensureGraphLoopBudgetMarker(initializedMarker);
-    return safeLedger;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (existsSync(initializedMarker)) throw new Error(`graph loop budget ledger missing after initialization: ${file}`, { cause: error });
-      return { version: 1, runsPerDay: Object.create(null), llmCalls: Object.create(null) };
-    }
-    throw new Error(`graph loop budget ledger is unreadable: ${file}`, { cause: error });
-  }
-}
-
-function ensureGraphLoopBudgetMarker(file: string): void {
-  if (existsSync(file)) return;
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, '{"version":1}\n', { flag: 'wx' });
-    try { renameSync(temporary, file); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-  } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
-  }
-}
-
-function writeGraphLoopBudgetLedger(file: string, initializedMarker: string, ledger: GraphLoopBudgetLedger): void {
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(ledger)}\n`, { flag: 'wx' });
-    renameSync(temporary, file);
-    ensureGraphLoopBudgetMarker(initializedMarker);
-  } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
-  }
-}
-
-function kstCalendarDay(instant: string): string {
-  const date = new Date(instant);
-  if (!Number.isFinite(date.getTime())) throw new Error('graph loop budget requires a valid run start time');
-  const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
-  const value = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${value.year}-${value.month}-${value.day}`;
-}
-
-function validKstCalendarDay(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-function graphLoopBudget(graph: GraphTemplateSpec): { runsPerDay?: number; llmCalls?: number; wallMs?: number; wallRaw?: string } {
-  // Release graph policies are namespaced in loop.ext; absorb owns this budget contract.
-  const budget = (graph.loop?.budget ?? graph.loop?.ext?.['absorb.budget']) as Readonly<Record<string, unknown>> | undefined;
-  if (!budget) return {};
-  const read = (key: 'runs_per_day' | 'llm_calls'): number | undefined => {
-    const value = budget[key];
-    if (value === undefined) return undefined;
-    if (!Number.isSafeInteger(value) || (value as number) < 1) throw new Error(`loop.budget.${key} must be a positive safe integer`);
-    return value as number;
-  };
-  const runsPerDay = read('runs_per_day');
-  const llmCalls = read('llm_calls');
-  const wallRaw = budget.wall === undefined ? undefined : String(budget.wall).trim();
-  const wallMs = budget.wall === undefined ? undefined : parseLoopWallDurationMs(budget.wall);
-  return {
-    ...(runsPerDay === undefined ? {} : { runsPerDay }),
-    ...(llmCalls === undefined ? {} : { llmCalls }),
-    ...(wallMs === undefined ? {} : { wallMs, wallRaw }),
-  };
-}
-
-function reserveDailyGraphRun(root: string, graphId: string, runId: string, startedAt: string, limit: number): void {
-  const ledgerPath = join(root, 'graph-runs', '.loop-budget-ledger.json');
-  const initializedMarker = join(root, '.graph-loop-budget-ledger.initialized');
-  withRunWriteLock(ledgerPath, () => {
-    const ledger = readGraphLoopBudgetLedger(ledgerPath, initializedMarker);
-    const day = kstCalendarDay(startedAt);
-    const graphDays = ledger.runsPerDay[graphId] ??= Object.create(null) as Record<string, string[]>;
-    const runs = graphDays[day] ??= [];
-    if (runs.includes(runId)) return;
-    if (runs.length >= limit) throw new Error(`loop budget runs_per_day exceeded for ${graphId} on ${day}: ${limit}`);
-    runs.push(runId);
-    writeGraphLoopBudgetLedger(ledgerPath, initializedMarker, ledger);
-  });
-}
-
-function reserveGraphProviderCalls(root: string, scopes: readonly GraphLoopBudgetScope[]): void {
-  const unique = [...new Map(scopes.map((scope) => [`${scope.graphId}\0${scope.runId}`, scope])).values()];
-  if (!unique.length) return;
-  const ledgerPath = join(root, 'graph-runs', '.loop-budget-ledger.json');
-  const initializedMarker = join(root, '.graph-loop-budget-ledger.initialized');
-  withRunWriteLock(ledgerPath, () => {
-    const ledger = readGraphLoopBudgetLedger(ledgerPath, initializedMarker);
-    const keys = unique.map((scope) => [scope, JSON.stringify([scope.graphId, scope.runId])] as const);
-    for (const [scope, key] of keys) {
-      if ((ledger.llmCalls[key] ?? 0) >= scope.llmCalls)
-        throw new Error(`loop budget llm_calls exceeded for ${scope.graphId}/${scope.runId}: ${scope.llmCalls}`);
-    }
-    for (const [, key] of keys) ledger.llmCalls[key] = (ledger.llmCalls[key] ?? 0) + 1;
-    writeGraphLoopBudgetLedger(ledgerPath, initializedMarker, ledger);
-  });
-}
-
 function persistOwnedRun(state: GraphRunState, expected: Partial<Pick<GraphRunState, 'pid' | 'pidStartedAt' | 'stoppedAt' | 'pausedAt' | 'cancelledAt'>>, allowRestart = false): void {
   withRunWriteLock(state.statePath, () => {
     let disk: GraphRunState;
@@ -1353,66 +901,8 @@ function persistOwnedRun(state: GraphRunState, expected: Partial<Pick<GraphRunSt
   });
 }
 
-export interface ExpectedGraphApprovalVisit { nodeId: string; visit: number; outcome?: string }
-
 export function decideGraphApproval(graphId: string, runId: string, decision: 'approved' | 'rejected', by?: string, root = effectiveInstanceRoot(), expected?: ExpectedGraphApprovalVisit, choice?: string): GraphRunState {
-  const state = readGraphRun(graphId, runId, root);
-  if (state.status !== 'awaiting-approval' || !state.pending || state.growthPark || state.pending.decision ||
-      (expected && (state.dryRun || state.pending.nodeId !== expected.nodeId || state.path.at(-1) !== expected.nodeId ||
-        !Number.isSafeInteger(expected.visit) || expected.visit < 1 ||
-        state.path.filter(node => node === expected.nodeId).length !== expected.visit))) {
-    throw new Error(`run is not awaiting an undecided approval: ${graphId}/${runId}`);
-  }
-  if (by !== undefined && !by.trim()) throw new Error('approver name must not be empty');
-  if (!state.pending.inputSha256 || state.pending.inputSha256 !== stableSha256(state.input))
-    throw new Error(`approval input changed since card was shown: ${graphId}/${runId}`);
-  const outcome = expected?.outcome;
-  const choices = state.pending.choices;
-  const pendingNodeId = state.pending.nodeId;
-  if (!choices && snapshotHitlOptionCount(state) >= 3) {
-    debug.log('graph.approval', 'choice-refused', { graphId, runId, nodeId: pendingNodeId, reason: 'choices-unpinned', decision }, { level: 'warn' });
-    throw new Error(`HITL node ${pendingNodeId} paused before its choices were pinned; resume the run once to pin them, then answer with --choice`);
-  }
-  const refuseChoice = (reason: string, message: string): never => {
-    debug.log('graph.approval', 'choice-refused', { graphId, runId, nodeId: pendingNodeId, reason, decision,
-      ...(choice === undefined ? {} : { choice }), options: choices?.length ?? 0 }, { level: 'warn' });
-    throw new Error(message);
-  };
-  let chosen: { key: string; exit: string; default?: boolean } | undefined;
-  if (choice !== undefined) {
-    if (!choices) refuseChoice('no-choices', `HITL choice applies only to nodes with 3+ declared options: ${pendingNodeId}`);
-    if (outcome !== undefined) refuseChoice('outcome-conflict', 'a HITL choice cannot be combined with a named approval outcome');
-    chosen = choices!.find(option => option.key === choice);
-    if (!chosen) refuseChoice('unknown-choice', `unknown HITL choice '${choice}' at ${pendingNodeId}; choose one of: ${choices!.map(option => option.key).join(', ')}`);
-    if (hitlChoiceDecision(chosen!) !== decision)
-      refuseChoice('decision-conflict', `HITL choice '${choice}' records ${hitlChoiceDecision(chosen!)}, not ${decision}`);
-  } else if (choices) {
-    refuseChoice('choice-required', `HITL node ${pendingNodeId} has ${choices.length} options; choose one with --choice <key>: ${choices.map(option => option.key).join(', ')}`);
-  }
-  if (outcome !== undefined) {
-    if (decision !== 'approved' || outcome !== KNOWN_ISSUE_ROUTE.outcome || graphId !== KNOWN_ISSUE_ROUTE.graph ||
-      state.pending.nodeId !== KNOWN_ISSUE_ROUTE.approval || by !== 'OP')
-      throw new Error('named approval outcome is unavailable for this graph, node, or approver');
-    assertReleaseKnownIssueWaiverApproval(state, root);
-  }
-  const recorded = { nodeId: state.pending.nodeId, decision, ...(outcome === undefined ? {} : { outcome }), ...(chosen === undefined ? {} : { choice: chosen.key }), ...(by === undefined ? {} : { decidedBy: by }),
-    decidedAt: new Date().toISOString(), inputSha256: state.pending.inputSha256 };
-  // A card can claim only the visit it names; never derive a later visit's claim path from a fresh read.
-  const decisionPath = approvalDecisionPath(state);
-  const temporary = `${decisionPath}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify(recorded) + '\n', { flag: 'wx' });
-  try {
-    // Hard-link creation is atomic across processes: only the first approver can claim this visit.
-    linkSync(temporary, decisionPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      throw new Error(`run is not awaiting an undecided approval: ${graphId}/${runId}`);
-    }
-    throw error;
-  } finally {
-    unlinkSync(temporary);
-  }
-  return applyRecordedDecision(state);
+  return decideGraphApprovalWithReader(readGraphRun, graphId, runId, decision, by, root, expected, choice);
 }
 
 
@@ -1535,61 +1025,6 @@ function withAdaptiveGraphEdges(graph: GraphTemplateSpec,
     }
   }
   return current;
-}
-
-type ResolvedUnit = ResolvedGraphUnit & { readonly source?: string; readonly shapeHash?: string };
-export const resolveUnit = resolveGraphUnit;
-
-export function validateUnitCalls(graph: GraphTemplateSpec, path: string, ancestors: readonly string[] = [], onMissing?: (call: string) => void): Map<string, ResolvedUnit> {
-  return validateUnitCallsWithResolver(graph, path, ancestors, onMissing, createGraphUnitResolver());
-}
-
-function validateUnitCallsWithResolver(graph: GraphTemplateSpec, path: string, ancestors: readonly string[], onMissing: ((call: string) => void) | undefined,
-  resolve: typeof resolveGraphUnit): Map<string, ResolvedUnit> {
-  if (ancestors.includes(graph.graphId)) throw new Error(`unit cycle: ${[...ancestors, graph.graphId].join(' -> ')}`);
-  assertGraphUnitDepth(graph.graphId, ancestors, 'runner');
-  const result = new Map<string, ResolvedUnit>();
-  for (const node of graph.nodes) {
-    if (node.kind !== 'subgraph' || node.call === undefined) continue;
-    let unit: ResolvedUnit;
-    try { unit = resolve(node.call!, path); } catch (error) {
-      if (error instanceof UnitNotFoundError && onMissing) { onMissing(node.call!); continue; }
-      throw error;
-    }
-    const selectedEntry = node.callEntry ?? unit.template.entryNode;
-    if (!(unit.template.unit?.entries ?? [unit.template.entryNode]).includes(selectedEntry)) {
-      throw new Error(`unit entry mismatch: ${node.nodeId} -> ${selectedEntry}`);
-    }
-    const contract = node.contract!;
-    const edge = graph.edges.find(e => e.from === node.nodeId);
-    if (!unit.template.unit || contract.inputs.length !== unit.template.unit.inputs.length ||
-        contract.inputs.some(key => !unit.template.unit!.inputs.includes(key)) ||
-        contract.outputs.length !== unit.template.unit.outputs.length ||
-        contract.outputs.some(key => !unit.template.unit!.outputs.includes(key)) || edge?.on !== 'outcome' ||
-        !edge.map || Object.keys(edge.map).filter(exit => !(node.input && typeof node.input === 'object' && !Array.isArray(node.input)
-          && Object.hasOwn(node.input, 'optional') && exit === 'skip')).length !== unit.template.unit.exits.length ||
-        (node.input && typeof node.input === 'object' && !Array.isArray(node.input) && Object.hasOwn(node.input, 'optional') && !edge.map.skip) ||
-        unit.template.unit.exits.some(exit => !Object.hasOwn(edge.map!, exit))) {
-      debug.log('graph.unit', 'contract-mismatch', { graphId: graph.graphId, nodeId: node.nodeId, call: node.call });
-      throw new Error(`unit contract mismatch: ${node.nodeId} -> ${node.call}`);
-    }
-    if (node.shape && unit.definition !== 'component') {
-      if (node.callEntry && (node.shape.skip ?? []).includes(node.callEntry))
-        throw new Error(`unit shape cannot skip selected entry: ${node.nodeId} -> ${node.callEntry}`);
-      const shaped = shapeGraphUnit(unit.source ?? readFileSync(unit.path, 'utf8'), unit.template, node.shape, unit.path);
-      unit = { ...unit, template: shaped.template, source: shaped.source, shapeHash: shaped.shapeHash };
-    }
-    if (isSeparateChildRunFanOutNode(node)) {
-      // GRAPH-MAP-CHILD-RUNS: fan_out / map child runs are separate runs, not nested calls under the parent call stack.
-      if (unit.template.graphId !== graph.graphId) {
-        validateUnitCallsWithResolver(unit.template, unit.path, [], onMissing, resolve);
-      }
-    } else {
-      validateUnitCallsWithResolver(unit.template, unit.path, [...ancestors, graph.graphId], onMissing, resolve);
-    }
-    result.set(node.nodeId, unit);
-  }
-  return result;
 }
 
 export async function runGraph(path: string, options: GraphRunOptions = {}): Promise<GraphRunState> {
@@ -2388,11 +1823,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   const ownLoopBudgetScope: GraphLoopBudgetScope[] = loopBudget.llmCalls === undefined ? [] : [{ graphId, runId, llmCalls: loopBudget.llmCalls }];
   const loopBudgetScopes = [...(options.loopBudgetScopes ?? []), ...ownLoopBudgetScope];
   const callLLM = options.deps?.callLLM === undefined ? undefined : async (prompt: string): Promise<string> => {
-    reserveGraphProviderCalls(root, loopBudgetScopes);
+    reserveGraphProviderCalls(root, loopBudgetScopes, withRunWriteLock);
     return options.deps!.callLLM!(prompt);
   };
   const growthLLM = options.deps?.growthLLM === undefined ? undefined : async (prompt: string): Promise<string> => {
-    reserveGraphProviderCalls(root, loopBudgetScopes);
+    reserveGraphProviderCalls(root, loopBudgetScopes, withRunWriteLock);
     return options.deps!.growthLLM!(prompt);
   };
   eventRunState = state;
@@ -3488,7 +2923,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     }
     if (existsSync(statePath)) throw new Error(`run id already exists: ${graphId}/${runId}`);
     if (loopBudget.runsPerDay !== undefined && !state.dryRun && !fanOutDailyBudgetExemptRunIds.has(runId))
-      reserveDailyGraphRun(root, graphId, runId, state.startedAt!, loopBudget.runsPerDay);
+      reserveDailyGraphRun(root, graphId, runId, state.startedAt!, loopBudget.runsPerDay, withRunWriteLock);
     try { writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n', { flag: 'wx' }); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`run id already exists: ${graphId}/${runId}`);
@@ -5301,6 +4736,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
           ? graph.terminalStatus[current]!
           : topLevelTerminalStatus(graph.graphId, current)!);
       if (!graph.unit && current !== 'done' && current !== 'failed') state.reason = current;
+      // RUN-FAILURE-REASON: a run that ends failed always says why (the failing node's reason · else an explicit no-reason marker)
+      else if (state.status === 'failed') state.reason = failedRunReason(state.nodes, current);
       else delete state.reason;
       await emitVisitLifecycle('leave', current, visit, { outcome: ok ? 'ok' : 'fail', reason: 'terminal' });
       persist();

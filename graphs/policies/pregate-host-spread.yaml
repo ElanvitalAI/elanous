@@ -9,6 +9,7 @@ spread:
   review_hand_gate_penalty: 0.35
   dispatch_window_sec: 120
   cores_per_slot: 4
+  min_disk_free_mb: 20480 # same floor as hand_wt_age.hold.free_mb_below
 
 # CHILD-HARNESS-PREGATE-FROM-HOST (0.4.5 P0 · 12-04 01:1x fleet conductor): a child harness (fleet batch capsule) on a gate VM
 # (gcp3 · gcp4 · aws1) cannot ssh to any gate host, so «pregate on the least-loaded host» never runs and its PR stays draft.

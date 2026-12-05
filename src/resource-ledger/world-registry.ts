@@ -69,7 +69,8 @@ export interface SweepRecord { scope: string; at: string; ok: boolean; error: st
 
 export interface WorldView { actors: WorldActor[]; sweeps: SweepRecord[] }
 
-const isWorld = (e: ResourceLedgerEvent | WorldLedgerEvent): e is WorldLedgerEvent => e.event === 'world-actor' || e.event === 'world-sweep' || e.event === 'world-control';
+type FoldedWorldEvent = Exclude<WorldLedgerEvent, { event: 'world-host-proposal' }>;
+const isWorld = (e: ResourceLedgerEvent | WorldLedgerEvent): e is FoldedWorldEvent => e.event === 'world-actor' || e.event === 'world-sweep' || e.event === 'world-control';
 
 /** Pure: fold the lease ledger into the world (state judged against `now`). */
 export function foldWorld(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[], now: Date): WorldView {
@@ -110,7 +111,7 @@ function applySweep(m: Map<string, Mutable>, lastOk: Map<string, string>, e: Wor
 }
 
 /** Ledger lines that touch one actor — its audit trail. */
-export function eventsFor(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[], id: string): WorldLedgerEvent[] {
+export function eventsFor(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[], id: string): FoldedWorldEvent[] {
   return events.filter(isWorld).filter(e => e.event === 'world-actor' ? e.actor.id === id : e.event === 'world-control' ? e.actorId === id
     : (e.appeared.includes(id) || e.gone.includes(id) || id in e.beats));
 }

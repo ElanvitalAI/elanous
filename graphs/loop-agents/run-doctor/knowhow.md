@@ -49,3 +49,15 @@
 - 종류: heuristic
 - 검증: 2026-12-03 참 (src/loop-agent/bodies/run-doctor-full-elan.sim.test.ts S1~S10)
 - 출처: 대표 12-03 16:2x «런닥터 풀 엘란으로» · 16:3x 엘란 지능 계약 · 상태: active
+
+## K-RUN-DOCTOR-DUTY-TICK 내 틱이 늦으면 안쪽 와치독이 먼저 — 나는 수호자의 대리이기도 하다 (2026-12-05)
+- 의무: tick · diagnose (homeostasis) · 대리: GUARDIAN 의 플레이북만(graphs/loop-agents/guardian/homeostasis/*.yaml) · 두뇌는 돌리지 않는다.
+- 증상: last-tick.json 15분+ 정지 · diagnoses.jsonl 4시간+ 정지인데 틱도 멈춤.
+- 먼저 볼 것: eln loop homeostasis status run-doctor · eln loop homeostasis ladder.
+- 처방(힐링): 안쪽 와치독의 재틱 → 재기동(최대 횟수까지). 대리로 들어가면 넘겨받은 브리프(<state>/homeostasis/briefs/guardian.<duty>.md)의 레시피와 플레이북만 따른다 · 단일 기록자 임대를 쥔 동안만 · 수호자 맥박이 3번 연속 정상이면 돌려준다.
+- 하지 말 것: 임대 없이 수호자 의무를 집행하지 않는다 · 발행 가지·컷은 건드리지 않는다(발행 창에도 대행은 계속).
+- 올릴 곳: 한 장의 사람 카드(텔레그램) · COS 는 알림만.
+- 재는 명령: eln loop homeostasis status run-doctor
+- 종류: playbook
+- 검증: 2026-12-05 참 (시뮬 S2 · S6 · S7)
+- 출처: 대표 12-05 08:34 · 상태: active

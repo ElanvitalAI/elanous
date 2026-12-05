@@ -209,6 +209,24 @@ autopsy:
     - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
   default_action: human
 
+# ── infra failure (a host fault is not a goal fault) ────────────────────────────────────────────────────────────────
+# FLEET-INFRA-FAILURE-NO-ATTEMPT (12-05: 157 goals carded · 72 «No space left on device» · 11 «child-harness spawn: Command
+# failed: git …», almost all minih at 100% disk — every one spent an attempt, and recardFixed only re-places while attempts <
+# placement.retry_max, so most were dead). A failure text (envelope summary · a launch's detail · a batch that died) matching a
+# pattern here: the attempt is NOT counted · the host leaves placement for host_cooldown_min (ledger hostHolds · expires by itself)
+# · the goal is placed again on another host. At most requeue_max such re-places per goal, then one card (infra-persistent).
+# Checked before the autopsy classes. `bun src/kit/fleet-conductor/graph-nodes.ts revive-infra` = the one-shot revive of carded
+# goals already dead this way (back to routed, attempts restored to 0).
+infra_failure:
+  patterns:
+    - '(?i)no space left on device'
+    - '\bENOSPC\b'
+    - 'child-harness spawn: Command failed: git '
+    - '(?i)ssh: connect to host \S+ port \d+: (operation timed out|connection timed out|connection refused|no route to host)'
+    - '(?i)ssh: could not resolve hostname'
+  host_cooldown_min: 60
+  requeue_max: 6
+
 # ── pregate (light · on gate hosts by route purpose) ────────────────────────────────────────────────────────────────
 pregate:
   purpose: pregate

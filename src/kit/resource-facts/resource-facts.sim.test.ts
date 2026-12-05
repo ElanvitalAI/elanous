@@ -27,12 +27,12 @@ const tick = () => { clock += FACTS_TTL_MS + 1_000; };
 const facts = () => resourceFacts({ policyFile: policy, ledgerPath: ledger, now: new Date(clock) });
 // msb1 is the least loaded so it wins whenever it is eligible — the hardest case for «stops picking it».
 const LOAD: Record<string, number> = { 'msb1': 0.5, minim5: 3, mbp: 4, 'minih': 5, gcp2: 0.1 }; // Source: R-TST36 synthetic per-host load fixture
-const probe = (h: string): HostProbe => ({ host: h, reachable: true, load1: LOAD[h] ?? 6, ncpu: 10 });
+const probe = (h: string): HostProbe => ({ host: h, reachable: true, load1: LOAD[h] ?? 6, ncpu: 10, diskFreeMb: 30000 });
 
 const CALLERS: Record<string, (p: RoutePurpose) => readonly string[]> = {
   'pickHost': (p) => { const r = pickHost(p, { facts: facts(), probe, leaseFull: new Set() }); return r.host ? [r.host] : []; },
-  'hostsFor': (p) => hostsFor(p, { facts: facts() }),
-  'eln world facts get hosts.<purpose>': (p) => factGet(facts(), `hosts.${p}`) as string[],
+  'hostsFor': (p) => hostsFor(p, { facts: facts(), probe }),
+  'eln world facts get hosts.<purpose>': (p) => factGet(facts(), `hosts.${p}`, probe) as string[],
 };
 const HEAVY: RoutePurpose[] = ['pregate', 'full-gate', 'tsc', 'test-run'];
 

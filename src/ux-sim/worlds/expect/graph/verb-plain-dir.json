@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/VERB-PLAIN-DIR": {
+      "expect": "green",
+      "reason": "A document ask in a plain folder walks make-doc → verify → done: the maker writes an envelope and a sha256 handoff, verify receives it ready and reviews the handed-over copy.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERB-PLAIN-DIR-NO-HANDOFF": {
+      "expect": "green",
+      "reason": "verify in a plain folder with no handoff sends the work back to the maker without asking the reviewer.",
+      "greenSince": "2026-12-06"
+    },
+    "graph/VERB-PLAIN-DIR-CHANGED": {
+      "expect": "green",
+      "reason": "A handed-over file changed after the maker finished is sent back for rework, naming the file.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

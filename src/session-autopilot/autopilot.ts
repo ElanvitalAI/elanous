@@ -69,7 +69,7 @@ export interface AutopilotState {
   /** Self-wake reply fingerprint streak (no change = no progress). */
   noProgress?: { fingerprint: string; count: number };
   /** Runaway back-off: 30-min self wakes until a turn makes progress; one card after 2 h. */
-  backoff?: { since: number; reason: string; cardId?: string };
+  backoff?: { since: number; reason: string; cardId?: string; repairId?: string };
   nextWakeAt?: number;
   wakeId?: string;
   /** Who last changed the switch: 'default' (coordinator boot) · 'tool' · 'slash'. */
@@ -278,12 +278,18 @@ export function coordinatorDriver(state: Pick<AutopilotState, 'turnOrigin' | 'tu
 
 export interface AutopilotDecisionCard { title: string; reason: string; goal: string | undefined; sessionId: string | undefined }
 
+/** CODEX-OWNER-SELF-REFRESH — an auth loop is a repair for the guardian, not a scope question for the person. */
+export interface AutopilotRepairRequest { kind: 'auth'; failureKind: string; count: number; sig: string; seat: string | null; sessionId: string | undefined }
+
 export interface AutopilotDeps {
   file: string;
   now?: () => number;
   log?: (event: string, data: Record<string, unknown>) => void;
   /** Raise the one decision card when a back-off persists 2 h; returns the card id. */
   raiseDecision?: (card: AutopilotDecisionCard) => string | undefined;
+  /** CODEX-OWNER-SELF-REFRESH — the same auth failure AUTOPILOT_RUNAWAY_REPEATS times raises one repair to GUARDIAN at
+   * once (returns the request id); the 2 h scope card is then not raised for that back-off. */
+  raiseRepair?: (request: AutopilotRepairRequest) => string | undefined;
   /** Coordinator seats start ON without a goal (once — an explicit off is persisted and kept). */
   coordinator?: boolean;
   /** GOAL-SET-COORD-BY-OP — this session's seat (the receiver of goal mails) and the federation ladder (read lazily). */
@@ -317,6 +323,8 @@ export interface AutopilotTurnEnd {
   failed: boolean;
   /** Normalized failure text (error / stop reason) — the repeat signature. */
   failureSig?: string;
+  /** Structured failure class — an auth failure kind (NextTuiAuthFailureKind) routes a repeat to repair, not back-off cards. */
+  failureKind?: string;
   /** Requirement / goal continuation still open → wake sooner. */
   openWork?: boolean;
   /** Earliest already-scheduled wake (ms) — present = nothing to arm. */
@@ -1251,7 +1259,22 @@ export function createAutopilot(deps: AutopilotDeps) {
         if (!state.backoff) {
           state = { ...state, backoff: { since: t, reason: runaway } };
           log('backoff', { reason: runaway, goal: state.goal });
-        } else if (!state.backoff.cardId && t - state.backoff.since >= AUTOPILOT_BACKOFF_CARD_AFTER_MS) {
+        }
+        // CODEX-OWNER-SELF-REFRESH — 12-03: OP · TC · UX failed every turn on Codex auth for 2 h; the only action was a
+        //   «keep / turn autopilot off» card to the CEO. An auth loop is a credential repair: GUARDIAN gets it at once.
+        const authLoop = end.failed && end.failureKind !== undefined && (state.failure?.count ?? 0) >= AUTOPILOT_RUNAWAY_REPEATS;
+        if (authLoop && state.backoff && !state.backoff.repairId) {
+          let repairId: string | undefined;
+          try {
+            repairId = deps.raiseRepair?.({ kind: 'auth', failureKind: end.failureKind!, count: state.failure!.count, sig: state.failure!.sig,
+              seat: deps.seat ?? null, sessionId: deps.sessionId });
+          } catch (error) { log('repair-failed', { error: error instanceof Error ? error.message : String(error) }); }
+          state = { ...state, backoff: { ...state.backoff, repairId: repairId ?? 'raise-failed' } };
+          log('auth-repair', { failureKind: end.failureKind, count: state.failure!.count, goal: state.goal, ...(repairId ? { requestId: repairId } : {}) });
+        }
+        if (state.backoff?.repairId && state.backoff.repairId !== 'raise-failed') {
+          // The repair owner holds this back-off — no scope card to the person.
+        } else if (state.backoff && !state.backoff.cardId && t - state.backoff.since >= AUTOPILOT_BACKOFF_CARD_AFTER_MS) {
           let cardId: string | undefined;
           try { cardId = deps.raiseDecision?.({ title: `자율주행 감속 2시간 · ${short(runaway, 50)}`, reason: runaway, goal: state.goal, sessionId: deps.sessionId }); }
           catch (error) { log('decision-failed', { error: error instanceof Error ? error.message : String(error) }); }
@@ -1407,6 +1430,23 @@ export function raiseAutopilotDecision(card: AutopilotDecisionCard): string | un
     raisedBy: { agent: 'autopilot', ...(card.sessionId ? { session: card.sessionId } : {}) },
   });
   return entry.id;
+}
+
+/** Production auth repair — one request mail to GUARDIAN (the resident credential owner), deduped per seat and kind.
+ * Body: seat · failure kind · repeat count only (the fixed public auth text; never provider or credential text). */
+export function raiseAutopilotAuthRepair(request: AutopilotRepairRequest): string | undefined {
+  const { MsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+  const seat = request.seat && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(request.seat) ? request.seat.toUpperCase() : 'OP';
+  const store = new MsgStore();
+  try {
+    const posted = store.post({
+      from: seat, to: 'GUARDIAN', kind: 'request', intent: 'request',
+      refs: [`repair:${request.kind}`, `auth:${request.failureKind}`, `seat:${seat}`],
+      body: `[auth-repair · ${seat}] 같은 인증 실패 ${request.count}회 (${request.failureKind}) — 자율주행 감속. `
+        + `자격 복구: eln provider codex account list · account import/refresh · 주인 호스트 확인. 사람 결정 카드는 올리지 않았다.`,
+    }, { dedupe: true });
+    return String(posted.id);
+  } finally { store.close(); }
 }
 
 /** Production progress card for a near-due goal (decisions raise · category other). */

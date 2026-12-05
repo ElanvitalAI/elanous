@@ -1,0 +1,13 @@
+# ELN-TUI-TYPING-LATENCY (대표 12-05 13:56 «els 안 eln OP 에서 타이핑이 너무 늦다 · 타이핑 불가»)
+# Evidence: seat-state/UX/evidence/ELN-OP-TYPING-LATENCY-1205.md — keys waited behind whole-store reloads during turns.
+# Read by src/tui/typing-latency-policy.ts (a missing or malformed value falls back to the defaults there).
+version: 1
+message_block_reload:
+  # The next store reload during a turn waits this long after the previous reload ENDED ...
+  min_gap_ms: 500
+  # ... or this many times the previous reload's cost, whichever is longer (a slow reload cannot chain into the next).
+  cost_multiplier: 2
+display_snapshot:
+  # The end-of-turn display snapshot is written this long after the turn settles, off the input path
+  # (skipped while a new turn runs — its own settle schedules it again; exit and session switch still write at once).
+  settle_defer_ms: 3000

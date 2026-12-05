@@ -36,7 +36,7 @@ export interface ChildHarnessContinueResult {
 }
 
 // Match an exhausted per-turn tool allowance, not general blockers or ordinary mentions of tools.
-const TOOL_CAP = /도구\s*(?:사용\s*)?(?:호출\s*)?(?:예산|한도|상한|크레딧)[^\n]{0,40}(?:소진|고갈|초과|끊김|중단|닿)|도구\s*호출\s*(?:상한|중단)|tool[- ]call cap|(?:tool|credit)[^\n]{0,40}(?:limit|budget|cap|credit)[^\n]{0,40}(?:exhaust|exceed|reached|deplet)|(?:tool|credit)[^\n]{0,40}(?:exhausted|depleted)/i;
+const TOOL_CAP = /도구\s*(?:사용\s*)?(?:호출\s*)?(?:예산|한도|상한|크레딧)[^\n]{0,40}(?:소진|고갈|초과|끊김|중단|닿)|도구\s*호출\s*(?:상한|중단)|tool[- ]call cap|(?:reached|exceeded|exhausted)[^\n]{0,40}tool(?:[- ]call)?\s+(?:limit|budget|cap)|(?:tool|credit)[^\n]{0,40}(?:limit|budget|cap|credit)[^\n]{0,40}(?:exhaust|exceed|reached|deplet)|(?:tool|credit)[^\n]{0,40}(?:exhausted|depleted)/i;
 
 /** A reply that stopped early: tool-cap exhaustion or an interim report that is not the end. */
 export function childHarnessReplyIsInterim(reply: string): boolean {

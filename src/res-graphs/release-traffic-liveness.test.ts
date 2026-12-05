@@ -9,7 +9,7 @@ import {
   assessHostLiveness,
   rankLocalFallbackHosts,
   readAudit,
-  RESERVE,
+  trafficHostsOf,
   trafficTick,
 } from './release-traffic.js';
 
@@ -20,7 +20,11 @@ function makeTempDir(prefix: string): string {
 describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first fallback', () => {
   const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
-  const hqHost = DEFAULT_HOSTS.find((h) => h.hq)!.host;
+  // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
+  const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
+  const RESERVE = trafficHosts.reserve;
+  // CLOUD-HQ-FORMAL: no default host is the HQ any more — the test declares its own HQ row.
+  const hqHost = DEFAULT_HOSTS.find((h) => h.hq)?.host ?? 'hq-under-test';
 
   test('assessHostLiveness marks offline/unhealthy/reserved/unapproved hosts dead and recovers healthy approved hosts', () => {
     const now = new Date('2026-12-01T14:00:00Z');
@@ -100,6 +104,7 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
       };
       let offline = true;
       const tick = () => trafficTick({
+        hosts: () => trafficHosts,
         root,
         live: true,
         now: () => now,

@@ -25,7 +25,7 @@ import type { ToolRuntime, ToolRuntimeContext } from './types.js';
 const DEFAULT_MAX_RESULTS = 5;
 
 /** Recognised host patterns. `https?` is required so we don't pick
- *  up `~/source/ref/claude-code-fork` — that's a local path,
+ *  up `~/source/ref/example-repo` — that's a local path,
  *  not a remote repo. */
 // Match `https://<host>/owner/repo` optionally followed by `.git`, a
 // slash (for deep links like `/tree/main`), or any non-path character

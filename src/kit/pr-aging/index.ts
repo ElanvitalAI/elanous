@@ -215,6 +215,8 @@ export interface PrTriagePolicy {
   readonly greenStatuses: readonly string[]; readonly readyBase: string;
   readonly pregateFreshHours: number; readonly inactiveDays: number; readonly candidateIdleHours: number;
   readonly closeCellStatuses: readonly string[]; readonly keepLabels: readonly string[];
+  /** Title markers (case-insensitive substrings) that keep a PR like a keep label (land-review-hold.yaml held.title_markers). */
+  readonly keepTitleMarkers: readonly string[];
   readonly incidentSignals: { readonly pregateRedStages: readonly string[]; readonly landRefusals: readonly string[] };
   readonly perRun: { readonly ready: number; readonly close: number; readonly pregate: number };
   readonly pregateJobMaxMin: number;
@@ -249,7 +251,7 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     greenStatuses: names(s, 'triage.', 'green_statuses'), readyBase: s.ready_base,
     pregateFreshHours: num(s, 'triage.', 'pregate_fresh_hours', 1), inactiveDays: num(s, 'triage.', 'inactive_days', 1),
     candidateIdleHours: num(s, 'triage.', 'candidate_idle_hours', 1),
-    closeCellStatuses: names(s, 'triage.', 'close_cell_statuses'), keepLabels: names(s, 'triage.', 'keep_labels'),
+    closeCellStatuses: names(s, 'triage.', 'close_cell_statuses'), keepLabels: names(s, 'triage.', 'keep_labels'), keepTitleMarkers: names(s, 'triage.', 'keep_title_markers').map(m => m.toLowerCase()),
     incidentSignals: { pregateRedStages: names(sig, 'triage.incident_signals.', 'pregate_red_stages'), landRefusals: names(sig, 'triage.incident_signals.', 'land_refusals') },
     perRun: { ready: num(per, 'triage.per_run.', 'ready'), close: num(per, 'triage.per_run.', 'close'), pregate: num(per, 'triage.per_run.', 'pregate') },
     pregateJobMaxMin: num(s, 'triage.', 'pregate_job_max_min', 1),
@@ -331,7 +333,8 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     const age = ageHours(p, nowMs);
     const green = greenOf(p, pol);
     const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
-    if (keepLabel || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : 'land hold'); continue; }
+    const keepTitle = pol.keepTitleMarkers.find(m => p.title.toLowerCase().includes(m));
+    if (keepLabel || keepTitle || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : keepTitle ? `title ${keepTitle}` : 'land hold'); continue; }
     const dup = supersededBy.get(p.pr);
     if (dup) {
       const evidence = `same ${dup.kind} ${dup.id} · ${dup.why}`;
@@ -379,7 +382,7 @@ export interface TriageKpi {
 export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {}): TriageKpi {
   const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
-  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)); // a kept PR is never acted on — not counted as waiting
+  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m)); // a kept PR is never acted on — not counted as waiting
   const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
   const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;
   const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length };

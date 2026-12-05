@@ -6,7 +6,7 @@
 //   4. Synthetic E4 2h compressed repetition (24 × 5m rounds, 100 real tool children + pre-exec handoffs) → <defunct> = 0.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -18,6 +18,7 @@ import {
   parseDirectChildrenPs,
   parsePreExecChildPids,
   preparePreExecReap,
+  readDirectChildrenFromProc,
   reapExactPid,
   registerOwnedChildPid,
   type DirectChildSnapshot,
@@ -362,4 +363,36 @@ process.exit(2);
       simReaper.stop();
     }
   }, 60_000);
+});
+
+// ELN-TUI-TYPING-LATENCY — Linux reads its children from /proc instead of a synchronous `ps -ax` of the whole host.
+describe('readDirectChildrenFromProc', () => {
+  test('lists children of every thread with their state; a zombie is Z; a vanished child is skipped', () => {
+    const proc = mkdtempSync(join(tmpdir(), 'fake-proc-'));
+    try {
+      mkdirSync(join(proc, '100', 'task', '100'), { recursive: true });
+      mkdirSync(join(proc, '100', 'task', '101'), { recursive: true });
+      writeFileSync(join(proc, '100', 'task', '100', 'children'), '205 201 ');
+      writeFileSync(join(proc, '100', 'task', '101', 'children'), '203\n');
+      mkdirSync(join(proc, '201')); writeFileSync(join(proc, '201', 'stat'), '201 (sleep) S 100 1 1');
+      mkdirSync(join(proc, '205')); writeFileSync(join(proc, '205', 'stat'), '205 (odd ) name) Z 100 1 1');
+      // 203 has no stat: it was reaped between the reads
+      expect(readDirectChildrenFromProc(100, proc)).toEqual([
+        { pid: 201, stat: 'S', zombie: false },
+        { pid: 205, stat: 'Z', zombie: true },
+      ]);
+    } finally {
+      rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
+  test('no children files (kernel without CONFIG_PROC_CHILDREN) → null, so the ps read runs', () => {
+    const proc = mkdtempSync(join(tmpdir(), 'fake-proc-'));
+    try {
+      mkdirSync(join(proc, '100', 'task', '100'), { recursive: true });
+      expect(readDirectChildrenFromProc(100, proc)).toBeNull();
+    } finally {
+      rmSync(proc, { recursive: true, force: true });
+    }
+  });
 });

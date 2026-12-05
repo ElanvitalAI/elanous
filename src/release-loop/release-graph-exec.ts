@@ -152,9 +152,13 @@ export const SECURITY4_ENV = 'ELANOUS_RELEASE_GRAPH_SECURITY4';
 
 function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 
-/** Build the cut's version rewrite; tolerate a stale main dev version but fail loudly when no dev version exists. */
+/**
+ * Build the cut's version rewrite; tolerate a stale main dev version but fail loudly when no dev version exists.
+ * Only the own-version fields move: a JSON `"version": "X.Y.Z-dev.N"` value and the ACP registry `"elanous@X.Y.Z-dev.N"`
+ * package pin. A dependency such as `"@typescript/native-preview": "7.0.0-dev.20260707.2"` is never touched (0.4.5 cut).
+ */
 export function releaseCutVersionBumpCommand(version: string, files: readonly string[]): string {
-  const perl = String.raw`$n += s/\d+\.\d+\.\d+-dev\.\d+/$ENV{ELANOUS_RELEASE_VERSION}/g; END { die "RELEASE_CUT_ZERO_MATCH: no X.Y.Z-dev.N version found in cut manifests\n" unless $n }`;
+  const perl = String.raw`$n += s/("version"\s*:\s*"|"elanous@)\d+\.\d+\.\d+-dev\.\d+(")/$1$ENV{ELANOUS_RELEASE_VERSION}$2/g; END { die "RELEASE_CUT_ZERO_MATCH: no X.Y.Z-dev.N version found in cut manifests\n" unless $n }`;
   return `ELANOUS_RELEASE_VERSION=${q(version)} perl -pi -e ${q(perl)} ${files.map(q).join(' ')}`;
 }
 
@@ -387,7 +391,7 @@ export interface Detected { at: string; evidence: string }
  * worktree HEAD is cut.sha → the graph's cut step is «already cut» (no second worktree add · the 11-30 0.3.40 exit 128);
  * `busy` = half a cut (worktree without cut.sha · cut.sha without worktree · HEAD ≠ cut.sha) → the graph waits, one card.
  */
-export type HandCut = { kind: 'adopt'; sha: string; worktree: string; ref: string } | { kind: 'busy'; worktree: string; reason: string };
+export type HandCut = { kind: 'adopt'; sha: string; worktree: string; ref: string } | { kind: 'busy' | 'reject'; worktree: string; reason: string };
 
 export interface ExecDeps {
   now(): Date;
@@ -432,10 +436,27 @@ export function cutWorktree(version: string, opts: (PlanOptions & PlanPaths & { 
  * RELEASE-CUT-TRIGGER-OWNER ③ default probe: `<release home>/cut.sha` ⊕ the cut worktree. Both, with the worktree HEAD = cut.sha
  * → adopt; neither → null (the cut step runs); anything in between → busy (never a second `git worktree add` over it).
  */
-export function defaultHandCut(opts: { repo?: string; worktree?: (version: string) => string; head?: (worktree: string) => string | null } = {}) {
+export function defaultHandCut(opts: { repo?: string; worktree?: (version: string) => string; head?: (worktree: string) => string | null; verify?: (worktree: string, sha: string) => string | null } = {}) {
   const head = opts.head ?? ((wt: string) => {
     const r = spawnSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
     return r.status === 0 ? String(r.stdout).trim() || null : null;
+  });
+  const verify = opts.verify ?? ((wt: string, sha: string): string | null => {
+    const git = (args: string[]) => {
+      const r = spawnSync('git', ['-C', wt, ...args], { encoding: 'utf8', timeout: 10_000, maxBuffer: 10 * 1024 * 1024 });
+      if (r.status !== 0 || r.error) throw new Error(`git ${args[0]} failed: ${r.error?.message ?? r.stderr}`);
+      return r.stdout;
+    };
+    try {
+      const diff = git(['diff', '--no-ext-diff', '--no-color', `${sha}^`, sha, '--', 'package.json']);
+      const before = JSON.parse(git(['show', `${sha}^:package.json`]));
+      const after = JSON.parse(git(['show', `${sha}:package.json`]));
+      for (const key of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies', 'overrides', 'resolutions']) {
+        const canonical = (value: unknown): string => JSON.stringify(value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value ?? null);
+        if (canonical(before[key]) !== canonical(after[key])) return `package.json ${key} changed in release commit:\n${diff}`;
+      }
+      return null;
+    } catch (e) { return `cannot verify release commit package.json diff: ${String(e)}`; }
   });
   return (version: string, state: RunState): HandCut | null => {
     const wt = opts.worktree ? opts.worktree(version) : cutWorktree(version, opts.repo ? { repo: opts.repo } : {});
@@ -447,6 +468,8 @@ export function defaultHandCut(opts: { repo?: string; worktree?: (version: strin
     if (!sha) return { kind: 'busy', worktree: wt, reason: 'the cut worktree exists without cut.sha (a hand cut in progress?)' };
     const h = (head(wt) ?? '').toLowerCase();
     if (h !== sha) return { kind: 'busy', worktree: wt, reason: `worktree HEAD ${h.slice(0, 12) || 'unreadable'} ≠ cut.sha ${sha.slice(0, 12)}` };
+    const reason = verify(wt, sha);
+    if (reason) return { kind: 'reject', worktree: wt, reason };
     return { kind: 'adopt', sha, worktree: wt, ref: `cut.sha ${sha.slice(0, 12)} · worktree ${wt}` };
   };
 }
@@ -916,7 +939,8 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       // RELEASE-CUT-TRIGGER-OWNER ③ — a cut already in place (hand cut) is the cut: adopt it, never a second worktree add.
       if (step.id === 'cut' && state.kind !== 'rehearsal' && !state.hardStop && deps.handCut) {
         let hc: HandCut | null = null;
-        try { hc = deps.handCut(version, state); } catch (e) { log({ kind: 'hand-cut-probe-error', step: step.id, error: String(e) }); }
+        try { hc = deps.handCut(version, state); } catch (e) { stop(step.id, 'hand-cut', `hand cut verification failed: ${String(e)}`); break; }
+        if (hc?.kind === 'reject') { stop(step.id, 'hand-cut', hc.reason); break; }
         if (hc?.kind === 'adopt') {
           if (mode === 'live') {
             const cutJson = join(dirname(state.prepDir), 'cut.json');

@@ -347,12 +347,13 @@ async function sizeBodies(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const heavy = w.pool.launch(env(2, { size: { sizeClass: 'small', expectedRamMb: 16000 } }));
   const tooBig = w.pool.launch(env(3, { size: { sizeClass: 'big', sizeReasons: ['radius_files 52 ≥ 40', 'done_when_clauses 5 ≥ 3'] } }));
   const human = w.pool.launch(env(4, { size: { humanInLoop: true } }));
+  const indivisible = w.pool.launch(env(5, { size: { sizeClass: 'big', sizeReasons: ['radius_files 52 ≥ 40'], indivisible: true } }));
   const bodies = Object.fromEntries(w.pending.map((p) => [p.env.taskId, p.body.kind]));
   await w.drain();
   return first(
-    same('bodies by size', bodies, { t01: 'hand-tab', t02: 'pod', t04: 'hand-tab' }),
-    same('too big → decompose first, not run', [tooBig, big.accepted, heavy.accepted, human.accepted], [{ accepted: false, taskId: 't03', reason: 'decompose first — big (radius_files 52 ≥ 40 · done_when_clauses 5 ≥ 3)' }, true, true, true]),
-    contractEnd(w, 3),
+    same('bodies by size', bodies, { t01: 'hand-tab', t02: 'pod', t04: 'hand-tab', t05: 'hand-tab' }),
+    same('too big → decompose first, not run', [tooBig, big.accepted, heavy.accepted, human.accepted, indivisible.accepted], [{ accepted: false, taskId: 't03', reason: 'decompose first — big (radius_files 52 ≥ 40 · done_when_clauses 5 ≥ 3)' }, true, true, true, true]),
+    contractEnd(w, 4),
   );
 }
 async function mixedPlan(ctx: SimWorldScenarioContext): Promise<Outcome> {
