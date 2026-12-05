@@ -2,8 +2,8 @@
 // tick (≤ 2 min · trigger guardian-pulse) that only aggregates the world (host load/ncpu · supervisor heartbeats), keeps the
 // sub-agent KPI table, decides which sub-agent to spawn (event or cadence — one spawn line each, the parent reaps) and makes
 // the final load-switch decision (writes the route the 임대관 proposed). The heavy work runs inside the sub-agents.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
@@ -38,6 +38,9 @@ export interface PulseDeps {
   /** LAND-LANE-ROOM-BY-CAPACITY: write this pulse's probes into the hosts' world rows (hosts.ts writeHostFacts · health · load1 ·
    *  ncpu · leases · factsAt) — kit/resource-facts and the land lane read them · absent = not written (sims). Returns rows written. */
   hostFacts?(probes: readonly HostProbe[]): number;
+  /** HAND-WORKTREE-AGE-HYGIENE (macrophage `hand-wt-age` step): every host's last hand tree pass ⊕ the next one started there ⊕ the
+   *  disk hold written into its world row (hosts.ts handDiskSweep) · absent / null = no rows (unknown). */
+  handDisk?(): readonly import('../kit/reap/hand-wt-age.js').HandDiskRow[] | null;
   /** <state>/status/llm-usage.json (#40354) — null = none yet */
   fuelSnapshot(): UsageSnapshot | null;
   /** one bounded `eln usage status-cache` (the 연료관 refreshes a stale snapshot) */
@@ -256,6 +259,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   let exposures: ExposureIn[] | null = null;
   const scan = (): ExposureIn[] => (exposures ??= d.scanSecrets());
   let reapRows: Row[] | null = null;
+  let handDiskRows: Row[] | null = null;
   // REMOTE-CRED-MIRROR-FRESH sensors: the owner's own codex homes (names · exp · last_refresh) vs each remote tab host's disk
   const ownerAccounts = (): OwnerAccount[] => creds.flatMap(c => { const a = ownerAccountName(c.provider); return a ? [{ account: a, expiresAt: c.expiresAt, lastRefresh: c.lastRefresh, connected: c.connected }] : []; });
   const remotePolicy = () => ({ minLeftH: gp('remote_cred_min_left_h'), lagMin: gp('remote_cred_lag_min'), leaseRenewBeforeH: gp('remote_lease_renew_before_h') });
@@ -361,6 +365,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (kind === 'keys') return [{ kind, id: 'credentials', owner: null, status: 'ok', facts: { value: judgeKeys(world, scan()).value, soon: unrefreshedSoon(creds, nowMs, gp('key_refresh_before_h')).map(credentialId) } }];
     if (kind === 'exposure') return scan().map(x => ({ kind, id: `${x.store}:${x.rowId}`, owner: null, status: 'exposed', facts: { ...x, prefixLen: x.prefix.length } }));
     if (kind === 'reap-host') return reapRows;
+    if (kind === 'hand-disk-host') return handDiskRows;
     if (kind === 'remote-credential') return remoteRows();
     if (kind === 'owner-account') {
       if (!d.accountTag) return null;
@@ -560,6 +565,20 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       });
       return { facts: { n, byHost: Object.entries(r.reaped).map(([k, v]) => `${k} ${v}`).join(' '), left: r.kpi.orphansOver2h - n }, log: n ? [`reaped ${n}`] : [] };
     },
+    // HAND-WORKTREE-AGE-HYGIENE — harvest every host's last hand tree pass, start the next, hold / release its world row
+    'hand-wt-age': () => {
+      if (!d.handDisk) return null;
+      let got: readonly import('../kit/reap/hand-wt-age.js').HandDiskRow[] | null; try { got = d.handDisk(); } catch { got = null; }
+      if (!got) return null;
+      handDiskRows = got.map(r => ({ kind: 'hand-disk-host', id: r.host, owner: null, status: r.status, facts: { ...r.facts, change: r.change, holdSince: r.hold?.since ?? null } }));
+      for (const r of got) if (r.facts.removed || r.change !== 'none') smart?.record({ action: 'hand-wt-age', target: r.host, kind: 'host', ok: r.status !== 'held', line: `${r.status} free ${r.facts.freeMbNow ?? '?'}MB · removed ${r.facts.removed} · salvaged ${r.facts.salvaged}` });
+      const mb = (b: number) => Math.round(b / 2 ** 20);
+      return { facts: {
+        hosts: got.length, held: got.filter(r => r.status === 'held').map(r => r.host).join(' '), heldN: got.filter(r => r.status === 'held').length,
+        freedMb: got.reduce((a, r) => a + mb(r.facts.freedBytes), 0), removed: got.reduce((a, r) => a + r.facts.removed, 0),
+        byHost: got.map(r => `${r.host} ${r.facts.freeMbNow ?? '?'}MB${r.facts.removed ? `(-${r.facts.removed})` : ''}`).join(' '),
+      }, log: got.filter(r => r.change !== 'none' && r.change !== 'kept').map(r => `${r.change} ${r.host}`) };
+    },
     // LLM-PHASE-BY-GUARDIAN — levels ⊕ phase ⊕ floor overrides ⊕ CEO card (fuel-phase-run.ts) · no phase ports = not run
     'phase-set': () => {
       if (!phasePorts) return null;
@@ -736,6 +755,14 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       if (Object.keys(actedNow).some(x => x.startsWith(`${organ}:`))) continue;
       declined[organ] = cands.length ? `${cands.length} 후보가 있으나 이번 맥박에 안 돎(쿨다운·사다리 재시도 대기)` : `올릴 호스트 없음 — ${seen.map(r => `${r.id} ${String(r.facts.why)}`).join(' · ').slice(0, 300) || `${sensor.kind} 행 없음`}`;
     }
+    // Graph organs (elan.contract.graph_organs): a procedure graph acts and writes its organ file — its acts and declines join this pulse.
+    // A graph run is reported once: the run times already read live in organs/seen.json (the act is stamped on the first pulse that sees it).
+    const seenPath = join(agentHome, 'organs', 'seen.json');
+    const seen = (() => { try { return JSON.parse(readFileSync(seenPath, 'utf8')) as Record<string, string>; } catch { return {}; } })();
+    const g = (require('../kit/elan-resident/contract.js') as typeof import('../kit/elan-resident/contract.js')).readGraphOrgans(contract?.graphOrgans, agentHome, nowMs, gp('elan_kpi_max_age_min'), seen);
+    for (const k of Object.keys(g.acted)) actedNow[k] = at;
+    if (Object.keys(contract?.graphOrgans ?? {}).length) { mkdirSync(dirname(seenPath), { recursive: true }); writeFileSync(seenPath, JSON.stringify(g.seen)); }
+    for (const [organ, why] of Object.entries(g.declined)) declined[organ] ??= why;
   } catch (e) { declined['contract-organs'] = `organ pass threw ${String(e).slice(0, 120)}`; }
   // ④ final load-switch decision: the body writes the route the 임대관 proposed (RES policy = thresholds; money = OP)
   const route = proposedRoute as ReturnType<typeof pickHost> | null;
@@ -874,6 +901,16 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       return rf.pulseProbeHosts(rf.resourceFacts().hosts).map(h => probeHost(h));
     },
     hostFacts: (probes) => (require('./hosts.js') as typeof import('./hosts.js')).writeHostFacts(probes, now),
+    // HAND-WORKTREE-AGE-HYGIENE: every sanitized host (the macrophage's own host set · a reserved host too — it must come back)
+    handDisk: () => {
+      const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+      const hs = require('./hosts.js') as typeof import('./hosts.js');
+      const { hostname } = require('node:os') as typeof import('node:os');
+      const me = new Set([hostname().split('.')[0]!.toLowerCase()]);
+      try { const n = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName(); if (n) me.add(n); } catch { /* OS hostname */ }
+      return (require('../kit/reap/hand-wt-age.js') as typeof import('../kit/reap/hand-wt-age.js')).sweepHandDisk(rf.sanitizeHosts(rf.resourceFacts().hosts),
+        { isLocal: (h) => me.has(h), actorOf: (h) => ({ id: `${hs.isPaid(h) ? 'vm' : 'host'}:${h}`, kind: hs.isPaid(h) ? 'vm' : 'host' }), now });
+    },
     fuelSnapshot: () => {
       try {
         const u = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');

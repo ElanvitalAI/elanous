@@ -101,13 +101,16 @@ scale:
   per_host: $policies.scale_per_host
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: greens_per_hour, at_least: $policies.greens_per_hour_min, unit: /h, from: kpi.greensLastHour }
-  - { name: judge_queue_median_wait, at_most: $policies.judge_queue_median_wait_max_min, unit: min, from: kpi.judgeQueueMedianWaitMin }   # PIPELINE-RNR: 판정 단계 KPI 측정
-  - { name: frozen_hands, at_most: $policies.frozen_hands_max, from: frozenHands }
-  - { name: hand_answer_sla, at_most: $policies.hand_answer_sla_min, unit: min }
-  - { name: live_wait_cells, at_most: $policies.live_wait_cells_max, from: kpi.liveWaitCells }   # src/kit/principles-lint liveWaitCellCount
-  - { name: judge_capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
+  - { name: greens_per_hour, tier: primary, at_least: $policies.greens_per_hour_min, unit: /h, from: kpi.greensLastHour }
+  - { name: judge_queue_median_wait, tier: info, at_most: $policies.judge_queue_median_wait_max_min, unit: min, from: kpi.judgeQueueMedianWaitMin }   # PIPELINE-RNR: 판정 단계 KPI 측정
+  - { name: frozen_hands, tier: info, at_most: $policies.frozen_hands_max, from: frozenHands }
+  - { name: hand_answer_sla, tier: info, at_most: $policies.hand_answer_sla_min, unit: min }
+  - { name: live_wait_cells, tier: info, at_most: $policies.live_wait_cells_max, from: kpi.liveWaitCells }   # src/kit/principles-lint liveWaitCellCount
+  - { name: judge_capsule_success_ratio, tier: info, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
 # JUD-LOOP-STANDARDS (대표 11-30 18:4x): the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml (criteria ·
 # HOLD · veto · objections) — the butler executes that table; outside it = ONE card to the ladder's L0 (OP) · 대표 only via OP.
 never_auto: &never

@@ -3,7 +3,7 @@
 // Done when: a timeout red is retried by the brain and lands · a red that names the car's own type error is the culprit · with
 //            no brain the v1 heuristic decides (deterministic fallback).
 // Done when: a culprit goes through autopsy@1, one lesson line is written and a later car on the same path rides with a lower p.
-// Done when: security review PASS boards · FAIL without a security-4 defect boards · a real security-4 defect is a stacked-fix
+// Done when: security review PASS boards · FAIL blocks its head (LAND-TRAIN-HOLD-REVIEW-REQUIRED 12-05) · a real security-4 defect is a stacked-fix
 //            HOLD · a security car with no review door reaches the human node (the run ends awaiting approval) · a review with no
 //            verdict (reviewer down) is transport: the car parks with a backoff, no card (LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP).
 // Done when: the train manager shrinks trains after main-red in the run ledger and moves shards off a failing host.
@@ -150,7 +150,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-V2-SECURITY-REVIEW',
-    title: 'security review: PASS boards · FAIL without a security-4 defect boards · a real security-4 defect is a stacked-fix HOLD',
+    title: 'security review: PASS boards · FAIL parks its head (no overruling · 12-05) · a real security-4 defect is a stacked-fix HOLD',
     async run(ctx) {
       const queue = [car(1201, ['src/auth/a.ts']), car(1202, ['src/auth/b.ts']), car(1203, ['src/auth/c.ts']), car(1204, ['src/plain/d.ts'])];
       const security: Record<number, ReviewResult> = {
@@ -160,8 +160,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
       const { res, fixes } = await run(ctx, queue, { security });
       ctx.recorder.event('security-review', { ...brief(res), fixes });
-      if (res.status !== 'done' || prs(res.landed) !== '1201,1202,1204' || fixes.join(',') !== '1203' || prs(res.sentBack) !== '1203' || res.human.length)
-        return fail('review routing wrong', 'lands 1201,1202,1204 · 1203 stacked-fix HOLD · nobody for a person', { ...brief(res), fixes });
+      const parked1202 = res.sentBack.find((s) => s.pr === 1202)?.park;
+      if (res.status !== 'done' || prs(res.landed) !== '1201,1204' || fixes.join(',') !== '1203' || prs(res.sentBack) !== '1202,1203' || !parked1202 || parked1202.head !== queue[1]!.head || res.human.length)
+        return fail('review routing wrong', 'lands 1201,1204 · 1202 FAIL parked on its head · 1203 stacked-fix HOLD · nobody for a person', { ...brief(res), fixes });
       return { ok: true };
     },
   },

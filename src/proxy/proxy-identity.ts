@@ -42,7 +42,7 @@ export const AGENT_ANCESTOR_NAMES: readonly string[] = ['claude', 'codex', 'grok
 const LAUNCHER_NAMES: ReadonlySet<string> = new Set(['bun', 'node']);
 
 /** Operations the verified proxy may perform with OP's operator authority. */
-export const PROXY_ALLOWED_OPS = ['update-all', 'update-seat', 'seat-control', 'els-act', 'els-close-unowned', 'seat-assign', 'land-unhold', 'release-graph-run', 'config-set'] as const;
+export const PROXY_ALLOWED_OPS = ['update-all', 'update-seat', 'seat-control', 'els-act', 'els-close-unowned', 'seat-assign', 'land-unhold', 'land-waive-review', 'release-graph-run', 'config-set'] as const;
 export type ProxyOp = typeof PROXY_ALLOWED_OPS[number];
 /** Never through the proxy, whatever the grant says. */
 export const PROXY_DENIED_OPS = ['paid-vm', 'secret', 'jud-veto', 'force-push', 'merge', 'pkill', 'crown-directive'] as const;

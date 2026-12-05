@@ -3,7 +3,8 @@
 // 원장 이벤트 구동·버스트 병합 · busy→idle 전환 같은 watcher 재확인 · 시작 회차 pending 후속 회차 ·
 // 주입 없는 기본 runtime 판별(실제 자리 레지스트리 파일) · 에피소드 원칙 · 읽기 실패 생존을 함께 잠근다.
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { openMsgStore } from '../msg/msg-store.js';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetEffectiveInstanceRoot } from '../instance/resolve.js';
@@ -69,6 +70,25 @@ function depsWith(unread: () => number, extra: Partial<MailWakeDeps> = {}): Mail
 }
 
 describe('ELS-CODEX-SEAT-MAIL-WAKE', () => {
+  test('real ledger rings successive seats without relying on WAL directory events', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mailwake-real-'));
+    const ledgerPath = join(root, 'messages.db');
+    const store = openMsgStore(ledgerPath);
+    const { core, sends } = fakeCore([{ pane: 'p-jud', seat: 'JUD' }, { pane: 'p-op', seat: 'OP' }]);
+    const watcher = startMailWakeWatcher(core, { ledgerPath, runtimeOf: () => 'codex' });
+    const waitFor = async (condition: () => boolean) => {
+      for (let i = 0; i < 70 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      expect(condition()).toBe(true);
+    };
+    try {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      store.post({ from: 'JUD-B', to: 'JUD', body: 'one' });
+      await waitFor(() => sends.some(s => s.pane === 'p-jud'));
+      store.post({ from: 'JUD', to: 'OP', body: 'two' });
+      await waitFor(() => sends.some(s => s.pane === 'p-op'));
+      expect(sends.map(s => s.pane)).toEqual(['p-jud', 'p-op']);
+    } finally { watcher.stop(); store.close(); rmSync(root, { recursive: true, force: true }); }
+  }, 20000);
   test('완수선: 안 읽은 우편 1통 → idle codex 자리에 «우편 확인» 노크 → turn started(60초 안)', async () => {
     let unread = 0;
     const { core, sends } = fakeCore([{ pane: 'wJUD:p1', seat: 'JUD' }]);

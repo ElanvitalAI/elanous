@@ -29,7 +29,9 @@ export const LOOP_HARD_STALL_MS = 30_000;
 const HEARTBEAT_MS = 1_000;
 
 /** Phase names shared with the worker through one Int32 slot (index = code). */
-export const LOOP_PHASES = ['idle', 'render', 'render:history', 'render:paint', 'render:vanish', 'keys', 'turn', 'boot'] as const;
+// 'reload' (ELN-TUI-TYPING-LATENCY) = a session store reload outside a frame. Appended last: the off-loop worker reads
+// the phase by index.
+export const LOOP_PHASES = ['idle', 'render', 'render:history', 'render:paint', 'render:vanish', 'keys', 'turn', 'boot', 'reload'] as const;
 export type LoopPhase = typeof LOOP_PHASES[number];
 
 /** Shared slots: [0] heartbeat (ms since `base`) · [1] phase code · [2] armed (1 = restart allowed). */
@@ -82,6 +84,23 @@ export function createLoopWatchdog(opts: LoopWatchdogOptions): LoopWatchdog {
   const clearIntervalFn = opts.clearIntervalFn ?? ((timer) => clearInterval(timer as ReturnType<typeof setInterval>));
   let current: LoopPhase = 'boot';
   let stalledPhase: LoopPhase = 'boot';
+  // ELN-TUI-TYPING-LATENCY — a heartbeat stall names the phase that held the loop longest since the previous beat.
+  // The old label was the last non-idle phase, so a block outside every phase (e.g. a store reload in the turn
+  // child's line loop) was reported as the render sub-phase that ran before it (`render:vanish`).
+  let phaseEnteredAt = now();
+  let phaseTimeSinceBeat = new Map<LoopPhase, number>();
+  const notePhaseTime = (t: number): void => {
+    phaseTimeSinceBeat.set(current, (phaseTimeSinceBeat.get(current) ?? 0) + Math.max(0, t - phaseEnteredAt));
+    phaseEnteredAt = t;
+  };
+  const dominantPhaseSinceBeat = (t: number): LoopPhase => {
+    notePhaseTime(t);
+    let best: LoopPhase = current;
+    let bestMs = -1;
+    for (const [name, ms] of phaseTimeSinceBeat) if (ms > bestMs) { best = name; bestMs = ms; }
+    phaseTimeSinceBeat = new Map();
+    return best;
+  };
   let consecutive = 0;
   let isDegraded = false;
   let lastStallAt = -Infinity;
@@ -97,16 +116,16 @@ export function createLoopWatchdog(opts: LoopWatchdogOptions): LoopWatchdog {
     try { opts.log(LOOP_STALL_CATEGORY, event, data); } catch { /* observability is fail-open */ }
   };
 
-  const sample = (ms: number): void => {
+  const sample = (ms: number, phaseName: LoopPhase = stalledPhase): void => {
     if (disposed) return;
     const t = now();
     if (ms > stallMs) {
       consecutive += 1;
       lastStallAt = t;
-      safeLog('stall', { ms: Math.round(ms), phase: stalledPhase, consecutive, degraded: isDegraded });
+      safeLog('stall', { ms: Math.round(ms), phase: phaseName, consecutive, degraded: isDegraded });
       if (!isDegraded && consecutive >= consecutiveLimit) {
         isDegraded = true;
-        safeLog('degraded', { ms: Math.round(ms), phase: stalledPhase, consecutive });
+        safeLog('degraded', { ms: Math.round(ms), phase: phaseName, consecutive });
         try { opts.onDegrade?.(); } catch { /* the degrade hook must not break the loop */ }
       }
       return;
@@ -126,12 +145,13 @@ export function createLoopWatchdog(opts: LoopWatchdogOptions): LoopWatchdog {
     const drift = t - lastBeat - heartbeatMs;
     lastBeat = t;
     beatShared();
-    sample(Math.max(0, drift));
+    sample(Math.max(0, drift), dominantPhaseSinceBeat(t));
   }, heartbeatMs);
   timer.unref?.();
 
   return {
     phase(name) {
+      notePhaseTime(now());
       current = name;
       if (name !== 'idle') stalledPhase = name;
       if (shared) Atomics.store(shared, SLOT_PHASE, Math.max(0, LOOP_PHASES.indexOf(name)));

@@ -79,11 +79,19 @@ export function contractKpiReadings(kpis: readonly AgentKpi[], home: string, now
     if (!k.from) return { ...base, reading: unobservable(`agent.yaml kpis.${k.name} 에 from: 없음 — 읽을 파일 없음`) };
     const name = k.fromFile ?? TICK_FILE;
     const f = load(name);
-    if ('why' in f) return { ...base, reading: unobservable(f.why) };
+    // The world guide is a required observation receipt. Preserve ordinary reasoned unknowns as non-defects;
+    // only failures of this specific source are contract observation defects.
+    const requiredGuide = name === 'world-guide.json' && k.name === 'world_guide_age_min';
+    const unavailable = (why: string) => ({ ...base, reading: unobservable(why), ...(requiredGuide ? { observationDefect: true } : {}) });
+    if ('why' in f) return unavailable(f.why);
+    const error = f.json && typeof f.json === 'object' ? (f.json as { error?: unknown }).error : undefined;
+    if (requiredGuide && typeof error === 'string') return unavailable(`${name}: refresh failed: ${error.trim() || 'unknown error'}`);
     const at = f.json && typeof f.json === 'object' && typeof (f.json as { at?: unknown }).at === 'string' ? Date.parse((f.json as { at: string }).at) : NaN;
-    if (Number.isFinite(at) && (nowMs - at) / 60_000 > maxAgeMin) return { ...base, reading: unobservable(`stale: ${name} ${Math.round((nowMs - at) / 60_000)}m old > ${maxAgeMin}m`) };
+    if (requiredGuide && !Number.isFinite(at)) return unavailable(`${name}: observation time 없음 또는 유효하지 않음`);
+    if (Number.isFinite(at) && (nowMs - at) / 60_000 > maxAgeMin) return unavailable(`stale: ${name} ${Math.round((nowMs - at) / 60_000)}m old > ${maxAgeMin}m`);
     const v = valueAt(f.json, k.from, k.fromWhere);
-    return { ...base, reading: v === null ? unobservable(`${name}: ${k.from} 없음 또는 값 없음(null)`) : valueReading(v) };
+    if (requiredGuide && v === 1_000_000) return unavailable(`${name}: sentinel ageMin 1000000 (마지막 정상 스냅샷 없음)`);
+    return v === null ? unavailable(`${name}: ${k.from} 없음 또는 값 없음(null)`) : { ...base, reading: valueReading(v) };
   });
 }
 
@@ -104,7 +112,7 @@ export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'O
   const atOf = (j: unknown): string | null => (j && typeof j === 'object' && typeof (j as { at?: unknown }).at === 'string' ? (j as { at: string }).at : null);
   const firstSource = c.kpis.find(k => !!k.from)?.fromFile ?? TICK_FILE;
   const at = atOf(file(TICK_FILE)) ?? (firstSource !== TICK_FILE ? atOf(file(firstSource)) : null);
-  const supervisor = supervisorSeat(c.supervisor, fallbackSeat);
+  const supervisor = supervisorSeat(c.supervisor, fallbackSeat, {}, c.address);
   const readings = kpiReadings(c, file);
   const sum = kpiSummary(readings);
   const entry = c.body.nodes.find(n => n.node_id === c.body.entry);

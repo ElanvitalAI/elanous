@@ -17,7 +17,8 @@ import { readFileSync } from 'node:fs';
 import { createPrivateKey, sign as cryptoSign } from 'node:crypto';
 import { approvalProofPayload, checkHumanApprovalProof, readDecisionTrustRoots, type HumanProofCheck } from '../decisions/decision-ledger.js';
 import { readQueryCache } from '../storage/short-lived-read-cache.js';
-import { formatDecisionRow } from './decision-list-format.js';
+import { filterDecisionKind, formatDecisionRow, formatDecisionRowWithStatus } from './decision-list-format.js';
+import { readCardStatus } from '../decisions/card-status.js';
 import { decisionListSince, filterDecisionListSince } from './decision-list-since.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { resolveSeat } from '../seat-address/seat-address.js';
@@ -291,16 +292,17 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     }));
   root.command('list').description('결정 목록 (기본 열린 것)')
     .option('--status <open|decided|all>', '기본 open', 'open').option('--since <date>').option('--version <version>')
-    .option('--decided-by <human|auto>').option('--category <category>').option('--json')
-    .action((o: { status: 'open' | 'decided' | 'all'; since?: string; version?: string; decidedBy?: 'human' | 'auto'; category?: DecisionCategory; json?: boolean }) => fail(() => {
+    .option('--decided-by <human|auto>').option('--category <category>').option('--kind <kind>', 'only decisions of this kind (ref kind:<kind>, e.g. review-waiver)').option('--json')
+    .action((o: { status: 'open' | 'decided' | 'all'; since?: string; version?: string; decidedBy?: 'human' | 'auto'; category?: DecisionCategory; kind?: string; json?: boolean }) => fail(() => {
       const ledger = new DecisionLedger(config);
       const filters = { status: o.status, since: decisionListSince(o.since), version: o.version, decidedBy: o.decidedBy, category: o.category };
       const { since, ...stableFilters } = filters;
       const cachedRows = readQueryCache({ root: join(dirname(ledger.path), '..', 'cache', 'cli-read-query'),
         key: { command: 'decisions-list', filters: { ...stableFilters, since: o.since ?? null } }, sourcePaths: [ledger.path], ttlMs: 500,
         load: () => ledger.list(stableFilters) });
-      const rows = filterDecisionListSince(cachedRows, since);
-      return emit(rows, o.json, rows.length ? rows.map(formatDecisionRow).join('\n') : '결정 0건');
+      const rows = filterDecisionKind(filterDecisionListSince(cachedRows, since), o.kind);
+        const status = o.kind ? readCardStatus(dirname(dirname(ledger.path))) : null;
+      return emit(rows, o.json, rows.length ? rows.map(e => (status ? formatDecisionRowWithStatus(e, status) : formatDecisionRow(e))).join('\n') : '결정 0건');
     }));
   root.command('show <id>').description('SCQA · 선택지 · 권고 · 이력 · 판').option('--json')
     .action((id: string, o: { json?: boolean }) => fail(() => { const entry = new DecisionLedger(config).show(id); return emit(entry, o.json, formatDecisionDetail(entry)); }));

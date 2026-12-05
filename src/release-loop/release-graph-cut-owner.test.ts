@@ -30,7 +30,7 @@ function deps(head: string | null): ExecDeps {
     post: (_to, _kind, body) => { mail.push(body); return `msg#${mail.length}`; },
     planOptions: { seatState: root, repo: root, instanceRoot: root, cli: 'elanous' },
     readNextNotes: () => '## What you get\nA benefit\n',
-    handCut: defaultHandCut({ worktree: () => wt, head: () => head }),
+    handCut: defaultHandCut({ worktree: () => wt, verify: () => null, head: () => head }),
   };
 }
 
@@ -94,7 +94,7 @@ test('half a hand cut (worktree without cut.sha) → the cut waits with one card
 
 test('worktree HEAD ≠ cut.sha → busy (no adopt, no cut) · nothing in place → the graph runs the cut once', async () => {
   createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: join(home, 'notes.md'), prepDir: join(home, 'prep') }, now);
-  const probe = defaultHandCut({ worktree: () => wt, head: () => '1111111111111111111111111111111111111111' });
+  const probe = defaultHandCut({ worktree: () => wt, verify: () => null, head: () => '1111111111111111111111111111111111111111' });
   const state = loadRun(root, V)!;
   expect(probe(V, state)).toBe(null);
   mkdirSync(home, { recursive: true }); mkdirSync(wt, { recursive: true }); writeFileSync(join(home, 'cut.sha'), `${SHA}\n`);
@@ -131,4 +131,42 @@ test('next board = the next scheduled version (0.3.40 → 0.4.1 · 0.4.9 → 0.4
   expect(nextScheduledVersion('0.3.9', { schedules: rows })).toBe('0.3.40');
   expect(nextScheduledVersion('0.4.10', { schedules: rows })).toBe(null);
   expect(nextScheduledVersion('not-a-version', { schedules: rows })).toBe(null);
+});
+
+async function verifyRealHandCut(before: object, after: object, removeParentPackage = false) {
+  mkdirSync(wt, { recursive: true }); mkdirSync(home, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test');
+  writeFileSync(join(wt, removeParentPackage ? 'other.txt' : 'package.json'), `${JSON.stringify(before, null, 2)}\n`);
+  git('add', '.'); git('commit', '-qm', 'base');
+  writeFileSync(join(wt, 'package.json'), `${JSON.stringify(after, null, 2)}\n`);
+  git('add', '.'); git('commit', '-qm', 'release');
+  const sha = git('rev-parse', 'HEAD'); writeFileSync(join(home, 'cut.sha'), `${sha}\n`);
+  createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: join(home, 'notes.md'), prepDir: join(home, 'prep') }, now);
+  const d = deps(sha); d.handCut = defaultHandCut({ worktree: () => wt });
+  await tickRelease(V, d);
+  return loadRun(root, V)!;
+}
+
+test('real hand cut with only name and version changes is adopted', async () => {
+  const run = await verifyRealHandCut({ name: 'old', version: '1-dev.0', dependencies: { foo: '^1' } }, { name: 'new', version: '1.0.0', dependencies: { foo: '^1' } });
+  expect(run.steps.cut!.by).toBe('release-graph(adopt-hand-cut)');
+  expect(run.hardStop).toBeFalsy();
+});
+
+test('real hand cut dependency change hard-stops cut with changed diff lines', async () => {
+  const run = await verifyRealHandCut({ version: '1-dev.0', dependencies: { foo: '^1' } }, { version: '1.0.0', dependencies: { foo: '^2' } });
+  expect(run.hardStop?.step).toBe('cut');
+  expect(JSON.stringify(run.hardStop)).toContain('foo');
+  expect(JSON.stringify(run.hardStop)).toContain('^1');
+  expect(JSON.stringify(run.hardStop)).toContain('^2');
+  expect(started).not.toContain('cut');
+  expect(mail.some(m => m.includes('NO-GO') && m.includes('^1') && m.includes('^2'))).toBe(true);
+});
+
+test('missing parent package.json fails closed at cut', async () => {
+  const run = await verifyRealHandCut({}, { version: '1.0.0' }, true);
+  expect(run.hardStop?.step).toBe('cut');
+  expect(JSON.stringify(run.hardStop)).toContain('cannot verify release commit package.json diff');
+  expect(started).not.toContain('cut');
 });

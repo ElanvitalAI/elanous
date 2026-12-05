@@ -17,6 +17,35 @@ function write(root: string, files: Record<string, string>): void {
 }
 
 describe('buildOverlay — reuse extra roots', () => {
+  test('PWA new exports and package-local dependencies resolve without adding PWA files as roots', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'tsc-overlay-pwa-'));
+    try {
+      const tree = join(scratch, 'tree'); const cache = join(scratch, 'cache');
+      write(tree, {
+        'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'ESNext', moduleResolution: 'bundler', strict: true, skipLibCheck: true, types: [], noEmit: true }, include: ['src/**/*.ts'] }),
+        'src/a.test.ts': "import { added } from '../apps/pwa/src/dep.js';\nexport const s: string = added;\n",
+        'apps/pwa/src/dep.ts': "import { value } from 'pwa-package';\nexport const added = value;\n",
+        'apps/pwa/src/unimported.ts': "const n: number = 'not a root';\nexport {};\n",
+        'apps/pwa/node_modules/pwa-package/index.d.ts': 'export declare const value: string;\n',
+      });
+      mkdirSync(cache, { recursive: true });
+      spawnSync('git', ['init', '-q'], { cwd: tree });
+      spawnSync('git', ['add', 'tsconfig.json', 'src', 'apps/pwa/src'], { cwd: tree });
+      mkdirSync(join(tree, 'node_modules'));
+      const policy = loadTscRadiusPolicy(); policy.dts.dir = join(scratch, 'dts');
+      const ov = buildOverlay(tree, { dir: cache, main: 'main0', kind: 'reuse', extraRoots: [], ms: 0 }, ['src/a.test.ts'], policy);
+      const config = JSON.parse(readFileSync(join(ov.dir, ov.config), 'utf8')) as { files: string[] };
+      expect(config.files).toEqual(['src/a.test.ts']);
+      const tsc = join(REPO, 'node_modules/typescript/bin/tsc');
+      const run = () => spawnSync(process.execPath, [tsc, '--noEmit', '-p', ov.config], { cwd: ov.dir, encoding: 'utf8' });
+      const good = run();
+      expect([good.status, good.stdout.trim()]).toEqual([0, '']);
+      writeFileSync(join(tree, 'apps/pwa/src/dep.ts'), 'export const added: number = 42;\n');
+      const bad = run();
+      expect(bad.status).toBe(2);
+      expect(bad.stdout).toContain('TS2322');
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
   test('desktop imports and package-local dependencies resolve without adding desktop files as roots', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'tsc-overlay-desktop-'));
     try {

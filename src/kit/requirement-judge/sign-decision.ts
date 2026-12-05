@@ -17,12 +17,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import {
-  classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute, readJudgeLlmPolicy,
+  classifyBoardRequirements, decomposeDoneCriterion, JUDGE_UNMEASURED, judgeLlmRoute, readJudgeLlmPolicy,
   type BoardEvidence, type BoardJudgmentInput, type BoardRequirement, type CriterionDecomposition, type RequirementJudgment, type SplitJudgment,
 } from './index.js';
 import { citedPrClasses, DEFAULT_SAME_PR_FIX, type SamePrFixClass, type SamePrFixPolicy } from './same-pr-fix.js';
 
-export type FallbackKind = 'empty_criterion' | 'judge_unavailable' | 'decomposition_uncertain' | 'judgment_untrusted' | 'must_unmet_uncited';
+export type FallbackKind = 'empty_criterion' | 'judge_unavailable' | 'judge_unmeasured' | 'decomposition_uncertain' | 'judgment_untrusted' | 'must_unmet_uncited';
 export type FallbackAction = 'sign-with-note' | 'refuse';
 export interface JudgingSignPolicy {
   readonly version: string;
@@ -36,10 +36,10 @@ export interface JudgingSignPolicy {
 export const DEFAULT_SIGN_POLICY: JudgingSignPolicy = {
   version: '1', baseline: ['same-head receipt', 'focused exit 0'],
   refuse: { gap: 'contradicted', requires: ['clause', 'evidence_ids'] },
-  fallback: { empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' },
+  fallback: { empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', judge_unmeasured: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' },
   samePrFix: DEFAULT_SAME_PR_FIX,
 };
-const KINDS: readonly FallbackKind[] = ['empty_criterion', 'judge_unavailable', 'decomposition_uncertain', 'judgment_untrusted', 'must_unmet_uncited'];
+const KINDS: readonly FallbackKind[] = ['empty_criterion', 'judge_unavailable', 'judge_unmeasured', 'decomposition_uncertain', 'judgment_untrusted', 'must_unmet_uncited'];
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown, d: string): string => (typeof v === 'string' && v.trim() ? v : d);
@@ -93,9 +93,11 @@ export function isBaselineClause(text: string, baseline: readonly string[]): boo
 
 /** A line written onto another cell's evidence must not cite a PR or a receipt (it would bind / judge that cell). */
 export const evidenceSafe = (line: string): string => line.replace(/\s+/gu, ' ').replace(/#(\d)/gu, 'PR $1').replace(/pull\//giu, 'pull ').replace(/PREGATE-GREEN\//gu, 'PREGATE-GREEN ').replace(/\.json\b/giu, ' json');
+/** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the judge answered, but its JSON never parsed (index.ts parseJudgeJson) — no measurement. */
+const unmeasured = (reason: string): boolean => reason.includes(JUDGE_UNMEASURED);
 const clip = (s: string, n = 140): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const reasonLine: Record<FallbackKind, string> = {
-  empty_criterion: 'doneCriterion 비어 있음', judge_unavailable: '판정 LLM 불가', decomposition_uncertain: 'doneCriterion 분해 불확실',
+  empty_criterion: 'doneCriterion 비어 있음', judge_unavailable: '판정 LLM 불가', judge_unmeasured: '판정 미측정(judge-unmeasured · JSON 수리 1회 뒤에도 해석 불가)', decomposition_uncertain: 'doneCriterion 분해 불확실',
   judgment_untrusted: '판정 불확실', must_unmet_uncited: '필수 미충족 주장에 기준 구절·반대 근거 인용 없음',
 };
 
@@ -134,12 +136,12 @@ export async function assessCriterionForSign(input: AssessInput, deps: AssessDep
   if (!decompose || !judge) return fallback('judge_unavailable', !decompose ? 'no decomposition port' : 'no judgment port');
   let decomposition: CriterionDecomposition;
   try { decomposition = await decompose(cell, criterion); } catch (e) { return fallback('judge_unavailable', e instanceof Error ? e.message : String(e)); }
-  if (!decomposition.trusted) return fallback(/unavailable/u.test(decomposition.card.reason) ? 'judge_unavailable' : 'decomposition_uncertain', decomposition.card.reason);
+  if (!decomposition.trusted) return fallback(unmeasured(decomposition.card.reason) ? 'judge_unmeasured' : /unavailable/u.test(decomposition.card.reason) ? 'judge_unavailable' : 'decomposition_uncertain', decomposition.card.reason);
   if (!decomposition.requirements.some(r => r.classification === 'must')) return fallback('decomposition_uncertain', 'no must segment');
   const requirements = decomposition.requirements;
   let judgment: SplitJudgment;
   try { judgment = await judge({ cellId: cell, requirements, evidence: input.evidence }); } catch (e) { return fallback('judge_unavailable', e instanceof Error ? e.message : String(e)); }
-  if (!judgment?.trusted) return fallback(judgment && /unavailable/u.test(judgment.card.reason) ? 'judge_unavailable' : 'judgment_untrusted', judgment ? judgment.card.reason : 'no judgment');
+  if (!judgment?.trusted) return fallback(judgment && unmeasured(judgment.card.reason) ? 'judge_unmeasured' : judgment && /unavailable/u.test(judgment.card.reason) ? 'judge_unavailable' : 'judgment_untrusted', judgment ? judgment.card.reason : 'no judgment');
   if (!Array.isArray(judgment.requirements) || judgment.requirements.length !== requirements.length) return fallback('judgment_untrusted', 'row count differs');
   const seen = new Set<string>();
   for (const row of judgment.requirements) {

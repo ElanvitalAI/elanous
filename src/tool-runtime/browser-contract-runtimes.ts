@@ -3,6 +3,9 @@
 // and companion_browser_* runtimes, and the ego lite / Aside drivers of graphs/policies/browser-workers.yaml.
 
 import { BrowserContract, CONTRACT_ACTIONS, defaultShotPath, parseContractPolicy, type ContractAction, type ContractPorts, type VisitDriverPort } from '../browser-contract/contract.js';
+import { BROWSER_MODEL_STEPS, parseWorldPolicy, type BrowserModelStep } from '../browser-world/policy.js';
+import { StepLedger } from '../browser-world/receipts.js';
+import { liveBrowserBrains, runBrowserModelStep, type BrowserBrainPorts } from '../nexus/worker-registry/browser-router-step.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { BROWSER_CONTRACT_TOOL_NAMES, type BrowserContractToolName } from './browser-contract-catalog.js';
@@ -65,11 +68,33 @@ async function run(name: BrowserContractToolName, req: Record<string, unknown>):
   }
   const args: Record<string, unknown> = {};
   for (const k of PAGE_ARGS) if (req[k] !== undefined) args[k] = req[k];
-  return c.act({
-    action: req.action as ContractAction,
+  return runBrowserAction(c, req, args);
+}
+
+export async function runBrowserAction(
+  contract: Pick<BrowserContract, 'act'>,
+  req: Record<string, unknown>,
+  args: Record<string, unknown>,
+  brains: BrowserBrainPorts = liveBrowserBrains,
+  configDir: () => string = getElanousConfigDir,
+): Promise<ToolRunResult> {
+  const requested = req.action;
+  const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
+  const step = requested === 'snapshot' && goal ? 'read-snapshot' : requested as BrowserModelStep;
+  const target = {
     need: typeof req.need === 'string' ? req.need : undefined,
     body: typeof req.body === 'string' ? req.body : undefined,
     args,
+  };
+  if (!BROWSER_MODEL_STEPS.includes(step)) return contract.act({ action: requested as ContractAction, ...target });
+  if (!goal) return { ok: false, code: 'bad-request', output: 'Describe what this browser step should accomplish.' };
+  const worldPolicy = parseWorldPolicy();
+  return runBrowserModelStep({
+    action: step, goal, policy: worldPolicy, brains,
+    ledger: new StepLedger(configDir(), worldPolicy),
+    snapshot: () => contract.act({
+      ...target, action: 'snapshot', args: { tabId: args.tabId },
+    }),
   });
 }
 
@@ -82,11 +107,11 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
   },
   browser_act: {
     name: 'browser_act',
-    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Password fields are refused — use handoff so the person types secrets.`,
+    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Use snapshot with a goal to extract facts, judge-page to evaluate evidence, and draft-form to prepare field values. These steps use a model and return text. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Password fields are refused — use handoff so the person types secrets.`,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...CONTRACT_ACTIONS], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover' },
+        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal)' },
         need: { type: 'string', enum: Object.keys(policy.needs), description: `How the step must be done (default ${policy.defaultNeed}).` },
         body: { type: 'string', enum: Object.keys(policy.bodies), description: 'Force one browser (normally leave empty).' },
         url: { type: 'string' },
@@ -97,7 +122,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         tabId: { type: 'number', description: 'Shared tab id (person\'s browser only)' },
         reason: { type: 'string', description: 'handoff reason: login · 2fa · captcha · agent-request' },
         prompt: { type: 'string', description: 'handoff: what the person should do' },
-        goal: { type: 'string', description: 'visit: what to read on the page' },
+        goal: { type: 'string', description: 'What to read, evaluate, or draft from the current page' },
       },
       required: ['action'],
     },

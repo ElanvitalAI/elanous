@@ -27,7 +27,8 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { AttachAppDeps } from '../els/attach-app.js';
-import { attachEls, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachHandlers } from '../els/attach-client.js';
+import { attachEls, isRestartAnnounced, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachHandlers } from '../els/attach-client.js';
+import { createInputHold, createReconnectGate, giveUpMessage, loadReconnectPolicy } from '../els/reconnect.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { attachElsOverSsh, resolveSshAttach } from '../els/attach-ssh.js';
 import { runSshReadBridge } from '../els/attach-ssh-read-bridge.js';
@@ -63,6 +64,7 @@ import { runSeatMigrateCli } from '../els/seat-migrate.js';
 import { listPtyManifestRowsStrict, stampPtyManifestSeat } from '../pty-shell/pty-manifest.js';
 import { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
 import { desiredSha } from '../nexus/host-registry/desired-sha.js';
+import { liveLandRepo } from '../land-graph/land-repo.js';
 import { readInstalledIdentity } from './self-update.js';
 import type { PaneState } from '../els/space.js';
 import { askHitlOnTerminal, controlledDo, controlledInput, journalControl, registerChannelCommands, registerFanoutCommands } from '../els/control-cli.js';
@@ -174,6 +176,10 @@ export function buildUpdateAllDeps(o: {
       const status = await prepareOpUpdate({
         target,
         installedCommit: () => readInstalledIdentity().installedCommit,
+        containsTarget: (targetSha, installedSha) => {
+          const root = liveLandRepo().root;
+          return root !== null && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', targetSha, installedSha], { timeout: 5_000, stdio: 'ignore' }).status === 0;
+        },
         desired: () => desiredSha(),
         standing: () => readStandingApproval(standingApprovalPath(elanousStateRoot())),
         interactive: o.preApproved === true || (o.askTerminal !== undefined && process.stdin.isTTY === true),
@@ -1825,18 +1831,47 @@ function runAttachView(ref: string, remote?: FederatedHost, windowTarget?: { hos
     // The pane has one row fewer than the terminal: the status line takes the last one.
     const paneSize = () => { const { cols, rows } = size(); return { cols, rows: Math.max(3, rows - 1) }; };
     // D1a(ELS-SERVER-RESTART-SURVIVE): a server that went away after the pane was on screen is waited out — the
-    // screen stays, the note says so, and the view re-attaches once a second until the server answers again (every
-    // attach starts with the pane's current screen, so the pane comes back as it was).
+    // screen stays, the note says so, and the view re-attaches until the server answers again (every attach starts with
+    // the pane's current screen, so the pane comes back as it was).
+    // ELS-CLIENT-RECONNECT-ON-SERVER-RESTART (P0 · 12-05): the retries follow graphs/policies/els-reconnect.yaml (backoff,
+    // give-up window), keys typed meanwhile are held and sent to the same pane after the re-attach, and the scroll offset
+    // the view had is put back.
+    const reconnectPolicy = loadReconnectPolicy();
+    const reconnectGate = createReconnectGate(reconnectPolicy);
+    const inputHold = createInputHold(reconnectPolicy.inputHoldMaxBytes);
+    let back = 0;                     // the last frame's scroll offset (lines above the live bottom)
+    let restoreBack = 0;              // the offset to put back on the first frame of a re-attach
+    let away = false;                 // the server went away: typing is held, not sent
+    const awayNote = (): string => { const held = inputHold.size(); const dropped = inputHold.dropped(); return held > 0 ? `${RECONNECT_NOTE} · ${held} key${held === 1 ? '' : 's'} held${dropped > 0 ? ` (${dropped} B dropped)` : ''}` : RECONNECT_NOTE; };
     let everFramed = false;
     let attached: ReturnType<typeof attachEls> | ReturnType<typeof attachElsOverSsh> | ReturnType<typeof attachRemote> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const open = (): void => {
       const handlers: AttachHandlers = {
-        onFrame: (frame) => { everFramed = true; wheelRoute = frame.wheelRoute ?? (frame.wheelPassthrough ? 'mouse-sgr' : 'host'); note = noteAfterFrame(note); paint(frame.screen); },   // the first recovered frame ends the «다시 붙는 중» note
+        onFrame: (frame) => {
+          everFramed = true; wheelRoute = frame.wheelRoute ?? (frame.wheelPassthrough ? 'mouse-sgr' : 'host'); note = noteAfterFrame(note);   // the first recovered frame ends the reconnect note
+          if (away) {
+            away = false; reconnectGate.back();
+            if (restoreBack > 0 && frame.back === 0 && attached && 'scroll' in attached) attached.scroll(restoreBack);
+            restoreBack = 0;
+            const held = inputHold.drain();
+            if (held) attached?.input(held);
+          }
+          back = frame.back;
+          paint(frame.screen);
+        },
         // A pane that exits under the view is not a detach: say so and exit 1 (detach is the only 0).
         onEnd: (exitCode, reason) => {
           if (finished) return;
-          if (!remote && !windowTarget && everFramed && isServerAway(reason)) { note = RECONNECT_NOTE; paint(last); retry = setTimeout(open, 1_000); retry.unref?.(); return; }
+          if (!remote && !windowTarget && everFramed && isServerAway(reason)) {
+            if (!away) restoreBack = back;
+            away = true;
+            reconnectGate.away(reason);
+            if (isRestartAnnounced(reason)) reconnectGate.restartAnnounced();
+            if (reconnectGate.expired()) { finish(1, giveUpMessage(reconnectPolicy, reason), true); return; }
+            note = awayNote(); paint(last);
+            retry = setTimeout(open, reconnectGate.waitMs()); retry.unref?.(); return;
+          }
           finish(1, reason === 'pane exited' ? 'els attach: the pane exited' : (exitCode === 0 ? `els attach: ${reason || 'the stream ended'}` : reason), reason === 'pane exited');
         },
         onError: (problem) => { note = problem; paint(last); },
@@ -1855,7 +1890,7 @@ function runAttachView(ref: string, remote?: FederatedHost, windowTarget?: { hos
       const routed = mouse.feed(decodeKeys(chunk), wheelRoute, size().rows);
       if (routed.scroll !== 0 && attached && 'scroll' in attached) attached.scroll(routed.scroll);   // an ssh-bridged pane has no els scrollback lane
       const keys = prefix.feed(routed.send);
-      if (keys.send) attached?.input(keys.send);
+      if (keys.send) { if (away) { inputHold.push(keys.send); note = awayNote(); paint(last); } else attached?.input(keys.send); }
       if (keys.ignored) { note = `ctrl+b ${keys.ignored} 는 아직 없음`; paint(last); }
       if (keys.detach) { attached?.detach(); finish(0, ''); }
     };

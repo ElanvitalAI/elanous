@@ -1,0 +1,76 @@
+/**
+ * HOSTS-FROM-REGISTRY-TAGS guard (0.4.6 P0 · 대표 12-05 15:43 «이런 형태로 남아 있는 스크립트·그래프는 모두 문제가 된다»).
+ *
+ * A structural check on NEW code, not a counting ceiling: a line this change ADDS under src/ or graphs/ that spells a host name
+ * fails — unless the file is the registry seed (src/kit/resource-facts/defaults.ts · graphs/policies/host-registry.yaml), a test
+ * (*.test.ts · fixtures/) or simulated-world scenario data (src/ux-sim/sim-world · worlds). Comment lines are history, not routing,
+ * and pass. A consumer names a tag instead: `hostsByTag('role:<topic>')` (src/kit/resource-facts) · `eln world host ls --tag …`.
+ *
+ * Host vocabulary = the resource-facts host pattern ∪ every host in the registry seed ∪ guardian spot names — so a host added to
+ * the seed is guarded from then on with no edit here.
+ *
+ *   bun scripts/ratchets/host-literals-new.ts                 # diff = merge-base(RATCHET_BASE_REF | origin/main, HEAD) .. worktree
+ *   bun scripts/ratchets/host-literals-new.ts --base <ref>
+ * No base reachable (shallow tarball) → says so and passes: the check needs a diff to judge.
+ */
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { DEFAULT_HOSTS } from '../../src/kit/resource-facts/defaults.js';
+import { isCommentLine, SIM_WORLD_DIRS } from './resource-facts-literals.js';
+
+export const ROOT = join(import.meta.dir, '..', '..');
+export const SEED_FILES: ReadonlySet<string> = new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-registry.yaml']);
+export const SCOPES = ['src/', 'graphs/'] as const;
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+export function hostPattern(seed: readonly string[] = DEFAULT_HOSTS.map(h => h.host)): RegExp {
+  const names = [...new Set(seed)].map(esc).join('|');
+  return new RegExp(`\\b(?:msb1|minim5|minih|mbp|mba|mshq|gcp\\d+|aws\\d+|spot-(?:aws|gcp)-\\d{8}-[a-z0-9]{4}${names ? `|${names}` : ''})\\b`, 'u');
+}
+
+export function exempt(rel: string): boolean {
+  if (!SCOPES.some(s => rel.startsWith(s))) return true;
+  if (SEED_FILES.has(rel)) return true;
+  if (/\.test\.tsx?$/u.test(rel) || /(^|\/)(fixtures|__fixtures__|testdata)\//u.test(rel)) return true;
+  if (SIM_WORLD_DIRS.some(d => rel.startsWith(d))) return true;
+  return false;
+}
+
+export interface Offender { readonly file: string; readonly line: number; readonly text: string }
+
+/** Pure: added lines of a `git diff --unified=0` that spell a host outside the exempt files. */
+export function newHostLiterals(diff: string, pattern: RegExp = hostPattern()): Offender[] {
+  const out: Offender[] = [];
+  let file: string | null = null; let line = 0;
+  for (const raw of diff.split('\n')) {
+    if (raw.startsWith('+++ ')) { const p = raw.slice(4).trim(); file = p === '/dev/null' ? null : p.replace(/^b\//u, ''); continue; }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(raw);
+    if (hunk) { line = Number(hunk[1]); continue; }
+    if (!file || raw.startsWith('---')) continue;
+    if (raw.startsWith('+')) {
+      const text = raw.slice(1);
+      if (!exempt(file) && !isCommentLine(text) && pattern.test(text.replace(/\s\/\/\s.*$/u, ''))) out.push({ file, line, text: text.trim().slice(0, 160) });
+      line++;
+    } else if (!raw.startsWith('-') && !raw.startsWith('\\')) line++;
+  }
+  return out;
+}
+
+export function runHostLiteralsGate(opts: { cwd?: string; base?: string; log?: (m: string) => void } = {}): number {
+  const cwd = opts.cwd ?? ROOT; const log = opts.log ?? ((m: string) => console.log(m));
+  const git = (...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  let base: string;
+  try { base = git('merge-base', opts.base ?? process.env.RATCHET_BASE_REF ?? 'origin/main', 'HEAD').trim(); }
+  catch { log('host-literals-new: no merge-base reachable — nothing to judge (pass)'); return 0; }
+  const diff = git('diff', '--unified=0', '--no-color', '--no-ext-diff', base, '--', ...SCOPES);
+  const bad = newHostLiterals(diff);
+  if (!bad.length) { log(`host-literals-new: ok (no new host literal since ${base.slice(0, 10)})`); return 0; }
+  log(`host-literals-new: ${bad.length} new host literal(s) — name a registry tag instead (hostsByTag · graphs/policies/host-registry.yaml topics):`);
+  for (const b of bad) log(`  ${b.file}:${b.line}  ${b.text}`);
+  return 1;
+}
+
+if (import.meta.main) {
+  const i = process.argv.indexOf('--base');
+  process.exit(runHostLiteralsGate(i > 0 ? { base: process.argv[i + 1]! } : {}));
+}

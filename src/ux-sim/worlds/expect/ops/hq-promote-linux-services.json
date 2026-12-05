@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-PROMOTE-LINUX-SERVICES": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "Platform promotion and handback evidence rules are exercised against synthetic services, merge facts and review receipts; this does not assert an actual PR landed."
+    }
+  }
+}

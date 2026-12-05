@@ -34,6 +34,19 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('missing token is reported as not configured', async () => {
+  const previous = process.env.ELANOUS_DISCORD_BOT_TOKEN;
+  delete process.env.ELANOUS_DISCORD_BOT_TOKEN;
+  try {
+    const { platforms } = await handleChannelBotsGet().json() as { platforms: Array<{ configured: boolean; source: unknown }> };
+    expect(platforms.map(({ configured, source }) => ({ configured, source }))).toEqual([
+      { configured: false, source: null }, { configured: false, source: null },
+    ]);
+  } finally {
+    if (previous !== undefined) process.env.ELANOUS_DISCORD_BOT_TOKEN = previous;
+  }
+});
+
 test('a successful fake getMe POST persists the secret and excludes credentials from responses', async () => {
   const path = join(dir, 'config.json');
   writeFileSync(path, JSON.stringify({ telegram: { botToken: 'old', enabled: true } }));
@@ -114,4 +127,48 @@ test('허용 사용자만 고치는 저장(토큰 없음)은 아직 옮기지 �
   const saved = JSON.parse(readFileSync(path, 'utf8')) as { telegram?: { botToken?: string; allowedUsers?: unknown[] } };
   expect(saved.telegram?.botToken).toBe('still-plaintext');
   expect(saved.telegram?.allowedUsers).toEqual([42]);
+});
+
+test('sends test messages for both platforms without returning the credential', async () => {
+  for (const platform of ['telegram', 'discord'] as const) {
+    const token = `private-${platform}-token`;
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      if (!init?.method) return Response.json(platform === 'telegram'
+        ? { ok: true, result: { username: 'testbot' } } : { username: 'testbot' });
+      return Response.json(platform === 'telegram' ? { ok: true, result: { message_id: 1 } } : { id: '1' });
+    }) as typeof fetch;
+    const response = await handleChannelBotSet(request({ platform, token, testDestination: '12345' }), fakeFetch);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(JSON.parse(text).testDelivered).toBe(true);
+    expect(text).not.toContain(token);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.init?.method).toBe('POST');
+  }
+});
+
+test('existing Telegram token delivers to group chats and delivery failure is sanitized', async () => {
+  await storeChannelBotToken('telegram', token);
+  resetUserConfig();
+  let sent: RequestInit | undefined;
+  const response = await handleChannelBotSet(request({ platform: 'telegram', allowedUsers: ['19'], testDestination: '-100123' }),
+    (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sent = init;
+      throw new Error(`secret ${token}`);
+    }) as unknown as typeof fetch);
+  expect(response.status).toBe(200);
+  expect(JSON.parse(String(sent?.body)).chat_id).toBe('-100123');
+  const text = await response.text();
+  expect(JSON.parse(text).testDelivered).toBe(false);
+  expect(text).not.toContain(token);
+});
+
+test('invalid Discord destination is rejected before probing or writing', async () => {
+  const response = await handleChannelBotSet(request({ platform: 'discord', token, testDestination: '-123' }),
+    (async () => { throw new Error('unexpected fetch'); }) as unknown as typeof fetch);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: 'invalid-test-destination' });
+  expect(getSecret('discord_1__tokenRef')).toBeUndefined();
 });

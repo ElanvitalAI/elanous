@@ -3,7 +3,7 @@ import { afterAll, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { autopilotPolicyParagraph, createAutopilot, readAutopilotState, resolveStandingGoal, type AutopilotDecisionCard } from './autopilot.js';
+import { autopilotPolicyParagraph, createAutopilot, readAutopilotState, resolveStandingGoal, type AutopilotDecisionCard, type AutopilotRepairRequest } from './autopilot.js';
 import { dispatchAutopilotTool } from './autopilot-tool.js';
 import { runAutopilotSlash } from './autopilot-slash.js';
 import { readGoals } from './goals.js';
@@ -190,6 +190,45 @@ test('3× the same failure → back off to 30-min wakes + one log, no stop, no c
   pilot.turnEnded({ selfInitiated: false, failed: false });
   expect(h.logs.at(-1)?.[0]).toBe('backoff-cleared');
   expect(pilot.statusText()).toBe('🚗 AUTO · g');
+});
+
+test('CODEX-OWNER-SELF-REFRESH: 3× the same auth failure → one repair request to GUARDIAN at once, never the 2 h scope card', () => {
+  let t = T0;
+  const cards: AutopilotDecisionCard[] = [];
+  const repairs: AutopilotRepairRequest[] = [];
+  const logs: string[] = [];
+  const pilot = createAutopilot({ file, now: () => t, log: (e) => { logs.push(e); }, seat: 'OP', sessionId: 's-op',
+    raiseDecision: (card) => { cards.push(card); return `D-${cards.length}`; },
+    raiseRepair: (request) => { repairs.push(request); return `M-${repairs.length}`; } });
+  pilot.set({ on: true, goal: 'g', doneCriterion: '판정 한 줄', kind: 'autopilot', deadline: '2026-11-30T00:00:00.000Z', expectedMinutes: 60 }, 'tool');
+  const authText = 'Codex 인증이 준비되지 않았습니다. 주인 호스트에서 접근 미러를 갱신하세요.';
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: authText, failureKind: 'codex-auth-missing' });
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: authText, failureKind: 'codex-auth-missing' });
+  expect(repairs).toEqual([]);
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: authText, failureKind: 'codex-auth-missing' });
+  expect(repairs).toEqual([{ kind: 'auth', failureKind: 'codex-auth-missing', count: 3, sig: authText, seat: 'OP', sessionId: 's-op' }]);
+  expect(pilot.state().backoff?.repairId).toBe('M-1');
+  t += 121 * MIN;
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: authText, failureKind: 'codex-auth-missing' });
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: authText, failureKind: 'codex-auth-missing' });
+  expect(repairs.length).toBe(1);
+  expect(cards).toEqual([]);
+  expect(logs.filter((e) => e === 'auth-repair' || e.startsWith('backoff'))).toEqual(['backoff', 'auth-repair']);
+});
+
+test('CODEX-OWNER-SELF-REFRESH: a work failure (no auth kind) never raises a repair — the 2 h card stays', () => {
+  let t = T0;
+  const cards: AutopilotDecisionCard[] = [];
+  const repairs: AutopilotRepairRequest[] = [];
+  const pilot = createAutopilot({ file, now: () => t,
+    raiseDecision: (card) => { cards.push(card); return 'D-1'; },
+    raiseRepair: (request) => { repairs.push(request); return 'M-1'; } });
+  pilot.set({ on: true, goal: 'g', doneCriterion: '판정 한 줄', kind: 'autopilot', deadline: '2026-11-30T00:00:00.000Z', expectedMinutes: 60 }, 'tool');
+  for (let i = 0; i < 3; i++) pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: 'gate red' });
+  t += 120 * MIN;
+  pilot.turnEnded({ selfInitiated: false, failed: true, failureSig: 'gate red' });
+  expect(repairs).toEqual([]);
+  expect(cards.map((c) => c.title)).toEqual(['자율주행 감속 2시간 · 같은 실패 4회: gate red']);
 });
 
 test('30 mail/notice turns in an hour → not stopped, no card, no back-off (external events are not autopilot volume)', () => {

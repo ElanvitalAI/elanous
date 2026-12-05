@@ -1,6 +1,6 @@
 import { decisionListSince } from './decision-list-since.js';
 
-export type LightCliRoute = 'msg' | 'decisions' | 'release' | 'release-set' | 'release-landed' | 'tasks' | 'tasks-read' | 'tasks-advance' | 'pr-land' | 'pty' | 'logs' | 'config' | 'q' | 'side' | 'work' | 'gateway';
+export type LightCliRoute = 'msg' | 'decisions' | 'release' | 'release-set' | 'release-landed' | 'tasks' | 'tasks-read' | 'tasks-advance' | 'pr-land' | 'pty' | 'logs' | 'config' | 'q' | 'side' | 'work' | 'gateway' | 'loop-dump' | 'loop-agent' | 'hq-fence' | 'fed' | 'usage';
 
 const VALUE_FLAGS = new Set(['--config-dir', '--test-state-dir']);
 const HOT_ROOTS = new Set(['msg', 'decisions', 'pty', 'logs', 'tasks']);
@@ -104,6 +104,17 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
   // Bare `work` / `work --help` too: its help lists only the work group. Positional options: a flag after `work`
   // (`--version <v>` · `--json`) belongs to the work subcommand, so only the argv[0] form routes here.
   if (command[0] === 'work' && args[0] === 'work' && !args.some(arg => arg === '--help-all')) return 'work';
+  // COORD-PROBE-30M — `loop dump` / `loop probe` read ledgers only (the 30-min homeostasis probe runs on this lane) · argv[0] form only.
+  if (command[0] === 'loop' && (command[1] === 'dump' || command[1] === 'probe') && args[0] === 'loop' && !args.some(arg => arg === '--help-all')) return 'loop-dump';
+  // CLI-SPAWN-LIGHT — the HQ spawn mix (12-05 gcp1 sample): loop agent/body ticks fired by graph code nodes, the fenced crontab
+  // wrapper, fed-state reads/writes and the dashboard's usage probes each paid the full tree (~3,960 modules · ~2.5 CPU-s).
+  // argv[0] form only (a leading root flag keeps the full parser) · `--help-all` keeps the full tree.
+  if (args[0] === command[0] && !args.some(arg => arg === '--help-all')) {
+    if (command[0] === 'loop' && (command[1] === 'agent' || command[1] === 'body')) return 'loop-agent';
+    if (command[0] === 'hq' && command[1] === 'fence') return 'hq-fence';
+    if (command[0] === 'fed' && ['record', 'kpi', 'show', 'backfill'].includes(command[1] ?? '')) return 'fed';
+    if (command[0] === 'usage') return 'usage';
+  }
   // `git …` / `gh …` gateway: passthrough args (leading options belong to git/gh, not to the root) — only argv[0] form.
   if ((command[0] === 'git' || command[0] === 'gh') && args[0] === command[0]) return 'gateway';
   return undefined;

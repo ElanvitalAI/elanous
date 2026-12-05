@@ -33,7 +33,7 @@ export const FEATURE_MATURITY = {
     '/vault': { pwa: 'beta' },
     '/apps': { pwa: 'beta' },
     '/apps/report': { pwa: 'stable' },
-    '/space': { pwa: 'beta' },
+    '/space': { pwa: 'beta', desktop: 'stable' },
     '/space/market': { pwa: 'beta' },
     '/space/market/publish': { pwa: 'beta' },
     '/space/bucket': { pwa: 'beta' },

@@ -79,6 +79,7 @@ export function storeMailPort(store: MsgStore): LoopMailPort {
           // the count is the ledger's own unread arms (the same number `els ls` shows a seat) · the rows are the newest unacked
           const arms = unreadArmsOn(store.db, canonicalMessageAddress(a));
           count += (store.db.query(`SELECT COUNT(*) AS count FROM (${arms.sql})`).get(...arms.params) as { count: number }).count;
+          if (max <= 0) continue;   // COORD-PROBE-30M: a count-only call lists nothing
           const cursor = store.getCursor(a);
           const got = store.list(a, cursor, 1000);
           rows.push(...got.slice(-max).map(m => ({ id: m.id, at: m.createdAt, peer: m.from, kind: m.kind ?? null, body: m.body })));
@@ -159,6 +160,8 @@ export interface CollectInput {
   readonly mail?: LoopMailPort | null;
   /** The msg store path — its bell dir joins the watch list. */
   readonly msgPath?: string;
+  /** COORD-PROBE-30M: the dump reads cases/lessons itself (incremental) — skip the view's whole-file reads of recent cases · lessons · knowhow. */
+  readonly light?: boolean;
 }
 
 /** Resolve the target (id · address · old address) among the agent.yaml tree, with its membership. */
@@ -188,9 +191,9 @@ export function collectLoopView(i: CollectInput): LoopViewSnapshot {
   const kpis: Array<{ line: string; ok: boolean | null }> = [];
   if (card) kpis.push({ line: kpiLine(card.kpi, state.lastKpi), ok: state.kpiOk });
   for (const r of listed?.kpis ?? []) if (!card || r.name !== card.kpi.name) kpis.push({ line: r.line, ok: r.ok });
-  const lessons = mem.lessons().filter(l => l.status === 'active' || l.status === 'candidate');
+  const lessons = i.light ? [] : mem.lessons().filter(l => l.status === 'active' || l.status === 'candidate');
   let knowhow: number | null = null;
-  try { knowhow = mem.knowhow().items.length; } catch { /* unreadable pack → «?» */ }
+  if (!i.light) try { knowhow = mem.knowhow().items.length; } catch { /* unreadable pack → «?» */ }
   const addresses = [...new Set([decl.address, ...(decl.voices ?? [])])];
   return {
     id: decl.id, address: decl.address, name: card?.name ?? compiled?.name ?? decl.id,
@@ -199,7 +202,7 @@ export function collectLoopView(i: CollectInput): LoopViewSnapshot {
     lastTickAt, ageMin, cadenceMin, staleAfterMin: cadenceMin * i.policy.staleAfterCadences,
     liveness: loopLiveness(level, ageMin, cadenceMin, i.policy.staleAfterCadences), ticks: state.ticks,
     kpis,
-    recent: mem.cases(i.policy.recentRows).reverse().map(c => ({ at: c.at, kind: c.kind, subject: c.subject, why: c.why })),
+    recent: i.light ? [] : mem.cases(i.policy.recentRows).reverse().map(c => ({ at: c.at, kind: c.kind, subject: c.subject, why: c.why })),
     unread: i.mail ? i.mail.unread(addresses, i.policy.mailRows) : null,
     sent: i.mail ? i.mail.sent(addresses, i.policy.mailRows) : null,
     lessons: { active: lessons.filter(l => l.status === 'active').length, candidate: lessons.filter(l => l.status === 'candidate').length,

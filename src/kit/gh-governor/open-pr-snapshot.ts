@@ -38,6 +38,8 @@ export interface SnapshotDeps {
   readonly alive?: (pid: number) => boolean;
   /** Per-call timeout of one gh child (ms). */
   readonly timeoutMs?: number;
+  /** Optional total budget across lock waiting and all refresh calls. */
+  readonly totalTimeoutMs?: number;
   /** OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF: the local git repo whose synced refs answer >100-file heads (API 0). Absent = REST paginate as before. */
   readonly localRepo?: string;
   /** Local git runner for the files shortcut (default spawnSync git). */
@@ -214,6 +216,21 @@ const fromFile = (f: SnapshotFile, source: 'cache' | 'stale'): SnapshotRead =>
 
 /** The open PRs of the target repo: fresh file → it · else one refresher (lock) · else wait for the refresher · else stale. */
 export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): SnapshotRead {
+  const deadline = d.totalTimeoutMs === undefined ? undefined : d.now() + Math.max(0, d.totalTimeoutMs);
+  const bounded: SnapshotDeps = deadline === undefined ? d : {
+    ...d,
+    run: (args, opts) => {
+      const remaining = deadline - d.now();
+      if (remaining <= 0) throw new Error('open PR snapshot: total timeout');
+      const result = d.run(args, { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) });
+      if (d.now() >= deadline) throw new Error('open PR snapshot: total timeout');
+      return result;
+    },
+  };
+  return readSnapshotWithinDeadline(t, bounded, deadline);
+}
+
+function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDeadline?: number): SnapshotRead {
   const s = d.policy.snapshot;
   const fresh = (f: SnapshotFile | null): boolean => !!f && d.now() - f.fetchedAt < s.ttlSec * 1000 && f.fetchedAt <= d.now() + 5_000;
   const staleOk = (f: SnapshotFile | null): boolean => !!f && d.now() - f.fetchedAt < s.staleMaxSec * 1000;
@@ -241,17 +258,17 @@ export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): Snapshot
     } finally { release(); }
   }
   // Lost the lock: wait for the refresher's file (never a second GitHub read).
-  const deadline = d.now() + s.waitForRefresherSec * 1000;
+  const deadline = Math.min(d.now() + s.waitForRefresherSec * 1000, totalDeadline ?? Infinity);
   for (;;) {
     const f = readSnapshotFile(d.stateRoot, t);
     if (fresh(f)) return fromFile(f!, 'cache');
     if (d.now() >= deadline || !existsSync(lockPath(d.stateRoot, t))) {
       if (staleOk(f)) return fromFile(f!, 'stale');
       // The refresher finished without a fresh file (its refresh failed) or the wait ran out: one more try as refresher.
-      if (d.now() < deadline) return readOpenPrSnapshot(t, d);
+      if (d.now() < deadline) return readSnapshotWithinDeadline(t, d, deadline);
       throw new Error(`open PR snapshot: refresher did not answer within ${s.waitForRefresherSec}s and no snapshot younger than ${s.staleMaxSec}s`);
     }
-    d.sleep(250);
+    d.sleep(Math.min(250, Math.max(0, deadline - d.now())));
   }
 }
 

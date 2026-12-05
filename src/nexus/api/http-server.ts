@@ -15,6 +15,8 @@
 // Port policy (N1-2 decision): auto-pick from 31415 upward. Actual port
 // is recorded in runtime.json + printed in boot banner.
 
+import { forwardCompanySpaceJoin } from "../members/company-space-join.js";
+import { readTuiMemberSession, tuiMemberSessionPath } from "../../tui/member-session-contract.js";
 import { bareCapabilitiesMetaTag } from "../../relay/bare-surface.js";
 import { setInProcessOutbound } from "../../domains/outbound-alert.js";
 import {
@@ -26,11 +28,12 @@ import { getUserConfig, resolveNexusRelayConfig } from "../../user-config.js";
 import type { TelegramEvent } from "../../workflow-runtime/triggers/telegram-source.js";
 import { spawnSync } from "node:child_process";
 import { isIP } from "node:net";
-import { isAbsolute, join, dirname, relative, resolve } from "node:path";
-import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { createProject, listProjects } from "../../project/project-store.js";
+import { readFileSync } from "node:fs";
+import { listProjects } from "../../project/project-store.js";
+import { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
+export { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
 import type { OrgMarketApi } from "../members/org-market-api.js";
 import {
@@ -416,6 +419,8 @@ import {
   IPA_PATH_PREFIX,
   MANIFEST_PATH,
   SPACE_GOALS_PATH,
+  COMPANY_SPACE_JOIN_PATH,
+  MEMBER_ORG_CODE_PATH,
 } from "./rest-route-paths.js";
 import { handleSpaceGoals } from "./space-goals.js";
 import type { GoalTabStore } from "../../market/goal-tab-store.js";
@@ -2686,172 +2691,6 @@ export function startNexusHttpServer(
   };
 }
 
-export function handleProjectsGet(): Response {
-  return jsonResponse({ projects: listProjects() });
-}
-
-function isWithinRoot(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/** realpath-resolved folder-root allow-list; a missing root grants nothing. */
-function resolveFolderRoots(roots: string[]): string[] {
-  const allowed: string[] = [];
-  for (const root of roots) {
-    try {
-      allowed.push(realpathSync(root));
-    } catch {
-      /* a missing root grants nothing */
-    }
-  }
-  return allowed;
-}
-
-/** Outcome of the folder-root allow-list check shared by the picker and project creation. */
-type FolderRootResolution =
-  | { ok: true; path: string }
-  | {
-      ok: false;
-      error: "folder_unavailable" | "outside_allowed_roots";
-      status: 404 | 403;
-    };
-
-/**
- * Resolves a folder path against the allow-listed roots with realpath first,
- * so `..` segments and symlinks cannot escape the roots. A path that cannot
- * be resolved is unavailable (404); a resolved path outside every root is
- * refused (403).
- */
-function resolveWithinFolderRoots(
-  requested: string,
-  allowed: string[],
-): FolderRootResolution {
-  let path: string;
-  try {
-    path = realpathSync(requested);
-  } catch {
-    return { ok: false, error: "folder_unavailable", status: 404 };
-  }
-  if (!allowed.some((root) => isWithinRoot(path, root))) {
-    return { ok: false, error: "outside_allowed_roots", status: 403 };
-  }
-  return { ok: true, path };
-}
-
-/**
- * Remote folder picker: lists sub-folders under an allow-listed root only.
- * Every path is resolved with realpath first, so `..` segments and symlinks cannot escape the roots;
- * dot-folders are hidden and symlinked entries that point outside the roots are not listed.
- */
-export function handleProjectFoldersGet(
-  req: Request,
-  roots: string[] = [homedir()],
-): Response {
-  const allowed = resolveFolderRoots(roots);
-  if (allowed.length === 0)
-    return jsonResponse({ error: "folder_unavailable" }, 404);
-  const requested = new URL(req.url).searchParams.get("path") ?? allowed[0]!;
-  if (!isAbsolute(requested) || requested.includes("\0"))
-    return jsonResponse({ error: "invalid_folder" }, 400);
-  const resolved = resolveWithinFolderRoots(requested, allowed);
-  if (!resolved.ok) {
-    if (resolved.status === 403)
-      debug.log("nexus.projects", "folders-refused", {
-        reason: "outside-roots",
-      });
-    else
-      debug.log("nexus.projects", "folders-unavailable", { reason: "missing" });
-    return jsonResponse({ error: resolved.error }, resolved.status);
-  }
-  const path = resolved.path;
-  try {
-    if (!statSync(path).isDirectory())
-      return jsonResponse({ error: "not_directory" }, 400);
-    const folders = readdirSync(path, { withFileTypes: true })
-      .filter((entry) => {
-        if (entry.name.startsWith(".")) return false;
-        if (entry.isDirectory()) return true;
-        if (!entry.isSymbolicLink()) return false;
-        try {
-          const target = realpathSync(join(path, entry.name));
-          return (
-            statSync(target).isDirectory() &&
-            allowed.some((root) => isWithinRoot(target, root))
-          );
-        } catch {
-          return false;
-        }
-      })
-      .map((entry) => ({ name: entry.name, path: join(path, entry.name) }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const atRoot = allowed.includes(path);
-    return jsonResponse({
-      path,
-      parent: atRoot ? null : dirname(path),
-      folders,
-    });
-  } catch {
-    return jsonResponse({ error: "folder_unavailable" }, 404);
-  }
-}
-
-/**
- * Project creation. A `primaryFolder`, when given, must pass the same
- * projectFolderRoots allow-list as the remote folder picker: realpath first,
- * so `..` segments and symlinks cannot persist a folder outside the roots.
- */
-export async function handleProjectsPost(
-  req: Request,
-  roots: string[] = [homedir()],
-): Promise<Response> {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return jsonResponse({ error: "invalid_json" }, 400);
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return jsonResponse({ error: "invalid_name" }, 400);
-  }
-  const { name, primaryFolder } = body as Record<string, unknown>;
-  if (typeof name !== "string" || !name.trim() || name.length > 80) {
-    return jsonResponse({ error: "invalid_name" }, 400);
-  }
-  if (
-    primaryFolder !== undefined &&
-    (typeof primaryFolder !== "string" || !isAbsolute(primaryFolder))
-  ) {
-    return jsonResponse({ error: "invalid_primary_folder" }, 400);
-  }
-  if (typeof primaryFolder === "string") {
-    const allowed = resolveFolderRoots(roots);
-    if (allowed.length === 0)
-      return jsonResponse({ error: "folder_unavailable" }, 404);
-    const resolved = resolveWithinFolderRoots(primaryFolder, allowed);
-    if (!resolved.ok) {
-      if (resolved.status === 403)
-        debug.log("nexus.projects", "post-primary-folder-refused", {
-          reason: "outside-roots",
-        });
-      else
-        debug.log("nexus.projects", "post-primary-folder-unavailable", {
-          reason: "missing",
-        });
-      return jsonResponse({ error: resolved.error }, resolved.status);
-    }
-  }
-  return jsonResponse(
-    {
-      project: createProject({
-        name,
-        ...(primaryFolder !== undefined ? { primaryFolder } : {}),
-      }),
-    },
-    201,
-  );
-}
-
 function isPortBusy(err: unknown): boolean {
   if (!err) return false;
   // Bun.serve errors expose `.code === 'EADDRINUSE'` (Node-compatible)
@@ -3914,6 +3753,18 @@ retry.addEventListener('click',async()=>{
     } catch { return jsonResponse({ error: "invalid-json" }, 400); }
     const answer = await elsAgentsRoute().answer(answerBody, signal.operatorSource === "op-proxy" ? "op-proxy" : credential ?? "operator");
     return jsonResponse(answer.body, answer.status);
+  }
+  if (pathname === COMPANY_SPACE_JOIN_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) {
+      return jsonResponse({ error: "unauthorized" }, 401);
+    }
+    return forwardCompanySpaceJoin(req, readTuiMemberSession(
+      tuiMemberSessionPath(elanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE),
+    ));
+  }
+  if (pathname === MEMBER_ORG_CODE_PATH && req.headers.has("authorization") &&
+      !secureMemberTransport(req, opts, server)) {
+    return jsonResponse({ error: "secure-transport-required" }, 403);
   }
   if (orgMarketRoute && opts.orgMarketApi) {
     const response = await opts.orgMarketApi.handle(req);
@@ -5014,9 +4865,18 @@ retry.addEventListener('click',async()=>{
   // GET /v1/decisions?status=open) · working workers · active Elans · panels with no source yet say which cell brings it.
   if (pathname === "/v1/desktop/home") {
     const { handleDesktopHome } = await import("./desktop-home-route.js");
+    const { liveNoticedDeps, refreshProposalsSoon } = await import("./desktop-noticed.js");
+    const { effectiveInstanceRoot: noticedRoot } = await import("../../instance/resolve.js");
     const authorize = (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi);
+    // DESKTOP-NOTICED-CROSS-PROJECT — only an authorized read triggers the (throttled) session scan.
+    const openProject = new URL(req.url).searchParams.get("project");
+    if (openProject && authorize(req)) refreshProposalsSoon(noticedRoot(), openProject);
+    const noticed = liveNoticedDeps(noticedRoot());
     return handleDesktopHome(req, {
       authorize,
+      stateRoot: noticed.stateRoot,
+      listCrossProjectProposals: noticed.listProposals,
+      resolveProjectId: noticed.resolveProjectId,
       listOpenDecisions: async () => {
         const answer = await handleDecisions(
           new Request(new URL(`${DECISIONS_PATH}?status=open`, req.url)),
@@ -5052,6 +4912,26 @@ retry.addEventListener('click',async()=>{
           };
         });
       },
+    });
+  }
+  // DESKTOP-NOTICED-CROSS-PROJECT — the project the desktop has open (File → Open Folder as Project… announces it).
+  if (pathname === "/v1/desktop/active-project") {
+    const { handleDesktopActiveProject } = await import("./desktop-active-project.js");
+    const { effectiveInstanceRoot: activeRoot } = await import("../../instance/resolve.js");
+    const { getProject } = await import("../../project/project-store.js");
+    return handleDesktopActiveProject(req, {
+      authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      stateRoot: activeRoot(),
+      exists: (id: string) => getProject(id) !== null,
+    });
+  }
+  // DESKTOP-NOTICED-CROSS-PROJECT — Use / Ignore on a Home suggestion (desktop-noticed.ts).
+  if (pathname === "/v1/desktop/noticed") {
+    const { handleDesktopNoticed, liveNoticedDeps } = await import("./desktop-noticed.js");
+    const { effectiveInstanceRoot: noticedRoot } = await import("../../instance/resolve.js");
+    return handleDesktopNoticed(req, {
+      ...liveNoticedDeps(noticedRoot()),
+      authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
     });
   }
   // DESKTOP-WORK-CANVAS · ARTIFACTS-LEDGER — organ-event@1 store (append · long-poll read) · the Kanban board · the

@@ -4,6 +4,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendSubagentKpi, foldSubagentKpi, formatSessionKpiLine, readSubagentKpi, subagentKpiPath, type SubagentKpiRow } from './subagent-kpi.js';
+import * as overflow from './subagent-overflow.js';
+import * as kpi from './subagent-overflow-kpi.js';
+
+test('overflow re-exports the same KPI recorder and remote host map', () => {
+  expect(overflow.remoteTaskHosts).toBe(kpi.remoteTaskHosts);
+  expect(overflow.watchSubagentKpi).toBe(kpi.watchSubagentKpi);
+});
 
 const NOW = Date.UTC(2026, 11, 3, 16, 30, 0);
 const ago = (min: number): number => NOW - min * 60_000;

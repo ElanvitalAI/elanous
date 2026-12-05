@@ -55,6 +55,9 @@ export const readingLine = (r: KpiReading | null): string => (r === null ? '?(bl
 export interface ElanContractSpec {
   /** KPI name → the organs (this body's action ids) that serve it — the agent's organ registry. */
   readonly organs: Readonly<Record<string, readonly string[]>>;
+  /** Organs a procedure graph runs (not the pulse body): organ → the graph and its organ file under the agent home. The graph
+   *  writes `{ at, acted: [{ target, ok, line }], declined }` each run; the pulse reads it as the organ's act or its decline. */
+  readonly graphOrgans?: Readonly<Record<string, { readonly graph: string; readonly file: string }>>;
   /** silence / blind defects reach the bus at most once per this many minutes per Elan. */
   readonly silenceBusEveryMin: number;
   /** a deploy whose sha this process does not run past this many minutes = a repair card. */
@@ -70,6 +73,8 @@ export interface ContractKpi {
   readonly dir: 'at_most' | 'at_least';
   readonly target: number;
   readonly reading: KpiReading | null;
+  /** A required observation source is broken, rather than a known, acceptable absence. */
+  readonly observationDefect?: boolean;
 }
 export type ContractRecord =
   | { readonly kind: 'action'; readonly kpi: string; readonly organ: string; readonly target: string; readonly via: 'rules' | 'brain' | 'acted' }
@@ -94,6 +99,7 @@ export interface ContractInput {
 export interface ContractVerdict {
   readonly records: readonly ContractRecord[];
   readonly breached: readonly string[];
+  readonly observationDefects: readonly { readonly kpi: string; readonly reason: string }[];
   readonly defects: number;
   readonly counts: { readonly action: number; readonly missingOrgan: number; readonly unobservable: number; readonly blind: number; readonly silence: number };
   readonly line: string;
@@ -132,9 +138,10 @@ export function evaluateContract(spec: Pick<ElanContractSpec, 'organs'>, input: 
   }
   const c = (kind: ContractRecord['kind']): number => records.filter(r => r.kind === kind).length;
   const counts = { action: c('action'), missingOrgan: c('missing-organ'), unobservable: c('unobservable'), blind: c('blind'), silence: c('silence') };
-  const defects = counts.blind + counts.silence;
-  const line = `엘란 계약 — 위반 ${breached.length}${breached.length ? `(${breached.join('·')})` : ''} · 행동 ${counts.action} · 없는 기관 ${counts.missingOrgan} · 관측 불가 ${counts.unobservable} · 결함 ${defects}(침묵 ${counts.silence} · 눈 감음 ${counts.blind})`;
-  return { records, breached, defects, counts, line };
+  const observationDefects = input.kpis.flatMap(k => k.observationDefect && k.reading?.kind === 'unobservable' ? [{ kpi: k.name, reason: k.reading.reason }] : []);
+  const defects = counts.blind + counts.silence + observationDefects.length;
+  const line = `엘란 계약 — 위반 ${breached.length}${breached.length ? `(${breached.join('·')})` : ''} · 행동 ${counts.action} · 없는 기관 ${counts.missingOrgan} · 관측 불가 ${counts.unobservable} · 결함 ${defects}(침묵 ${counts.silence} · 눈 감음 ${counts.blind} · 관측원 장애 ${observationDefects.length})`;
+  return { records, breached, observationDefects, defects, counts, line };
 }
 
 // ── brain outcomes (coordinator 12-03 «picks logged with empty result») ───────────────────────────────────────────
@@ -204,6 +211,39 @@ export function activationVerdict(b: BuildFacts | null, nowMs: number, graceMin:
   return ageMin > graceMin ? { state: 'stale', line, deployedSha: b.deployedSha, ageMin } : { state: 'pending', line };
 }
 
+// ── graph organs (an organ a procedure graph runs) ──────────────────────────────────────────────────────────────
+
+/** The file a graph organ writes each run (under the agent home · `elan.contract.graph_organs.<organ>.file`). */
+export interface GraphOrganFile {
+  readonly at: string;
+  readonly graph?: string;
+  readonly acted: ReadonlyArray<{ readonly target: string; readonly ok: boolean; readonly line: string }>;
+  /** why the organ did not move its KPI this run (null = nothing to decline). */
+  readonly declined: string | null;
+}
+export function writeGraphOrganFile(agentHome: string, file: string, f: GraphOrganFile): void {
+  const p = join(agentHome, file); mkdirSync(dirname(p), { recursive: true });
+  const t = `${p}.${process.pid}.tmp`; writeFileSync(t, JSON.stringify(f)); renameSync(t, p);
+}
+/** Pure-ish: each graph organ's last run → acts (`organ:target` → the run's at) and declines (organ → why). A missing or stale file
+ *  is a decline with that reason — a graph organ that did not run is never silence. */
+export function readGraphOrgans(spec: ElanContractSpec['graphOrgans'], agentHome: string, nowMs: number, maxAgeMin: number,
+  seen: Readonly<Record<string, string>> = {}): { acted: Record<string, string>; declined: Record<string, string>; seen: Record<string, string> } {
+  const acted: Record<string, string> = {}; const declined: Record<string, string> = {}; const next: Record<string, string> = { ...seen };
+  for (const [organ, g] of Object.entries(spec ?? {})) {
+    let f: GraphOrganFile | null = null;
+    try { f = JSON.parse(readFileSync(join(agentHome, g.file), 'utf8')) as GraphOrganFile; } catch { f = null; }
+    if (!f || typeof f.at !== 'string') { declined[organ] = `graph ${g.graph} has not written ${g.file} yet`; continue; }
+    const ageMin = (nowMs - Date.parse(f.at)) / 60_000;
+    if (!(ageMin <= maxAgeMin)) { declined[organ] = `graph ${g.graph} last ran ${Math.round(ageMin)}m ago > ${maxAgeMin}m`; continue; }
+    // One graph run is one act: a run the previous pulse already read (`seen[organ] === f.at`) is not reported again.
+    if (seen[organ] !== f.at) for (const a of f.acted ?? []) if (a.ok) acted[`${organ}:${a.target}`] = f.at;
+    next[organ] = f.at;
+    if (f.declined) declined[organ] = f.declined;
+  }
+  return { acted, declined, seen: next };
+}
+
 // ── files ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export const elanContractPath = (stateRoot: string, agent: string): string => join(stateRoot, 'loop-agents', agent, 'elan-contract.json');
@@ -213,7 +253,7 @@ export const pickOutcomesPath = (stateRoot: string, agent: string): string => jo
 export interface ElanContractFile {
   readonly at: string; readonly agent: string; readonly build: string;
   /** the contract KPI file (agent.yaml kpis `from: { file: elan-contract.json, path: kpi.defects }`). */
-  readonly kpi: { readonly defects: number; readonly silence: number; readonly blind: number; readonly missing_organs: number; readonly actions: number; readonly unobservable: number };
+  readonly kpi: { readonly defects: number; readonly silence: number; readonly blind: number; readonly missing_organs: number; readonly actions: number; readonly unobservable: number; readonly observation_defects?: number };
   readonly records: readonly ContractRecord[];
 }
 export function writeContractFile(stateRoot: string, f: ElanContractFile): void {

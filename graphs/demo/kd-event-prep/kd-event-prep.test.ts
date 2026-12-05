@@ -2,13 +2,14 @@
 // elects the captain and splits one Elan per department lane; the admin workbook keeps live formulas; the captain's
 // cross-department checks catch a 3D footprint that disagrees with the RFP. Expectations are literals (no product constants).
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { decideGraphApproval, lastJsonObject, runGraph } from '../../../src/graph-runner/runner.js';
 import { parseGraphTemplateYaml } from '../../../src/self-implement/graph-yaml.js';
 import { parseOrganSpec, organTick, emptyBoard } from '../../../src/kit/elan-organ/index.js';
-import { writeWorkbook, consistencyChecks, groundRequirements, type Bag, type Requirements } from '../../../scripts/demo-kd-event-prep/handlers.js';
+import { createKdHandlers, RunLog, writeWorkbook, consistencyChecks, groundRequirements, type Bag, type Requirements } from '../../../scripts/demo-kd-event-prep/handlers.js';
 
 const dir = resolve(import.meta.dir);
 const graphText = readFileSync(join(dir, 'kd-event-prep.yaml'), 'utf8');
@@ -96,3 +97,100 @@ test('captain consistency: a 3D footprint that disagrees with the RFP fails, mat
   expect(checks.find((c) => c.id === 'budget')!.ok).toBe(true);
   expect(checks.find((c) => c.id === 'dates-excel')!.ok).toBe(true);
 });
+
+function runBag(out: string): Bag {
+  return {
+    input: { out }, outDir: out, log: new RunLog(out, Date.now(), true),
+    rfpText: rfp, rfpPath: join(dir, 'fixtures', 'rfp-nurion-living-fair-2027.md'), req,
+    credits: 0, needs: [], hints: [], laneOf: () => 'design', brainsUsed: {},
+  };
+}
+
+function handlerContext(bag: Bag, nodeId: string) {
+  return { graphId: 'kd-event-prep', runId: 'test', nodeId, input: bag.input, outputs: {} };
+}
+
+test('admin uses the Codex tier model first when signed in without KD_CODEX_MODEL', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'kd-codex-'));
+  const override = process.env.KD_CODEX_MODEL;
+  delete process.env.KD_CODEX_MODEL;
+  try {
+    const bag = runBag(out);
+    const models: Array<string | undefined> = [];
+    bag.llm = {
+      codexOAuthAvailable: () => true,
+      streamLLM: async (_messages, _onChunk, opts) => {
+        models.push(opts?.model);
+        return '{"items":[],"milestones":[],"contingencyPct":5}';
+      },
+    };
+    const result = await createKdHandlers(bag)['budget-plan']!(handlerContext(bag, 'budget-plan'));
+    expect(result.outcome).toBe('ok');
+    expect(models).toEqual(['gpt-6.1-terra']);
+    expect(bag.brainsUsed['elan-admin']).toEqual(['budget-plan=gpt-6.1-terra']);
+  } finally {
+    if (override === undefined) delete process.env.KD_CODEX_MODEL;
+    else process.env.KD_CODEX_MODEL = override;
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('the graph finishes the 3D layout and packages a failed concept image as no image', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'kd-no-image-'));
+  try {
+    const out = join(root, 'out');
+    const replay = join(root, 'replay');
+    mkdirSync(out);
+    const bag = runBag(out);
+    bag.input = { rfp: bag.rfpPath, out, fixtures: true, replay };
+    const record = (file: string, answer: string | object) => {
+      const path = join(replay, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, typeof answer === 'string' ? answer : JSON.stringify(answer));
+    };
+
+    record('elans/elan-mice/rfp-analyze.out', req);
+    record('elans/elan-mice/proposal-draft.out', req.keyMessage);
+    record('elans/elan-admin/budget-plan.out', { items: [], milestones: [], contingencyPct: 5 });
+    record('elans/elan-design/booth-image-prompt.out', { prompt: 'booth concept', why: 'RFP' });
+    // The Higgsfield replay adapter reports a provider failure when booth-v1.png is absent.
+    record('elans/elan-design/booth-3d-layout.out', {
+      widthM: 9, depthM: 6, maxHeightM: 4.5,
+      zones: [
+        { name: 'Experience', kind: 'experience', x: 0, z: 0, w: 6, d: 3, h: 1 },
+        { name: 'Meeting', kind: 'meeting', x: 6, z: 0, w: 3, d: 3, h: 3 },
+        { name: 'Desk', kind: 'desk', x: 0, z: 3, w: 1, d: 1, h: 1 },
+        { name: 'Display', kind: 'display', x: 1, z: 3, w: 1, d: 1, h: 1 },
+        { name: 'Storage', kind: 'storage', x: 2, z: 3, w: 1, d: 1, h: 1 },
+        { name: 'LED', kind: 'led', x: 3, z: 5, w: 4, d: 0.3, h: 4 },
+      ],
+    });
+    record('elans/elan-captain/cover-note.out', 'Proposal package with a 3D layout.');
+    // The renderer copies the recorded screenshot without launching a browser.
+    record('design/booth-3d/booth-3d.png', 'recorded screenshot placeholder');
+
+    const graphPath = join(dir, 'kd-event-prep.yaml');
+    const options = { input: bag.input, quiet: true, deps: { root, inProcessHandlers: createKdHandlers(bag) } };
+    const waiting = await runGraph(graphPath, options);
+    const branch = (state: typeof waiting, node: string) =>
+      Object.values(state.fanOuts ?? {}).find((fanOut) => node in fanOut.branches)?.branches[node];
+    expect(branch(waiting, 'booth-image')?.status).toBe('failed');
+    expect(bag.needs).toContain('booth-image: replay: no recorded design/booth-v1.png');
+    expect(waiting.status).toBe('awaiting-approval');
+    expect(waiting.pending?.nodeId).toBe('edit-request');
+    decideGraphApproval('kd-event-prep', waiting.runId, 'rejected', 'no concept image', root);
+
+    const finished = await runGraph(graphPath, { ...options, resumeRunId: waiting.runId });
+    expect(finished.status).toBe('done');
+    expect(branch(finished, 'booth-3d-layout')?.status).toBe('done');
+    const packaged = finished.nodes.find((node) => node.nodeId === 'package-build');
+    expect(packaged).toMatchObject({ executed: true, ok: true });
+    const packagePath = join(out, 'package', 'index.html');
+    expect(lastJsonObject(packaged?.output)?.package).toBe(packagePath);
+    const html = readFileSync(packagePath, 'utf8');
+    expect(html).toContain(req.event);
+    expect(html).toContain('«no image»');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

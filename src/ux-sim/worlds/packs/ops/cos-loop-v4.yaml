@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: COS-LOOP-V4
+    module: src/ux-sim/sim-world/ops/cos-loop-v4.ts

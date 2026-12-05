@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "fleet/FLEET-BATCH-REGISTRY-SQLITE-BUSY": {
-      "expect": "red",
-      "reason": "Registry migration does not wait for a transient SQLite writer lock.",
-      "redReason": "concurrent registry initialization exits on transient SQLite writer lock"
+      "expect": "green",
+      "reason": "Registry migration waits for a transient SQLite writer lock.",
+      "greenSince": "2026-12-04"
     }
   }
 }

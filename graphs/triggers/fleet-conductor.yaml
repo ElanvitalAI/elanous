@@ -11,7 +11,7 @@ supervisors:
   - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Fleet conductor — board cells → capsule goals → fleet batch → light pregate → ready ⊕ evidence (resident · live)
-  root: DSP
+  root: 조율자
   managed_by: trigger-registry
   description: >-
     Every window the conductor (one run at a time — a held lock = busy) reads the release board, routes each candidate cell

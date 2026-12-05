@@ -4,7 +4,7 @@
 //   PR, PR lookup or salvage push is ever asked (12-04 KD run7 aws2: the PR guard «inventory-unknown» swallowed four deliveries).
 // · ELAN-BODY-CRASH — the body's process is killed mid-work after a half-written file: the end is not «done», the half file is not a
 //   delivery, and the next body for the same department delivers (the organ-level re-split is LIVE-DIES in elan-organ-live).
-// Faked boundaries only: the brain's reply (a stand-in `eln agent` process) and GitHub (every PR call throws). The driver, the body
+// Faked boundaries only: the brain's reply (a stand-in `eln graph run` process (HETERO-M1-WORKGRAPH-RUNTIME)) and GitHub (every PR call throws). The driver, the body
 // selector, the workdir contract, the continue loop and the done-artifact judge are real.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ writeFileSync(join(dir, 'mice.requirements.md'), '| booth | 54 m2 |\\n');
 writeFileSync(join(dir, 'mice.requirements.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'mice.requirements',
   kind: 'doc', title: 'requirements', path: 'mice.requirements.md', producedBy: { elan: 'sim', template: 'mice-analyst', role: 'analyst' },
   version: 1, facts: { booth_area_m2: 54 } }));
-process.stdout.write(JSON.stringify({ reply: 'requirements written\\nCHILD_HARNESS_END done elan-artifact@1 mice.requirements', sessionId: 's-1' }) + '\\n');
+process.stdout.write(JSON.stringify({ graphId: 'work-run-research', runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] }) + '\\n');
 `;
 
 const CRASHES = `
@@ -49,7 +49,7 @@ async function runBody(dir: string, name: string, script: string, github: string
     id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
     collectTailLines: 5, defaultRuntime: 'graph',
     // the document runtime's argv is the boundary: a stand-in for `eln agent --json {goal}` (the brain rides ELANOUS_LLM_MODEL)
-    runtimes: { graph: ['false'], document: [process.execPath, brain, '{goal}'] },
+    runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_input}'] },
     cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
   };
   const down = (what: string) => (): never => { github.push(what); throw new Error('GitHub unreachable (sim: inventory-unknown)'); };

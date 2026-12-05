@@ -303,6 +303,13 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       if (id === 'judge-butler') throw new Error('judge-butler: eln loop demote|promote judge-butler');
       const by = byOf(o.by);
       if (!mayDecide(id, card, by)) throw new Error(`${by} 는 ${id} 의 L0·HQ 가 아니다`);
+      // CORE-ELAN-DUTY-SLA-RECOVERY promotion gate: going live needs the homeostasis contract (duties ⊕ SLA ⊕ ladder) — an agent
+      // already live is never demoted by this (the gate report only warns about it · eln loop homeostasis gate).
+      if (to === 'live' && mem.level().level !== 'live') {
+        const { promotionGate } = await import('../kit/homeostasis/gate.js');
+        const g = promotionGate(id);
+        if (!g.ok) throw new Error(`${id}: 승격 거부 — ${g.why} (eln loop homeostasis gate ${id})`);
+      }
       mem.setLevel(to as AgentLevel, by, o.reason ?? 'cli', now); console.log(`${id} → ${to}`); return;
     }
     case 'policy': {

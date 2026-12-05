@@ -30,7 +30,8 @@
  *
  * State: <stateRoot>/land-graph/{ledger.jsonl, holds.json, tick.lock}.
  */
-import { landExcluded, noteRepairWake } from '../kit/smart-merge/repair-lane.js';
+import { landExcludedDetail, noteRepairWake } from '../kit/smart-merge/repair-lane.js';
+import { CLOSE_PROPOSAL_ACTION, conflictCloseCard, conflictFilesOf, loadConflictRoutePolicy, routeConflict, type ConflictRoutePolicy } from './conflict-route.js';
 import { actualRow, appendHotRow, hitRate, landRow, matchRecordCell, readHotRows, type HotRow } from '../kit/feature-overlap/hot-record.js';
 import type { EarlyIntegrationTrigger } from '../kit/feature-overlap/claim-ops.js';
 import { debug } from '../debug/log.js';
@@ -39,6 +40,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { skippedReview, type SecurityReviewState } from './security-review-policy.js';
+import type { ReviewAdmission } from './review-hold.js';
 import { isDocOnly, noFocusedStage as noFocusedStageOf, preexistingOnly as preexistingOnlyOf } from './receipt-rules.js';
 import { evaluateLandVetoes, landRefusalRecipient, type VetoKind, type VetoMark } from '../org/land-authority.js';
 import type { OrgDeps } from '../org/org-map.js';
@@ -292,6 +294,13 @@ export interface Facts {
   org?: OrgDeps;
   /** LAND-STACK-BASE-WAIT: resolved state of the PR owning `pr.base` when `pr.base !== 'main'`. */
   basePr?: BasePrInfo | null;
+  /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: the review admission (graphs/policies/land-review-hold.yaml) · absent = not wired. */
+  reviewHold?: ReviewAdmission | null;
+}
+
+/** The review admission through the dep — an unreadable policy / ledger fails closed (review-required), never open. */
+export function reviewHoldOf(d: Pick<LandDeps, 'reviewHold'>, pr: PrInfo, receipt: Pick<Receipt, 'dir'> | null): ReviewAdmission | null {
+  try { return d.reviewHold?.(pr, receipt) ?? null; } catch (e) { return { admit: false, cls: 'review-required', why: `review gate unreadable (${String(e).slice(0, 120)}) — fail closed` }; }
 }
 
 /** Pure pre-land decision (steps ①③ + routing). Preflight ② runs inside the land command (live). */
@@ -302,6 +311,8 @@ export function decide(f: Facts): Decision {
   if (pr.state !== 'OPEN') return { action: 'skip', why: `state ${pr.state}` };
   if (pr.draft) return { action: 'skip', why: 'draft' };
   if (f.hold) return { action: 'hold', cls: 'held', why: f.hold, card: c('held', f.hold) };
+  // LAND-TRAIN-HOLD-REVIEW-REQUIRED: an explicit hold mark (label · title) holds even when something readied the PR.
+  if (f.reviewHold && !f.reviewHold.admit && f.reviewHold.cls === 'held') return { action: 'hold', cls: 'held', why: f.reviewHold.why, card: c('held', f.reviewHold.why) };
   if (pr.base !== 'main') {
     const bp = f.basePr;
     if (bp?.state === 'OPEN') {
@@ -334,8 +345,10 @@ export function decide(f: Facts): Decision {
     return { action: 'wait', cls: 'no-receipt', why: 'no same-head receipt', card: c('no-receipt') };
   }
   // RED-RECEIPT: a PREGATE-RED receipt counts only when its red steps are focused (+ baseline) and/or a tsc timeout.
-  // Pre-dispatch launcher exits (launcher-exit-before-dispatch) never measured the PR → wait no-receipt so finisher retries pregate.
+  // AUTOPSY-LAND-PREGATE-RED + TA-LAND-LAND-PREGATE-RED: merge-main is a merge conflict (SMART-MERGE refresh, not author pregate-red),
+  // and pre-dispatch/transient launcher crashes (launcher-exit-before-dispatch / SOURCE_MUTATED_DURING_GATE) retry pregate.
   const red = redVerdict(f.receipt);
+  if (red?.kind === 'merge-conflict') return { action: 'refuse', cls: 'merge-conflict', why: 'pregate merge-main conflict (refresh needed)', card: c('merge-conflict') };
   if (red?.kind === 'launcher-infra') return { action: 'wait', cls: 'no-receipt', why: `pregate launcher exited before dispatch (${f.receipt.red?.failure ?? 'infra'}) — re-running pregate`, card: c('no-receipt') };
   if (red?.kind === 'other') return { action: 'refuse', cls: 'pregate-red', why: `pregate RED: ${red.other.join(', ')}`.slice(0, 200), card: c('pregate-red', red.other.join(', ')) };
   let lane: Decision['lane'] = 'normal';
@@ -394,6 +407,15 @@ export function decide(f: Facts): Decision {
       terraTxt = ` · security-4 ${hit} · terra ${t ? t.verdict : 'none'} · ${sr.receiptLine} (${sr.why})`;
     } else terraTxt = ` · security-4 terra ${t.verdict.toLowerCase()}`;
   }
+  // LAND-TRAIN-HOLD-REVIEW-REQUIRED (12-05): a REVIEW_REQUIRED receipt needs a clearing review of this head (or a CROWN/OP waiver);
+  // a FAIL on this head blocks until a new head clears. Binds over the temp-HQ advisory switch above (that one only skips the WAIT
+  // for security-4 path contact; this gate is the 12-05 P0 rule for every REVIEW_REQUIRED receipt).
+  const rh = f.reviewHold;
+  if (rh && !rh.admit) {
+    if (rh.cls === 'review-fail') return { action: 'refuse', cls: 'review-must-fix', why: rh.why, card: c('review-must-fix', rh.why) };
+    return { action: 'wait', cls: 'review-required', why: rh.why, card: c('review-required', rh.why) };
+  }
+  if (rh?.admit && rh.via !== 'not-required') terraTxt += ` · ${rh.why}`;
   const reuse = f.receipt.reusedFrom ? ` · receipt reused via ${f.receipt.reusedVia ?? 'patch-id'} from ${f.receipt.reusedFrom.slice(0, 12)}` : '';
   return { action: 'land', lane, why: `same-head receipt ${f.receipt.dir.split('/').pop()}${reuse} · ${focusedTxt}${terraTxt}` };
 }
@@ -459,7 +481,12 @@ export interface LedgerRow {
     /** TEMP-HQ-SECURITY-ADVISORY: a landed head whose security review was skipped — `why` = `queued <id>` | `queue failed …`. */
     | 'post-land-review'
     /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `defect …` (revert card sent) | `clear …` | `overdue …` (card · still read back). */
-    | 'post-land-reviewed';
+    | 'post-land-reviewed'
+    /** LAND-SMART-RECEIPT-PATCHID: a receipt of `from_head` (review clear / fail · waiver · pregate GREEN) stands for `head` —
+     *  same PR-own diff identity (kit/receipt-identity) · `receipt.unmeasured` = the identity could not be read (fail closed). */
+    | 'receipt.carried' | 'receipt.unmeasured' | 'review-waiver-repair';
+  /** `receipt.carried` rows: the receipt's head ⊕ the identity ⊕ the receipt kind ⊕ how it matched. */
+  from_head?: string; to_head?: string; patch_id?: string; kind?: string; via?: string;
   /** LAND-SMART-MERGE-NOT-REFUSE ①: a churn `refused` row handed to the smart-merge refresh in the same tick — not a churn
    *  refusal (the KPI counts only `smart-merge` rows with result semantic-conflict). */
   autoMerge?: boolean;
@@ -572,6 +599,10 @@ export interface LandDeps {
   baselineDiff?(pr: number, head: string): BaselineDiff | null;
   /** JUD veto verdicts on file for this head (JUD HOLD review results) — a veto like a hold. */
   judHold?(pr: number, head: string): { reason: string; by: string } | null;
+  /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: review admission of this PR@head with its receipt (src/land-graph/review-hold.ts) · absent = not wired. */
+  reviewHold?(pr: PrInfo, receipt: Pick<Receipt, 'dir'> | null): ReviewAdmission | null;
+  /** Fingerprint of the admission's inputs besides the receipt (held mark · reviews · waivers) — the incremental decide cache key. */
+  reviewHoldFp?(pr: PrInfo): string;
   /** Live only: the golden-path land command (op-direct-land-v2.sh with the coach extra.json). */
   land(pr: PrInfo, r: Receipt, why: string, ctx?: { lane?: Decision['lane']; baselineDiff?: BaselineDiff | null; tscAttempt?: number; ratchetAttempt?: number }): Promise<{ rc: number; text: string }>;
   /** LAND-TICK-CEILING: the reserved lands of one tick run in parallel (disjoint files · ≤ slots); each next start waits
@@ -627,6 +658,8 @@ export interface LandDeps {
   orderPriority?: RegExp | null;
   /** PR-ZOMBIE-AGING (src/kit/pr-aging · graphs/policies/pr-aging.yaml) — absent / null = no aging this tick. */
   prAging?: PrAgingPolicy | null;
+  /** LAND-AUTOFIX-ON-MERGE-CONFLICT (graphs/policies/land-conflict-route.yaml) — absent = read the live file · null = no close proposals. */
+  conflictRoute?: ConflictRoutePolicy | null;
   /** Committer time (ms) of each head present in the local repo (no network) — absent head = its PR's updatedAt is the basis. */
   headTimes?(heads: readonly string[]): ReadonlyMap<string, number>;
   /** Names of the failed steps (exit ≠ 0) of this head's PREGATE-RED receipts. */
@@ -1450,16 +1483,38 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     }
     // REPAIR-LANE ⑥: a head the repair lane judged rework (semantic) or unrepairable (max_failures) is off the land line — no
     // land slot, no finisher refresh, no churn re-record; the author's new head comes back on its own.
-    const repairOff = (() => { try { return landExcluded(d.stateRoot, prs.filter(p => p.state === 'OPEN')); } catch { return new Map<number, string>(); } })();
+    const repairOff = (() => { try { return landExcludedDetail(d.stateRoot, prs.filter(p => p.state === 'OPEN')); } catch { return new Map<number, { state: string; why: string; detail: string }>(); } })();
+    const conflictPolicy = d.conflictRoute === undefined ? loadConflictRoutePolicy() : d.conflictRoute;
     const ordered = (d.order ?? landOrder)(prs, rows, now.getTime());
     out.orderBasis = orderBasis(ordered, rows, now.getTime(), d.orderPriority ?? null);
     for (const pr0 of ordered) {
       beat();
       let pr = pr0;
-      const off = repairOff.get(pr.number);
-      if (off && !d.synthetic) {
+      const offRow = repairOff.get(pr.number);
+      if (offRow && !d.synthetic) {
+        const off = offRow.why;
         reasons.set(pr.number, off);
-        out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', why: off, next: { owner: 'author', action: off.includes('unrepairable') ? 'merge main by hand (the repair lane failed 3× on this head)' : 'rework the semantic conflict (repair lane case)' } });
+        if (offRow.state === 'vanished') {
+          out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', why: off, next: { owner: 'author', action: 'rework the semantic conflict (repair lane case)' } });
+          continue;
+        }
+        // LAND-AUTOFIX-ON-MERGE-CONFLICT: main is merged and real code conflicts are left → merge-conflict · a LAND-REPAIR cell with
+        // the file list (repair-cell pass) · or, an old PR with many conflicting files, one close-proposal card. One ledger row per change.
+        const route = routeConflict({ files: conflictFilesOf(offRow.detail), ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), nowMs: now.getTime() }, conflictPolicy);
+        const why = `${off} · ${route.why}`.slice(0, 600);
+        const next: NextAction = route.kind === 'close-proposal' ? { owner, action: CLOSE_PROPOSAL_ACTION }
+          : { owner: 'author', action: offRow.state === 'unrepairable' ? 'merge main by hand (the repair lane failed 3× on this head)' : 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' };
+        out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', cls: 'merge-conflict', why, next });
+        const prevOff = lastFor(rows, pr.number, pr.head, 'decision');
+        if (!prevOff || prevOff.action !== 'skip' || prevOff.cls !== 'merge-conflict' || prevOff.next?.action !== next.action) {
+          row({ pr: pr.number, head: pr.head, event: 'decision', action: 'skip', cls: 'merge-conflict', why, next });
+        }
+        if (route.kind === 'close-proposal' && live && !rows.some(r => r.event === 'aging' && r.pr === pr.number && r.head === pr.head && r.stage === 'close-proposal')) {
+          const roles = d.prAging?.closeProposal.cardTo ?? ['author', 'landing-owner'];
+          const to = [...new Set(roles.map(r => (r === 'author' ? pr.author || owner : owner)))];
+          for (const t of to) { try { d.post(t, conflictCloseCard(pr, route)); } catch { /* the row below still marks it · one failed mail must not stop the tick */ } }
+          row({ pr: pr.number, head: pr.head, event: 'aging', stage: 'close-proposal', to, why: route.why });
+        }
         continue;
       }
       // LAND-STACK-BASE-WAIT + STACK-AUTO-RETARGET:
@@ -1506,7 +1561,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           : '';
       // TEMP-HQ-SECURITY-ADVISORY: a security-4 PR re-decides when the switch flips (a cached review-required / land must not outlive it).
       const secFp = secRev && security4Hits(pr.files).length ? `secrev:${secRev.advisory ? 'advisory' : 'blocking'}` : '';
-      const combinedExtHoldFp = [extHoldFp, incidentFp, secFp].filter(Boolean).join('|');
+      // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a new review / waiver / hold mark re-decides the PR (a cached land must not outlive a FAIL).
+      const rhFp = inc && d.reviewHoldFp ? (() => { try { return d.reviewHoldFp!(pr); } catch { return 'rh:error'; } })() : '';
+      const combinedExtHoldFp = [extHoldFp, incidentFp, secFp, rhFp].filter(Boolean).join('|');
       const holdFp = inc ? prHoldFingerprint(holds[String(pr.number)], combinedExtHoldFp) : '';
       const dirtyReason = inc
         ? classifyPrDirtyReason({
@@ -1556,6 +1613,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           ...(secRev ? { securityReview: secRev } : {}),
           ...(baselineDiff ? { baselineDiff } : {}),
           ...(basePr ? { basePr } : {}),
+          ...(d.reviewHold ? { reviewHold: reviewHoldOf(d, pr, receipt) } : {}),
           landedBefore: landedPrs.has(pr.number) && d.mode === 'live', ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
         };
         const pureDec = decide(facts);
@@ -1627,7 +1685,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (dec.action === 'skip') continue;
       // LAND-OWNS-RECEIPT: the graph finishes mechanical last miles itself; the author card is only for what it cannot.
       const redSteps = dec.cls === 'pregate-red' && receipt?.red ? receipt.red.failed.map(s => s.name) : undefined;
-      if (redSteps && receipt) redFor.set(pr.number, { dir: receipt.dir, steps: redSteps });
+
+      const infraRetry = dec.cls === 'no-receipt' && !!receipt?.red && redVerdict(receipt)?.kind === 'launcher-infra';      if (redSteps && receipt) redFor.set(pr.number, { dir: receipt.dir, steps: redSteps });
       const fk = d.finisher ? finishKindFor(dec.cls, { why: dec.why, noBaselineInReceipt: !!receipt && !receipt.focusedBaseline, ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
         ...(redSteps ? { redSteps, autofix: !!d.finisher.autofix } : {}) }) : null;
       if (fk && !cands.some(c => c.pr.number === pr.number && c.kind === 'rebuild')) { // a rebuild moves the head first
@@ -1641,11 +1700,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           try { const v = d.terra!(pr.number, pr.head)?.verdict?.toLowerCase() ?? ''; return !TERRA_CLEAR.includes(v); } catch { return false; }
         })();
         const speculativePregate = depBlocked || secReviewPending;
-        const recoveryFocused = (fk === 'pregate' || fk === 'pregate-retry') && receipt ? d.focused(receipt) : null;
+        const recoveryFocused = !infraRetry && (fk === 'pregate' || fk === 'pregate-retry') && receipt ? d.focused(receipt) : null;
         const rawMissing = recoveryFocused === 'unreadable' || (!!recoveryFocused && typeof recoveryFocused === 'object' && 'swept' in recoveryFocused);
         cands.push({ pr, kind: fk, need: dec.cls === 'focused-unreadable' ? 'receipt' : receipt && !receipt.red ? 'baseline' : 'receipt',
           ...(rawMissing ? { rawMissing: true } : {}),
-          ...(fk === 'pregate-retry' && receipt ? { avoidHost: receipt.host } : {}), ...(ph ? { parentHeads: ph } : {}),
+          ...((fk === 'pregate-retry' || infraRetry) && receipt ? { avoidHost: receipt.host } : {}), ...(ph ? { parentHeads: ph } : {}),
           ...(speculativePregate ? { speculative: true } : {}),
           ...(fk === 'autofix' && receipt?.red ? { red: { dir: receipt.dir, failed: receipt.red.failed } } : {}) });
         if (fk === 'autofix') redWhy.set(pr.number, dec.why);
@@ -1895,7 +1954,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         }
       }
       out.autofixPerHour = autofixesPerHour(Object.values(book.jobs), now.getTime());
-      if (live) writeBook(d.stateRoot, book);
+      if (live) writeBook(d.stateRoot, book, now.getTime());
     }
     // LAND-REPAIR-CELL-AUTO: refusals the finisher cannot (or could not) finish → one hand-pullable board cell per PR.
     if (d.repairCell && !d.synthetic) out.repairCells = repairCellPass(d.repairCell, out.decisions, currentPrs, finBook ? Object.values(finBook.jobs) : [], live, redFor);

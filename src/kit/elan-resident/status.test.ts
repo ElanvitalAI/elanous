@@ -40,6 +40,21 @@ test('ELAN-STATUS: one row per agent.yaml with elan: · brain trail · KPI line 
 });
 
 
+test('ELAN-STATUS: observation defects are shown when present', () => {
+  const root = mkdtempSync(join(tmpdir(), 'elan-observation-status-'));
+  const agents = join(root, 'agents'); const state = join(root, 'state');
+  mkdirSync(join(agents, 'dsp'), { recursive: true });
+  mkdirSync(join(state, 'loop-agents', 'dsp'), { recursive: true });
+  writeFileSync(join(agents, 'dsp', 'agent.yaml'), 'elan: {}');
+  writeFileSync(join(state, 'loop-agents', 'dsp', 'elan-contract.json'), JSON.stringify({
+    at: '2026-12-03T11:20:00.000Z', build: '12345678',
+    kpi: { defects: 1, silence: 0, blind: 0, observation_defects: 1, missing_organs: 0, unobservable: 1, actions: 0 },
+  }));
+  expect(residentElanRows(state, agents, parse)[0]!.contract).toBe(
+    'defects 1 (silence 0 · blind 0 · observation 1) · missing 0 · unobservable 1 · acts 0 · build 12345678 @11:20Z',
+  );
+});
+
 test('ELAN-STATUS: runtime is exposed in rows and human output', () => {
   const root = mkdtempSync(join(tmpdir(), 'elan-runtime-'));
   const agents = join(root, 'agents'); const state = join(root, 'state');

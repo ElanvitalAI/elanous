@@ -1,0 +1,193 @@
+# COORD-PROBE-30M · 연방 항상성 (대표 12-05 08:43 «주요 조율자·슈퍼 엘란을 한 번에 진단하는 장치 · 30분~1시간 · 한눈 덤프 · 이상하면 바로 깊게
+# · 연방 스냅숏처럼 가볍게 · 누구 몫?» · 08:50 «진단과 행동은 나눈다 — 행동 = 수호자(GUARDIAN) · 진단 = 조율자의 조율자(감독의 감독) 엘란» ·
+# 08:51 «위생 = 연방 항상성: 각 조율자가 정말 살아서 일하나 — 호스트·디스크 위생이 아니다(그건 수호자 자원 몫)»).
+#
+# S: `eln loop dump` (26.9 s · 437 MB on HQ) flagged 7 suspects (DSP 미답 25 · GATE-DESK 미답 · GUARDIAN 멈춤·트리거 없음 · MK/UX 그림자 한 번도
+#    안 돎 · RAIL-CANARY/TC-SUPER-AGENT KPI 위반·행동 0) — but nobody runs it on a clock, compares it with the last one, or owns the cure.
+# C: «is this coordinator alive and functioning» is seven separate signs spread over the dump; the cure (re-register · restart · fold ·
+#    swap brain · deputy) is the restorer's (GUARDIAN) — an actor grading its own work never closes the loop.
+# Q: one light probe every 30 min that grades every coordinator · prescribes to the restorer · verifies next cycle?
+# A: this table — read by src/kit/coord-homeostasis (pure) and its live cycle (`eln loop probe` · the fed-auditor elan's body kind
+#    coord-homeostasis.observe). Change numbers here, not in TS. A malformed table is refused (named field).
+#
+# Grades (worst first): dead > sick > degraded > healthy. A sign is ok · warn · fail · unknown («?» = not read, never ok).
+# grade = the worst `on_fail` of the failing signs (dead if any dead-sign fails), else degraded if any sign warns, else healthy.
+# Federation homeostasis = healthy ÷ graded (unknown-only rows are not graded) ⊕ the worst-first list.
+version: 1
+cycle:
+  # The cadence lives in the wake cron of graphs/loop-agents/fed-auditor/agent.yaml (*/30) — this window is the dump's activity window.
+  window_min: 60
+  # Hourly rollup into `eln fed snapshot` (the probe writes the rollup at most once per this many minutes).
+  rollup_every_min: 60
+  # Cards per cycle to owners (the rest wait for the next cycle — no flood) · one COS digest per cycle (only when something changed).
+  cards_per_cycle_max: 6
+  # New findings that get a deep drill this cycle (the drill = one agent's full dump · logs included).
+  drills_per_cycle_max: 3
+  # Drill page rows: last cases · inbox oldest rows · KPI history points · lessons.
+  drill_cases: 20
+  drill_mail_rows: 10
+  drill_kpi_points: 24
+  drill_lessons: 10
+  # Light-run budget (the scene test and the probe's own fact row compare with it): wall ms ⊕ bytes read per cycle.
+  light_budget_ms: 5000
+  light_budget_read_bytes: 8000000
+  # The same finding (subject · sign/class) is carded at most once per this many minutes — a flapping host or a sign that clears and
+  # comes back inside it gives no second card (the prescription rows still open/close; they are rows, not mail).
+  card_cooldown_min: 120
+  # Bounded re-alert (review fix 1): a finding still open this long after its last card is carded again (a reminder) — separate from the
+  # flood guard above. Also bounds a re-baseline after a corrupt state (those findings are marked carded, so they come back after this).
+  renotify_every_min: 360
+  # One cycle at a time (review 2): `eln loop probe` and the 30-min tick share one lock over observe → commit; a lock older than this
+  # (a crashed cycle) is taken over.
+  lock_stale_min: 20
+  # A storm: this many NEW findings of one sign/class in one cycle (e.g. a 401 storm across brains) → ONE storm card to escalate_to
+  # instead of one card per owner.
+  storm_min: 4
+# The digest reader (one per cycle) and the escalation seat (C/I) — never CROWN.
+routing:
+  digest_to: COS
+  escalate_to: OP
+  restorer: GUARDIAN
+  deputy: RUN-DOCTOR
+  # An owner that resolves to one of these is replaced by digest_to (the crown is never carded by a probe).
+  never_card: [CROWN]
+signs:
+  alive:
+    means: 프로세스·틱이 있고 마지막 틱이 주기 안
+    on_fail: sick
+    # last tick age > cadence × this = warn · > staleAfter (the dump's own) = fail
+    warn_cadence_x: 1.5
+    prescribe: restart-tick
+    deadline_min: 30
+  wired:
+    means: 트리거 등록 · «등록된 트리거 없음» 또는 한 번도 안 돎 = 죽음
+    on_fail: dead
+    prescribe: re-register-trigger
+    deadline_min: 30
+  responsive:
+    means: 받은편지함을 SLA 안에 처리 · 가장 오래된 미답 ⊕ 미답 추세
+    on_fail: sick
+    # oldest unanswered > SLA (liaison-map actor sla_min, else default_sla_min) = warn · > SLA × fail_sla_x = fail
+    default_sla_min: 30
+    fail_sla_x: 3
+    # backlog grew by at least this since the previous cycle = warn (trend)
+    backlog_growth_warn: 5
+    prescribe: fold-backlog
+    deadline_min: 60
+  acting:
+    means: KPI 위반 때 행동하고 그 행동이 성공
+    on_fail: sick
+    # failed ÷ (acted + failed) over the window with at least min_attempts attempts
+    failure_ratio_warn: 0.3
+    failure_ratio_fail: 0.5
+    min_attempts: 10
+    prescribe: hand-duty-to-deputy
+    deadline_min: 60
+  honest_kpi:
+    means: 재고 KPI 는 초록인데 결과(착지·초록/h)는 빨강 — 행동 0
+    on_fail: sick
+    # fleet outcome red = lands/h < target × this (situation.json)
+    outcome_red_ratio: 0.5
+    prescribe: wake-with-outcome
+    deadline_min: 60
+  promises:
+    means: 기한을 지키거나 대리에게 넘김 — «blocked» 표시만은 안 됨
+    on_fail: degraded
+    # open commitments (seat-state commitments ledger) past checkAt by more than this = fail · open incident held by itself past this = fail
+    overdue_grace_min: 30
+    prescribe: hand-duty-to-deputy
+    deadline_min: 60
+  brain:
+    means: LLM 오류 반복(401 · parse) 없음 · 자기 자신에게 올림 없음
+    on_fail: sick
+    # voice failures (speak refused/error rows) in the window ≥ warn / ≥ fail · error words matched case-insensitively in speak/log text
+    failures_warn: 2
+    failures_fail: 5
+    error_words: ['401', 'unauthorized', 'parse', 'invalid json', 'refresh token']
+    prescribe: swap-brain
+    deadline_min: 60
+# §1b 인프라 위생 (내부 문서 `FEDERATION-HOMEOSTASIS` · 대표 08:54 «인프라적 위생 포함») — per host / account, the same grades.
+# Source = GUARDIAN's pulse world rows (<stateRoot>/<source>: kind host · account · credential) — the restorer's own observation, read
+# only. A missing / corrupt / older-than-max_age source = ONE «측정 불가» finding (class ledger) — never a card per host.
+# A class with `measured: false` has no cheap source yet — shown as «미측정» on the page (never «ok»), graded nowhere.
+infra:
+  source: loop-agents/guardian/last-pulse.json
+  max_age_min: 15
+  # reach flapping: this many reach-state changes within the last flap_cycles cycles = «흔들림» (warn · one episode)
+  flap_cycles: 6
+  flap_changes: 2
+  classes:
+    reach:
+      means: 호스트 도달(ssh · 기준선 · 탐침)
+      measured: true
+      on_fail: dead
+      prescribe: hold-out-of-placement
+      # Pulse host status words: only these read as reached / not reached — any other status (unknown · empty) = reach not measured.
+      ok_status: [ok, overloaded]
+      fail_status: [unreachable]
+      deadline_min: 60
+    load:
+      means: load ÷ 코어 · 몰림
+      measured: true
+      warn_ratio: 1.5
+      fail_ratio: 3
+      on_fail: degraded
+      prescribe: move-heavy-work
+      deadline_min: 60
+    disk:
+      means: 여유 디스크 · 압박 보류(#42812 diskHold)
+      measured: true
+      warn_free_mb: 20000
+      fail_free_mb: 5000
+      on_fail: sick
+      prescribe: disk-pressure-gc
+      deadline_min: 60
+    keys:
+      means: 구독·키 — 401 · 만료 · 한도
+      measured: true
+      fail_status: [error, expired, unauthorized, revoked, '401']
+      # an account / credential row reads «keys ok» only with one of these status words — anything else is not measured
+      ok_status: [ok]
+      warn_status: [exhausted]
+      on_fail: sick
+      prescribe: swap-brain
+      deadline_min: 60
+    ledger:
+      means: 원장 손상·없음 → «측정 불가» 카드 1
+      measured: true
+      on_fail: sick
+      prescribe: restore-ledger
+      deadline_min: 120
+    leaked_processes:
+      means: 주인 없는 시험·자식 하니스 · 고아 PID
+      measured: false
+      on_fail: degraded
+      prescribe: reap-exact-pid
+      deadline_min: 60
+    tick_bunching:
+      means: 재기동 뒤 틱 몰림
+      measured: false
+      on_fail: degraded
+      prescribe: tick-jitter
+      deadline_min: 60
+    git_refs:
+      means: git ref · worktree 누수
+      measured: false
+      on_fail: degraded
+      prescribe: prune
+      deadline_min: 120
+    service_drift:
+      means: nexus · els · 우편 · 레일 버전 어긋남
+      measured: false
+      on_fail: degraded
+      prescribe: restart-via-product-door
+      deadline_min: 60
+# GUARDIAN's desired-state rows (the restorer's input ledger) — <stateRoot>/coord-homeostasis/prescriptions.jsonl.
+# One row per (agent · sign) episode: open → verified (sign ok next cycle) | escalated (deadline passed and still failing → one card to escalate_to).
+prescriptions:
+  ledger: coord-homeostasis/prescriptions.jsonl
+  # GUARDIAN's consumption rows (#42826 · graphs/policies/homeostasis.yaml prescriptions.consumed) — {finding, executed, by, trail, at}.
+  # The verify step reads them: executed:false (unsupported) → escalate now (re-route · no waiting for the deadline) · executed:true →
+  # the verified / escalated row carries who executed and the trail · no row by the deadline → the escalation says GUARDIAN never consumed it.
+  consumed: coord-homeostasis/prescriptions-consumed.jsonl
+  consumed_tail_bytes: 2000000

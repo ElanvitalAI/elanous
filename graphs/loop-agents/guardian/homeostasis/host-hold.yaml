@@ -1,0 +1,13 @@
+# Prescription action `hold-out-of-placement` (infra class reach) — hold the prescribed host out of placement (the maintenance
+# hold the kit owns · re-admitted by the disk/load playbooks when they measure it recovered, or by hand).
+playbook_id: guardian-host-hold
+duty: hold-out-of-placement
+owner: guardian
+recipe: K-GUARDIAN-DUTY-HOSTS
+for_each: hosts
+entry_node: hold
+nodes:
+  - { node_id: hold, op: host.exclude }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: hold, on: outcome, map: { '*': done } }

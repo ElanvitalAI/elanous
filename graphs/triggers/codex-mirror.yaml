@@ -1,0 +1,45 @@
+graph_id: codex-mirror
+version: 1
+# HOSTS-FROM-REGISTRY-TAGS (0.4.6 P0 · 대표 12-05 15:43 «외부 크론이 아니라 넥서스 안 · 그래프로 · aws1 하드코드도 문제»).
+# Replaces the HQ crontab line `*/30 … eln codex mirror push <five fixed hosts>`. Targets are a registry query — the YAML topic
+# graphs/policies/host-registry.yaml topics.codex-mirror.select (role:codex-mirror · state:active · health:ready implied) — so a
+# retire / untag in the registry (`eln world host retire <h>`) drops the host here with no edit.
+# KPI-OWNERS: 수호자 연료관(fuel) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = targets · push · judge = verify (this run's ledger line covers every target with ok).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Codex mirror push — access tokens from the token owner to every role:codex-mirror host (registry selector · no host list)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 30 min on the HQ (scope hq · the token owner): read the registry selector for topic codex-mirror, push the owner's
+    access-only Codex / Grok / Claude tokens to each target (`eln codex mirror push <h>` · refresh never leaves the owner ·
+    docs/conductor/REMOTE-HOST-CODEX-MIRROR.md), write one ledger line per run, and judge that every target got ok. No target =
+    a quiet run (outcome none). Live by default — safety = the selector is GUARDIAN's registry ⊕ a one-line revert PR (no shadow).
+  owner: GUARDIAN
+  trigger:
+    cron: '*/30 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/host-registry/codex-mirror/run.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: targets
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: targets, kind: agent, recipe: 'cmd:codex-mirror-targets', max_visits: 1 }
+  - { node_id: push, kind: agent, recipe: 'cmd:codex-mirror-push', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:codex-mirror-verify', max_visits: 1 }
+  # autopsy (대표 12-05 16:21): every failed run → a classified row ⊕ a lesson in GUARDIAN's memory · the same class 3× in 7 days =
+  # a policy-YAML candidate (graphs/loop-agents/guardian/nodes/organs.ts autopsyStep · knowhow.md «호스트 원장 절차»).
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:codex-mirror-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: targets, on: outcome, map: { ok: push, none: done, error: autopsy } }
+  - { from: push, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

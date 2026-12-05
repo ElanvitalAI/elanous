@@ -44,6 +44,26 @@ for (const purpose of ['brain', 'voice'] as const) {
   });
 }
 
+test('brain never falls through to the voice role on exhaustion or an empty route table', async () => {
+  const policy = loopVoicePolicy();
+  const attempts: string[] = [];
+  const deps: RoleLlmDeps = {
+    resolve: () => ({ provider: 'voice-only', model: 'voice-only' }),
+    fallbacks: () => [{ provider: 'voice-fallback', model: 'voice-fallback' }],
+    provider: (name, model) => ({ name, model }),
+    stream: async (_messages, opts) => { attempts.push(String(opts.model)); throw new Error('unavailable'); },
+  };
+  const card = { id: 'brain-isolation-test', voice: { role: 'coordinator', model: 'apex' } };
+  const opts = { site: 'test:brain-isolation', purpose: 'brain' as const, declaredModelOnly: true };
+  const sample = () => ({ levels: { sol: 'L0', terra: 'L0', default: 'L0' }, at: new Date().toISOString() });
+  const brain = agentVoiceLlm(card, opts, deps, policy, DEFAULT_LLM.routes, { sample, mix: () => ({ grok: 100 }) });
+  await expect(brain.llm!.complete('system', 'question')).rejects.toThrow();
+  expect(attempts).toEqual(brain.chain.map(c => c.model));
+  expect(attempts).not.toContain('voice-only');
+  expect(attempts).not.toContain('voice-fallback');
+  expect(agentVoiceLlm(card, opts, deps, policy, {}).llm).toBeNull();
+});
+
 // The new purpose selector must not weaken the existing overlay boundary.
 test('brain purpose retains declared-only overlay isolation', () => {
   const root = mkdtempSync(join(tmpdir(), 'brain-purpose-'));

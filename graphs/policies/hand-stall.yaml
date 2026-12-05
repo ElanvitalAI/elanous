@@ -116,6 +116,12 @@ ledger_bound:
 # TUI 의 ELN-SEAT-APPROVAL-POLICY 가 OP 영수를 callId 에 묶어 읽는 문 하나. 이미 닫힌 창의 영수는 아무 데도 닿지 않는다
 # (키를 넣지 않으므로 «닫힌 창에 y → 입력칸에 글자» 사고가 구조적으로 없다). 영수 직전 재확인: OP 결정 영수 없음 ⊕ 그 자리의
 # 가장 새 승인 요청 ⊕ 그 자리 상태가 아직 WAITING_APPROVAL. 영수 뒤 확인: 다음 관측에서 그 자리가 승인 창을 벗어났는지.
+#
+# DELEGATED-APPROVAL-FORMAL (0.4.3): 위 영수는 «정식 위임» 만 통한다 — ① 권한 선언(OP 단일작성 파일
+# seat-state/OP/delegated-approvers 에 agent 등재) ② 원장 기록(영수 reason 표식 «DELEGATED-APPROVAL <AGENT> safe-approve
+# <RULE>» ⊕ 런 닥터 자기 원장 hand-stall.jsonl 한 줄) ③ 파괴 명령 제외(아래 allow_reasons·deny_literals 판정 통과분만).
+# 셋을 갖춘 합성 영수는 감사된 안전 경로(보안 4종·REVIEW_REQUIRED 비대상 — OP 재검토 없이 착지 가능). 선언 없는 우회
+# 합성 영수는 자리 TUI 가 무시·보고(synthetic-receipt-ignored) — 여전히 보안 판정 대상, 승인 문은 사람(OP) 몫.
 safe_approval:
   # 이 사유(자리 TUI 의 relaxHold 판정 «class: reason» 앞머리)만 자동 승인 후보 — 나머지(secret · exposure · guardian-off ·
   # op-only · graph approval)는 절대 자동 승인하지 않는다.

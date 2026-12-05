@@ -1,0 +1,21 @@
+# GUARDIAN hygiene class `service` (대표 08:54 §1b · nexus · els · mail · rail version drift) — restart through the product door
+# the prescription names; only these prefixes run (never a raw launchctl/systemctl/kill).
+playbook_id: guardian-service-restart
+duty: service
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: door
+nodes:
+  - node_id: door
+    op: rx.door
+    doors:
+      - [nexus, restart]
+      - [nexus, pwa, restart]
+      - [els, restart]
+      - [loop, agent]
+      - [loop, trigger, fire]
+  - { node_id: card, op: card, text: '서비스 재기동 처방을 제품 문으로 실행하지 못함' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: door, on: outcome, map: { done: done, '*': card } }
+  - { from: card, on: outcome, map: { '*': done } }

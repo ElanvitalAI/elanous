@@ -247,9 +247,12 @@ const graphInput = { rfp: rfpPath, out: outDir, fixtures: !!bag.input.fixtures, 
 let state = await runGraph(graphPath, { input: graphInput, quiet: true, deps: { inProcessHandlers: wrapped } });
 while (state.status === 'awaiting-approval' && state.pending?.nodeId === 'edit-request') {
   nodeStarted('edit-request');
-  log.emit({ kind: 'human.needed', lane: 'design', node: 'edit-request', note: 'Design Elan asks the person: which part of the booth image should change?', artifact: join(outDir, 'design', 'booth-v1.png'), preview: join(outDir, 'design', 'booth-v1.png') });
   const t0 = Date.now();
-  const answer = await askPerson('Booth concept is ready (design/booth-v1.png). Which part should change? (Enter = the Design Elan picks from the RFP)');
+  const concept = H.loadBag(bag).boothV1;
+  if (concept) log.emit({ kind: 'human.needed', lane: 'design', node: 'edit-request', note: 'Design Elan asks the person: which part of the booth image should change?', artifact: concept, preview: concept });
+  const answer = concept
+    ? await askPerson('Booth concept is ready (design/booth-v1.png). Which part should change? (Enter = the Design Elan picks from the RFP)')
+    : { text: null, by: 'no concept image' };
   writeFileSync(join(outDir, 'design', 'edit-request.json'), `${JSON.stringify({ text: answer.text, by: answer.by, at: new Date().toISOString() }, null, 2)}\n`);
   log.emit({ kind: 'human.replied', lane: 'design', node: 'edit-request', note: answer.text ? `«${answer.text}» — ${answer.by}` : `no request — ${answer.by}`, data: answer });
   decideGraphApproval('kd-event-prep', state.runId, answer.text ? 'approved' : 'rejected', answer.by.slice(0, 60));

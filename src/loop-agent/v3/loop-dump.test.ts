@@ -85,7 +85,7 @@ describe('loop dump — three agents', () => {
     const md = renderIndexMd(rows, { at: '2026-12-01T08:00:00.000Z', sinceMin: 120, hosts: ['hq'], hostErrors: [] });
     expect(md).toContain('루프 3 · 자리 0 · ⚠ 멈춤 의심 2');
     expect(md).toContain('- **GAMMA**@hq — 미답 60분 · 권한 거부 — run gh pr merge 1: deny irreversible');
-    expect(md).toContain('|  | ALPHA | loop | hq | OP | live/alive | 5분 전 | 0 | 0 | 충족 | [ok] 정상 — 마지막 행동 5분 전 · assign CELL-A@HAND-1 | [alpha.md](alpha.md) |');
+    expect(md).toContain('|  | ALPHA | loop | hq | OP | live/alive | 5분 전 | 0 | 0 | 충족 | — | [ok] 정상 — 마지막 행동 5분 전 · assign CELL-A@HAND-1 | [alpha.md](alpha.md) |');
     expect(md).toContain('| ⚠ | GAMMA | loop | hq | OP | live/alive |');
   });
 

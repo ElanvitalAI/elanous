@@ -1,0 +1,155 @@
+# CORE-ELAN-DUTY-SLA-RECOVERY (대표 12-05 08:27 · 08:31 · 08:34) — the loop-agent homeostasis contract: kit defaults.
+#
+# S: 12-04 overnight GUARDIAN stayed «alive» (cases.jsonl kept growing · lease/keys spawns at 23:26Z) yet a hand host sat at 100% disk
+#    for 5 h+, two deadline requests went unanswered, ~525 unread mails, pulse p95 slower than its cadence. RUN-DOCTOR · COS · BRD
+#    showed the same shape. Liveness is not duty performance.
+# C: every loop agent already writes facts (last-tick.json · cases.jsonl · ledgers) — what was missing is a declared duty with a
+#    max lag, a watchdog that reads those facts off the main loop, and a ladder that reaches a deputy and a person on its own.
+# Q: what is the smallest contract that turns «alive» into «duties done within SLA» for every loop agent, with one executor?
+# A: an agent.yaml `homeostasis:` block (duties ⊕ optional overrides) on top of THIS file (every other field) — one shared kit
+#    (src/kit/homeostasis) runs the inner watchdog (one sidecar process per agent) and the outer duty-SLA ladder.
+#
+# Every number of the kit lives here. An agent.yaml `homeostasis:` key with the same name overrides it for that agent only.
+version: 1
+
+# Inner layer — one sidecar process per loop-agent runtime (src/kit/homeostasis/inner.ts). A sidecar, not a Bun Worker: a Worker
+# shares the process, so an OOM kill · a native hang · process.exit of the main runtime takes the watchdog with it, and a Worker
+# cannot cancel the turn it lives in. A separate process keeps sampling while the main event loop is blocked and can signal it.
+inner:
+  sample_sec: 20            # one vitals sample ⊕ at most one self-heal action per sample
+  stale_after_sec: 120      # outer: a homeostasis heartbeat older than this = the inner watchdog is dead → restart it ⊕ ladder
+  history: 90               # healthy samples kept per vital (the adaptive band reads them)
+  max_runtime_h: 24         # the sidecar exits after this (the outer pass respawns it) — no immortal process
+
+# Vitals and their set-point bands. Adaptive: high = max(base, mean + k·sd of the agent's own healthy history) once min_samples
+# exist — the band follows the agent's normal, never ratchets on its own sickness (out-of-band samples never enter the history).
+vitals:
+  tick_lag_min:     { base: 20,   k: 3, min_samples: 15 }   # now − the agent's last tick (homeostasis.tick observer)
+  inbox_depth:      { base: 120,  k: 3, min_samples: 15 }   # unacked mail to the agent's address
+  inbox_oldest_min: { base: 360,  k: 3, min_samples: 15 }   # age of the oldest unacked mail
+  duty_lag_ratio:   { base: 1,    k: 0, min_samples: 0 }    # max over duties of lag / max_lag (1 = at SLA · fixed by definition)
+  last_action_min:  { base: 90,   k: 3, min_samples: 15 }   # now − the last row the agent wrote to its case ledger
+  turn_running_min: { base: 25,   k: 3, min_samples: 15 }   # age of the tick lock (a turn that holds it)
+  rss_mb:           { base: 3072, k: 3, min_samples: 15 }   # the lock holder's resident memory
+  cpu_pct:          { base: 95,   k: 3, min_samples: 15 }   # the lock holder's CPU
+
+# Ordered self-heal ladder of the inner watchdog: the first step whose `when` vitals are out of band and whose cooldown passed runs.
+self_heal:
+  - { action: cancel-turn,     when: [turn_running_min, rss_mb, cpu_pct],              cooldown_min: 10 }
+  - { action: fold-backlog,    when: [inbox_depth, inbox_oldest_min],                  cooldown_min: 30 }
+  - { action: re-tick,         when: [tick_lag_min, duty_lag_ratio, last_action_min], cooldown_min: 10 }
+  - { action: request-restart, when: [tick_lag_min, duty_lag_ratio],                   cooldown_min: 60, after_failed: 2 }
+
+# Backlog fold (self-heal ②): above cap, everything but the newest keep_newest folds into ONE digest (receipt reason
+# handled-by:digest:<run>). Crown mail and P0 mail (kit/mail-route P0 rule) are never folded — they stay for the agent.
+# The digest is DELIVERED (review #42826 must-fix 6): one digest mail to the agent itself (from HOMEOSTASIS · ref
+# homeostasis-digest:<run>) — per folded mail «#id from kind: first summary_chars chars» up to digest_lines lines, then the path of
+# the full list (homeostasis/digests/<run>.md · every folded id and summary). The originals are marked seen only AFTER the digest
+# mail and the list are written; a failed delivery leaves every original unread.
+fold:
+  cap: 150
+  keep_newest: 30
+  max_per_run: 2000
+  summary_chars: 160
+  digest_lines: 60
+
+# Product doors the kit calls (argv after the eln program · {id} = agent id). request-restart = SIGTERM the exact PID that holds
+# the turn lock (when one does) and then the restart door — the agent's next tick starts clean (the graph tick lock reclaims a dead
+# owner on its own).
+doors:
+  tick: ['loop', 'agent', '{id}', 'tick']
+  restart: ['loop', 'agent', '{id}', 'tick']
+
+# Where the inner reads the tick vital, the turn lock and the last action (relative to the agent home unless {state}/…).
+# The turn lock is the graph tick lock of the agent's trigger graph (src/graph-runner/graph-tick.ts · owner file = pid line).
+tick:  { kind: json, file: 'last-tick.json', path: at }
+turn:  { lock_file: '{state}/graph-runs/{trigger}/.tick.lock/owner' }   # {trigger} = agent.yaml wake.registered_as
+actions: { kind: mtime, file: cases.jsonl }
+
+# Outer layer — recovery ladder per (agent, duty) on duty:late (src/kit/homeostasis/outer.ts).
+ladder:
+  self_heal_budget_min: 15      # rung a (inner self-heal ⊕ outer re-tick) gets this long before rung b
+  deputy_budget_min: 45         # rung b runs this long without the agent recovering → rung c (the restart door) · the deputy keeps covering
+                                # · rung d (one decision card) only after the restart door had self_heal_budget_min of its own
+  human_repeat_min: 240         # rung d (the decision card) repeats at most this often per episode
+  handback_healthy_samples: 3   # hysteresis: the agent's recovery duty must be in SLA this many outer passes in a row
+  handback_min_interval_min: 60 # at most one handback per agent-duty per window (a relapse inside it keeps the deputy)
+  lease_min: 20                 # deputy single-writer lease per duty (renewed every deputy run)
+
+# Edge safety (대표 08:37 sim edge scenes).
+safety:
+  skew_tolerance_min: 5         # E2: a fact time more than this in the future = clock skew → unmeasured (one card) · never «late»
+  max_restarts: 2               # E4: request-restart attempts per episode · then the ladder climbs to the deputy and restarts stop
+  # E3: a playbook door whose argv contains one of these words is refused — the deputy acts in a release window (no freeze) but
+  # never touches release branches or the cut.
+  forbid_argv: [release, cut, publish, tag, push, merge, land]
+
+# Escalation (rung c): one Telegram card through the existing notify door ⊕ one digest row to the COS gate. COS notifies only — it
+# is never a deputy (no execution role).
+escalation:
+  notify: telegram
+  report_kind: op-report
+  digest_to: COS
+
+# Promotion gate: a loop agent without `homeostasis:` cannot be promoted. Existing agents only warn (`eln loop homeostasis gate`).
+gate:
+  require_for_promotion: true
+  warn_existing: true
+
+# Mutual watch ring (대표 08:34): the outer pass runs as each watcher (its own trigger) over the agents it watches — and every watcher
+# also checks the other watchers' outer heartbeat, so the watchdog has a watcher.
+ring:
+  GUARDIAN: [run-doctor]
+  RUN-DOCTOR: [guardian]
+  OP: [guardian, run-doctor, train-manager]
+outer_stale_after_min: 20       # a watcher's own outer heartbeat older than this = that watcher is down · also the startup grace
+                                # (no watcher finding before one such window since it was first watched)
+# A watcher that is a SEAT (eln TUI · never a loop-agent heartbeat): its own mail pulse (newest mail it sent) also proves it alive.
+watcher_seats:
+  OP: OP
+
+# 대표 11:41 «공지가 중요한 게 아니라 스스로 정화 활동이 되는 게 중요 · alert → 인지 → 조치». Every finding (duty episode · watcher ·
+# fact producer · contract) is a row in homeostasis/findings.jsonl: open → healed (human=false: the system fixed it) | escalated
+# (the ladder — re-tick · deputy · restart door — was spent and ONE decision card went to 대표). Unmeasured facts and wiring gaps are
+# findings for their producer's owner, never a 대표 message. `eln loop homeostasis kpi` reads this block.
+kpi:
+  self_healed_ratio:
+    title: self-healed ratio = findings healed without a human / findings
+    ledger: homeostasis/findings.jsonl
+    numerator: { event: healed, human: false }
+    denominator: { event: open }
+    target: 0.9
+
+# Off-HQ probe (대표 08:34): HQ pushes a compact pulse of GUARDIAN ⊕ RUN-DOCTOR to one remote host picked from world facts; the
+# remote's own scheduler judges it. They share the HQ failure domain, so the probe watches both.
+probe:
+  watch: [guardian, run-doctor]
+  prefer_roles: [test, gate, review]  # healthy · not HQ · not preemptible · paid only when approved — first role match wins
+  stale_after_min: 20                  # the pushed pulse older than this (HQ stalled) = card
+  dir: homeostasis/probe               # under the remote state root
+  card_repeat_min: 120
+
+# Brain diversity (대표 08:34): an agent and its deputy should not share one brain family, so one provider outage cannot take both.
+diversity:
+  warn_shared_brain_family: true
+
+# Emergency kit — the executable playbooks (graphs/loop-agents/<agent>/homeostasis/<duty>.yaml · deterministic · no LLM) run by
+# `eln loop homeostasis kit <agent>` — from the agent's own survival trigger, from the deputy, or by hand. Their thresholds live in
+# the playbook; only the kit-wide numbers stay here.
+emergency:
+  card_repeat_min: 240
+
+# Prescriptions (대표 08:50 «진단과 집행 분리»): the diagnosis elan (FED-AUDITOR · kit/coord-homeostasis · COORD-PROBE-30M) appends
+# desired-state rows here — finding · kind · agent · host · sign · action · deadline · state (open → verified | escalated).
+# GUARDIAN consumes the open ones (its `consume-prescriptions` duty · RUN-DOCTOR deputises) and writes ONE consumption row each
+# (executed / unsupported + trail) — never a verdict; the auditor verifies on its next cycle.
+prescriptions:
+  file: '{state}/coord-homeostasis/prescriptions.jsonl'
+  consumed: '{state}/coord-homeostasis/prescriptions-consumed.jsonl'
+  id: finding
+
+# Learning (대표 08:35): every rung that fires writes a lesson row (lessons.jsonl · pattern homeostasis:<duty>:<rung>). The same
+# pattern this many times → one learned.md item (automatic) ⊕ one seed-update proposal card to the agent's L0 (the seed knowhow.md
+# changes only through a PR).
+learn:
+  promote_after: 3

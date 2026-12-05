@@ -11,15 +11,19 @@ import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { deviceFidelityStatus } from './device-fidelity.js';
 import * as grokCredential from '../grok/credential.js';
 import {
-  TEST_FAKE_LLM_400_MESSAGE, TEST_FAKE_LLM_CAPTURE_ENV, TEST_FAKE_LLM_CHUNK_SIZE_ENV, TEST_FAKE_LLM_DELAY_MS_ENV, TEST_FAKE_LLM_DELAY_WHEN_ENV, TEST_FAKE_LLM_TOOL_CALL_ENV,
+  PREPARATION_PROMPT_PREFIX, PREPARATION_USAGE_SITE, TEST_FAKE_LLM_400_MESSAGE, TEST_FAKE_LLM_CAPTURE_ENV, TEST_FAKE_LLM_CHUNK_SIZE_ENV,
+  TEST_FAKE_LLM_DELAY_MS_ENV, TEST_FAKE_LLM_DELAY_WHEN_ENV, TEST_FAKE_LLM_FAIL_WHEN_ENV,
+  TEST_FAKE_LLM_SCRIPT_ENV, TEST_FAKE_LLM_SCRIPT_SKIP_WHEN_ENV, TEST_FAKE_LLM_TOOL_CALL_ENV,
   createSimLlmRouter, parseSimWorldLlmConfig, resetTestFakeLlmScript, simOutboundAllowed, testFakeLlmEnabled, testFakeLlmProvider,
 } from './fake-llm.js';
 import { matchFailureText } from '../self-health/signatures.js';
 import { assembleWorld, parseSimWorld, runInWorld, runSimWorldLlmNode } from './world.js';
 
 const names = [
-  'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_RESPONSE', 'ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE', 'ELANOUS_TEST_FAKE_LLM_SCRIPT', 'ELANOUS_TEST_FAKE_LLM_CAPTURE',
+  'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_RESPONSE', 'ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE', 'ELANOUS_TEST_FAKE_LLM_SCRIPT',
+  'ELANOUS_TEST_FAKE_LLM_SCRIPT_SKIP_WHEN', 'ELANOUS_TEST_FAKE_LLM_FAIL_WHEN', 'ELANOUS_TEST_FAKE_LLM_CAPTURE',
   'ELANOUS_TEST_FAKE_LLM_TOOL_CALL', 'ELANOUS_TEST_FAKE_LLM_DELAY_MS', 'ELANOUS_TEST_FAKE_LLM_DELAY_WHEN',
+  'ELANOUS_TEST_FAKE_LLM_HEARTBEAT_MS',
   'ELANOUS_LLM_MODE', 'NODE_ENV', 'ELANOUS_STATE_DIR', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE',
   'XAI_API_KEY', 'GROK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'LOCAL_LLM_URL',
@@ -303,6 +307,101 @@ test('도구 호출 스크립트: 표지 있는 사람 발화엔 도구 호출 �
   // 틀린 JSON 은 스크립트가 없는 것과 같다(시험 무대가 공급자를 깨지 않는다).
   process.env[TEST_FAKE_LLM_TOOL_CALL_ENV] = '{';
   expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(asked))).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+});
+
+test('trailing system notices and internal route preparation calls do not swallow scripted tool calls or break script-skip/fail-when', async () => {
+  const prepSource = readFileSync(join(import.meta.dir, '../auto-research/research-turn.ts'), 'utf8');
+  expect(prepSource).toContain(PREPARATION_PROMPT_PREFIX);
+  expect(prepSource).toContain(PREPARATION_USAGE_SITE);
+
+  process.env.ELANOUS_TEST_FAKE_LLM = '1';
+  process.env[TEST_FAKE_LLM_TOOL_CALL_ENV] = JSON.stringify({
+    when: 'CAPSULE-INVESTIGATE', name: 'Read', args: { file_path: '/tmp/a.txt' },
+    after: { name: 'Grep', args: { pattern: 'hit' } },
+  });
+  const prepOpts = { usageSite: PREPARATION_USAGE_SITE };
+  const prepString = [{ role: 'user' as const, content: `${PREPARATION_PROMPT_PREFIX} ... Request: "CAPSULE-INVESTIGATE check"` }];
+  const prepBlocks = [{ role: 'user' as const, content: [{ type: 'text' as const, text: `${PREPARATION_PROMPT_PREFIX} ... Request: "CAPSULE-INVESTIGATE check"` }] }];
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString, prepOpts))).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepBlocks, prepOpts))).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+
+  const casualUserPrompt = [{ role: 'user' as const, content: 'Prepare the result contract for CAPSULE-INVESTIGATE check' }];
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(casualUserPrompt))).toEqual([
+    { type: 'tool_call', id: expect.stringMatching(/^call_fake_llm_tool_/), name: 'Read', args: { file_path: '/tmp/a.txt' } },
+  ]);
+
+  // A real user request that starts with the exact preparation prefix must NOT be mistaken for an internal preparation call.
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString))).toEqual([
+    { type: 'tool_call', id: expect.stringMatching(/^call_fake_llm_tool_/), name: 'Read', args: { file_path: '/tmp/a.txt' } },
+  ]);
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString, { usageSite: 'agent-turn' }))).toEqual([
+    { type: 'tool_call', id: expect.stringMatching(/^call_fake_llm_tool_/), name: 'Read', args: { file_path: '/tmp/a.txt' } },
+  ]);
+
+  // SCRIPT_SKIP_WHEN and FAIL_WHEN preserve matching on preparation prompts.
+  resetTestFakeLlmScript();
+  process.env[TEST_FAKE_LLM_SCRIPT_ENV] = '400,ok';
+  process.env[TEST_FAKE_LLM_SCRIPT_SKIP_WHEN_ENV] = 'CAPSULE-INVESTIGATE';
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString, prepOpts))).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+  delete process.env[TEST_FAKE_LLM_SCRIPT_SKIP_WHEN_ENV];
+  await expect(Array.fromAsync(testFakeLlmProvider.streamChat!([
+    { role: 'user', content: `${PREPARATION_PROMPT_PREFIX} Request: "CAPSULE-FAIL-PREP"` },
+  ], prepOpts))).rejects.toThrow(TEST_FAKE_LLM_400_MESSAGE);
+  delete process.env[TEST_FAKE_LLM_SCRIPT_ENV];
+  resetTestFakeLlmScript();
+
+  process.env[TEST_FAKE_LLM_FAIL_WHEN_ENV] = 'CAPSULE-FAIL-PREP';
+  await expect(Array.fromAsync(testFakeLlmProvider.streamChat!([
+    { role: 'user', content: `${PREPARATION_PROMPT_PREFIX} Request: "CAPSULE-FAIL-PREP"` },
+  ], prepOpts))).rejects.toThrow('fake LLM failure for CAPSULE-FAIL-PREP');
+  delete process.env[TEST_FAKE_LLM_FAIL_WHEN_ENV];
+
+  const withTrailingSystem = [
+    { role: 'user' as const, content: [{ type: 'text' as const, text: 'CAPSULE-INVESTIGATE check' }] },
+    { role: 'system' as const, content: '라우팅 판정이 불확실해 일반 턴으로 먼저 답합니다.' },
+    { role: 'system' as const, content: '## Deferred tools\n- ReleaseStatus' },
+  ];
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(withTrailingSystem))).toMatchObject([
+    { type: 'tool_call', name: 'Read', args: { file_path: '/tmp/a.txt' } },
+  ]);
+
+  const afterWithTrailingSystem = [
+    { role: 'user' as const, content: 'CAPSULE-INVESTIGATE check' },
+    { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'call_1', name: 'Read', input: {} }] },
+    { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'call_1', content: 'ok' }] },
+    { role: 'system' as const, content: '## Deferred tools\n- ReleaseStatus' },
+  ];
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(afterWithTrailingSystem))).toMatchObject([
+    { type: 'tool_call', name: 'Grep', args: { pattern: 'hit' } },
+  ]);
+
+  // Preparation calls skip scriptedDelay and heartbeat even when DELAY_WHEN is unset or matches text.
+  delete process.env[TEST_FAKE_LLM_TOOL_CALL_ENV];
+  delete process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV];
+  process.env[TEST_FAKE_LLM_DELAY_MS_ENV] = '60';
+  process.env.ELANOUS_TEST_FAKE_LLM_HEARTBEAT_MS = '20';
+  const prepHeartbeatOut = await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString, prepOpts));
+  expect(prepHeartbeatOut).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+
+  const exactPrefixUserHeartbeatOut = await Array.fromAsync(testFakeLlmProvider.streamChat!(prepString, { usageSite: 'agent-turn' }));
+  expect(exactPrefixUserHeartbeatOut.some((ev) => ev.type === 'text' && ev.delta === '.')).toBe(true);
+
+  const regularTurn = [{ role: 'user' as const, content: 'CAPSULE-DELAY run' }];
+  const regularHeartbeatOut = await Array.fromAsync(testFakeLlmProvider.streamChat!(regularTurn));
+  expect(regularHeartbeatOut.some((ev) => ev.type === 'text' && ev.delta === '.')).toBe(true);
+
+  // Without heartbeat ticks, assert preparation skips the full delay without a tight wall-clock threshold.
+  delete process.env.ELANOUS_TEST_FAKE_LLM_HEARTBEAT_MS;
+  process.env[TEST_FAKE_LLM_DELAY_MS_ENV] = '1500';
+  process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV] = 'CAPSULE-INVESTIGATE';
+  const prepCondStart = Date.now();
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(prepBlocks, prepOpts))).toEqual([{ type: 'text', delta: '[test-fake-llm] OK' }]);
+  expect(Date.now() - prepCondStart).toBeLessThan(750);
+
+  delete process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV];
+  const prepChatStart = Date.now();
+  expect(await Array.fromAsync(testFakeLlmProvider.chat(prepBlocks, prepOpts))).toEqual(['[test-fake-llm] OK']);
+  expect(Date.now() - prepChatStart).toBeLessThan(750);
 });
 
 test('도구 호출 시퀀스: 한 사람 발화의 연속 tool 결과마다 다음 호출을 내고 끝나면 고정 응답', async () => {

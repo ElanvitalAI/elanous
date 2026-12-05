@@ -307,7 +307,7 @@ function displayPath(value: string): string {
   return redact(value) === value ? value : '[redacted-path]';
 }
 
-function installPath(deps: ReadinessDeps): ReadinessItem {
+export function checkInstallPath(deps: ReadinessDeps): ReadinessItem {
   if (deps.installPrefix === undefined) {
     return item('install-path', 'unknown', 'install prefix was not measured');
   }
@@ -684,7 +684,7 @@ export function checkReadiness(deps: ReadinessDeps = {}): ReadinessReport {
       providerDecision(deps),
       ghAuth(deps),
       harnessTools(deps),
-      installPath(deps),
+      checkInstallPath(deps),
       serviceVersion(deps),
       bunVersionItem(deps),
       bunTmpdir(deps),

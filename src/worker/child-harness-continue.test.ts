@@ -83,6 +83,23 @@ test('tool budget exhaustion followed by blocked continues the same session', as
     'finish the cell\n\ndone-when is not met. Continue the SAME session. When you finish, end with exactly one line: CHILD_HARNESS_END done <one line>. If you are blocked, end with: CHILD_HARNESS_END blocked <one line>. Do not end with an interim report.']);
 });
 
+test('a reached tool limit in the blocked reason continues the same session', async () => {
+  const calls: string[][] = [];
+  const result = await continueChildHarness({
+    goal: 'finish the cell', policy: POLICY,
+    run: async (argv) => {
+      calls.push([...argv]);
+      const reply = calls.length === 1
+        ? 'CHILD_HARNESS_END blocked this seat turn reached its tool limit (100 tools)'
+        : 'CHILD_HARNESS_END done tests passed';
+      return { out: JSON.stringify({ sessionId: 'seat-session', reply }), exitCode: 0 };
+    },
+  });
+  expect(result.state).toBe('done');
+  expect(result.turns).toBe(2);
+  expect(calls[1]?.slice(0, 5)).toEqual(['eln', 'agent', '--session', 'seat-session', '--json']);
+});
+
 test('tool-cap blocked still respects the continue cap and missing session', async () => {
   const reply = 'CHILD_HARNESS_END blocked 도구 호출 중단';
   const capped = await continueChildHarness({

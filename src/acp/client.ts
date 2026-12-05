@@ -1245,6 +1245,8 @@ export interface ResolveAcpBinPathOpts {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Explicit package/workspace roots whose `node_modules/.bin/<command>` are searched. */
   readonly installRoots?: readonly string[];
+  /** This package's root (default: the root this file ships in) — searched before cwd. Tests pass a fixture. */
+  readonly packageRoot?: string;
   readonly homedir?: string;
   readonly checkExecutable?: (path: string) => 'executable' | 'not-executable' | 'missing';
 }
@@ -1289,7 +1291,7 @@ function collectNodeModulesBinCandidates(roots: readonly string[], command: stri
  * ACP-BIN-RESOLVE: resolve an ACP backend binary cleanly with executable verification:
  *   1. Explicit configured binary path (`acp.binaryPaths[id]`)
  *   2. Direct path if `spec.command` contains a path separator
- *   3. Installed `node_modules/.bin/<command>` (cwd, process.cwd, installed package root)
+ *   3. Installed `node_modules/.bin/<command>` (own package root first, then cwd, process.cwd)
  *   4. `spec.extraBinCandidates` (with `~/` expansion)
  *   5. `PATH` directories
  * Distinguishes `binary-missing` vs `binary-not-executable` (and `configured-missing` vs
@@ -1355,10 +1357,13 @@ export function resolveAcpBinPath(
   }
 
   const nonExecutable: string[] = [];
+  // ACP-BIN-OWN-PACKAGE-FIRST — our own package root comes first: an installed eln started inside a git checkout
+  // (seat cwd = a repo worktree) must spawn the adapter it shipped with, not the checkout's copy (12-05 gcp1: eln OP
+  // 0.4.6 spawned seats/OP/node_modules/.bin/claude-agent-acp · seats/UX still holds 0.81.2 = ACP v1).
   const defaultRoots = [
+    opts.packageRoot ?? resolve(import.meta.dir, '../..'),
     ...(opts.cwd ? [opts.cwd] : []),
     process.cwd(),
-    resolve(import.meta.dir, '../..'),
   ];
   const nodeModulesCandidates = opts.installRoots !== undefined
     ? opts.installRoots.map(r => join(resolve(r), 'node_modules', '.bin', spec.command))

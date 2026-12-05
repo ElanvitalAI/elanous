@@ -478,6 +478,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
       // L2 core + L3 finance(gated) — buildSharedAppTools 단일 dispatch · B5: 진행 한 줄(emitFeedback)·세션·호출 id 를 넘긴다.
       return shared.dispatch(name, args, {
         surface: 'tui',
+        cliToolCwd: ctx.cwd,
         signal: ctx.signal,
         ...(ctx.requestOrigin ? { requestOrigin: ctx.requestOrigin } : {}),
         ...(ctx.verifiedOwner ? { verifiedOwner: ctx.verifiedOwner } : {}),

@@ -43,6 +43,7 @@ import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, r
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
 import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
+import { createReceiptIdentity, loadReceiptIdentityPolicy, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
@@ -826,6 +827,65 @@ export function reviewRangeDelta(reviewedHead: string, currentHead: string, deps
     return { same: false, rangeDiff: d.rangeDiff, chars: d.chars, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId, ownChangedFiles };
   }
   return { same: d.same, rangeDiff: d.rangeDiff, chars: d.chars, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId };
+}
+
+const reviewIdentities = new Map<GitRun, ReceiptIdentity>();
+/**
+ * LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46): before any model call, a saved review of an older head whose PR-own diff identity
+ * equals the current head's is THE verdict of this head (kit/receipt-identity · the land graph reads the same identity). A FAIL
+ * carries as much as a PASS: when any equal-identity head failed, the newest such FAIL is reused (no reviewer shopping, no main
+ * merge clearing a FAIL). The reuse is not a model round (`liveModelCalls: 0`), so a main merge never pushes a PR over the r5 cap.
+ * null = nothing to carry (no git seam · no saved review · head unread · identity changed) → the normal review path runs.
+ */
+export function identityCarriedReview(pr: string, currentHead: string, deps: Pick<SelfReviewCliDeps, 'reviewGitRun' | 'reviewRepositoryPath'>,
+  root = effectiveInstanceRoot(), onUnmeasured?: (head: string, reason: string) => void):
+  { row: Record<string, unknown>; file: string; fromHead: string; patchId: string; via: string; kind: 'review-clear' | 'review-fail' } | null {
+  const head = currentHead.toLowerCase();
+  if (!SHA40.test(head)) return null;
+  const git = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+  if (!git) return null;
+  const dir = join(root, 'review-results');
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return null; }
+  const escapedPr = pr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const byName = new RegExp(`(?:^|-)${escapedPr}(?:-|\\.json$)`, 'i');
+  const saved: Array<{ file: string; head: string; row: Record<string, unknown>; at: number }> = [];
+  for (const name of names) {
+    if (!name.toLowerCase().endsWith('.json') || !byName.test(name)) continue;
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const recordPr = typeof row.pr === 'string' ? row.pr : Number.isSafeInteger(row.pr) ? String(row.pr) : undefined;
+    if (recordPr !== pr || typeof row.headCommit !== 'string' || !SHA40.test(row.headCommit.toLowerCase())) continue;
+    if (!isSavedReviewReusable(row).reusable) continue;
+    let at = typeof row.reviewedAt === 'number' && Number.isFinite(row.reviewedAt) ? row.reviewedAt : 0;
+    if (!at) try { at = statSync(join(dir, name)).mtimeMs; } catch { continue; }
+    saved.push({ file: name, head: row.headCommit.toLowerCase(), row, at });
+  }
+  // A review of this very head is the existing «no new head» path's business.
+  if (!saved.length || saved.some(r => r.head === head)) return null;
+  let id = reviewIdentities.get(git);
+  if (!id) {
+    id = createReceiptIdentity({
+      git, policy: () => loadReceiptIdentityPolicy(),
+      ensure: (h) => { if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', h]); },
+      ...(onUnmeasured ? { onUnmeasured } : {}),
+    });
+    reviewIdentities.set(git, id);
+  }
+  const newestFirst = saved.sort((a, b) => b.at - a.at);
+  const matches: Array<(typeof saved)[number] & { patchId: string; via: string; kind: 'review-clear' | 'review-fail' }> = [];
+  const verdictOf = new Map<string, boolean>();
+  for (const r of newestFirst) {
+    const kind = String(r.row.verdict) === 'fail' ? 'review-fail' as const : 'review-clear' as const;
+    const key = `${kind}\0${r.head}`;
+    if (verdictOf.has(key) && !verdictOf.get(key)) continue;
+    const m = id.carries(kind, r.head, head);
+    verdictOf.set(key, m.same);
+    if (m.same) matches.push({ ...r, patchId: m.patchId, via: m.via, kind });
+  }
+  const pick = matches.find(r => r.kind === 'review-fail') ?? matches[0];
+  return pick ? { row: pick.row, file: pick.file, fromHead: pick.head, patchId: pick.patchId, via: pick.via, kind: pick.kind } : null;
 }
 
 /** Keep PR first-parent segments while excluding only merges whose second parent is on the PR base branch. */
@@ -2626,6 +2686,8 @@ export async function persistReviewedResult(input: {
       if (f.finding) output.findings = [...(Array.isArray(output.findings) ? output.findings : []), f.finding];
     }
   } catch { /* the forecast never changes the saved verdict */ }
+  // Preserve the completion time shared with stdout and included in signed verdicts.
+  output.at ??= new Date().toISOString();
   writeFileSync(canonicalResultPath, selfReviewJsonLine([output]));
   try {
     // r17 — JUD-C #128647: must-fix 개수만 세지 않고 실제 항목(문자열만)을 요약자 입력에 전달한다.
@@ -3042,6 +3104,37 @@ async function runSelfReviewCliCommandPinned(
     const capExemptHead = savedEvidence.records.length > 0 && !opts.reviewerMixPrimaryLane && !opts.reviewerMixCapClaimed
       ? mainMergeOnlyCapExemptHead(savedEvidence.records, capPreflightHead, capPreflightAnchors.baseRefName, capPreflightAnchors.baseOid, deps.git)
       : undefined;
+    // LAND-SMART-RECEIPT-PATCHID: an equal PR-own diff identity reuses the saved verdict before the cap and before any model call.
+    if (!opts.full && opts.sinceReview === undefined && !opts.reviewerMixPrimaryLane && savedEvidence.records.length > 0
+      && (deps.reviewGitRun || deps.reviewRepositoryPath)) {
+      const current = prHeadCommit(pr, deps);
+      const carried = current.state === 'known'
+        ? identityCarriedReview(pr, current.value, deps, undefined, (head, why) => deps.log('review.identity-unmeasured', { pr, head, reason: why }, { level: 'warn' }))
+        : null;
+      if (carried) {
+        const to = current.value.toLowerCase();
+        const reused = { ...carried.row, headCommit: to, currentHeadCommit: to, stale: false, deltaOutcome: 'reused', reusedFromHead: carried.fromHead,
+          reusedReviewFile: carried.file, reusedVia: 'patch-id', patchId: carried.patchId, identityVia: carried.via,
+          liveModelCalls: 0, modelStarted: false,
+          deltaHeal: { cause: 'identity-unchanged', prescription: 'reuse-saved-verdict', result: 'verdict-reused' } };
+        deps.log('receipt.carried', { pr, from_head: carried.fromHead, to_head: to, patch_id: carried.patchId, kind: carried.kind, via: carried.via }, { level: 'info' });
+        if (opts.json || opts.save !== undefined) results.push(reused);
+        // --save: the carried verdict is THIS head's saved result (liveModelCalls 0 → never counted as a review round).
+        if (opts.save !== undefined) {
+          const normalized = normalizeSavedReviewMustFix(reused);
+          try {
+            await persistReviewedResult({ enriched: normalized.result, pinnedHead: to, pr,
+              canonicalResultPath: join(effectiveInstanceRoot(), 'review-results', `${opts.save}-${pr}-${to.slice(0, 12)}.json`),
+              normalized, lessonSignal: false, ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
+          } catch (error) {
+            failed += 1;
+            deps.error(`PR ${pr}: --save 실패(이월 판정): ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        else deps.print(`\n━━ PR ${pr} (${String(carried.row.model ?? 'saved review')}) ━━\n${deps.renderReview(reused as unknown as ReviewResult)}\n판정 재사용(같은 PR 고유 diff): ${carried.fromHead}`);
+        continue;
+      }
+    }
     deps.observeDoctorReview?.('round-counted', { pr, previousRoundCount, round: previousRoundCount + 1 });
     const opAllowed = opAllowsReviewOverCap(pr);
     const capPreflightPolicy = decideReviewCapPolicy({ pr, head: capPolicyHead,
@@ -3611,7 +3704,7 @@ async function runSelfReviewCliCommandPinned(
           stdoutBytes: Buffer.byteLength(diff.stdout, 'utf8') },
         { level: 'warn' });
       const contextOutput = reviewerContextOutput(reviewerContext, decompositionContext);
-      const errorResult = { pr, error: err, reviewed: false, headCommit: diffRead.headCommit,
+      const errorResult = { pr, error: err, reviewed: false, at: new Date().toISOString(), headCommit: diffRead.headCommit,
         currentHeadCommit: diffRead.currentHeadCommit, stale: diffRead.stale,
         diffSource: diffRead.source, ...(diffRead.pinFallbackReason ? { diffPinFallbackReason: diffRead.pinFallbackReason } : {}),
         ...contextOutput, ...comparisonData, ...(mismatchWarning ?? {}) };
@@ -4147,6 +4240,7 @@ async function runSelfReviewCliCommandPinned(
       debug.log('review.design-transition', 'same-category-new-must-fix', observation, { level: 'warn' });
     }
     const resultOutput = { pr, model: selectedModel, ...jsonReview, ...loopBreakerOutput,
+      at: new Date().toISOString(),
       reviewCapPolicy: loopBreakerOutput.reviewCapPolicy ?? loopPolicy, reviewInputChars, reviewDurationMs,
       ...(deltaBase ? deltaReceipt : {}), ...deltaHealOutput, ...(designTransition ? { designTransition } : {}), ...reviewProvenance, ...respondedOutput, ...reviewerSelection,
       ...reviewCwdOutput, ...provenance, ...contextOutput, ...refusalOverride, ...landingGateFields, ...engineValidityFields,

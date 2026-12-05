@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COS-LOOP-V4": {
+      "expect": "red",
+      "reason": "COS loop v4 mail-queue KPI ledger before OP omits lossCount and originalContentDelivery metrics (and peak OP wakes can exceed 6/h under burst traffic).",
+      "redReason": "mail-queue KPI ledger before OP omits lossCount and originalContentDelivery metrics"
+    }
+  }
+}

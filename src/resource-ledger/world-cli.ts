@@ -214,6 +214,8 @@ export function registerWorldCommands(program: Command): void {
     .action(async () => { const w = await import('./world-registry.js'); const v = await viewNow(); console.log(w.summaryLine(w.summarize(v.actors))); });
   // RESOURCE-FACTS-FROM-LEDGER — `eln world facts get|ls` (hosts · roles · caps · review routing · expiries).
   (require('../kit/resource-facts/cli.js') as typeof import('../kit/resource-facts/cli.js')).registerFactsSubcommands(world);
+  // HOSTS-FROM-REGISTRY-TAGS — `eln world host add|ls|show|tag|set|retire|rm|restore|proposals|reconcile|topics` (GUARDIAN-owned registry).
+  (require('./host-registry-cli.js') as typeof import('./host-registry-cli.js')).registerHostSubcommands(world);
   // ACTOR-DESIRED-STATE-CONTROL (0.4.3) — `eln world desired|observed|converge|receipt|diff|events|actor|key`
   // — 넥서스 desired ↔ observed 수렴 원장(서명 주체만 desired 를 쓴다: nexus/world).
   (require('../nexus/world/world-subcommands.js') as typeof import('../nexus/world/world-subcommands.js')).registerWorldDesiredCommands(world);

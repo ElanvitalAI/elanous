@@ -1,0 +1,21 @@
+# GUARDIAN hygiene class `ledger-git` (대표 08:54 §1b · ledger restore · git ref/worktree prune) — the prescription carries the
+# product door argv (after `eln`); only the prefixes below run. Anything else → one «측정 불가/수동» card.
+playbook_id: guardian-ledger-git
+duty: ledger-git
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: door
+nodes:
+  - node_id: door
+    op: rx.door
+    doors:
+      - [git, worktree, prune]
+      - [git, fetch, --prune]
+      - [hand, workspace, gc]
+      - [credentials, restore]
+      - [sim, world, restore]
+  - { node_id: card, op: card, text: '원장·저장소 처방을 문으로 실행하지 못함 — 수동 복원 필요' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: door, on: outcome, map: { done: done, '*': card } }
+  - { from: card, on: outcome, map: { '*': done } }

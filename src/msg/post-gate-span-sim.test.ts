@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from './msg-store.js';
 import { correspondentsLastHour, gatePost, storeGateDeps } from './post-gate.js';
-import { appendDiverted, noteTurnStamp } from './diverted-mail.js';
+import { appendDiverted, noteTurnStamp, pendingDiverted, takeDiverted } from './diverted-mail.js';
 import { backpressureConfigFrom, backpressureVerdict, turnsCeiling } from './post-discipline.js';
 
 const dirs: string[] = [];
@@ -83,4 +83,19 @@ test('pure: ceiling = max(20, 2 × correspondents) · unknown → floor · confi
   expect(backpressureConfigFrom({ turnsPerCorrespondent: 3 })).toEqual({ maxPendingPassive: 30, maxTurnsPerHour: 20, turnsPerCorrespondent: 3 });
   expect(backpressureConfigFrom({ turnsPerCorrespondent: 0 }).turnsPerCorrespondent).toBe(0);
   expect(turnsCeiling(backpressureConfigFrom({ turnsPerCorrespondent: 0 }), 16)).toBe(20);
+});
+
+test('G: 30/31 pending, fold ledger survives reopen and drains to recover', () => {
+  const dir = tmp(); const path = join(dir, 'messages.db'); const root = join(dir, 'diverted');
+  let s = new MsgStore(path);
+  for (let i = 0; i < 30; i++) s.post({ from: 'UX', to: 'MK', body: `pending ${i}`, kind: 'info', needsAck: false });
+  const input = { envelope: { from: 'UX', to: 'MK', body: 'overflow-original', kind: 'info' as const }, entrance: 'cli' as const };
+  expect(gatePost(input, storeGateDeps(s, root)).action).toBe('post');
+  s.post({ from: 'UX', to: 'MK', body: 'pending 31', kind: 'info', needsAck: false });
+  expect(gatePost(input, storeGateDeps(s, root)).action).toBe('divert');
+  s.close(); s = new MsgStore(path);
+  expect(pendingDiverted('folded', 'MK', root).map(e => e.body)).toContain('overflow-original');
+  expect(takeDiverted('folded', 'MK', () => true, root).map(e => e.body)).toContain('overflow-original');
+  expect(pendingDiverted('folded', 'MK', root)).toEqual([]);
+  s.close();
 });

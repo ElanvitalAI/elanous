@@ -266,14 +266,22 @@ export async function recheckApproval(req: ApprovalRequest, lookbackMin: number)
   return { ok: true, why: '대기 중' };
 }
 
-/** The door: OP's accepted receipt on the request mail (the seat TUI polls it every 5 s and approves only that callId). */
-export async function approveRequest(req: ApprovalRequest, rule: string): Promise<{ ok: boolean; line: string }> {
+/** The door: DELEGATED-APPROVAL-FORMAL (0.4.3) — a supervisor may leave an accepted receipt in OP's place only as a
+ * declared, formally-marked delegated approval. 권한 선언(OP 의 seat-state/OP/delegated-approvers 등재)이 없으면 영수를
+ * 남기지 않는다(선언 없는 우회 금지 — 자리 TUI 도 그런 영수를 승인으로 읽지 않는다). 파괴 명령 제외는 호출 쪽
+ * approvalVerdict(safe_approval · allow_reasons · deny_literals)의 통과분만 여기 온다. */
+export async function approveRequest(req: ApprovalRequest, rule: string, deps: { msgPath?: string; seatStateRoot?: string } = {}): Promise<{ ok: boolean; line: string }> {
   try {
+    const { seatStateRoot } = await import('../../loop-agent/bodies/run-lifecycle-shared.js');
+    const { readDelegatedApprovers } = await import('../../tui/seat-approval-policy.js');
+    const root = deps.seatStateRoot ?? seatStateRoot();
+    if (!readDelegatedApprovers(root).has('RUN-DOCTOR'))
+      return { ok: false, line: 'OP 위임 승인자 선언 없음(seat-state/OP/delegated-approvers 에 RUN-DOCTOR 등재 필요) — 영수 안 남김' };
     const { MsgStore, defaultMsgStorePath } = await import('../../msg/msg-store.js');
-    const store = new MsgStore(defaultMsgStorePath());
+    const store = new MsgStore(deps.msgPath ?? defaultMsgStorePath());
     try {
-      store.recordReceipt({ messageId: req.mailId, recipient: 'OP', state: 'accepted', source: 'loop-agent', reason: `RUN-DOCTOR safe-approve ${rule}`.slice(0, 200) });
-      return { ok: true, line: `#${req.mailId} accepted (RUN-DOCTOR · ${rule})` };
+      store.recordReceipt({ messageId: req.mailId, recipient: 'OP', state: 'accepted', source: 'loop-agent', reason: `DELEGATED-APPROVAL RUN-DOCTOR safe-approve ${rule}`.slice(0, 200) });
+      return { ok: true, line: `#${req.mailId} accepted (DELEGATED-APPROVAL RUN-DOCTOR · ${rule})` };
     } finally { store.close(); }
   } catch (e) { return { ok: false, line: `영수 실패 — ${e instanceof Error ? e.message : String(e)}`.slice(0, 200) }; }
 }

@@ -64,6 +64,30 @@ function hostFact(host: string, partial: Partial<HostFact> = {}): HostFact {
 }
 
 describe('PREGATE-HOST-SPREAD', () => {
+  test('pregate skips a host reserved by the disk-pressure hold', () => {
+    const facts = makeFacts([hostFact('minih', { health: 'reserved', note: 'disk pressure' }), hostFact('gate-b')]);
+    const result = pickHost('pregate', {
+      facts, leaseFull: new Set(),
+      probe: h => ({ host: h, reachable: true, diskFreeMb: 30000, load1: h === 'minih' ? 0 : 2, ncpu: 16 }),
+      recordDispatch: false,
+    });
+    expect(result.host).toBe('gate-b');
+    expect(result.skipped.some(s => s.host === 'minih' && s.why.includes('disk'))).toBe(true);
+  });
+
+  test('pregate enforces the disk floor and fails closed on missing measurements', () => {
+    const facts = makeFacts([hostFact('low'), hostFact('edge'), hostFact('unknown')]);
+    const pick = (purpose: 'pregate' | 'test-run', values: Record<string, number | null>) => pickHost(purpose, {
+      facts, leaseFull: new Set(), recordDispatch: false,
+      probe: h => ({ host: h, reachable: true, load1: h === 'low' ? 0 : 1, ncpu: 16, diskFreeMb: values[h] }),
+    });
+    const result = pick('pregate', { low: 20479, edge: 20480, unknown: null });
+    expect(result.host).toBe('edge');
+    expect(result.skipped.find(s => s.host === 'low')?.why).toContain('disk free');
+    expect(result.skipped.find(s => s.host === 'unknown')?.why).toContain('measurement unavailable');
+    expect(pick('pregate', { low: 0, edge: NaN, unknown: null }).host).toBeNull();
+  });
+
   test('shipped graphs/policies/pregate-host-spread.yaml parses cleanly and rejects invalid numbers', () => {
     const text = readFileSync(hostSpreadPolicyPath(), 'utf8');
     const p = parseHostSpreadPolicy(text);
@@ -74,6 +98,7 @@ describe('PREGATE-HOST-SPREAD', () => {
       reviewHandGatePenalty: 0.35,
       dispatchWindowSec: 120,
       coresPerSlot: 4,
+      minDiskFreeMb: 20480, // 출처: #42844 — disk floor used by the host spread policy.
     });
     expect(() => parseHostSpreadPolicy(text.replace('job_cpu_weight: 2.0', 'job_cpu_weight: -1'))).toThrow('invalid spread.job_cpu_weight');
     expect(() => parseHostSpreadPolicy(text.replace('cores_per_slot: 4', 'cores_per_slot: 0'))).toThrow('invalid spread.cores_per_slot');
@@ -108,7 +133,7 @@ describe('PREGATE-HOST-SPREAD', () => {
       'gate-a': 3, 'review-laptop': 2, 'gate-b': 4, 'gate-c': 2,
       'vm-1': 2, 'vm-2': 2, 'vm-3': 2, 'vm-4': 2,
     };
-    const probe = (h: string): HostProbe => ({ host: h, reachable: true, load1: baseLoad[h]!.load1, ncpu: baseLoad[h]!.ncpu });
+    const probe = (h: string): HostProbe => ({ host: h, reachable: true, diskFreeMb: 30000, load1: baseLoad[h]!.load1, ncpu: baseLoad[h]!.ncpu });
 
     const picks: string[] = [];
     let saturatedPicks = 0;
@@ -159,7 +184,7 @@ describe('PREGATE-HOST-SPREAD', () => {
     // For `review`, review-laptop has NO penalty and wins when less loaded.
     const revPick = pickHost('review', {
       facts,
-      probe: (h) => ({ host: h, reachable: true, load1: h === 'review-laptop' ? 1.6 : 3.2, ncpu: 16 }),
+      probe: (h) => ({ host: h, reachable: true, diskFreeMb: 30000, load1: h === 'review-laptop' ? 1.6 : 3.2, ncpu: 16 }),
       leaseFull: new Set(),
     });
     expect(revPick.host).toBe('review-laptop');
@@ -167,7 +192,7 @@ describe('PREGATE-HOST-SPREAD', () => {
     // For `pregate`, when gate-a is idle (0.20) vs review-laptop (0.10 + 0.35 = 0.45), gate-a wins!
     const gatePick = pickHost('pregate', {
       facts,
-      probe: (h) => ({ host: h, reachable: true, load1: h === 'review-laptop' ? 1.6 : 3.2, ncpu: 16 }),
+      probe: (h) => ({ host: h, reachable: true, diskFreeMb: 30000, load1: h === 'review-laptop' ? 1.6 : 3.2, ncpu: 16 }),
       leaseFull: new Set(),
     });
     expect(gatePick.host).toBe('gate-a');
@@ -175,7 +200,7 @@ describe('PREGATE-HOST-SPREAD', () => {
     // Overflow: when gate-a is overloaded (14/16 = 0.875 >= localHeadroomMax), review-laptop (1.6/16 + 0.35 = 0.45) takes it.
     const overflowPick = pickHost('pregate', {
       facts,
-      probe: (h) => ({ host: h, reachable: true, load1: h === 'review-laptop' ? 1.6 : 14, ncpu: 16 }),
+      probe: (h) => ({ host: h, reachable: true, diskFreeMb: 30000, load1: h === 'review-laptop' ? 1.6 : 14, ncpu: 16 }),
       leaseFull: new Set(),
     });
     expect(overflowPick.host).toBe('review-laptop');
@@ -212,7 +237,7 @@ describe('PREGATE-HOST-SPREAD', () => {
 
     const p1 = pickHost('pregate', {
       facts,
-      probe: (h) => ({ host: h, reachable: true, load1: 1, ncpu: h === 'gate-b' ? 32 : 16 }),
+      probe: (h) => ({ host: h, reachable: true, diskFreeMb: 30000, load1: 1, ncpu: h === 'gate-b' ? 32 : 16 }),
       leaseFull: new Set(),
       stateRoot,
       recordDispatch: true,

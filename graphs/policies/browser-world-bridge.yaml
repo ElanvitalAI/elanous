@@ -64,6 +64,25 @@ brain:
     implement: implement
     dispatch: elan
     decide: null
+    # Ordered capable routes from llm/catalog.yaml. Dollar ceilings use catalog rates
+    # for the bounded request and reserve the estimate even if a paid attempt fails.
+    read-snapshot:
+      routes: [glm-flash, or-glm-flash]
+      max_usd: 0.005
+      max_output_tokens: 512
+      instruction: Extract the facts requested from the snapshot. Report missing information.
+    judge-page:
+      routes: [gemini-acp, or-hydrogen]
+      max_usd: 0.035
+      max_output_tokens: 1024
+      instruction: Evaluate the question using the snapshot. Explain the evidence and uncertainty.
+    draft-form:
+      routes: [glm-flash, or-glm-flash]
+      max_usd: 0.005
+      max_output_tokens: 512
+      instruction: Draft field labels and values from the supplied facts. Omit credentials and unknown values. Do not submit anything.
+  # Conservative allowance for message framing in the catalog-price estimate.
+  framing_tokens: 128
 
 # «Promote this step to a graph node»: receipt → a graph runner node (graphs/catalog/node-kinds.yaml).
 promote:

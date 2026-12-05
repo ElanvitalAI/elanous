@@ -180,6 +180,8 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const parkOf = (cell: BoardCell): AutoPark | null => { const pf = ctx.parkFacts(); return pf ? autoParkOf(cell, pf) : null; };
   const waitOf = (cell: BoardCell): CellWait | null => {
     const f = ctx.waitFacts(); const l = laneMap();
+    // Unknown PR/verdict facts cannot justify assigning or taking over a cell.
+    if (!f) return 'awaiting-verdict';
     const named = f || l ? cellWaitOf(cell.id, { prs: f?.prs ?? [], receipts: f?.receipts ?? [], verdicts: f?.verdicts ?? [], ...(l ? { lanes: l } : {}) }) : null;
     if (named) return named;
     // A cell the gh-side facts call active (or cannot read) but whose evidence PR waits on the land line / judge is parked:

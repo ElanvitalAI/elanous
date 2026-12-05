@@ -27,6 +27,9 @@ export interface WorkerRegistrySchemaDeps {
  * 마이그레이션: PRAGMA user_version (v1 → v2: workers 위계·특성 열 추가,
  *               v2 → v3: worker_hosts principal/generation/revoked_at 결속 열 추가). */
 export function migrateWorkerRegistry(db: Database): void {
+  // Fleet processes may open the registry while another writer is migrating it.
+  // Install the bounded wait before any pragma or schema write can take a lock.
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(`PRAGMA user_version = ${WORKER_REGISTRY_SCHEMA_VERSION};`);
   db.exec(`

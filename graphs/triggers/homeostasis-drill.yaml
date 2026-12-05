@@ -1,0 +1,31 @@
+graph_id: homeostasis-drill
+version: 1
+# CORE-ELAN-DUTY-SLA-RECOVERY ⑤ — the weekly chaos drill: the whole homeostasis scene pack (S1–S7 · E1–E10) as one test-universe
+# sim world (`eln --test sim run --pack homeostasis`) with literal expectations. A FAIL mails the owner. Live from the first run.
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 항상성 주간 훈련 — GUARDIAN 틱 동결 · 안쪽 와치독 죽임/멈춤 · 대리 인수·반환 · 처방 · off-HQ (시뮬 우주)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Sunday 05:50 local. Runs every scene of src/kit/homeostasis/scenes.ts in an isolated test universe and writes
+    {stateRoot}/homeostasis/drill.json (status ⊕ the PASS/FAIL line of each scene). No production state is touched.
+  owner: OP
+  trigger:
+    cron: '50 5 * * 0'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/homeostasis/drill.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: drill
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: drill, kind: agent, recipe: 'cmd:homeostasis-drill', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: drill, on: outcome, map: { ok: done, fail: failed, error: failed } }

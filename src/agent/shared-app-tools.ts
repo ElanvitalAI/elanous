@@ -14,6 +14,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // WEBCHAT-APP-BUILD-PLUGIN-BRIDGE(draft): graph plugin(elanous-app-build)의 app_build_plan·app_build 를
 //   여기에 결속 — 웹채팅 «앱 만들어줘» 턴이 풀에 app_build 를 가진다(#38215 «app_build not in the turn pool»).
 
+import { BUILTIN_CLI_TOOLS } from '../tool-runtime/builtin-cli-tools.js';
 import { buildCoreTools } from '../domains/core-tools.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import { buildFinanceTools } from '../domains/finance-tools.js';
@@ -45,11 +46,14 @@ export function buildSharedAppTools(cfg?: UserConfig, options: {
   const appBuild = appBuildPluginSpecs();
   const appBuildNames = new Set<string>(appBuild.map(spec => spec.name));
   const deploy = appDeployPluginSpec();
-  const specs: LLMToolSpec[] = [...core.specs, ...(fin ? fin.specs : []), skillsList, skill.spec, ...appBuild, deploy];
-  const names = new Set<string>([...core.names, ...(fin ? fin.names : []), skillsList.name, skill.id, ...appBuildNames, deploy.name]);
+  const cliTools = new Map(BUILTIN_CLI_TOOLS.map(tool => [tool.id, tool]));
+  const specs: LLMToolSpec[] = [...core.specs, ...(fin ? fin.specs : []), skillsList, skill.spec, ...appBuild, deploy, ...BUILTIN_CLI_TOOLS.map(tool => tool.spec)];
+  const names = new Set<string>([...core.names, ...(fin ? fin.names : []), skillsList.name, skill.id, ...appBuildNames, deploy.name, ...cliTools.keys()]);
   // context(B5) — 기억 조회 같은 긴 코어 도구가 진행 한 줄(emitFeedback)을 낼 수 있게 코어까지 넘긴다.
-  const dispatch = async (name: string, args: Record<string, unknown>, context?: ToolRuntimeContext): Promise<unknown> =>
-    name === deploy.name ? runAppDeploy(args, context) :
+  const dispatch = async (name: string, args: Record<string, unknown>, context?: ToolRuntimeContext): Promise<unknown> => {
+    const cli = cliTools.get(name);
+    if (cli) return cli.run(args, { surface: 'tui', cliToolCwd: options.localAppBuildCwd, ...context });
+    return name === deploy.name ? runAppDeploy(args, context) :
     appBuildNames.has(name) ? runAppBuild(name as 'app_build' | 'app_build_plan', args, context, options.localAppBuildCwd ? {
       localAppBuild: async (buildArgs) => (await import('../graph-runner/app-build/local-build.js'))
         .runLocalAppBuild({ ask: String(buildArgs.ask), capabilities: buildArgs.capabilities, cwd: options.localAppBuildCwd! }),
@@ -57,5 +61,6 @@ export function buildSharedAppTools(cfg?: UserConfig, options: {
     name === skillsList.name ? dispatchElanousSkillsList(args as ElanousSkillsListArgs) :
       name === skill.id ? skill.run(args as unknown as SkillExecArgs, { surface: context?.surface ?? 'skill', signal: context?.signal }) :
         fin && fin.names.has(name) ? fin.dispatch(name, args) : core.dispatch(name, args, undefined, context);
+  };
   return { specs, names, dispatch };
 }

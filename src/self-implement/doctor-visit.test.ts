@@ -418,3 +418,125 @@ describe('RUN-DOCTOR-LIVE 0.2.36 F3 — recordDoctorComparison caller가 typed �
 // 배선 경계(의도적 · 생산 호출자 없음): recordDoctorComparison 의 호출자는 시험 경로뿐이다 —
 // live dispatch·stall-watch retirement 는 후속 cross-judgment 증거 슬라이스에서 붙는다
 // (doctor-visit.ts:513-515 의 경계와 같은 이유: `eln doctor status --json` = total 0 operating visits).
+describe('desktop doctor checks', () => {
+  test('keeps individual causes and continues after a probe throws', async () => {
+    const checks = await doctorVisitModule.checkDesktopDoctor({
+      appPath: '/Applications/Elanous.app', daemonUrl: 'http://127.0.0.1:1234', writablePath: '/data', port: 1234, platform: 'darwin',
+      command: async (file) => {
+        if (file === 'xattr') return { code: 0, stdout: 'com.apple.quarantine\n', stderr: '' };
+        if (file === 'codesign') return { code: 1, stdout: '', stderr: 'invalid signature' };
+        if (file === 'eln') throw new Error('missing executable');
+        return { code: 1, stdout: '', stderr: 'git not installed' };
+      },
+      fetch: async () => new Response('', { status: 503 }),
+      checkPort: async () => { throw new Error('address in use'); },
+      checkPermission: async () => { throw new Error('permission denied'); },
+    });
+    expect(checks).toEqual([
+      { id: 'quarantine', status: 'failed', cause: 'App has a quarantine flag; review it in macOS Privacy & Security.' },
+      { id: 'signature', status: 'failed', cause: 'Signature verification failed: invalid signature; reinstall a signed app.' },
+      { id: 'daemon', status: 'failed', cause: 'Daemon health returned HTTP 503; start or inspect the daemon.' },
+      { id: 'eln', status: 'failed', cause: 'missing executable; inspect eln and retry.' },
+      { id: 'git', status: 'failed', cause: 'git unavailable: git not installed; install or repair git.' },
+      { id: 'wsl', status: 'not-applicable', cause: 'Not applicable on darwin.' },
+      { id: 'port', status: 'failed', cause: 'address in use; inspect port and retry.' },
+      { id: 'permissions', status: 'failed', cause: 'permission denied; inspect permissions and retry.' },
+    ]);
+  });
+  test('does not mistake another HTTP service for Nexus', async () => {
+    const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: '/app', daemonUrl: 'http://127.0.0.1:1234', writablePath: '/data', port: 1234, platform: 'linux',
+      command: async () => ({ code: 0, stdout: '', stderr: '' }),
+      fetch: async () => Response.json({ ok: true }), checkPort: async () => {}, checkPermission: async () => {},
+    });
+    expect(checks.find((check) => check.id === 'daemon')).toEqual({ id: 'daemon', status: 'failed', cause: 'Health response is not from Nexus; inspect the service on this address.' });
+  });
+  test('reports an occupied real port and an inaccessible real path independently', async () => {
+    const { createServer } = await import('node:net');
+    const server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'desktop-doctor-'));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+      const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: '/app', daemonUrl: 'http://127.0.0.1:1234', writablePath: join(dir, 'missing'), port: address.port, platform: 'linux',
+        command: async () => ({ code: 0, stdout: '', stderr: '' }),
+        fetch: async () => Response.json({ ok: true, nexusVersion: '1.2.3' }),
+      });
+      const port = checks.find((check) => check.id === 'port');
+      const permissions = checks.find((check) => check.id === 'permissions');
+      expect(port?.status).toBe('failed');
+      expect(port?.cause).toContain('EADDRINUSE');
+      expect(permissions?.status).toBe('failed');
+      expect(permissions?.cause).toContain('ENOENT');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test('checks the Windows application signature instead of skipping it', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: 'C:/Elanous/Elanous.exe', daemonUrl: 'http://127.0.0.1:1234', writablePath: 'C:/data', port: 1234, platform: 'win32',
+      command: async (file, args) => {
+        calls.push({ file, args });
+        return file === 'powershell.exe' ? { code: 1, stdout: '', stderr: 'signature is not valid' } : { code: 0, stdout: '', stderr: '' };
+      },
+      fetch: async () => Response.json({ ok: true, nexusVersion: '1.2.3' }), checkPort: async () => {}, checkPermission: async () => {},
+    });
+    expect(checks.find((check) => check.id === 'signature')).toEqual({ id: 'signature', status: 'failed', cause: 'Signature verification failed: signature is not valid; reinstall a signed app.' });
+    const signatureCommand = calls.find((call) => call.file === 'powershell.exe');
+    expect(signatureCommand?.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    expect(Buffer.from(signatureCommand!.args[3]!, 'base64').toString('utf16le')).toContain('QwA6AC8ARQBsAGEAbgBvAHUAcwAvAEUAbABhAG4AbwB1AHMALgBlAHgAZQA=');
+  });
+  test('distinguishes the healthy daemon occupying its own port from a conflicting service', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true,"nexusVersion":"1.2.3"}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing server address');
+      const options = { appPath: '/app', daemonUrl: `http://127.0.0.1:${address.port}`, writablePath: '/tmp', port: address.port,
+        platform: 'linux' as const, command: async () => ({ code: 0, stdout: '', stderr: '' }), checkPermission: async () => {} };
+      const healthy = await doctorVisitModule.checkDesktopDoctor(options);
+      expect(healthy.find((c) => c.id === 'daemon')).toEqual({ id: 'daemon', status: 'ok', cause: 'Daemon health endpoint responded.' });
+      expect(healthy.find((c) => c.id === 'port')).toEqual({ id: 'port', status: 'ok', cause: `Port ${address.port} is occupied by the healthy daemon.` });
+      const conflict = await doctorVisitModule.checkDesktopDoctor({ ...options, fetch: async () => Response.json({ ok: true }) });
+      expect(conflict.find((c) => c.id === 'daemon')).toEqual({ id: 'daemon', status: 'failed', cause: 'Health response is not from Nexus; inspect the service on this address.' });
+      expect(conflict.find((c) => c.id === 'port')?.status).toBe('failed');
+      expect(conflict.find((c) => c.id === 'port')?.cause).toContain('EADDRINUSE');
+      expect(conflict.find((c) => c.id === 'permissions')).toEqual({ id: 'permissions', status: 'ok', cause: 'Directory is writable.' });
+      const otherPort = await doctorVisitModule.checkDesktopDoctor({ ...options, daemonUrl: 'http://127.0.0.1:1', fetch: async () => Response.json({ ok: true, nexusVersion: '1.2.3' }) });
+      expect(otherPort.find((c) => c.id === 'port')?.status).toBe('failed');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+  test('preserves the port error when the daemon URL is invalid', async () => {
+    const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: '/app', daemonUrl: 'not a url', writablePath: '/data', port: 1234, platform: 'linux',
+      command: async () => ({ code: 0, stdout: '', stderr: '' }),
+      checkPort: async () => { throw new Error('port probe denied'); }, checkPermission: async () => {} });
+    expect(checks.find((c) => c.id === 'port')).toEqual({ id: 'port', status: 'failed', cause: 'port probe denied; inspect port and retry.' });
+    expect(checks.find((c) => c.id === 'permissions')).toEqual({ id: 'permissions', status: 'ok', cause: 'Directory is writable.' });
+  });
+  test('checks WSL on Windows and preserves its failure', async () => {
+    const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: 'C:/Elanous', daemonUrl: 'http://127.0.0.1:1234', writablePath: 'C:/data', port: 1234, platform: 'win32',
+      command: async (file) => file === 'wsl.exe' ? { code: 1, stdout: '', stderr: 'no distro' } : { code: 0, stdout: '', stderr: '' },
+      fetch: async () => Response.json({ ok: true, nexusVersion: '1.2.3' }), checkPort: async () => {}, checkPermission: async () => {},
+    });
+    expect(checks).toEqual([
+      { id: 'quarantine', status: 'not-applicable', cause: 'Not applicable on win32.' },
+      { id: 'signature', status: 'ok', cause: 'Signature verified.' },
+      { id: 'daemon', status: 'ok', cause: 'Daemon health endpoint responded.' },
+      { id: 'eln', status: 'ok', cause: 'eln is available.' },
+      { id: 'git', status: 'ok', cause: 'git is available.' },
+      { id: 'wsl', status: 'failed', cause: 'WSL unavailable: no distro; install or repair WSL.' },
+      { id: 'port', status: 'ok', cause: 'Port 1234 is available.' },
+      { id: 'permissions', status: 'ok', cause: 'Directory is writable.' },
+    ]);
+  });
+});

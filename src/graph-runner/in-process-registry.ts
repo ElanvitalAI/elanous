@@ -14,6 +14,7 @@ import { classifyFailureHandler } from './classify-failure-handler.js';
 import { organAggregateHandler } from '../kit/elan-organ/aggregate.js';
 import { runRecoverHandler } from './run-recover-handler.js';
 import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
+import { bodyHandler } from './body-handler.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
@@ -321,6 +322,8 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     // MAP-REDUCE@1 — graphs/units/map-reduce.yaml (SUBAGENT-SCALE-OUT core: split → fan-out → fan-in → reduce → decide)
     'map-reduce-map': mapReduceMapHandler,
     'map-reduce-decide': mapReduceDecideHandler,
+    // HETERO-M2-BODY-HANDLER — a node picks its body (codex · claude · agy · claude-acp · child-harness · elanous) through one door
+    body: bodyHandler,
   };
 }
 

@@ -65,7 +65,7 @@ test('CLI door: unknown pack and pack+file are refused (exit 2); a pending-only 
   const state = root('dr-cli-');
   const cli = (...args: string[]) => simCli(['sim', 'run', ...args], { mode: 'spawn', stateRoot: state, allowPaths: [['sim', 'run']], timeoutMs: 60_000 });
   const unknown = await cli('--pack', 'nope');
-  expect([unknown.exitCode, unknown.stderr.trim().split('\n').at(-1)]).toEqual([2, 'sim run: unknown pack nope (known: daily-regression)']);
+  expect([unknown.exitCode, unknown.stderr.trim().split('\n').at(-1)]).toEqual([2, 'sim run: unknown pack nope (known: daily-regression, homeostasis)']);
   const both = await cli('x.yaml', '--pack', 'daily-regression');
   expect([both.exitCode, both.stderr.trim().split('\n').at(-1)]).toEqual([2, 'sim run: --pack takes no scenario file']);
   const skip = await cli('--pack', 'daily-regression', '--only', 'DR10');

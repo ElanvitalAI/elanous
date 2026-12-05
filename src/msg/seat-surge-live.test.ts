@@ -22,6 +22,20 @@ describe('live seat surge', () => {
       expect(readSeatSurge(store, 'A', now + 100, root).selfWakes).toBe(1);
     } finally { store.close(); }
   });
+  test('counts direct sends but excludes loop, delegated and surge doors', () => {
+    const root = mkdtempSync(join(tmpdir(), 'surge-doors-'));
+    const store = openMsgStore(join(root, 'msg.db'));
+    try {
+      for (const door of ['graph:op-bulletin', 'op-wake:tick', 'seat-assign', 'steward-space', 'seat-surge']) {
+        store.post({ from: 'OP', to: 'A', kind: 'info', body: `automated ${door}`, door });
+      }
+      store.post({ from: 'OP', to: 'A', kind: 'info', body: 'direct', door: 'cli' });
+      store.post({ from: 'A', to: 'OP', kind: 'info', body: 'reply' });
+      const now = Date.now() + 100;
+      expect(readSeatSurge(store, 'OP', now, root)).toMatchObject({ sent: 1, received: 1, pingPong: [{ peer: 'A', alternations: 2 }], triggers: [] });
+      expect(readSeatSurge(store, 'A', now, root)).toMatchObject({ sent: 1, received: 6 });
+    } finally { store.close(); }
+  });
   test('real ledger detects a same-pair loop but not unrelated pairs', () => {
     const root = mkdtempSync(join(tmpdir(), 'surge-pair-'));
     const store = openMsgStore(join(root, 'msg.db'));

@@ -1,0 +1,273 @@
+// kit/homeostasis/playbook — the emergency kit: a duty's EXECUTABLE playbook (graphs/loop-agents/<owner>/homeostasis/<duty>.yaml)
+// run deterministically, no LLM (대표 08:27 ③ «두뇌 없이 도는 결정적 그래프» · 08:35 «레시피는 의무를 따라간다»).
+//
+// The playbook is graph-runner-shaped data (entry_node · nodes · edges on outcome) over a closed set of code ops. The first node of
+// every playbook is `recipe.load`: it reads the OWNER's knowhow item for the duty (linked by duty id) ⊕ the playbook itself and
+// writes the takeover brief — so whoever runs it (the owner's own trigger · the deputy · a person by hand) carries the recipe of
+// the duty, not of the agent. A `for_each: hosts` playbook runs once per host — exclusion and re-admission are per host (E7).
+//
+// E3: a `doors.run` argv containing a safety.forbid_argv word (release · cut · push …) is refused — the deputy acts in a release
+//     window (there is no freeze check here) but never touches release branches or the cut.
+// E8: a missing / malformed playbook → the kit default playbook (graphs/policies/homeostasis-default-playbook.yaml) ⊕ one card;
+//     a missing knowhow item → the run continues ⊕ one card. Neither throws.
+//
+// 세 얼굴: 관측 = one row per node in <state>/homeostasis/emergency.jsonl ⊕ the `playbook-done` row (the duty observer reads it) /
+//          판단 근거 = the playbook inputs (its thresholds) / 수복과 인계 = the ops' own doors (hand workspace gc · world host rows ·
+//          the owner's tick) · the brief at <state>/homeostasis/briefs/<owner>.<duty>.md for the deputy's voice.
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+
+const REPO = resolve(import.meta.dir, '../../..');
+export const DEFAULT_PLAYBOOK = 'graphs/policies/homeostasis-default-playbook.yaml';
+export const OPS = ['recipe.load', 'disk.measure', 'doors.run', 'disk.after', 'host.exclude', 'host.include', 'hosts.reach', 'creds.scan', 'agent.retick', 'agent.deputy', 'agent.restart', 'card', 'prescriptions.consume', 'rx.door', 'proc.reap', 'load.measure'] as const;
+export type Op = typeof OPS[number];
+
+export interface PbNode { readonly id: string; readonly op: Op | 'gate'; readonly doors: readonly (readonly string[])[]; readonly text: string;
+  /** prescriptions.consume: hygiene class → the playbook that executes it (repo-relative). */
+  readonly map: Readonly<Record<string, string>> }
+export interface Playbook {
+  readonly id: string; readonly duty: string; readonly owner: string; readonly recipe: string | null; readonly forEach: 'hosts' | null;
+  readonly inputs: Readonly<Record<string, number>>; readonly entry: string; readonly nodes: readonly PbNode[];
+  readonly edges: Readonly<Record<string, Readonly<Record<string, string>>>>; readonly maxSteps: number;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+
+export function parsePlaybook(text: string): { pb: Playbook | null; errors: string[] } {
+  const errors: string[] = [];
+  let j: Obj;
+  try { const v = parse(text) as unknown; if (!isObj(v)) return { pb: null, errors: ['playbook: not a mapping'] }; j = v; } catch (e) { return { pb: null, errors: [`playbook: bad yaml — ${e instanceof Error ? e.message : String(e)}`] }; }
+  const inputs: Record<string, number> = {};
+  if (j.inputs !== undefined) { if (!isObj(j.inputs)) errors.push('inputs: must be a mapping'); else for (const [k, v] of Object.entries(j.inputs)) { if (typeof v === 'number') inputs[k] = v; else errors.push(`inputs.${k} must be a number`); } }
+  const nodes: PbNode[] = [];
+  if (!Array.isArray(j.nodes) || !j.nodes.length) errors.push('nodes: required');
+  else for (const [i, raw] of j.nodes.entries()) {
+    const n = isObj(raw) ? raw : {};
+    const id = typeof n.node_id === 'string' ? n.node_id : '';
+    const op = n.kind === 'gate' ? 'gate' : n.op;
+    if (!id) { errors.push(`nodes[${i}].node_id required`); continue; }
+    if (op !== 'gate' && !(OPS as readonly unknown[]).includes(op)) { errors.push(`nodes[${i}] ${id}: op ${String(op)} is not a kit op (${OPS.join('|')})`); continue; }
+    const doors = Array.isArray(n.doors) ? n.doors.filter((d): d is string[] => Array.isArray(d) && d.every(x => typeof x === 'string')) : [];
+    const map: Record<string, string> = isObj(n.map) ? Object.fromEntries(Object.entries(n.map).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, String(v)])) : {};
+    nodes.push({ id, op: op as Op | 'gate', doors, text: typeof n.text === 'string' ? n.text : '', map });
+  }
+  const edges: Record<string, Record<string, string>> = {};
+  if (Array.isArray(j.edges)) for (const e of j.edges) { if (isObj(e) && typeof e.from === 'string' && isObj(e.map)) edges[e.from] = Object.fromEntries(Object.entries(e.map).map(([k, v]) => [k, String(v)])); }
+  const entry = typeof j.entry_node === 'string' ? j.entry_node : '';
+  if (!nodes.some(n => n.id === entry)) errors.push(`entry_node ${entry || '—'} is not a node`);
+  for (const [from, map] of Object.entries(edges)) for (const to of Object.values(map)) if (!nodes.some(n => n.id === to)) errors.push(`edge ${from} → ${to}: no such node`);
+  const duty = typeof j.duty === 'string' ? j.duty : '';
+  if (!duty) errors.push('duty: required (the duty id this playbook serves)');
+  const pb: Playbook = {
+    id: typeof j.playbook_id === 'string' ? j.playbook_id : duty, duty, owner: typeof j.owner === 'string' ? j.owner : '', recipe: typeof j.recipe === 'string' ? j.recipe : null,
+    forEach: j.for_each === 'hosts' ? 'hosts' : null, inputs, entry, nodes, edges, maxSteps: typeof j.max_steps === 'number' ? j.max_steps : 24,
+  };
+  return { pb: errors.length ? null : pb, errors };
+}
+
+export interface HostView { readonly host: string; readonly hq: boolean; readonly health: string; readonly note: string | null }
+export interface KitState { readonly unreachable: Readonly<Record<string, number>>; readonly excluded: readonly string[] }
+export interface KitPorts {
+  now(): Date;
+  hosts(): HostView[];
+  diskPct(host: string): number | null;
+  runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
+  setHealth(host: string, health: 'unhealthy' | 'healthy', note: string): boolean;
+  creds(): Array<{ id: string; expiresAtMs: number | null }>;
+  retick(agent: string): { ok: boolean; line: string };
+  /** Ladder step 2 for a prescribed agent: its declared deputy runs the agent's late duties' playbooks under the lease. */
+  deputy(agent: string): { ok: boolean; line: string };
+  /** Ladder step 3: the agent's sanctioned restart door (agent.yaml homeostasis doors.restart). */
+  restart(agent: string): { ok: boolean; line: string };
+  /** A receipt of the agent's duty state right now (`late:a,b · unmeasured:c · ok:n`) — null = not an agent with a contract. */
+  measure(agent: string): string | null;
+  card(key: string, line: string): void;
+  row(r: Record<string, unknown>): void;
+  readState(): KitState; writeState(s: KitState): void;
+  readText(repoRel: string): string | null;
+  /** The owner's knowhow (repo seed ⊕ runtime learned) — null = none readable. */
+  knowhow(owner: string): string | null;
+  brief(owner: string, duty: string, text: string): void;
+  /** 대표 08:50: the auditor's open prescriptions (desired-state rows · finding · host · sign · action · deadline · state). */
+  prescriptions(): Array<Record<string, unknown>>;
+  /** One consumption row per prescription — executed / unsupported, with the trail. Never a verdict: the auditor verifies. */
+  consume(row: Record<string, unknown>, result: { executed: boolean; by: string; trail: readonly string[]; at: string; before?: string | null; after?: string | null }): void;
+  /** 대표 08:54 §1b leaked process: signal ONE exact pid on a host, only when its command line still contains `match` (never pkill). */
+  reap(host: string, pid: number, match: string): { ok: boolean; line: string };
+  /** 대표 08:54 §1b load: 1-min load average / cores on a host (null = no reading). */
+  loadRatio(host: string): number | null;
+}
+export interface RunOpts { readonly by: string; readonly degraded: boolean; readonly forbidArgv: readonly string[]; readonly owner: string; readonly duty: string; readonly onlyHost?: string;
+  /** The prescription row a consume-driven run executes (rx.door argv · proc.reap pid/match). */
+  readonly rx?: Readonly<Record<string, unknown>> }
+export interface RunResult { readonly playbook: string; readonly usedDefault: boolean; readonly hosts: readonly string[]; readonly trail: readonly string[]; readonly cards: number; readonly done: boolean;
+  /** Nodes that ended fail / error (`host:node`) — empty = the run succeeded. */
+  readonly failed: readonly string[] }
+
+/** The knowhow item block whose head names `recipe` (## <recipe> …) — null when absent. */
+export function recipeBlock(knowhow: string | null, recipe: string | null): string | null {
+  if (!knowhow || !recipe) return null;
+  const lines = knowhow.split('\n'); const i = lines.findIndex(l => l.startsWith(`## ${recipe}`));
+  if (i < 0) return null;
+  const end = lines.findIndex((l, j) => j > i && l.startsWith('## '));
+  return lines.slice(i, end < 0 ? undefined : end).join('\n').trim();
+}
+
+/** Load a playbook (path from the duty) — E8: missing/malformed → the kit default ⊕ the reason. */
+export function loadPlaybook(path: string | null, read: (p: string) => string | null): { pb: Playbook; usedDefault: boolean; problem: string | null } {
+  const tryOne = (p: string): { pb: Playbook | null; why: string | null } => {
+    const t = read(p); if (t === null) return { pb: null, why: `${p}: missing` };
+    const r = parsePlaybook(t); return { pb: r.pb, why: r.pb ? null : `${p}: ${r.errors.slice(0, 3).join(' · ')}` };
+  };
+  const own = path ? tryOne(path) : { pb: null, why: 'no playbook declared' };
+  if (own.pb) return { pb: own.pb, usedDefault: false, problem: null };
+  const def = tryOne(DEFAULT_PLAYBOOK);
+  if (!def.pb) throw new Error(`kit default playbook unusable — ${def.why}`); // the repo ships it; a broken default is a build error
+  return { pb: def.pb, usedDefault: true, problem: own.why };
+}
+
+/** Run one playbook for a duty. Never throws on an op failure (the trail carries it). */
+export function runPlaybook(path: string | null, recipeId: string | null, p: KitPorts, o: RunOpts): RunResult {
+  const now = p.now(); const at = now.toISOString();
+  const read = (rel: string) => p.readText(rel);
+  const { pb, usedDefault, problem } = loadPlaybook(path, read);
+  let cards = 0;
+  const card = (key: string, line: string) => { p.card(key, line); cards++; };
+  if (problem) card(`playbook-missing:${o.owner}:${o.duty}`, `[homeostasis] ${o.owner}/${o.duty} 플레이북 문제 — ${problem} · 기본 플레이북으로 대행 (by ${o.by})`);
+  const state = p.readState();
+  const unreachable: Record<string, number> = { ...state.unreachable };
+  const excluded = new Set(state.excluded);
+  const trail: string[] = []; const failed: string[] = [];
+  const targets = pb.forEach === 'hosts' ? p.hosts().map(h => h.host).filter(h => !o.onlyHost || h === o.onlyHost) : [o.onlyHost ?? '-'];
+  const inp = (k: string, d: number) => pb.inputs[k] ?? d;
+  for (const host of targets) {
+    let cur = pb.entry; let steps = 0; let used: number | null = null;
+    while (steps++ < pb.maxSteps) {
+      const node = pb.nodes.find(n => n.id === cur);
+      if (!node) { trail.push(`${host}:${cur}=missing-node`); break; }
+      if (node.op === 'gate') { trail.push(`${host}:${node.id}`); break; }
+      let outcome = 'done'; let detail = '';
+      switch (node.op) {
+        case 'recipe.load': {
+          const kh = p.knowhow(o.owner); const block = recipeBlock(kh, recipeId ?? pb.recipe);
+          const pbText = read(usedDefault ? DEFAULT_PLAYBOOK : path ?? DEFAULT_PLAYBOOK) ?? '';
+          p.brief(o.owner, o.duty, [`# ${o.owner} · ${o.duty} — takeover brief (by ${o.by} · ${at})`, '', '## Recipe (owner knowhow)', block ?? '(missing — the kit default applies)', '', `## Playbook (${usedDefault ? DEFAULT_PLAYBOOK : path})`, '```yaml', pbText.trim(), '```', ''].join('\n'));
+          if (!block && host === targets[0]) card(`recipe-missing:${o.owner}:${o.duty}`, `[homeostasis] ${o.owner}/${o.duty} 노하우 레시피 없음(${recipeId ?? pb.recipe ?? '미선언'}) — 플레이북만으로 대행 (by ${o.by})`);
+          outcome = block ? 'ok' : 'missing'; detail = block ? (recipeId ?? pb.recipe ?? '') : 'no recipe'; break;
+        }
+        case 'disk.measure': case 'disk.after': {
+          used = p.diskPct(host);
+          if (used === null) { unreachable[host] = (unreachable[host] ?? 0) + 1; outcome = 'unreachable'; detail = 'no reading'; break; }
+          unreachable[host] = 0; detail = `${used}%`;
+          if (node.op === 'disk.after') outcome = used >= inp('exclude_pct', 97) ? 'low' : 'ok';
+          else outcome = used >= inp('pressure_pct', 92) ? 'pressure' : used < inp('include_below_pct', 85) ? 'recovered' : 'ok';
+          break;
+        }
+        case 'doors.run': {
+          const lines: string[] = [];
+          for (const argv of node.doors) {
+            const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
+            if (bad) { lines.push(`refused(${bad}): ${argv.join(' ')}`); continue; }
+            const r = p.runDoor(host, argv); lines.push(`${r.ok ? 'ok' : 'fail'}: ${argv.join(' ')} — ${r.line}`.slice(0, 200));
+          }
+          detail = lines.join(' | '); break;
+        }
+        case 'host.exclude': {
+          if (excluded.has(host)) { outcome = 'done'; detail = 'already excluded'; break; }
+          const ok = p.setHealth(host, 'unhealthy', `homeostasis:${o.duty} ${used ?? '?'}% (by ${o.by})`);
+          if (ok) excluded.add(host);
+          outcome = ok ? 'done' : 'fail'; detail = ok ? 'excluded' : 'world write failed';
+          card(`host-excluded:${host}`, `[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}% · 복귀는 ${inp('include_below_pct', 85)}% 아래에서 자동 (by ${o.by})`);
+          break;
+        }
+        case 'host.include': {
+          if (!excluded.has(host)) { outcome = 'skip'; detail = 'not excluded by the kit'; break; }
+          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`);
+          if (ok) excluded.delete(host);
+          outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
+        }
+        case 'hosts.reach': {
+          const n = unreachable[host] ?? 0;
+          outcome = n >= inp('unreachable_runs', 3) ? 'unreachable' : 'ok'; detail = `unreachable runs ${n}`; break;
+        }
+        case 'creds.scan': {
+          const soon = p.creds().filter(c => c.expiresAtMs !== null && c.expiresAtMs - now.getTime() <= inp('warn_h', 48) * 3_600_000);
+          outcome = soon.length ? 'warn' : 'ok'; detail = soon.map(c => c.id).join(',') || 'none';
+          if (soon.length) card(`creds-expiring:${soon.map(c => c.id).sort().join(',')}`, `[homeostasis] 자격 만료 임박 ${soon.length}: ${detail} · 시도: 자동 갱신 불가(계정 로그인 = 보안) · 결정 필요: 해당 계정 재로그인 (by ${o.by})`);
+          break;
+        }
+        case 'agent.retick': { const r = p.retick(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
+        case 'agent.deputy': { const r = p.deputy(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
+        case 'agent.restart': { const r = p.restart(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
+        case 'prescriptions.consume': {
+          // the consumer side only: execute each open prescription through the playbook its hygiene class maps to · one consumption
+          // row each · the outcome is NOT graded here (the auditor's next cycle verifies)
+          // row shape = kit/coord-homeostasis Prescription (finding · host · sign · action) — the action verb picks the playbook,
+          // then the sign (hygiene class) · host «-»/absent = this host
+          const open = p.prescriptions(); const done: string[] = []; let anyFailed = false;
+          for (const rx of open) {
+            const fid = String(rx.finding ?? rx.finding_id ?? '?');
+            const keys = [rx.action, rx.hygiene_class, rx.sign].filter((k): k is string => typeof k === 'string' && k.length > 0);
+            const cls = keys.find(k => node.map[k]) ?? keys[0] ?? '';
+            const h = typeof rx.host === 'string' ? rx.host : typeof rx.target === 'string' ? rx.target : '';
+            const target = h && h !== '-' ? h : undefined;
+            const pbPath = node.map[cls];
+            if (!pbPath || pbPath === path) { p.consume(rx, { executed: false, by: o.by, trail: [`unsupported ${keys.join('/') || '—'}`], at }); done.push(`${fid}:unsupported`); continue; }
+            p.writeState({ unreachable, excluded: [...excluded].sort() });
+            // 대표 11:41 alert → 인지 → 조치: a prescription about an agent carries a before/after receipt of that agent's duties (the
+            // auditor still verifies on its next cycle — this is the consumer's own re-measure, not a verdict)
+            const agent = typeof rx.agent === 'string' && rx.agent && rx.agent !== '-' ? rx.agent : null;
+            const before = agent ? p.measure(agent) : null;
+            const r = runPlaybook(pbPath, null, p, { ...o, duty: cls, onlyHost: target, rx });
+            const after = agent ? p.measure(agent) : null;
+            const st = p.readState(); Object.assign(unreachable, st.unreachable); excluded.clear(); for (const h of st.excluded) excluded.add(h);
+            // a sub-run with a failed node is NOT an executed prescription — consumed as executed:false with its trail (the auditor
+            // sees it and re-routes) · the parent node reports `failed`
+            const executed = r.failed.length === 0; if (!executed) anyFailed = true;
+            p.consume(rx, { executed, by: o.by, trail: executed ? r.trail : [...r.trail, `failed ${r.failed.join(',')}`], at, ...(agent ? { before, after } : {}) }); done.push(`${fid}:${cls}${executed ? '' : ':failed'}`);
+          }
+          outcome = !open.length ? 'empty' : anyFailed ? 'failed' : 'consumed'; detail = done.join(',') || 'no open prescription'; break;
+        }
+        case 'rx.door': {
+          // a prescription's own product door (argv after `eln`) — only when it starts with one of this node's allowed prefixes
+          // (`doors:`) and carries no forbidden word (E3). Unlisted → `refused` (the auditor sees the consumption row and re-routes).
+          const argv = Array.isArray(o.rx?.argv) ? (o.rx!.argv as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+          const allowed = argv.length > 0 && node.doors.some(pre => pre.length > 0 && pre.every((w, i) => argv[i] === w));
+          const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
+          if (!allowed || bad) { outcome = 'refused'; detail = `${bad ? `forbidden ${bad}` : 'not an allowed door'}: ${argv.join(' ') || '(no argv)'}`; break; }
+          const r = p.runDoor(host, argv); outcome = r.ok ? 'done' : 'fail'; detail = `${argv.join(' ')} — ${r.line}`.slice(0, 300); break;
+        }
+        case 'proc.reap': {
+          const pid = Number(o.rx?.pid); const match = typeof o.rx?.match === 'string' ? o.rx.match : '';
+          if (!Number.isInteger(pid) || pid <= 1 || match.length < 3) { outcome = 'refused'; detail = `needs pid > 1 and match ≥ 3 chars (pid=${String(o.rx?.pid)})`; break; }
+          const r = p.reap(host, pid, match); outcome = r.ok ? 'done' : 'fail'; detail = `${host} pid ${pid} — ${r.line}`; break;
+        }
+        case 'load.measure': {
+          const r = p.loadRatio(host);
+          if (r === null) { outcome = 'unreachable'; detail = 'no reading'; break; }
+          used = Math.round(r * 100); detail = `load/cores ${r.toFixed(2)}`;
+          outcome = r >= inp('shed_ratio', 1.5) ? 'pressure' : r < inp('include_below_ratio', 0.8) ? 'recovered' : 'ok'; break;
+        }
+        case 'card': { card(`playbook-card:${o.owner}:${o.duty}:${host}`, `[homeostasis] ${o.owner}/${o.duty} ${host} — ${node.text || pb.id} (by ${o.by})`); break; }
+      }
+      trail.push(`${host}:${node.id}=${outcome}`);
+      if (outcome === 'fail' || outcome === 'error' || outcome === 'failed') failed.push(`${host}:${node.id}`);   // `failed` = a consume node whose sub-run failed
+      p.row({ at, kind: 'playbook-node', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, host, node: node.id, op: node.op, outcome, detail: detail.slice(0, 400) });
+      const next = pb.edges[node.id]?.[outcome] ?? pb.edges[node.id]?.['*'];
+      if (!next) break;
+      cur = next;
+    }
+  }
+  p.writeState({ unreachable, excluded: [...excluded].sort() });
+  // `ok` = no node ended fail/error — the duty observer takes only an ok completion as the duty's fact (a failed run is not «done»)
+  // a per-host playbook that found no host to act on (fleet view empty · host lookup failed · onlyHost not in the fleet) did not do
+  // its duty — never an ok completion that would refresh the duty fact
+  if (pb.forEach === 'hosts' && targets.length === 0) failed.push(`no-target:${o.onlyHost ?? 'fleet'}`);
+  p.row({ at, kind: 'playbook-done', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, usedDefault, hosts: targets.length, ok: failed.length === 0, failed: failed.slice(0, 20) });
+  return { playbook: pb.id, usedDefault, hosts: targets, trail, cards, done: true, failed };
+}
+
+/** Repo-relative text reader (the live port). */
+export const repoText = (rel: string, repo = REPO): string | null => { const p = join(repo, rel); return existsSync(p) ? readFileSync(p, 'utf8') : null; };

@@ -50,7 +50,7 @@ export function recordExternalEvent(input: ExternalEventInput, deps: { db?: Data
         kind: input.kind, text: summary, summary, refs,
         ...(input.at ? { ts: input.at } : {}),
       });
-      if (input.delivery) db.prepare(`INSERT INTO external_delivery_receipts(event_id, subscriber_id, surface_event_id)
+      if (input.delivery) db.prepare(`INSERT OR IGNORE INTO external_delivery_receipts(event_id, subscriber_id, surface_event_id)
         VALUES (?, ?, ?)`).run(input.delivery.eventId, input.delivery.subscriberId, id);
       return id;
     }).immediate();

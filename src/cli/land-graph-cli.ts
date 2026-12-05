@@ -23,7 +23,7 @@ import {
   readPregateReceipt, readPregateRedReceipts,
 } from '../kit/receipt/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { readRemoteUrl } from '../git-fs/origin-url.js';
+import { resolveLandRepo, type LandRepo } from '../land-graph/land-repo.js';
 import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { userConfigPath } from '../user-config.js';
@@ -38,6 +38,8 @@ import type { FinishJob, RefreshResult } from '../land-graph/finisher.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
+import { carriedOnce, createReceiptIdentity, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind } from '../kit/receipt-identity/index.js';
+import { createLiveReviewHold, loadReviewHoldPolicy, writeReviewWaiver, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
 import { deletionLines as smartMergeDeletionLines, refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
@@ -58,8 +60,8 @@ import {
   type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
-  acquireLock, clearHold, fixFor, focusedCounts, isDocOnly, landHome, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
-  type BaselineDiff, type Focused, type LandDeps, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
+  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
+  type BaselineDiff, type Focused, type LandDeps, type LedgerRow, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
 } from '../land-graph/land-graph.js';
 import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot, verifyJudVerdict } from '../kit/verdict-sign/index.js';
 import { redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
@@ -82,25 +84,8 @@ const seatState = () => process.env.ELANOUS_SEAT_STATE ?? join(homedir(), 'elano
 const gh = () => process.env.LAND_GRAPH_GH ?? 'gh';
 const ymd = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
-/** owner/name from an origin URL (https or scp form) — same pattern as hq/repo-maintenance originRepoSlug. */
-export function repoSlugFromUrl(url: string): string | null {
-  const m = /(?:github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim());
-  return m?.[1] ?? null;
-}
-
-export interface LandRepo { root: string | null; slug: string | null }
-/** Where the land graph's gh/git calls point — never the process cwd (the trigger runs from the installed package dir, not a git repo).
- *  root = config land.graph.repo, else the HQ repo clone when present. slug = GH_REPO, else root's origin URL. */
-export function resolveLandRepo(o: { env?: NodeJS.ProcessEnv; cfgRepo?: unknown; defaultRoot?: string } = {}): LandRepo {
-  const env = o.env ?? process.env;
-  const cands = [typeof o.cfgRepo === 'string' ? o.cfgRepo : null, o.defaultRoot ?? null].filter((x): x is string => !!x);
-  const root = cands.find(c => existsSync(c)) ?? null;
-  const fromEnv = (env.GH_REPO ?? '').trim();
-  if (fromEnv) return { root, slug: fromEnv };
-  if (!root) return { root, slug: null };
-  const url = readRemoteUrl(root); // GH-MIRROR-ORIGIN-URL-SAFE: raw configured URL, never the insteadOf mirror path
-  return { root, slug: url ? repoSlugFromUrl(url) : null };
-}
+// The land repository resolver lives in a light module (src/land-graph/land-repo.ts) so landing-heal's plain bun recipes share it.
+export { repoSlugFromUrl, resolveLandRepo, type LandRepo } from '../land-graph/land-repo.js';
 
 /** gh argv + spawn cwd for one call: `--repo <slug>` when known, and cwd = repo root, so gh never depends on the caller's cwd. */
 export function ghInvocation(args: string[], repo: LandRepo): { args: string[]; cwd?: string } {
@@ -349,6 +334,57 @@ function hasCompleteOpDispositions(triage: Record<string, unknown>, mustFix: rea
  *  3-axis separation (AUTOPSY-LAND-REVIEW-DISPOSITION):
  *   - actualSecurity4Findings: structured securityFindings · securityClass · legacy findings[] in security-4 without disposition (never auto-waived);
  *   - functionalMustFix: non-security mustFix on a fail verdict (never auto-waived by loop:*; requires author fix or individual CLAUDE-OP/OP disposition). */
+const liveReviewHolds = new Map<string, LiveReviewHold>();
+/** One live review gate per state root ⊕ config root ⊕ repo (its ledger indexes are cached across ticks and train picks). */
+const landIdentities = new Map<string, LandReceiptIdentity>();
+export interface LandReceiptIdentity {
+  carries(pr: number, kind: ReceiptKind, oldHead: string, head: string): IdentityMatch;
+  carried(c: ReceiptCarried): void;
+}
+/** LAND-SMART-RECEIPT-PATCHID: the land side of the one receipt identity kit — git in the land repo (a missing head is fetched),
+ *  `receipt.carried` / `receipt.unmeasured` rows in the land ledger (once per pr ⊕ kind ⊕ heads per process). */
+export function landReceiptIdentity(stateRoot: string, repo: string): LandReceiptIdentity {
+  const key = `${stateRoot}\0${repo}`;
+  let li = landIdentities.get(key);
+  if (li) return li;
+  const g = gitAt(repo, { timeoutMs: 60_000 });
+  const id = createReceiptIdentity({
+    git: g, policy: () => loadReceiptIdentityPolicy(),
+    ensure: (h) => { if (g(['cat-file', '-e', `${h}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', h]); },
+  });
+  const row = (r: Omit<LedgerRow, 'at' | 'mode'>) => { try { appendLedger(stateRoot, { at: new Date().toISOString(), mode: 'live', ...r }); } catch { /* observation only */ } };
+  const carried = carriedOnce(c => row({ pr: c.pr, head: c.to_head, event: 'receipt.carried', from_head: c.from_head, to_head: c.to_head, patch_id: c.patch_id, kind: c.kind, via: c.via }));
+  const unmeasured = new Set<string>();
+  li = {
+    carries(pr, kind, oldHead, head) {
+      const m = id.carries(kind, oldHead, head);
+      if (!m.same && m.unmeasured && !unmeasured.has(`${pr}\0${oldHead}\0${head}`)) {
+        unmeasured.add(`${pr}\0${oldHead}\0${head}`);
+        row({ pr, head, event: 'receipt.unmeasured', from_head: oldHead, to_head: head, kind, why: m.reason.slice(0, 200) });
+      }
+      return m;
+    },
+    carried,
+  };
+  landIdentities.set(key, li);
+  return li;
+}
+
+export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: string): LiveReviewHold {
+  const key = `${stateRoot}\0${configRoot}\0${repo}`;
+  let g = liveReviewHolds.get(key);
+  if (!g) {
+    const id = landReceiptIdentity(stateRoot, repo);
+    g = createLiveReviewHold({
+      stateRoot, configRoot, accept: (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok,
+      carries: (kind, old, head, pr) => id.carries(pr, kind, old, head),
+      onCarried: (pr, head, c) => id.carried({ pr, kind: c.kind, from_head: c.fromHead, to_head: head, patch_id: c.patchId, via: c.via }),
+    });
+    liveReviewHolds.set(key, g);
+  }
+  return g;
+}
+
 export function readTerraReview(dir: string, pr: number, head: string): TerraReview | null {
   try {
     const { readLandReviewLive } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
@@ -625,7 +661,9 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       const rs = all.filter(r => r.head === head && r.dir.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
       // GREEN same head → GREEN reused by patch-id → RED same head (RED-RECEIPT · decide() keeps only focused / tsc-timeout reds).
       const reds = redReceipts(indexedReceiptDirs(pr, 'PREGATE-RED'), head, pr);
-      const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ?? reuseByPatchId(all, head, p => patchIdOf(repoCwd, p, pr), old => carriesOwnDiff(repoCwd, old, head));
+      // LAND-SMART-RECEIPT-PATCHID: an older head's GREEN stands when the PR-own diff identity is equal (kit/receipt-identity).
+      const id = landReceiptIdentity(this.stateRoot, repoCwd);
+      const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ?? reuseByIdentity(all, head, old => id.carries(pr, 'pregate-green', old, head), id.carried, pr);
       // LAND-RECEIPT-REHOME ②: a GREEN stranded on a down host loses to a newer readable same-head RED.
       return (green ? preferReadableRed(green, reds, { readable: r => localFocusedRaw(r) !== null || readFocused(r) !== 'unreadable', at: receiptAt }) : null) ?? reds[0] ?? null;
     },
@@ -648,6 +686,10 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       } catch { return []; }
     },
     terra: (pr, head) => readTerraReview(reviewDir, pr, head),
+    // LAND-TRAIN-HOLD-REVIEW-REQUIRED (graphs/policies/land-review-hold.yaml): REVIEW_REQUIRED receipt ⇒ same-head clear review or
+    // a CROWN/OP waiver · a FAIL on the head blocks it · a held mark never lands. The land hold is decided before (f.hold).
+    reviewHold(pr, receipt) { return liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd).admission(pr, receipt?.dir ?? null, null); },
+    reviewHoldFp(pr) { return liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd).fp(pr); },
     // TEMP-HQ-SECURITY-ADVISORY (graphs/policies/security-review.yaml): the switch ⊕ the post-land security review queue.
     securityReview: now => secReview.liveSecurityReviewState(now),
     postLandPolicy: { ...secPolicy.postLand, receiptLine: secPolicy.receiptLine },
@@ -990,6 +1032,22 @@ export function reuseByPatchId(receipts: readonly Receipt[], head: string, pidOf
     if (old && old === cur) return { ...r, head, reusedFrom: r.head, reusedVia: 'patch-id' };
   }
   if (carry) for (const r of newest) if (carry(r.head)) return { ...r, head, reusedFrom: r.head, reusedVia: 'own-diff' };
+  return null;
+}
+
+/** LAND-SMART-RECEIPT-PATCHID: the newest older-head GREEN whose PR-own diff identity equals `head`'s (one kit for every
+ *  receipt · `receipt.carried` row on use). Replaces the stable-patch-id ∨ carryProof pair of PATCHID-1127. */
+export function reuseByIdentity(receipts: readonly Receipt[], head: string, carries: (oldHead: string) => IdentityMatch,
+  onCarried?: (c: ReceiptCarried) => void, pr?: number): Receipt | null {
+  const seen = new Set<string>();
+  for (const r of [...receipts].reverse()) {
+    if (r.head === head || seen.has(r.head)) continue;
+    seen.add(r.head);
+    const m = carries(r.head);
+    if (!m.same) continue;
+    if (pr !== undefined) onCarried?.({ pr, kind: 'pregate-green', from_head: r.head, to_head: head, patch_id: m.patchId, via: m.via });
+    return { ...r, head, reusedFrom: r.head, reusedVia: m.via === 'patch-id' ? 'patch-id' : 'own-diff' };
+  }
   return null;
 }
 
@@ -1458,6 +1516,8 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
       ...(p.body !== undefined ? { body: p.body } : {}),
       ...(p.headRef ? { headRef: p.headRef } : {}),
       ...(p.files?.length ? { files: p.files } : {}),
+      // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a land hold (holds.json · `eln land hold`) is the ledger form of a held draft — the triage
+      // keeps it (never readied), like the hold labels / title markers of land-review-hold.yaml (pr-aging.yaml keep_*).
       headAt: headAtOf(times.get(p.head), p.updatedAt), held: !!holds[String(p.number)],
       green: greenStatusOf(g, p.number, p.head),
       olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)),
@@ -1926,6 +1986,57 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     }));
   land.command('hold <pr>').requiredOption('--reason <text>').option('--by <seat>', 'who holds', process.env.ELANOUS_TRACK ?? 'JUD')
     .action((pr: string, o: { reason: string; by: string }) => handle(() => { setHold(deps().stateRoot, Number(pr), o.reason, o.by); console.log(`HOLD #${pr} · ${o.reason}`); }));
+  // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a CROWN / OP waiver of an over-strict review FAIL for exactly one head (policy waiver.actors).
+  // The waiving seat is the calling seat (ELANOUS_TRACK) — no --by, no default: a hand seat cannot sign as OP.
+  // Break-glass only (대표 16:37 «터미널에서 애시당초 CLI 로 트리거하지 않게»): the normal path is the Telegram decision card the land
+  // graph raises by itself. --reason is optional: without it the AI reason node drafts it (template when the AI fails · hard timeout).
+  land.command('waive-review <pr>').description('Break-glass CROWN waiver of a review FAIL for one head (normal path: the decision card)')
+    .requiredOption('--head <sha>', 'full 40-hex head the waiver covers').option('--reason <text>', 'custom reason (default: AI-drafted)')
+    .action((pr: string, o: { head: string; reason?: string }) => handle(async () => {
+      // Verified identity only (proxy-identity.ts — env / cwd are self-declared and never proof): a person's own terminal
+      // (stdin TTY · no agent runtime among the ancestors) signs as CROWN; the verified CLAUDE-OP proxy session (grant bound to
+      // its process · audited · noticed to OP) signs as OP. Any other caller — an LLM seat exporting ELANOUS_TRACK=OP — is refused.
+      const proxy = require('../proxy/proxy-identity.js') as typeof import('../proxy/proxy-identity.js');
+      const target = `#${pr}@${o.head.slice(0, 12)}`;
+      let by: string;
+      const claimed = (process.env.ELANOUS_TRACK ?? '').trim().toUpperCase();
+      if (claimed === proxy.PROXY_PRINCIPAL) {
+        const r = proxy.resolveProxyActor({ claimed, op: 'land-waive-review', target });
+        if (r.kind !== 'proxy') throw new Error(r.kind === 'refused' ? r.line : 'waive-review: proxy not verified');
+        by = r.actor;
+      } else {
+        const t = proxy.humanTerminalPreflight({ selfPid: process.pid, stdinIsTTY: process.stdin.isTTY === true, lookup: proxy.defaultProcLookup(), meta: proxy.defaultProcMeta(), command: 'land graph waive-review' });
+        if (!t.ok) throw new Error(`${t.line} · a seat asks CROWN or the verified CLAUDE-OP session to waive`);
+        by = 'CROWN';
+      }
+      const rw = require('../land-graph/review-waiver.js') as typeof import('../land-graph/review-waiver.js');
+      const r = await rw.resolveWaiverReason(o.reason, async () => {
+        const d = deps();
+        const ports = liveReviewWaiverPorts(d);
+        const policy = rw.loadReviewWaiverPolicy();
+        const p = await d.prNow(Number(pr)).catch(() => null);
+        const review = (() => { try { return ports.review(Number(pr), o.head); } catch { return null; } })();
+        return rw.draftAiReason({ pr: Number(pr), title: p?.title ?? `#${pr}`, securityFindings: review?.securityFindings ?? [], mustFix: review?.mustFix ?? [], rationale: null,
+          diffStats: p ? ports.diffStats(p) : null }, policy, ports.callLLM ?? null, { root: join(d.stateRoot, 'land-graph', 'review-waiver-reason-runs') });
+      });
+      if (r.reasonSource !== 'custom') console.log(`${r.reasonSource === 'ai' ? 'AI reason' : 'Template reason (AI unavailable)'}: ${r.reason}`);
+      // writeReviewWaiver still checks the signer against the policy's actors (land-review-hold.yaml waiver.actors).
+      const row = writeReviewWaiver(deps().stateRoot, loadReviewHoldPolicy(), { pr: Number(pr), head: o.head, by, reason: r.reason, via: 'tty', reasonSource: r.reasonSource, ...(r.aiDraft ? { aiDraft: r.aiDraft } : {}) });
+      console.log(`REVIEW-WAIVED #${pr}@${row.head.slice(0, 12)} by ${row.by} · ${row.reason} (reason: ${r.reasonSource})`);
+    }));
+  // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the one admission door for any lander outside the land graph / train (seat scripts call it
+  // before landing): rc 0 = admitted · rc 3 = refused (held · review FAIL · review required) · rc 1 = unreadable.
+  land.command('review-gate <pr>').option('--json', 'one JSON line')
+    .action((n: string, o: { json?: boolean }) => handle(async () => {
+      const d = deps();
+      const pr = await d.prNow(Number(n));
+      if (!pr) throw new Error(`review-gate: #${n} unreadable`);
+      const veto = vetoFor(d, readHolds(d.stateRoot), pr);
+      const receipt = d.receipt(pr.number, pr.head);
+      const a = veto ? { admit: false as const, cls: 'held' as const, why: `held (${veto})` } : liveReviewHoldFor(d.stateRoot, dirname(join(getElanousConfigDir(), 'review-results')), landTarget(readConfig()).root ?? process.cwd()).admission(pr, receipt?.dir ?? null, null);
+      console.log(o.json ? JSON.stringify({ pr: pr.number, head: pr.head, ...a }) : `REVIEW-GATE #${pr.number}@${pr.head.slice(0, 12)} ${a.admit ? 'ADMIT' : `REFUSE ${a.cls}`} · ${a.why}`);
+      if (!a.admit) process.exitCode = 3;
+    }));
   land.command('unhold <pr>').action((pr: string) => handle(() => {
     // CLAUDE-OP-PROXY-IDENTITY — ELANOUS_TRACK=CLAUDE-OP: only the verified proxy session, audited ⊕ noticed to OP, and
     // never over a JUD hold (the judiciary's veto stays the judiciary's). Other callers keep today's behavior.
@@ -1949,4 +2060,111 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   (require('./land-rail-watch-cli.js') as typeof import('./land-rail-watch-cli.js')).registerRailWatch(land);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require('../land-steward/cli.js') as typeof import('../land-steward/cli.js')).registerStewardCommands(land, deps);
+}
+
+/**
+ * LAND-REVIEW-WAIVER-DELEGATION (0.4.6 P0 · 대표 12-05 15:31): the live ports of graphs/land/review-waiver.yaml (src/land-graph/
+ * review-waiver.ts) over the land deps of this tick — the same review admission, receipts and review reader the land graph uses ·
+ * PR comments through the governed gh door (only for FAILs a rationale can still decide) · the decision ledger of the operating
+ * state root (the Telegram card service reads the same ledger) · 대표 = the Telegram decision owner of the user config.
+ */
+/** The AI reason's LLM (graphs/land/review-waiver-reason.yaml): the brain door (role-llm agentVoiceLlm) on the policy's `ai.brain`
+ *  grade — declared brain only, never the conversational fallback · null = no route (template reasons). */
+function reviewWaiverReasonLlm(): ((prompt: string) => Promise<string>) | null {
+  try {
+    const { loadReviewWaiverPolicy } = require('../land-graph/review-waiver.js') as typeof import('../land-graph/review-waiver.js');
+    const rl = require('../loop-agent/role-llm.js') as typeof import('../loop-agent/role-llm.js');
+    const p = loadReviewWaiverPolicy();
+    const llm = rl.agentVoiceLlm({ id: 'train-manager', voice: { role: 'coordinator', model: p.ai.brain } },
+      { site: 'review-waiver-reason', timeoutMs: p.ai.timeoutMs, declaredModelOnly: true, purpose: 'brain' }).llm;
+    if (!llm) return null;
+    return async (prompt) => (await llm.complete('You write short, factual reasons for review waivers. Answer exactly in the requested JSON.', prompt)).text;
+  } catch { return null; }
+}
+
+export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review-waiver.js').ReviewWaiverPorts {
+  const target = landTarget(readConfig());
+  const repoCwd = target.root ?? process.cwd();
+  const reviewDir = join(getElanousConfigDir(), 'review-results');
+  const hold = () => liveReviewHoldFor(d.stateRoot, dirname(reviewDir), repoCwd);
+  const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
+  const ledger = new DecisionLedger();
+  const { createReviewIndex } = require('../land-graph/review-hold.js') as typeof import('../land-graph/review-hold.js');
+  const reviewIndex = createReviewIndex(dirname(reviewDir), (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok);
+  const { security4Hits } = require('../judge-butler/done-when.js') as typeof import('../judge-butler/done-when.js');
+  const { debug } = require('../debug/log.js') as typeof import('../debug/log.js');
+  return {
+    callLLM: reviewWaiverReasonLlm(),
+    now: () => d.now(),
+    stateRoot: d.stateRoot,
+    listPrs: () => d.listPrs(),
+    admission: (pr) => hold().admission(pr, d.receipt(pr.number, pr.head)?.dir ?? null, null),
+    pregate(pr) {
+      const r = d.receipt(pr.number, pr.head);
+      if (!r) return null;
+      if (r.red) return { status: 'RED', head: r.head, carried: !!r.reusedFrom };
+      const j = readJsonFile(join(r.dir, 'receipt.json'));
+      // `carried` = the receipt stands for this head by PR-own diff identity (reusedFrom) — another head's receipt without it never counts.
+      if (r.head !== pr.head && !r.reusedFrom) return { status: 'OTHER-HEAD', head: r.head, carried: false };
+      return { status: typeof j?.status === 'string' ? j.status : 'UNREADABLE', head: r.head, carried: !!r.reusedFrom };
+    },
+    review(pr, failHead) {
+      const t = readTerraReview(reviewDir, pr, failHead);
+      if (!t) return null;
+      const fail = reviewIndex(pr).filter(x => x.head === failHead && x.verdict.toLowerCase() === 'fail').at(-1);
+      const legacy = d.security(pr, failHead);
+      return { securityFindings: [...new Set([...t.securityFindings, ...legacy])], mustFix: [...(t.mustFix ?? [])], reviewer: fail?.reviewer ?? '?', failAt: fail?.at || null };
+    },
+    securityPathContact: (pr) => security4Hits([...pr.files]).length > 0,
+    async comments(pr) {
+      if (!target.slug) throw new Error('land repo slug unknown');
+      // Every page (a rationale written after the 100th comment still counts).
+      const res = runGhCliWithResult(['api', '--paginate', '--slurp', `repos/${target.slug}/issues/${pr}/comments?per_page=100`], { bin: gh(), timeoutMs: 60_000 });
+      if (!res.ok) throw new Error(`gh comments #${pr}: exit ${res.exitCode}${res.refused ? ` (${res.refused})` : ''}`);
+      const pages = JSON.parse(res.stdout.toString('utf8')) as unknown;
+      const rows = (Array.isArray(pages) ? pages.flat() : []) as Array<{ body?: unknown; created_at?: unknown; html_url?: unknown; user?: { login?: unknown } }>;
+      return rows.flatMap(c => typeof c.body === 'string' && typeof c.created_at === 'string'
+        ? [{ text: c.body, at: c.created_at, author: String(c.user?.login ?? '?'), ...(typeof c.html_url === 'string' ? { url: c.html_url } : {}) }] : []);
+    },
+    async comment(pr, body) {
+      if (!target.slug) return false;
+      const { runGh } = require('../decisions/decision-cards.js') as typeof import('../decisions/decision-cards.js');
+      return (await runGh(['pr', 'comment', String(pr), '--repo', target.slug, '--body-file', '-'], body)) === 0;
+    },
+    async prState(pr) { return (await d.prNow(pr).catch(() => null))?.state ?? null; },
+    async prNow(pr) { return (await d.prNow(pr).catch(() => null)) ?? null; },
+    prUrl: (pr) => (target.slug ? `https://github.com/${target.slug}/pull/${pr}` : null),
+    diffStats(pr) {
+      const r = git(repoCwd, ['diff', '--shortstat', `origin/main...${pr.head}`], 30_000);
+      return r.status === 0 && (r.stdout ?? '').trim() ? (r.stdout ?? '').trim() : null;
+    },
+    ledger,
+    cardMessage(id) {
+      const state = readJsonFile(join(dirname(ledger.path), 'cards-telegram.json')) as { cards?: Record<string, { refs?: Array<{ message?: unknown }> }> } | null;
+      const m = state?.cards?.[id]?.refs?.[0]?.message;
+      return typeof m === 'string' || typeof m === 'number' ? String(m) : null;
+    },
+    cardStatus(id, line) {
+      const { appendCardStatus } = require('../decisions/decision-cards.js') as typeof import('../decisions/decision-cards.js');
+      appendCardStatus(dirname(dirname(ledger.path)), id, line);
+    },
+    crownIds() {
+      const { telegramDecisionOwner } = require('../decisions/telegram-decision-cards.js') as typeof import('../decisions/telegram-decision-cards.js');
+      const owner = telegramDecisionOwner(getUserConfig());
+      return owner ? [owner] : [];
+    },
+    async sendBack(pr, head, reason, findings, decisionId, o) {
+      const body = `[기차 매니저 · 리뷰 면제 거절] #${pr.number}@${head.slice(0, 12)} «${pr.title}» — 대표가 면제를 거절했습니다(결정 ${decisionId}).\n사유: ${reason}\n아래 지적을 고쳐 새 head 로 pregate → 리뷰를 다시 받으세요.\n${findings.map(f => `- ${f}`).join('\n') || '- (지적 원문은 리뷰 원장)'}`;
+      let mailed = false;
+      if (o.mail) { try { d.post(pr.author || landingOwner(), body, { kind: 'request', correlationId: `review-waiver:${pr.number}:${head.slice(0, 12)}` }); mailed = true; } catch { mailed = false; } }
+      // No repo slug = no comment went out (never reported as delivered · retried next tick).
+      const commented = !o.comment || (target.slug ? await this.comment(pr.number, body) : false);
+      return { mailed, commented };
+    },
+    async digest(text, kind) {
+      const { sendTelegramReport } = await import('../telegram-report.js');
+      return sendTelegramReport(getUserConfig(), text, { markdown: false, kind });
+    },
+    event: (row) => { try { debug.log('land.review-waiver', String(row.event ?? 'event'), row); } catch { /* observation only */ } },
+  };
 }

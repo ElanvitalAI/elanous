@@ -11,7 +11,8 @@ import type { SimWorldScenario } from '../types.js';
 // fabricating a router: once the product accepts text at this boundary, the same literal cases can turn green.
 type MessageRouter = (projects: RouteProject[], sessions: RouteSession[], picked: string | null | undefined,
   now: number, recentMs: number, message: string) => RouteHint;
-const routeMessage: MessageRouter = routeHint;
+// routeHint's sixth argument is now the open folder (DESKTOP-NOTICED-CROSS-PROJECT), not text: the message is still unread.
+const routeMessage: MessageRouter = (projects, sessions, picked, now, recentMs) => routeHint(projects, sessions, picked, now, recentMs);
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-COMPOSER-ROUTE',

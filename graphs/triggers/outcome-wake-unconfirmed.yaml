@@ -7,7 +7,7 @@ supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: wake path broken — ≥ 3 wake result contracts failed in 60 min and none met for 30 min (absent)
-  root: 우체국
+  root: 수호자
   managed_by: trigger-registry
   description: >-
     Condition `absent`: no `met` wake readback ({stateRoot}/incidents/readbacks.jsonl · action wake) issued in the last

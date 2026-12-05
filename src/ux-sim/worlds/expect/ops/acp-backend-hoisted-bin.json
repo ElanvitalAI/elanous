@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ACP-BACKEND-HOISTED-BIN": {
+      "expect": "green",
+      "greenSince": "2026-12-04",
+      "reason": "ACP-BACKEND-HOISTED-BIN: acpBackendInstalled detects claude CLI in hoisted and non-hoisted node_modules/.bin and HQ seat model switch to claude converges without false refusal."
+    }
+  }
+}

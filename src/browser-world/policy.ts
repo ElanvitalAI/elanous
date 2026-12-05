@@ -7,6 +7,15 @@ import policyPack from '../../graphs/policies/browser-world-bridge.yaml';
 export type ConsentMode = 'none' | 'once' | 'each' | 'card';
 export type StepKind = 'read' | 'act' | 'doc' | 'verify' | 'implement' | 'dispatch' | 'decide';
 export const STEP_KINDS: readonly StepKind[] = ['read', 'act', 'doc', 'verify', 'implement', 'dispatch', 'decide'];
+export const BROWSER_MODEL_STEPS = ['read-snapshot', 'judge-page', 'draft-form'] as const;
+export type BrowserModelStep = typeof BROWSER_MODEL_STEPS[number];
+export interface BrowserModelRole {
+  readonly routes: readonly string[];
+  readonly maxUsd: number;
+  readonly maxOutputTokens: number;
+  readonly instruction: string;
+}
+
 export type PromoteKind = 'verify' | 'human' | 'subgraph' | 'autopsy';
 export const PROMOTE_KINDS: readonly PromoteKind[] = ['verify', 'human', 'subgraph', 'autopsy'];
 
@@ -31,6 +40,8 @@ export interface WorldPolicy {
     readonly dir: string; readonly ledger: string; readonly cards: string; readonly shotsDir: string; readonly graphsDir: string;
     readonly inputChars: number; readonly resultChars: number; readonly runIdleMs: number;
   };
+  readonly browserModelRoles: Readonly<Record<BrowserModelStep, BrowserModelRole>>;
+  readonly browserModelFramingTokens: number;
   readonly brainRoles: Readonly<Record<StepKind, string | null>>;
   readonly promote: { readonly kinds: Readonly<Record<PromoteKind, Readonly<Record<string, unknown>>>>; readonly maxVisits: number };
   readonly cli: { readonly bin: string; readonly timeoutMs: number };
@@ -106,6 +117,23 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
     if (r !== null && (typeof r !== 'string' || r === '')) fail(`brain.roles.${k} must be a role name or null`);
     brainRoles[k] = r as string | null;
   }
+  const browserModelRoles = {} as Record<BrowserModelStep, BrowserModelRole>;
+  for (const step of BROWSER_MODEL_STEPS) {
+    const role = sec(roles, step);
+    const where = `brain.roles.${step}`;
+    const routes = role.routes;
+    if (!Array.isArray(routes) || !routes.length || !routes.every(r => typeof r === 'string' && r.trim()) || new Set(routes).size !== routes.length) {
+      fail(`${where}.routes must be a non-empty list of unique route names`);
+    }
+    const maxOutputTokens = num(role, 'max_output_tokens', where);
+    if (!Number.isSafeInteger(maxOutputTokens)) fail(`${where}.max_output_tokens must be an integer`);
+    browserModelRoles[step] = {
+      routes: routes as string[],
+      maxOutputTokens,
+      maxUsd: num(role, 'max_usd', where, 0),
+      instruction: str(role, 'instruction', where),
+    };
+  }
   const kindsRaw = (promote.kinds ?? {}) as Record<string, unknown>;
   const kinds = {} as Record<PromoteKind, Record<string, unknown>>;
   for (const k of PROMOTE_KINDS) {
@@ -134,6 +162,8 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
       runIdleMs: num(receipts, 'run_idle_ms', 'receipts'),
     },
     brainRoles,
+    browserModelRoles,
+    browserModelFramingTokens: num(brain, 'framing_tokens', 'brain'),
     promote: { kinds, maxVisits: num(promote, 'max_visits', 'promote') },
     cli: { bin: str(cli, 'bin', 'cli'), timeoutMs: num(cli, 'timeout_ms', 'cli') },
     shell: { timeoutMs: num(shell, 'timeout_ms', 'shell'), outputChars: num(shell, 'output_chars', 'shell') },

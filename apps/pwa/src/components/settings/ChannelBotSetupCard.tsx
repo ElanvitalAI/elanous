@@ -29,6 +29,8 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
   const [states, setStates] = useState<ChannelBotState[]>([]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [users, setUsers] = useState<Record<string, string>>({});
+  const [destinations, setDestinations] = useState<Record<string, string>>({});
+  const [delivered, setDelivered] = useState<Record<string, boolean | undefined>>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<ChannelBotPlatform | null>(null);
   const [restart, setRestart] = useState<Record<string, boolean>>({});
@@ -55,6 +57,7 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
     if (!client) return;
     setBusy(platform);
     setError('');
+    setDelivered(current => ({ ...current, [platform]: undefined }));
     const token = tokens[platform]?.trim();
     // Never render an error returned by a remote service: some fetch errors include credential URLs.
     const allowedUsers = Object.hasOwn(users, platform)
@@ -62,7 +65,9 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
     setTokens(current => ({ ...current, [platform]: '' }));
     try {
       const result = await client.setChannelBot({ platform, ...(token ? { token } : {}),
-        ...(allowedUsers !== undefined ? { allowedUsers } : {}) });
+        ...(allowedUsers !== undefined ? { allowedUsers } : {}),
+        ...(destinations[platform]?.trim() ? { testDestination: destinations[platform].trim() } : {}) });
+      setDelivered(current => ({ ...current, [platform]: result.testDelivered }));
       if (result.botName) setNames(current => ({ ...current, [platform]: result.botName! }));
       setRestart(current => ({ ...current, [platform]: result.restartNeeded }));
       try {
@@ -87,7 +92,8 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
         return (
           <div key={platform} className="space-y-2 border-t border-border pt-3">
             <h3 className="text-sm font-medium capitalize">{platform}</h3>
-            <p className="text-xs text-muted-foreground">{state?.configured ? `연결됨 (${state.source})` : '미연결'}</p>
+            <p className="text-xs">1. <a className="underline" href={platform === 'telegram' ? 'https://t.me/BotFather' : 'https://discord.com/developers/applications'} target="_blank" rel="noopener noreferrer">봇 만들기</a> · 2. 토큰과 수신 ID 입력 · 3. 저장하고 테스트</p>
+            <p className="text-xs text-muted-foreground">{state?.configured ? `토큰 설정됨 (${state.source})` : state ? '토큰 미설정' : '상태 확인 중'}</p>
             <p className="text-xs text-muted-foreground" data-testid={`channel-publish-stages-help-${platform}`}>게시 대기열 단계 안내(현재 상태 미표시): {channelPublishStages}</p>
             {names[platform] && <p className="text-xs">봇 이름: {names[platform]}</p>}
             <label htmlFor={`${platform}-bot-token`} className="block text-xs">봇 토큰</label>
@@ -96,7 +102,11 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
             <label htmlFor={`${platform}-allowed-users`} className="block text-xs">허용 사용자 ID (쉼표로 구분)</label>
             <Input id={`${platform}-allowed-users`} value={users[platform] ?? ''}
               onChange={event => setUsers(current => ({ ...current, [platform]: event.target.value }))} />
+            <label htmlFor={`${platform}-test-destination`} className="block text-xs">{platform === 'telegram' ? '테스트 받을 채팅 ID (봇에게 먼저 /start)' : '테스트 받을 채널 ID (봇을 서버에 초대)'}</label>
+            <Input id={`${platform}-test-destination`} value={destinations[platform] ?? ''}
+              onChange={event => setDestinations(current => ({ ...current, [platform]: event.target.value }))} />
             <Button type="button" size="sm" disabled={busy !== null} onClick={() => void save(platform)}>확인하고 저장</Button>
+            {delivered[platform] !== undefined && <p role="status" className="text-xs">{delivered[platform] ? '테스트 메시지 전송됨' : '저장됐지만 테스트 전송 실패: 채팅/채널 ID와 봇 권한을 확인하세요.'}</p>}
             {restart[platform] && <p role="status" className="text-xs">봇을 재시작해야 반영됩니다</p>}
           </div>
         );

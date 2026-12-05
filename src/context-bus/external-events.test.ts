@@ -169,7 +169,7 @@ test('Claude Code hook CLI emit is readable from the same coord events CLI', () 
   const root = resolve(import.meta.dir, '../..');
   const configDir = mkdtempSync(resolve(tmpdir(), 'context-hook-'));
   const env = { ...process.env, ELANOUS_CONFIG_DIR: configDir, ELANOUS_STATE_DIR: configDir };
-  const invoke = (args: string[]) => spawnSync('bun', ['bin/elanous.mjs', '--test', ...args], {
+  const invoke = (args: string[]) => spawnSync('bun', ['bin/elanous.mjs', `--test=${configDir}`, ...args], {
     cwd: root, env, encoding: 'utf8', timeout: 90_000,
   });
   try {

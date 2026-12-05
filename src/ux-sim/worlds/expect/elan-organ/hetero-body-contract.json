@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HETERO-BODY-CONTRACT": {
+      "expect": "green",
+      "reason": "A maker body hands files to a verifier body through a sha256 handoff; changed files, supervisor stops and unknown bodies are refused, and a timeout leaves a partial handoff.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

@@ -1,0 +1,44 @@
+# GUARDIAN duty `consume-prescriptions` — executable playbook (대표 08:50 «진단과 집행 분리»). Prose recipe: knowhow.md K-GUARDIAN-DUTY-RX.
+# The diagnosis elan FED-AUDITOR writes prescription rows (graphs/policies/homeostasis.yaml prescriptions.file); GUARDIAN executes each through
+# the playbook its hygiene class maps to and writes ONE consumption row (executed / unsupported + trail). It never grades the outcome
+# — the auditor verifies on its next cycle. An unmapped class is consumed as `unsupported` (the auditor sees it and re-routes).
+playbook_id: guardian-consume-prescriptions
+duty: consume-prescriptions
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: recipe
+nodes:
+  - { node_id: recipe, op: recipe.load }
+  - node_id: consume
+    op: prescriptions.consume
+    map:   # hygiene_class → the playbook that executes it (on the prescription's target host when it names one)
+      disk: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml
+      disk-pressure: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml
+      host-unreachable: graphs/loop-agents/guardian/homeostasis/host-facts.yaml
+      credential: graphs/loop-agents/guardian/homeostasis/credential-expiry.yaml
+      # 대표 08:54 §1b infra hygiene — every class through existing doors (#42812 gc · world maintenance hold · product doors)
+      leaked-process: graphs/loop-agents/guardian/homeostasis/leaked-process.yaml
+      load: graphs/loop-agents/guardian/homeostasis/load-shed.yaml
+      host-exclude: graphs/loop-agents/guardian/homeostasis/host-facts.yaml
+      brain-key: graphs/loop-agents/guardian/homeostasis/brain-key.yaml
+      ledger-git: graphs/loop-agents/guardian/homeostasis/ledger-git.yaml
+      service: graphs/loop-agents/guardian/homeostasis/service-restart.yaml
+      # the action verbs FED-AUDITOR writes (graphs/policies/coord-homeostasis.yaml prescribe:) — unmapped ones (fold-backlog ·
+      # wake-with-outcome · re-register-trigger · tick-jitter) are consumed `unsupported`: the inner watchdog
+      # and the ladder own them, and the auditor's next cycle sees the row
+      # 대표 11:41 the agent ladder the auditor escalates through: ① re-tick · ② the agent's deputy · ③ the sanctioned restart door
+      restart-tick: graphs/loop-agents/guardian/homeostasis/agent-retick.yaml
+      hand-duty-to-deputy: graphs/loop-agents/guardian/homeostasis/agent-deputy.yaml
+      request-restart: graphs/loop-agents/guardian/homeostasis/agent-restart.yaml
+      swap-brain: graphs/loop-agents/guardian/homeostasis/brain-key.yaml
+      hold-out-of-placement: graphs/loop-agents/guardian/homeostasis/host-hold.yaml
+      move-heavy-work: graphs/loop-agents/guardian/homeostasis/load-shed.yaml
+      disk-pressure-gc: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml
+      restore-ledger: graphs/loop-agents/guardian/homeostasis/ledger-git.yaml
+      reap-exact-pid: graphs/loop-agents/guardian/homeostasis/leaked-process.yaml
+      prune: graphs/loop-agents/guardian/homeostasis/git-prune.yaml
+      restart-via-product-door: graphs/loop-agents/guardian/homeostasis/service-restart.yaml
+  - { node_id: done, kind: gate }
+edges:
+  - { from: recipe, on: outcome, map: { '*': consume } }
+  - { from: consume, on: outcome, map: { '*': done } }

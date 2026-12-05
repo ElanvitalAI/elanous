@@ -103,3 +103,60 @@ describe('run-doctor loop lane (LOOP-EXCEPTION-WATCH · reconcile)', () => {
     expect(v.reply.split('\n')[0]).toBe('루프 예외 1개 · 미정상화 사건 1');
   });
 });
+
+// LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE (12-04): landing-heal stayed in exception 2928 min after its owner card — RUN-DOCTOR treated an
+// escalated case as «done» forever, carded every new 10-min window again, and an older window's SLA card said «런 ? · no-reason».
+describe('run-doctor loop lane — dead-loop deputy (dead_loop_retry_min = 60 in agent.yaml)', () => {
+  test('carded and still dead past 60 min → RUN-DOCTOR retries through the registry door · once per 60 min · no extra cards', async () => {
+    const w = world({ failing: true, reason: 'collect: Error: GitHub repository unknown outside a git checkout — set GH_REPO', railAtMin: null, failedAtMin: 0 });
+    await tickAgent(w.card, w.body, w.ports, at(6)); w.settle(7);   // ① normalize
+    await tickAgent(w.card, w.body, w.ports, at(37)); w.settle(38); // ② normalize
+    await tickAgent(w.card, w.body, w.ports, at(68));               // ladder exhausted → the owner card
+    expect(w.posts.length).toBe(1);
+    expect(w.posts[0]!.body).toContain('출력 끝: collect: Error: GitHub repository unknown outside a git checkout — set GH_REPO');
+    expect(w.retries.length).toBe(2);
+    const r4 = await tickAgent(w.card, w.body, w.ports, at(70));     // dead since 6 → 64 min ≥ 60 · no deputy yet → retry
+    expect(r4.acted).toEqual(['retry-loop:loop:release-traffic@2026-11-27T13:20']);
+    expect(w.retries.length).toBe(3);
+    const c = cases(w.root)[0]!;
+    expect(c.state).toBe('escalated'); // the deputy does not reopen the ladder — it notes its retry
+    expect(c.history.filter(h => h.why.startsWith('deputy')).length).toBe(1);
+    w.settle(71);
+    await tickAgent(w.card, w.body, w.ports, at(100));               // 30 min after the deputy → wait
+    expect(w.retries.length).toBe(3);
+    w.settle(101);
+    await tickAgent(w.card, w.body, w.ports, at(131));               // 61 min after the deputy → again
+    expect(w.retries.length).toBe(4);
+    expect(w.posts.length).toBe(1);
+  });
+  test('a younger dead loop (< 60 min since its first case) is not touched by the deputy', async () => {
+    const w = world({ failing: true, reason: 'boom', railAtMin: null, failedAtMin: 0 });
+    const kit = await import('../../kit/case-ledger/index.js');
+    kit.openCase(w.root, { domain: 'loop-exception', id: 'loop:release-traffic@2026-11-27T13:20', subject: 's', owner: 'OP', slaMin: 60, by: 'RUN-DOCTOR', why: 'w' }, at(-10));
+    kit.moveCase(w.root, 'loop-exception', 'loop:release-traffic@2026-11-27T13:20', 'escalated', { by: 'RUN-DOCTOR', why: 'carded' }, at(-5));
+    const r = await tickAgent(w.card, w.body, w.ports, at(20)); // 30 min dead < 60
+    expect(r.acted).toEqual([]);
+    expect(w.retries).toEqual([]);
+  });
+  test('a new window of a loop already carded folds into the escalated case — no second card', async () => {
+    const w = world({ failing: true, reason: 'boom', railAtMin: null, failedAtMin: 0 });
+    const kit = await import('../../kit/case-ledger/index.js');
+    kit.openCase(w.root, { domain: 'loop-exception', id: 'loop:release-traffic@2026-11-27T13:10', subject: 'earlier window', owner: 'OP', slaMin: 60, by: 'RUN-DOCTOR', why: 'earlier' }, at(-20));
+    kit.moveCase(w.root, 'loop-exception', 'loop:release-traffic@2026-11-27T13:10', 'escalated', { by: 'RUN-DOCTOR', why: 'escalated to TC #1' }, at(-15));
+    const r = await tickAgent(w.card, w.body, w.ports, at(6)); // same loop failed today → out of policy → card … folded
+    expect(r.acted).toEqual(['card-loop-owner:loop:release-traffic@2026-11-27T13:20']);
+    expect(w.posts).toEqual([]);
+    const folded = cases(w.root).find(c => c.id === 'loop:release-traffic@2026-11-27T13:20')!;
+    expect([folded.state, folded.history.at(-1)!.why.startsWith('folded into loop:release-traffic@2026-11-27T13:10')]).toEqual(['escalated', true]);
+  });
+  test('an older window past its SLA is carded with the loop\'s CURRENT run · node · reason (was «런 ? · 실패 노드 ? · no-reason»)', async () => {
+    const w = world({ failing: true, reason: 'boom-now', railAtMin: null, failedAtMin: 0 });
+    const kit = await import('../../kit/case-ledger/index.js');
+    kit.openCase(w.root, { domain: 'loop-exception', id: 'loop:release-traffic@2026-11-27T12:00', subject: 'old window', owner: 'OP', slaMin: 60, by: 'RUN-DOCTOR', why: 'old' }, at(-90));
+    await tickAgent(w.card, w.body, w.ports, at(6));
+    const old = w.posts.find(p => p.key.includes('2026-11-27T12:00'))!;
+    expect(old.body).toContain('런 run-1 · 실패 노드 tick');
+    expect(old.body).toContain('출력 끝: boom-now');
+    expect(old.body).not.toContain('no-reason');
+  });
+});

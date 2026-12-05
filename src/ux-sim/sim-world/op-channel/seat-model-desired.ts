@@ -109,6 +109,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return fail('auth-observed', `seed ${seed}: ${JSON.stringify(v4)}`);
         }
 
+        // The CLI becomes available without a new ledger revision: the next boundary retries.
+        const retry = await convergeSeatModelForSession(sidAuth, deps());
+        if (retry.kind !== 'applied' || retry.revision !== w4.row.revision || getSessionProvider(sidAuth)?.model !== c.id) return fail('retry-not-applied', `seed ${seed}: ${retry.kind}`);
+        if (readSeatModelView(root, c.seat).state !== 'converged') return fail('retry-not-reported', `seed ${seed}`);
+
         // ⑤ a person types /model <id> in the seat: the same selection, and the ledger is written as CEO (single source of truth).
         const sidHuman = `human-${seed}`;
         const parsed = parseNextTuiModelCommand(`/model ${c.typed}`);

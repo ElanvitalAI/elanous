@@ -6,6 +6,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { llmPackView } from './llm-pack.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
+import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
 
 export const FACTS_TTL_MS = 30_000;
@@ -36,7 +37,12 @@ export interface ResolveInput {
   /** CLOUD-HQ-FORMAL: the HQ host (src/hq/declaration.ts — lease holder ⊕ federation.yaml hq.authorityLocation). It is marked
    *  `hq` (never heavy work) whatever the defaults say; undefined/null = no HQ known (only an explicit `hq` row marks one). */
   readonly hqHost?: string | null;
+  /** The tag schema (graphs/policies/host-registry.yaml) · undefined = read it live · null = none (legacy roles only). */
+  readonly tagSchema?: import('./host-tags.js').HostTagSchema | null;
 }
+
+/** World-row meta keys only GUARDIAN writes (host-registry.yaml guardian_only_fields · src/resource-ledger/host-registry.ts). */
+export const GUARDIAN_META_KEYS = ['lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity'] as const;
 
 const isRole = (v: unknown): v is HostRole => typeof v === 'string' && (HOST_ROLES as readonly string[]).includes(v);
 const isHealth = (v: unknown): v is HostHealth => typeof v === 'string' && (HOST_HEALTH as readonly string[]).includes(v);
@@ -96,7 +102,15 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     hosts.set(d.host, { ...d, ncpu: d.ncpu ?? null, note: null, source: 'default' });
   }
   const policyHealth = new Map<string, { health: HostHealth; note: string | null }>();
+  // HOSTS-FROM-REGISTRY-TAGS: declared tags · lifecycle state · registry health · GUARDIAN-only fields, per host (ledger over policy).
+  const declaredTags = new Map<string, string[]>();
+  const regState = new Map<string, RegistryState>();
+  const regHealth = new Map<string, string>();
+  const guardianFields = new Map<string, Record<string, unknown>>();
+  const isState = (v: unknown): v is RegistryState => typeof v === 'string' && (REGISTRY_STATES as readonly string[]).includes(v);
   for (const [name, p] of Object.entries(polHosts)) {
+    const t = strList((p as Record<string, unknown>).tags); if (t) declaredTags.set(name, t);
+    const st = (p as Record<string, unknown>).state; if (isState(st)) regState.set(name, st);
     if (isHealth(p.health)) policyHealth.set(name, { health: p.health, note: typeof p.note === 'string' ? p.note : null });
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: false, paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'policy' as FactSource };
     const roles = strList(p.roles)?.filter(isRole);
@@ -121,6 +135,12 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: a.kind === 'vm', paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'ledger' as FactSource };
     const m = a.meta;
     const roles = strList(m.roles)?.filter(isRole);
+    { const t = strList(m.tags); if (t) declaredTags.set(name, t); }
+    if (isState(m.registryState)) regState.set(name, m.registryState);
+    if (typeof m.registryHealth === 'string' && m.registryHealth) regHealth.set(name, m.registryHealth);
+    const g: Record<string, unknown> = {};
+    for (const k of GUARDIAN_META_KEYS) if (m[k] !== undefined) g[k] = m[k];
+    if (Object.keys(g).length) guardianFields.set(name, g);
     let health: HostHealth = isHealth(m.health) ? m.health : prev.health;
     let note = typeof m.healthNote === 'string' ? m.healthNote : prev.note;
     // An exclusion stated by either layer holds: a policy reservation is not lifted by a ledger «healthy» (and vice versa).
@@ -222,8 +242,23 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   }
 
   if (defaultsUsed.length) { sources.add('default'); warnings.push(`default used: ${defaultsUsed.join(' · ')}`); }
+  // ── HOSTS-FROM-REGISTRY-TAGS: effective tags · registry health (stronger exclusion wins) · retired hosts leave `hosts` ──
+  const schema = input.tagSchema !== undefined ? input.tagSchema : tryHostTagSchema();
+  const active: HostFact[] = []; const retired: HostFact[] = [];
+  for (const h of [...hosts.values()].sort((x, y) => x.priority - y.priority || x.host.localeCompare(y.host))) {
+    const state = regState.get(h.host) ?? 'active';
+    const explicit = regHealth.get(h.host) ?? null;
+    let health = h.health; let note = h.note;
+    const mapped = explicit ? schema?.healthToRoute[explicit] : undefined;
+    if (mapped && HEALTH_RANK[mapped] > HEALTH_RANK[health]) { health = mapped; note = `registry health ${explicit}${note ? ` · ${note}` : ''}`; }
+    const g = guardianFields.get(h.host);
+    const f: HostFact = { ...h, health, note, tags: effectiveTags(declaredTags.get(h.host) ?? [], h.roles, schema), state,
+      registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
+    (state === 'active' ? active : retired).push(f);
+  }
   return {
-    hosts: [...hosts.values()].sort((x, y) => x.priority - y.priority || x.host.localeCompare(y.host)),
+    hosts: active,
+    retiredHosts: retired,
     warmPoolQuotas: Object.fromEntries(Object.keys(DEFAULT_WARM_POOL_QUOTAS).map(host => [host, {
       ...DEFAULT_WARM_POOL_QUOTAS[host], ...pol.warmPoolQuotas?.[host],
     }])),

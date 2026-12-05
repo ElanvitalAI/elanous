@@ -231,7 +231,22 @@ export function recordEvent(db: Database, evt: SurfaceEventInput): string {
   const category = evt.category ?? categoryOfKind(evt.kind);   // GEN
   const domain = evt.domain ?? DEFAULT_MEMORY_DOMAIN;           // GEN — 코어 중립(미지정=general)
   const signal = isLowSignal(evt.surface, evt.kind);
-  db.transaction(() => {
+  let delivery: { eventId: string; subscriberId: string } | undefined;
+  if (evt.surface === 'context:external' && evt.refs) {
+    try {
+      const refs = JSON.parse(evt.refs);
+      if (typeof refs?.eventId === 'string' && refs.eventId.trim() &&
+          typeof refs?.subscriberId === 'string' && refs.subscriberId.trim()) {
+        delivery = { eventId: refs.eventId, subscriberId: refs.subscriberId };
+      }
+    } catch { /* Non-JSON refs do not identify a delivery. */ }
+  }
+  const outcome = db.transaction(() => {
+    if (delivery) {
+      const prior = db.prepare('SELECT surface_event_id FROM external_delivery_receipts WHERE event_id = ? AND subscriber_id = ?')
+        .get(delivery.eventId, delivery.subscriberId) as { surface_event_id: string } | null;
+      if (prior) return { id: prior.surface_event_id, duplicate: true };
+    }
     db.run(
       `INSERT INTO ${signal ? 'signals' : 'events'} (id, ts, surface, direction, kind, session_id, thread_id, text, summary, importance, tags, refs, category, domain)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -241,13 +256,16 @@ export function recordEvent(db: Database, evt: SurfaceEventInput): string {
     );
     if (!signal) db.run(`INSERT INTO events_fts (id, search_text) VALUES (?, ?)`,
       [id, `${summary}\n${evt.text}\n${evt.tags ?? ''}`]);
-  })();
-  if (signal) {
+    if (delivery) db.prepare('INSERT INTO external_delivery_receipts(event_id, subscriber_id, surface_event_id) VALUES (?, ?, ?)')
+      .run(delivery.eventId, delivery.subscriberId, id);
+    return { id, duplicate: false };
+  }).immediate();
+  if (signal && !outcome.duplicate) {
     // One effect row per accepted input. The daemon's logs.db sink receives metadata only.
     try { debug.log('memory.signal', 'routed', { id, surface: evt.surface, kind: evt.kind ?? null }); }
     catch { /* observation cannot make a persisted signal fail */ }
   }
-  return id;
+  return outcome.id;
 }
 
 /** ★ Block 3 — 인바운드 대화 턴 기록(사용자 질의+응답). 발송(outbound)만 기록되던
@@ -667,9 +685,14 @@ export function pruneStaleEvents(db: Database, opts: PruneOpts = {}): number {
     db.prepare(`DELETE FROM human_origin_archive WHERE julianday(ts) < julianday(?, ?)`)
       .run(nowExpr, `-${humanRetentionDays} days`);
   }
-  const ids = (db.prepare(
-    `SELECT id FROM events WHERE ts < datetime(?, ?) AND (importance IS NULL OR importance < ?) AND (recall_count IS NULL OR recall_count = 0)`,
-  ).all(nowExpr, cutoff, impFloor) as Array<{ id: string }>).map(r => r.id);
+  const candidates = db.prepare(
+    `SELECT id, surface, direction, kind, refs, tags,
+       CASE WHEN julianday(ts) < julianday(?, ?) THEN 1 ELSE 0 END AS expired
+     FROM events WHERE ts < datetime(?, ?) AND (importance IS NULL OR importance < ?) AND (recall_count IS NULL OR recall_count = 0)`,
+  ).all(nowExpr, `-${humanRetentionDays} days`, nowExpr, cutoff, impFloor) as Array<{
+    id: string; surface: string; direction: string; kind: string | null; refs: string | null; tags: string | null; expired: number;
+  }>;
+  const ids = candidates.filter(row => row.expired === 1 || classifySurfaceUtteranceOrigin(row) !== 'human').map(row => row.id);
   if (!ids.length) return 0;
   const q = ids.map(() => '?').join(',');
   db.prepare(`DELETE FROM events_fts WHERE id IN (${q})`).run(...ids);

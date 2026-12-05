@@ -74,6 +74,8 @@ export interface Car {
   receipt: string;
   /** v2 predictor: autopsied refusals on this car's most-refused path (train predictor ledger) · absent = 0. */
   pathRefusals?: number;
+  /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: intake found no clearing review of this head (land-review-hold.yaml) — the review node runs one. */
+  reviewRequired?: boolean;
 }
 
 export const touchesHub = (car: Car, policy: LandTrainPolicy): boolean =>

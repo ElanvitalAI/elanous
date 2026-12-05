@@ -49,8 +49,72 @@ function sameRow(shown: SerializedMessage, stored: SerializedMessage): boolean {
   return true;
 }
 
+// ELN-TUI-TYPING-LATENCY — the store reload during a turn is incremental (session/tail-reader.ts): rows already read
+// keep their object identity and new rows only append. When the screen still shows the previous merge result and the
+// reload extends the previous reload (same objects, in order), every earlier row merges to what it merged to before —
+// only the appended rows are new. Exactly equivalent only when row ids are unique (one row per id on screen and in the
+// tail); otherwise, or on any other shape, the full merge runs.
+interface MergeMemo {
+  readonly kind: 'merge' | 'reuse';
+  readonly reloaded: readonly SerializedMessage[];
+  readonly rows: readonly SerializedMessage[];
+  readonly keptMissing: number;
+  /** Ids of `rows`; null when two rows share an id (no shortcut then). */
+  readonly ids: Set<string> | null;
+}
+let mergeMemo: MergeMemo | null = null;
+
+function uniqueIds(rows: readonly SerializedMessage[]): Set<string> | null {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const id = transcriptRowId(row);
+    if (ids.has(id)) return null;
+    ids.add(id);
+  }
+  return ids;
+}
+
+/** The rows `reloaded` adds after the memo's reload, when the shortcut is exact; null → run the full merge. */
+function memoTail(kind: MergeMemo['kind'], displayed: readonly SerializedMessage[], reloaded: readonly SerializedMessage[]): SerializedMessage[] | null {
+  const memo = mergeMemo;
+  if (!memo || memo.kind !== kind || memo.ids === null || displayed !== memo.rows || displayed.length !== memo.rows.length) return null;
+  const before = memo.reloaded;
+  if (reloaded.length < before.length) return null;
+  for (let index = before.length - 1; index >= 0; index -= 1) if (reloaded[index] !== before[index]) return null;
+  const tail = reloaded.slice(before.length);
+  const tailIds = new Set<string>();
+  for (const row of tail) {
+    const id = transcriptRowId(row);
+    if (memo.ids.has(id) || tailIds.has(id)) return null;
+    tailIds.add(id);
+  }
+  return tail;
+}
+
+function remember(kind: MergeMemo['kind'], reloaded: readonly SerializedMessage[], rows: readonly SerializedMessage[], keptMissing: number,
+  previousIds?: Set<string>, added?: readonly SerializedMessage[]): void {
+  let ids: Set<string> | null;
+  if (previousIds && added) {
+    ids = previousIds;
+    for (const row of added) ids.add(transcriptRowId(row));
+  } else ids = uniqueIds(rows);
+  mergeMemo = { kind, reloaded, rows, keptMissing, ids };
+}
+
 /** `reloaded` with every row that equals a displayed row (same id · same fields) replaced by the displayed object. */
 export function reuseDisplayedRows(displayed: readonly SerializedMessage[], reloaded: readonly SerializedMessage[]): SerializedMessage[] {
+  const tail = memoTail('reuse', displayed, reloaded);
+  if (tail) {
+    const rows = tail.length > 0 ? [...displayed, ...tail] : [...displayed];
+    remember('reuse', reloaded, rows, 0, mergeMemo!.ids!, tail);
+    return rows;
+  }
+  const rows = reuseDisplayedRowsFull(displayed, reloaded);
+  remember('reuse', reloaded, rows, 0);
+  return rows;
+}
+
+function reuseDisplayedRowsFull(displayed: readonly SerializedMessage[], reloaded: readonly SerializedMessage[]): SerializedMessage[] {
   if (displayed.length === 0) return [...reloaded];
   const shown = new Map<string, SerializedMessage>();
   for (const row of displayed) shown.set(transcriptRowId(row), row);
@@ -66,6 +130,23 @@ export function reuseDisplayedRows(displayed: readonly SerializedMessage[], relo
  *  - A displayed row the store dropped stays where it was.
  *  - A store row not yet displayed is appended (summary rows excluded). */
 export function mergeDisplayAfterCompact(
+  displayed: readonly SerializedMessage[],
+  reloaded: readonly SerializedMessage[],
+): CompactDisplayMerge {
+  const tail = memoTail('merge', displayed, reloaded);
+  if (tail) {
+    const keptMissing = mergeMemo!.keptMissing;
+    const added = tail.filter((row) => !isContextSummaryRow(row));
+    const rows = [...displayed, ...added];
+    remember('merge', reloaded, rows, keptMissing, mergeMemo!.ids!, added);
+    return { rows, keptMissing, compactionPoint: displayed.length - 1 };
+  }
+  const merged = mergeDisplayAfterCompactFull(displayed, reloaded);
+  remember('merge', reloaded, merged.rows, merged.keptMissing);
+  return merged;
+}
+
+function mergeDisplayAfterCompactFull(
   displayed: readonly SerializedMessage[],
   reloaded: readonly SerializedMessage[],
 ): CompactDisplayMerge {

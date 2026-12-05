@@ -276,7 +276,8 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
   const model = opts.purpose === 'brain' && declaredModel ? policy.brainGradeOverrides?.[declaredModel] ?? declaredModel : declaredModel;
   const pick = agentVoiceSteps(card.id, model, policy, worldModel);
   const chain = voiceRouteChain(null, pick.steps, table);
-  if (!chain.length) return { llm: roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
+  // A decision brain must never escape its declared grade through the conversational role.
+  if (!chain.length) return { llm: opts.purpose === 'brain' ? null : roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
   const levelOrder = vdeps.levelOrder ?? (require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js')).LEVELS;
   const llm: VoiceLlm = {
     async complete(system, user, copts) {
@@ -299,7 +300,7 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
       };
       // LLM-SUBSCRIPTION-PACING: a grade's mix row draws the first route per turn (seed = agent · minute) — the grade's order follows.
       let turnChain: readonly VoiceRoute[] = chain;
-      if (pick.grade && !pick.override) {
+      if (opts.purpose !== 'brain' && pick.grade && !pick.override) {
         let w: Readonly<Record<string, number>> | null = null;
         try {
           const mixMod = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
@@ -314,9 +315,11 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         if (!sel.ok) { trail.push(`${c.provider}/${c.model}: skip ${sel.skip}`); continue; }
         pushCandidate(c.provider, c.model, sel.account, c.pay);
       }
-      const role = deps.resolve(card.voice.role);
-      if (role) pushCandidate(role.provider, role.model, null, null);
-      for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
+      if (opts.purpose !== 'brain') {
+        const role = deps.resolve(card.voice.role);
+        if (role) pushCandidate(role.provider, role.model, null, null);
+        for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
+      }
       if (!candidates.length) throw new Error(`loop voice ${card.id}: every step skipped and no role LLM (${trail.join(' · ')})`);
 
       const inScope = <T>(c: ResolvedVoiceCandidate, fn: () => T): T =>

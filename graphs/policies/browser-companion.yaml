@@ -6,6 +6,11 @@
 # its own copy of the port and the deny lists in apps/browser-extension/policy.js (a test keeps the two equal).
 version: 1
 
+# Per-user service identity and crash restart delay.
+service:
+  name: ai.elanous.browser-companion
+  restart_delay_seconds: 5
+
 hub:
   # Loopback only. The extension dials ws://127.0.0.1:<port>/ext; the tools call http://127.0.0.1:<port>/v1/companion/<action>.
   port: 47613

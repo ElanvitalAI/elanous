@@ -121,8 +121,9 @@ export interface CompiledAgent {
   readonly rank: string;
   /** Optional loop-voice grade or route id used by the Elan brain resolver. */
   readonly brain?: string | null;
-  /** L0 by org duty (portable) or a literal seat (warned). */
-  readonly supervisor: { readonly duty?: string; readonly seat?: string };
+  /** L0 by org duty (portable) · a literal seat (warned) · or `liaison: up` = one step up graphs/policies/liaison-map.yaml
+   *  (SELF-ESCALATION-GUARD — for an agent that itself holds the duty it would escalate by, e.g. TRAIN-MANAGER = landing). */
+  readonly supervisor: { readonly duty?: string; readonly seat?: string; readonly liaison?: 'up' };
   /** LOOP-AGENT-SPACE (대표 11-30 08:2x): the els space this agent is a member of (its tab · its `els ls` row) · null = the space of
    *  its L0 seat (src/org/org-map.ts orgSpaceOfSeat — read through src/kit/supervisor-index/owners.ts loopMembership). */
   readonly space?: string | null;
@@ -276,6 +277,12 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'contract', 'receptors',
   // DSP-TO-ELAN: `elan` (resident Elan organs · src/kit/elan-resident — parsed below)
   'elan', 'workers',
+  // CORE-ELAN-DUTY-SLA-RECOVERY: `homeostasis` (duties ⊕ SLA ⊕ self-heal ⊕ deputy · read by src/kit/homeostasis — its own gate
+  // `eln loop homeostasis gate` validates it, so a broken block never refuses the agent itself)
+  'homeostasis',
+  // COORD-PROBE-30M: `diagnosis` (the diagnosis elan's own table pointer — `table` → read by src/loop-agent/v3/coord-homeostasis-kind.ts ·
+  // kept apart from `homeostasis`, which is the shared duty/SLA contract above)
+  'diagnosis',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -317,8 +324,12 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
 
   // ── supervisor (L0) by duty ──
   const sup = isObj(j.supervisor) ? j.supervisor : {};
-  const supervisor: { duty?: string; seat?: string } = {};
-  if (str(sup.duty)) {
+  const supervisor: { duty?: string; seat?: string; liaison?: 'up' } = {};
+  if (sup.liaison !== undefined) {
+    if (str(sup.liaison) !== 'up') errors.push(`supervisor.liaison ${str(sup.liaison)} — only «up» (one step up liaison-map.yaml)`);
+    else if (str(sup.duty) || str(sup.seat)) errors.push('supervisor.liaison: up names the L0 by itself — drop supervisor.duty/seat');
+    else supervisor.liaison = 'up';
+  } else if (str(sup.duty)) {
     if (!Object.hasOwn(DUTY_ROLES, str(sup.duty))) errors.push(`supervisor.duty ${str(sup.duty)} is not an org duty`);
     supervisor.duty = str(sup.duty);
   } else if (SEAT_RE.test(str(sup.seat).toUpperCase())) {
@@ -915,11 +926,18 @@ export function lintAgentDir(dir: string, env: LintEnv = {}): LintResult & { pre
 
 export const kpiOf = (c: CompiledAgent, name: string): AgentKpi | null => c.kpis.find(k => k.name === name) ?? null;
 
-/** Seat that holds the agent's L0 now (duty through the org map · fallback when the YAML is too broken to say). */
-export function supervisorSeat(sup: CompiledAgent['supervisor'] | null, fallback: string, org: OrgDeps = {}): string {
-  if (sup?.seat) return sup.seat;
-  if (sup?.duty) { try { return orgDuty(sup.duty, org); } catch { return fallback; } }
-  return fallback;
+/** Seat that holds the agent's L0 now (duty through the org map · fallback when the YAML is too broken to say).
+ *  `self` = the agent's own address: SELF-ESCALATION-GUARD — an L0 that is the agent itself (a duty it holds · `liaison: up`)
+ *  goes one step up the liaison map instead (kit/liaison liveEscalationTarget · #292299 TRAIN-MANAGER → TRAIN-MANAGER). */
+export function supervisorSeat(sup: CompiledAgent['supervisor'] | null, fallback: string, org: OrgDeps = {}, self?: string): string {
+  const raw = (() => {
+    if (sup?.liaison === 'up') return self ?? fallback;
+    if (sup?.seat) return sup.seat;
+    if (sup?.duty) { try { return orgDuty(sup.duty, org); } catch { return fallback; } }
+    return fallback;
+  })();
+  if (!self || raw.trim().toUpperCase() !== self.trim().toUpperCase()) return raw;
+  try { return (require('../../kit/liaison/index.js') as typeof import('../../kit/liaison/index.js')).liveEscalationTarget(self, raw); } catch { return raw; }
 }
 
 /** The L0 card for a refused agent.yaml: one per distinct error set (key = digest), so a storm of ticks mails once. */

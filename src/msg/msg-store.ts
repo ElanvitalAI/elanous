@@ -90,6 +90,24 @@ export function causeFoldProtected(message: MessageEnvelope): boolean {
     || /(?:🚨|\b(?:urgent|security)\b|긴급|보안)/i.test(message.body)
     || (message.refs ?? []).some(ref => /^(?:security|urgent)(?::|$)/i.test(ref));
 }
+import { elsJournalPath, loadJournal } from '../els/journal.js';
+import type { SpaceJournal } from '../els/space.js';
+/** Resolve only an unambiguous seat-to-space binding. Never infer a coordinator from a seat name. */
+export function mailCoordinatorOf(journal: SpaceJournal, seat: string): string | undefined {
+  const active = journal.panes.filter(pane => pane.state !== 'exited' && pane.exitedAt === undefined && pane.ptyId !== '');
+  const paneSeat = (pane: typeof active[number]): string | undefined =>
+    (pane.seatIdentity ?? /(?:^|\/)seats\/([^/]+)/.exec(pane.cwd)?.[1])?.toUpperCase();
+  const workspaceId = (pane: typeof active[number]): string | undefined =>
+    journal.tabs.find(tab => tab.id === pane.tabId)?.workspaceId;
+  const spaces = new Set(active.filter(pane => paneSeat(pane) === seat)
+    .map(workspaceId).filter((id): id is string => !!id));
+  if (spaces.size > 1) throw new Error(`ambiguous workspace for ${seat}`);
+  const workspace = journal.workspaces.find(ws => spaces.has(ws.id));
+  const coordinator = workspace?.coordinatorSeat ? canonicalSeatId(workspace.coordinatorSeat) : undefined;
+  // A persisted assignment is not enough: restored/exited panes cannot receive a doorbell.
+  return coordinator && active.some(pane => workspaceId(pane) === workspace?.id && paneSeat(pane) === coordinator)
+    ? coordinator : undefined;
+}
 
 // The envelope shapes live in the leaf msg-envelope.ts so helpers msg-store imports (baton-copy) can name them without a cycle (CHAIN-CUT-7).
 export type { MessageEnvelope, MessageOrigin, TaskResultArtifact, TaskResultEnvelope } from './msg-envelope.js';
@@ -234,6 +252,7 @@ export const LOOP_AGENT_SEATS: Readonly<Record<string, string>> = { 'judge-butle
 export function canonicalMessageAddress(value: string): string {
   if (typeof value !== 'string') throw new TypeError('message address must be a string');
   const address = value.trim();
+  if (/^@coordinator$/i.test(address)) return '@coordinator';
   if (/^seat:/i.test(address)) return canonicalSeatId(address.slice(address.indexOf(':') + 1));
   // LOOP-AGENT v2 address (ELS-CHANNEL design · until the channel lands): `loop:judge-butler` → its mail seat `JUDGE-BUTLER`.
   // Only loop agents with a voice are addressable; any other `loop:` name stays invalid.
@@ -295,7 +314,7 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
   const fromAddress = canonicalMessageAddress(record.from as string);
   // MSG-FILTERS-RELAX: a sub-seat (`MK/graphics`), pane or session address may send — the reply goes back to that same
   // address. Only ALL and group:* stay refused: they name many readers, not one sender.
-  if (fromAddress.startsWith('group:')) throw new Error('sender must be a seat');
+  if (fromAddress.startsWith('group:') || fromAddress === '@coordinator') throw new Error('sender must be a seat');
   const from = fromAddress;
   const to = canonicalMessageAddress(record.to as string);
   if (from === 'ALL') throw new Error('ALL cannot send messages');
@@ -1552,8 +1571,29 @@ export class MsgStore {
   }
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
+    let message = validateMessageEnvelope(input);
+    let coordinator: string | undefined;
+    if (message.to === '@coordinator' || message.to === 'OP') {
+      try {
+        coordinator = mailCoordinatorOf(loadJournal(elsJournalPath()), message.from);
+      } catch (error) {
+        // Contextual addresses must fail closed; existing direct OP mail must remain deliverable
+        // even if the optional ELS journal is corrupt or the sender's space is ambiguous.
+        if (message.to === '@coordinator') throw error;
+      }
+      if (message.to === '@coordinator') {
+        if (!coordinator || coordinator === message.from) throw new Error(`no distinct coordinator for ${message.from}`);
+        message = { ...message, to: coordinator };
+      }
+    }
+    if (message.to === 'OP' && coordinator === message.from && message.replyTo !== undefined) {
+      const source = this.getMessage(message.replyTo) ?? this.archivedMessagesWhere('id = ?', [message.replyTo], 1)[0];
+      if (source?.to === message.from && source.from !== message.from) {
+        message = { ...message, body: `[원 발신자: ${source.from} · 원 우편 #${source.id}]\n${message.body}` };
+      }
+    }
     // MAIL-DEAD-ADDRESS-GUARD — a sender entrance (dedupe) with no automatic door is a seat's own post: refused at a dead address.
-    const message = this.addressed(validateMessageEnvelope(input), options.dedupe === true && mailDoorOf(input.door) === undefined);
+    message = this.addressed(message, options.dedupe === true && mailDoorOf(input.door) === undefined);
     // ELN-MSG-POST-IDEMPOTENT — the lookup and the insert share one IMMEDIATE transaction on EVERY branch (a seat,
     // `group:`, `ALL`): a concurrent identical post waits for this one and then finds it (no unique index can express
     // «within N minutes»). Sender entrances (`msg post`, MsgPost) opt in; programmatic producers keep exact append.
@@ -1586,7 +1626,12 @@ export class MsgStore {
         if (parked) return parked;
         const existing = recent();
         const row = existing === null ? insert(message) : this.recordRepeat(existing, windowMs);
-        if (existing === null) this.maybeCopyToBatonActing(row, message, now.getTime());
+        if (existing === null) {
+          this.maybeCopyToBatonActing(row, message, now.getTime());
+          if (message.to === OP_DIGEST_RECIPIENT && coordinator && coordinator !== message.from && coordinator !== OP_DIGEST_RECIPIENT) {
+            insert({ ...message, to: coordinator, replyTo: row.id, body: `[OP 직행 참조 · 원 우편 #${row.id}]\n${message.body}` });
+          }
+        }
         if (message.to === OP_DIGEST_RECIPIENT) this.flushOpDigestIfDue();
         return row;
       }

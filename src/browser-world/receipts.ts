@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { stringify as toYaml } from 'yaml';
+import type { BrowserBrainReceipt } from '../nexus/worker-registry/browser-router-step.js';
 import type { PageContext, PromoteKind, StepKind, WorldPolicy } from './policy.js';
 
 export type StepSurface = 'desktop' | 'companion' | 'cli';
@@ -34,6 +35,7 @@ export interface StepReceipt {
   ms: number;
   shot?: string;
   brain?: BrainPick | { refused: string };
+  brainRouting?: BrowserBrainReceipt;
   card?: string;
 }
 

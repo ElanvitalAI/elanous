@@ -54,6 +54,9 @@ policies:
   escalate_after_min: 60
   heartbeat_every_min: 30
   subject_lost_ticks: 3
+  ready_to_claim_per_hour_min: 20
+  oldest_p0_age_max_min: 240
+  cells_without_evidence_cmd_ratio_max: 0
 authority:
   executes:
     - rights-turn

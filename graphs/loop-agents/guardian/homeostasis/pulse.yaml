@@ -1,0 +1,14 @@
+# GUARDIAN duty `pulse` — executable playbook. Prose recipe: knowhow.md K-GUARDIAN-DUTY-PULSE.
+# The deputy never runs GUARDIAN's brain: it only re-ticks GUARDIAN through its product door.
+playbook_id: guardian-pulse
+duty: pulse
+owner: guardian
+recipe: K-GUARDIAN-DUTY-PULSE
+entry_node: recipe
+nodes:
+  - { node_id: recipe, op: recipe.load }
+  - { node_id: retick, op: agent.retick }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: recipe, on: outcome, map: { '*': retick } }
+  - { from: retick, on: outcome, map: { '*': done } }

@@ -5,17 +5,30 @@ import { join } from 'node:path';
 import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
 import { acceptReviewModel, capOf, expiryOf, resetResourceFactsCache, resolveFacts, resourceFacts } from './facts.js';
 import { factGet } from './get.js';
-import { hostAllowed, hostsFor, pickHost } from './route.js';
+import { filterRoutable, hostAllowed, hostsFor, pickHost } from './route.js';
+import { liveHostSpreadPolicy } from './host-spread.js';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
 
 let dir = '';
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'resource-facts-')); resetResourceFactsCache(); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
 
-const flat = (load1: number, ncpu = 10) => (h: string): HostProbe => ({ host: h, reachable: true, load1, ncpu });
+const flat = (load1: number, ncpu = 10) => (h: string): HostProbe => ({ host: h, reachable: true, load1, ncpu, diskFreeMb: 30000 });
 const hostLine = (host: string, meta: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
   event: 'world-actor' as const, at: '2026-11-27T01:00:00.000Z', by: 'loop:guardian',
   actor: { id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES', meta, ...extra },
+});
+
+test('pregate list routes reject low and missing disk without changing other purposes', () => {
+  const facts = resolveFacts({ actors: null, policy: null });
+  const names = hostsFor('tsc', { facts, capacity: null });
+  expect(names.length).toBeGreaterThanOrEqual(3);
+  const [good, low, unknown] = names;
+  const min = liveHostSpreadPolicy().minDiskFreeMb;
+  const probe = (host: string): HostProbe => ({ host, reachable: true, load1: 0, ncpu: 8, diskFreeMb: host === good ? min : host === low ? min - 1 : null });
+  expect(hostsFor('pregate', { facts, capacity: null, probe })).toEqual([good]);
+  expect(filterRoutable([good!, low!, unknown!, 'external'], 'pregate', facts, probe)).toEqual([good]);
+  expect(filterRoutable([good!, low!, unknown!, 'external'], 'tsc', facts, probe)).toEqual([good, low, unknown, 'external']);
 });
 
 test('ledger and policy both missing → code defaults, a «default used» warning, never a throw', () => {
@@ -64,7 +77,7 @@ test('migrated call sites pick hosts from the registry: ledger roles and health 
   ], ledger);
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: ledger });
   expect(f.sources).toContain('ledger');
-  expect(hostsFor('pregate', { facts: f })).toEqual(['studio2', 'minim5', 'mbp', 'minih']);
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toEqual(['studio2', 'minim5', 'mbp', 'minih']);
   const r = pickHost('pregate', { facts: f, probe: flat(1), leaseFull: new Set() });
   expect(r.host).toBe('studio2');
   expect(r.skipped.find(s => s.host === 'msb1')?.why).toBe('unhealthy (load 135/32)');
@@ -84,7 +97,7 @@ test('pickHost: least load per core wins; needCpu, exclude, leases at capacity a
 
 test('paid VMs: routed only once approved — for burst too', () => {
   const f = resolveFacts({ actors: null, policy: { hosts: { gcp2: { paidApproved: true } } } });
-  expect(hostsFor('pregate', { facts: f })).toContain('gcp2');
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toContain('gcp2');
   expect(hostsFor('pregate', { facts: f })).not.toContain('aws1');
   expect(hostsFor('burst', { facts: f })).toEqual(['gcp2']);
 });
@@ -93,7 +106,7 @@ test('a malformed policy entry is dropped alone: the ledger and the other entrie
   const actors = [{ id: 'host:msb1', kind: 'host', host: 'msb1', declaredState: 'live', state: 'live', reason: null, meta: { health: 'unhealthy' } }];
   const policy = { hosts: { 'msb1': null, 'minih': { health: 'reserved' } }, caps: 'x', review: { primary: 'terra' } } as unknown as Parameters<typeof resolveFacts>[0]['policy'];
   const f = resolveFacts({ actors, policy });
-  expect(hostsFor('pregate', { facts: f })).toEqual(['minim5', 'mbp']);
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toEqual(['minim5', 'mbp']);
   expect(f.warnings).toContain('policy hosts.msb1 is not an object — ignored');
   expect(f.warnings).toContain('policy caps is not an object — ignored');
 });

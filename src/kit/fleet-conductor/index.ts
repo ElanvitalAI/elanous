@@ -120,6 +120,10 @@ export interface FleetConductorPolicy {
     readonly timeoutSec: number;
   };
   readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction };
+  /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a capsule that died of its host (disk full · git spawn · ssh) is a host failure, not a goal
+   *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
+   *  (at most `requeueMax` such re-places, then one card). */
+  readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly hostCooldownMin: number; readonly requeueMax: number };
   readonly pregate: {
     readonly purpose: string;
     readonly script: string;
@@ -270,6 +274,8 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     },
     ship,
     autopsy: { classes, defaultAction },
+    infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
+      hostCooldownMin: num(x, 'host_cooldown_min', 'infra_failure'), requeueMax: num(x, 'requeue_max', 'infra_failure', false) }))(rec(d.infra_failure, 'infra_failure')),
     pregate: {
       purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'), perHost: num(g, 'per_host', 'pregate'),
       timeoutSec: num(g, 'timeout_sec', 'pregate'), timeoutExit: num(g, 'timeout_exit', 'pregate'), requeueExits,
@@ -502,6 +508,12 @@ export function shipGoalText(goal: string, p: FleetConductorPolicy): string {
 }
 
 // ── autopsy ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+/** FLEET-INFRA-FAILURE-NO-ATTEMPT (pure): the infra pattern a failure text matches (the pattern's source) · null = a goal failure. */
+export function infraFailureOf(text: string, p: FleetConductorPolicy): string | null {
+  for (const r of p.infraFailure.patterns) if (r.test(text)) return r.source;
+  return null;
+}
+
 export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null } {
   for (const c of p.autopsy.classes) if (c.match.test(summary)) return { cls: c.cls, action: c.action, organ: c.organ };
   return { cls: 'unclassified', action: p.autopsy.defaultAction, organ: null };

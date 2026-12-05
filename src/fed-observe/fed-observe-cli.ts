@@ -55,6 +55,8 @@ export function latestAnomalyBlock(opts: { now?: number; maxAgeMs?: number; maxC
 }
 
 export interface SnapshotCliDeps {
+  /** COORD-PROBE-30M — the hourly federation homeostasis line (fed-auditor rollup) · default: live only when `collect` is not injected. */
+  readonly homeostasis?: () => string;
   readonly collect?: (now: Date) => Promise<{ sources: FedSources; advanced?: AdvancedValues; advancedAgeMs?: number | null }>;
   readonly save?: (s: FedSnapshot) => boolean;
   readonly now?: () => Date;
@@ -206,7 +208,19 @@ function printSnapshot(snap: FedSnapshot, saved: boolean, opts: { json?: boolean
   }
   const head = snap.top ? `${topBlockerLinesOf(snap, now, Number.POSITIVE_INFINITY).join('\n')}\n` : '';
   const note = reused ? `(saved snapshot reused · ${reused.ageS}s old · ${reused.source})\n` : '';
-  out(opts.json ? JSON.stringify({ ...snap, saved, ...cached }) : `${note}${head}${formatSnapshot(snap, { all: opts.all === true })}`);
+  const homeostasis = homeostasisLineOf(deps);
+  out(opts.json ? JSON.stringify({ ...snap, saved, ...cached, ...(homeostasis ? { homeostasis } : {}) }) : `${note}${head}${formatSnapshot(snap, { all: opts.all === true })}${homeostasis ? `\n${homeostasis}` : ''}`);
+}
+
+/** COORD-PROBE-30M: the fed-auditor's hourly rollup line (`<state>/loop-agents/fed-auditor/homeostasis/rollup.json`) · '' = none. */
+function homeostasisLineOf(deps: SnapshotCliDeps): string {
+  try {
+    if (deps.homeostasis) return deps.homeostasis();
+    if (deps.collect) return '';
+    const { homeostasisRollupLine } = require('../kit/coord-homeostasis/live.js') as typeof import('../kit/coord-homeostasis/live.js');
+    const { elanousStateRoot } = require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js');
+    return homeostasisRollupLine(elanousStateRoot());
+  } catch { return ''; }
 }
 
 async function runFedSnapshotOnce(opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean; advanced?: boolean }, deps: SnapshotCliDeps & { saveAdvanced?: (v: AdvancedValues) => boolean } = {}): Promise<number> {

@@ -23,7 +23,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { formatCacheUsageReport, summarizeCacheUsage, type CacheUsageGroup, type CacheUsageReport, type CacheUsageRow } from '../budget/cache-usage-report.js';
 import { formatTierShareReport, summarizeTierShares, type TierShareInput } from '../model-tier/work-tier-policy.js';
 import { defaultSshRunner, type SshRunner } from '../task-agent/parent-host.js';
-import { shellQuote } from '../task-agent/task-hand.js';
+import { shellQuote } from '../task-agent/shell-quote.js';
 import { listSshHosts } from '../ssh/ssh-hosts.js';
 import { formatMeasuredApiSpend, measuredApiSpend } from '../budget/measured-api-spend.js';
 import { adviseSubscriptions, type SubscriptionPlanPricing } from '../model-tier/subscription-advisor.js';

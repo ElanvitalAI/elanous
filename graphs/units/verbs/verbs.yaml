@@ -27,3 +27,15 @@ verbs:
   - { verb: execute, call: verb-execute@1 }
   - { verb: verify, call: verb-verify@1 }
   - { verb: remember, call: verb-remember@1 }
+
+# Direct cataloged verb calls in each completion kind's selected work graph.
+# Variants count under their canonical verb. The graph owns execution order.
+compositions:
+  watch-brief: { file: graphs/work/watch-brief.yaml, verbs: [watch, decide, make, remember] }
+  decision-support: { file: graphs/work/decision-support.yaml, verbs: [research, decide, verify, remember] }
+  ops-action: { file: graphs/work/ops-action.yaml, verbs: [execute, verify, remember] }
+  code-pr: { file: graphs/work/code-pr.yaml, verbs: [make] }
+  artifact: { file: graphs/work/run-research.yaml, verbs: [make, verify] }
+  research-report: { file: graphs/work/research-report.yaml, verbs: [research, make, verify] }
+  content: { file: graphs/work/run-research.yaml, verbs: [make, verify] }
+  deliverable: { file: graphs/work/run-research.yaml, verbs: [make, verify] }

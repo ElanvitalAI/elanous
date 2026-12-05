@@ -1,0 +1,17 @@
+# LAND-REVIEW-WAIVER-DELEGATION · AI reason (대표 12-05 16:36 KST «이유는 AI 자동 생성도 있었으면» · 16:37 «기본이 자동생성 · custom 하게
+#이유를 넣을 수 있게») — one LLM node that drafts the reason of a review waiver from the residual findings, OP's rationale comment
+# and the diff stats: 1–2 English sentences ⊕ one class per finding. Run per FAIL by src/land-graph/review-waiver.ts draftAiReason()
+# (the land graph's waive / escalate steps and the break-glass CLI share it) with the brain from
+# graphs/policies/review-waiver-delegation.yaml `ai` (model · timeout). A failed or late draft uses the template reason.
+graph_id: land-review-waiver-reason
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair] }
+entry_node: draft
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: draft, kind: prompt, recipe: 'prompt:review-waiver-reason', max_visits: 1, contract: { inputs: [findings, rationale, diff_stats], tools: none, outputs: [reason, classes, outcome] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: draft, on: outcome, map: { ok: done, fail: failed } }

@@ -4,7 +4,7 @@
 //     child-harness driver — git is never called, the envelope is delivered; only a code (PR) body still needs a checkout.
 //   DOOR-PERMANENT-REFUSAL: the door refuses a part permanently (a code body outside a checkout) → the captain raises ONE owner card
 //     for the reason however often the door refuses, spends no run on it, and «stop» ends the organ undelivered.
-// Faked boundaries only: the brain's reply (a stand-in `eln agent` process) · git (every call is recorded and throws) · the door's
+// Faked boundaries only: the brain's reply (a stand-in `eln graph run` process (HETERO-M1-WORKGRAPH-RUNTIME)) · git (every call is recorded and throws) · the door's
 // answer and the owner's answer. The driver, the body selector, the workdir contract, the organ tick and the live driver are real.
 import { mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,7 @@ writeFileSync(join(dir, 'report.brief.md'), '# Brief\\n3 organs\\n');
 writeFileSync(join(dir, 'report.brief.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'report.brief',
   kind: 'doc', title: 'brief', path: 'report.brief.md', producedBy: { elan: 'sim', template: 'report-writer', role: 'writer' },
   version: 1, facts: { headline_value: 3 } }));
-process.stdout.write(JSON.stringify({ reply: 'brief written', sessionId: 's-1', cwd: process.cwd() }) + '\\n');
+process.stdout.write(JSON.stringify({ graphId: 'work-run-research', runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] }) + '\\n');
 `;
 
 export async function bodyNoGit(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
@@ -46,7 +46,7 @@ export async function bodyNoGit(): Promise<{ ok: boolean; reason?: string; obser
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'graph',
-      runtimes: { graph: ['false'], document: [process.execPath, brain, '{goal}'] },
+      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_input}'] },
       cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const d = createChildHarnessFleetDriver(host, { afterDone: null });

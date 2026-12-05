@@ -31,6 +31,7 @@ import {
   readHolds,
   readLedger,
   refusalContext,
+  reviewHoldOf,
   stickyRefusal,
   type Action,
   type BaselineDiff,
@@ -225,7 +226,7 @@ export function classifyPrDirtyReason(input: {
 export function redecideSinglePr(
   d: Pick<
     LandDeps,
-    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic' | 'gateFixes'
+    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic' | 'gateFixes' | 'reviewHold'
   >,
   pr: PrInfo,
   opts: { readonly trigger: string; readonly now?: Date; readonly mainSha?: string | null },
@@ -258,6 +259,7 @@ export function redecideSinglePr(
     ...(d.org ? { org: d.org } : {}),
     ...(receipt && d.terra && security4Hits(pr.files).length ? { terra: d.terra(pr.number, pr.head) } : {}),
     ...(baselineDiff ? { baselineDiff } : {}),
+    ...(d.reviewHold ? { reviewHold: reviewHoldOf(d, pr, receipt) } : {}),
     landedBefore,
     ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
   };

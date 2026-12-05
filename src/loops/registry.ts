@@ -240,6 +240,11 @@ export function defaultLoopRoot(): string {
   return installedCronRoot() ?? repoRoot();
 }
 
+/** Two ROOTs (조율자 · 수호자) ⊕ the three kingdoms (federation 11-23: 판정국 · 발행국 · 자원국) — release-rocket declares 발행국.
+ *  A loop whose header root is not here is left out of the registry (graph-invalid-root), so its trigger never fires —
+ *  registry-shipped-roots.test.ts keeps every shipped graph inside this list (12-05: fleet-conductor `root: DSP` → supply 0). */
+export const LOOP_ROOTS = ['조율자', '수호자', '판정국', '발행국', '자원국'] as const;
+
 const warnedLegacyRoots = new Set<string>();
 
 export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
@@ -267,8 +272,7 @@ export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
     if (!declaredCron && !events.length && !matched.length) continue;
     if (!/^[a-zA-Z0-9][\w.-]*$/.test(doc.graph_id)) throw new Error(`unsafe loop graph_id: ${doc.graph_id}`);
     if (loops.some(loop => loop.id === doc.graph_id)) throw new Error(`duplicate loop graph_id: ${doc.graph_id}`);
-    // two ROOTs (조율자 · 수호자) ⊕ the three kingdoms (federation 11-23: 판정국 · 발행국 · 자원국) — release-rocket declares 발행국
-    if (header?.root != null && !['조율자', '수호자', '판정국', '발행국', '자원국'].includes(String(header.root))) {
+    if (header?.root != null && !(LOOP_ROOTS as readonly string[]).includes(String(header.root))) {
       debug.log('loops.registry', 'graph-invalid-root', { id: doc.graph_id, root: String(header.root), file });
       continue;
     }

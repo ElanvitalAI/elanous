@@ -27,7 +27,9 @@ identity:
 # (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
 rights: { profile: coordinator, also: [graphs/policies/release-rocket-rights.yaml#rights] }
 supervisor:
-  duty: release-supervision
+  # SELF-ESCALATION-GUARD (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04 · #292299): the duty above this line named this agent itself
+  # (org duty → its own address) so its KPI-breach card went to itself — L0 = one step up graphs/policies/liaison-map.yaml
+  liaison: up
 # v2 card fields that live only here — graphs/loop-agents/release-rocket/goal.yaml is GENERATED from this file (eln loop agent gen release-rocket)
 card:
   name: 발행 매니저

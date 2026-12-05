@@ -15,7 +15,7 @@
 // 수복과 인계 = a failed verify / security-4 / judgment it cannot make → one card to JUD (L0); 30-min digest to OP.
 import type { BoardJudgmentInput, CriterionDecomposition, SplitJudgment } from '../kit/requirement-judge/index.js';
 import { assessCriterionForSign, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
-import { assessSimEvidence, type MainRedScene, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { assessSimEvidence, loadSimEvidencePolicy, type MainRedScene, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { selfRunKey } from '../kit/requirement-judge/sim-run.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
@@ -445,6 +445,8 @@ export interface TickReport {
   /** Door blocks and holds this tick. */
   readonly doorBlocked?: Array<{ cell: string; reason: DoorReason }>;
   readonly doorHeld?: Array<{ cell: string; reason: DoorReason }>;
+  /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: planned cells gone from the ledger before judging (no refusal case). */
+  readonly gone?: string[];
   /** Own runs deferred by the tick budget and elapsed seconds. */
   readonly budget?: { limitSec: number; usedSec: number; deferredRuns: number };
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
@@ -456,6 +458,10 @@ export interface TickReport {
   readonly desk?: { submitted: number; reused: number; collected: number; done: number; failed: number; lost: number; stale: number; resubmitted: number };
 }
 
+/** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: state.sent key of the hosts a scene of PR@head ran on (comma list). */
+const simHostKey = (scene: string, pr: string, head: string): string => `sim-host:${scene}:${pr}:${head.slice(0, 12)}`;
+/** … and the mark of an infra retry submitted but not yet collected (the card waits for it). */
+const simInfraPendingKey = (cell: string, scene: string, head: string): string => `sim-infra-pending:${cell}:${scene}:${head.slice(0, 12)}`;
 const kase = (k: Case['kind'], subject: string, why: string, now: Date, refs?: readonly string[], extra?: Record<string, unknown>): Case =>
   ({ at: now.toISOString(), kind: k, subject, why, ...(refs?.length ? { refs } : {}), decidedBy: BUTLER_SEAT, supervisedBy: BUTLER_SUPERVISOR, ...(extra ? { extra } : {}) });
 
@@ -497,7 +503,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   let std: JudgeStandardsPolicy | null = null; let stdErr = '';
   try { std = loadJudgeStandards(); } catch (e) { stdErr = (e instanceof Error ? e.message : String(e)).slice(0, 160); }
   const plan = planTick(view, state, std?.evidence ?? null, { desk: !!ports.desk });
-  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
+  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
   if (level === 'shadow') return r;
   // GATE-DESK harvest: the jobs submitted on earlier ticks that ended — receipts are already on the cell (E4 line) / in the sim
   // root (summary), so the signing below reads them fresh. A result of an old build / an old PR head is set aside (never signs);
@@ -519,6 +525,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
         : j.kind === 'pregate-light' ? `pregate-light #${j.params.pr}@${(j.params.head ?? '').slice(0, 12)}`
         : `E4 @${(j.params.build ?? '').slice(0, 12)}`;
       if (stale) { desk.stale++; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} — 지금 빌드/head 가 아니라 버림(서명 근거 아님)`, now, [`job:${j.key}`])); continue; }
+      // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the host a scene ran on — an infra-only result is re-run AWAY from these hosts
+      if (j.kind === 'sim-scene' && j.host && j.params.scene && j.params.pr && j.params.head) {
+        const hk = simHostKey(j.params.scene, j.params.pr, j.params.head);
+        const seen = (state.sent[hk] ?? '').split(',').filter(Boolean);
+        if (!seen.includes(j.host)) state.sent[hk] = [...seen, j.host].join(',');
+      }
+      // an infra retry's result is in — the card (past retry_max) may now be decided on it
+      if (j.kind === 'sim-scene' && j.params.infra_retry && j.params.cell && j.params.scene && j.params.head) delete state.sent[simInfraPendingKey(j.params.cell, j.params.scene, j.params.head)];
       if (j.status === 'done') {
         desk.done++; r.e4.tried++; if (j.result?.rc === 0) { r.e4.ok++; delete state.sent[deskFailKey(jobKind, subject)]; } else { r.e4.fail++; state.sent[deskFailKey(jobKind, subject)] = `의뢰 ${j.key} rc ${j.result?.rc ?? '-'}`; }
         mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} @${j.host ?? '?'} rc ${j.result?.rc ?? '-'} — ${(j.result?.outTail ?? '').slice(-160)}`, now, [`job:${j.key}`, ...(j.result?.receiptPath ? [`receipt:${j.result.receiptPath}`] : [])]));
@@ -676,6 +690,41 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     }
     return { sim, note: sim.runs ? '장면 실행 문 없음' : '증거 명령 없음(제목·완료 조건)' };
   };
+  /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the sim runner failed (infra verdicts · judging.yaml sim_evidence.infra) — not a refusal,
+   *  no door, no owner mail. Attempt n < retry_max → the infra scenes again through the desk on another host (avoid_hosts = the
+   *  hosts they ran on) · past it → ONE infra card per cell × head to infra.card_to. The cell stays yellow (notSigned). */
+  const simInfra = (cellId: string, sim: Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>, infra: NonNullable<Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>['infra']>): void => {
+    const pol = loadSimEvidencePolicy().infra;
+    const runs = sim.runs;
+    const head12 = runs?.head.slice(0, 12) ?? '-';
+    const key = `sim-infra:${cellId}:${head12}`;
+    const tried = Number.parseInt(state.sent[key] ?? '0', 10) || 0;
+    const scenes = (runs?.scenes ?? []).filter(x => infra.scenes.includes(x.scene));
+    if (runs && scenes.length && tried < pol.retryMax && ports.desk) {
+      const notes = scenes.map(x => {
+        const avoid = (state.sent[simHostKey(x.scene, String(runs.pr), runs.head)] ?? '').split(',').filter(Boolean);
+        return deskSubmit('sim-scene', { world: x.world, scene: x.scene, pr: String(runs.pr), head: runs.head, cell: cellId, infra_retry: String(tried + 1), ...(avoid.length ? { avoid_hosts: avoid.join(',') } : {}) });
+      });
+      if (notes.every(n => n === null)) { r.notSigned.push({ cell: cellId, why: `${sim.why} · 접수처 의뢰 상한 — 다음 틱` }); return; }
+      // a job still queued / running is the same attempt (the desk reused it) — the count moves only on a new submit
+      if (!notes.some(n => n !== null && n.endsWith('접수'))) { r.notSigned.push({ cell: cellId, why: `${sim.why} · 인프라 재시도 ${tried}/${pol.retryMax} 진행 중` }); return; }
+      state.sent[key] = String(tried + 1);
+      // one mark per scene re-submitted (a reused in-flight job keeps its earlier mark) — the card waits for every one of them
+      scenes.forEach((x, i) => { if (notes[i]?.endsWith('접수')) state.sent[simInfraPendingKey(cellId, x.scene, runs.head)] = now.toISOString(); });
+      r.notSigned.push({ cell: cellId, why: `${sim.why} · 인프라 재시도 ${tried + 1}/${pol.retryMax}` });
+      mem.appendCase(kase('sim-infra-retry', cellId, `${sim.why} · 인프라 재시도 ${tried + 1}/${pol.retryMax} (다른 호스트): ${notes.filter(Boolean).join(' · ')}`, now, [`cell:${cellId}`]));
+      return;
+    }
+    // the last retry is still queued / running (its result not collected) → wait for it, up to the retry window — no card yet
+    const pending = runs ? scenes.map(x => state.sent[simInfraPendingKey(cellId, x.scene, runs.head)]).filter((at): at is string => !!at && now.getTime() - Date.parse(at) < retryMs) : [];
+    if (pending.length) { r.notSigned.push({ cell: cellId, why: `${sim.why} · 인프라 재시도 ${tried}/${pol.retryMax} 결과 대기` }); return; }
+    r.notSigned.push({ cell: cellId, why: `${sim.why} · 인프라 재시도 ${tried}/${pol.retryMax} 소진 → ${pol.cardTo} 인프라 카드` });
+    const cardKey = `sim-infra-card:${cellId}:${head12}`;
+    if (state.sent[cardKey]) return;
+    const hosts = [...new Set(infra.scenes.flatMap(sc => (runs ? (state.sent[simHostKey(sc, String(runs.pr), runs.head)] ?? '') : '').split(',').filter(Boolean)))];
+    const id = ports.post(cardKey, pol.cardTo, `[판정 집사 · 시뮬 인프라] ${cellId}: ${sim.why}. 재시도 ${tried}/${pol.retryMax} 뒤에도 측정 없음 — 칸 거절 아님(노랑 유지). 실행 호스트 ${hosts.join('·') || '?'} 의 시뮬 러너(OS 네트워크 격리 unshare/bwrap 등)를 고치거나 방을 바꿔 주세요. 재실행: ${sim.request}`, 'request');
+    if (id !== null) { state.sent[cardKey] = now.toISOString(); mem.appendCase(kase('infra-card', cellId, `${pol.cardTo} · ${sim.why}`.slice(0, 300), now, [`msg:${id}`, `cell:${cellId}`])); }
+  };
   /** SAFETY (Terra r1): re-read the cell and re-judge on fresh receipt ⊕ PR facts (incl. security-4) immediately before signing. */
   const trySign = async (cellId: string, doneByHint: string | null, e4Tried = false): Promise<boolean> => {
     const fresh = ports.readCell(cellId);
@@ -735,6 +784,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       const extra = simPrs.flatMap(p => { try { return [...ports.prSimSummaries!(p.pr)]; } catch { return []; } });
       if (extra.length) sim = assessSim(cellId, fresh, simPrs, extra);
     }
+    // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a scene short only by runner failures is no refusal — re-run elsewhere, then ONE infra card
+    if (sim.need === 'missing' && sim.infra) { simInfra(cellId, sim, sim.infra); return false; }
     let selfNote = '';
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler runs the scene / E4 the criterion names itself before asking anyone
     if (sim.need === 'missing') { const ran = selfRun(cellId, fresh, sim, simPrs); sim = ran.sim; selfNote = ran.note; }
@@ -827,6 +878,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           // No negative cache: repaired evidence is reconsidered on the next tick. Security
           // still follows the executor's existing escalation path; it rechecks before signing.
           const current = ports.readCell(a.cell);
+          // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a cell no longer on the ledger is no judgment (65 «cell gone» refusals in 10 h) — skipped, no case
+          if (!current) { r.gone.push(a.cell); break; }
           // OP-PHASE RECOVERY: a cell (or a PR) of the cause in force waits — no sign, no E4 submit · the hold lifts with the phase
           const hold = view.recovery ?? null;
           const held = hold ? recoveryCovers(hold, a.cell, hold.prs.size && current ? [...ports.freshFacts(current).keys()] : []) : null;

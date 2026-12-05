@@ -44,6 +44,9 @@ export interface OrganFacts {
   readonly hands: readonly string[] | null;
   /** Body liveness by body id (`<kind>:<id>`) — a bound body reported down is replaced through the assignment door. */
   readonly bodies?: Readonly<Record<string, MemberStatus>>;
+  /** Explicit host observations and placements, keyed by resident role or body id. Missing hosts are unobserved, not down. */
+  readonly hosts?: Readonly<Record<string, MemberStatus>>;
+  readonly placement?: Readonly<Record<string, string>>;
 }
 
 export interface HandBoard {
@@ -194,6 +197,14 @@ const captainUp = (c: OrganCaptain | null, slots: readonly OrganSlot[], facts: O
 const who = (c: OrganCaptain | null): string => (c ? `${c.role}:${c.key}` : 'organ');
 
 export async function organTick(spec: OrganSpec, prev: OrganState | null, facts: OrganFacts, boardIn: HandBoard, now: Date, deps: OrganTickDeps = {}): Promise<OrganTickResult> {
+  // Confirmed host failures override stale heartbeats; unknown hosts remain unobserved.
+  const members = { ...facts.members }; const bodies = { ...facts.bodies };
+  for (const [key, host] of Object.entries(facts.placement ?? {})) {
+    if (facts.hosts?.[host] !== 'down') continue;
+    if (spec.members.some(m => m.kind === 'resident' && m.role === key)) members[key] = 'down';
+    else bodies[key] = 'down';
+  }
+  facts = { ...facts, members, bodies };
   const st = clone(prev ?? dormantState(spec.id));
   const board = clone(boardIn);
   const nowIso = now.toISOString(); const nowMs = now.getTime();
@@ -251,15 +262,20 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     mv({ kind: 'release-hand', by: who(st.captain), slot: s.id, hand: s.hand, why });
     s.hand = null;
   };
+  const downBodies = Object.keys(bodies).filter(id => bodies[id] === 'down');
   const need = (s: OrganSlot): OrganNeed => {
     const m = taskMemberFor(spec, s.role);
-    return { organ: spec.id, lease: s.id, isolation: m.isolation ?? 'none', verbs: spec.verbs.map(v => v.verb), exclude: [...(s.bodies ?? [])],
+    return { organ: spec.id, lease: s.id, isolation: m.isolation ?? 'none', verbs: spec.verbs.map(v => v.verb), exclude: [...new Set([...(s.bodies ?? []), ...downBodies])],
       role: m.role, template: m.template!, brain: m.brain ?? null, units: [...s.units] };
+  };
+  const assign = async (s: OrganSlot): Promise<string | null> => {
+    const request = need(s);
+    const body = (await deps.assign?.(request)) ?? null;
+    return typeof body === 'string' && !request.exclude.includes(body) ? body : null;
   };
   for (const s of st.slots.filter(x => x.status === 'running' && x.body && facts.bodies?.[x.body] === 'down')) {
     const dead = s.body!;
-    const got = await deps.assign?.(need(s));
-    const next = typeof got === 'string' ? got : null; // a busy host ({wait}) is no body for a rebind
+    const next = await assign(s); // excluded bodies and busy hosts cannot be rebound
     if (next) { downNow += 1; st.stats.membersDown.push(dead); s.body = next; s.bodies = [...(s.bodies ?? []), next]; mv({ kind: 'rebind', by: who(st.captain), slot: s.id, body: next, units: s.units, why: `${dead} down → ${next} on the same lease ${s.id} (verb ${spec.verbs[s.verb]?.verb ?? 'done'} kept · no new run)` }); }
     else { s.body = null; declined.rebind = `${dead} down and the assignment door has no body for ${taskMemberFor(spec, s.role).isolation} — the Elan on ${s.id} is down`; }
   }

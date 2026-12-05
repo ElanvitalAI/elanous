@@ -76,6 +76,15 @@ sim_evidence:
   main_red:
     known_red_verdicts: [xfail]
     baseline_run_id: "main-{head12}"
+  # JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL (12-04 · greens 7/h · 82 of 240 refusals in 10 h): «regression 2 (infra-error@legacy·s1
+  # infra-error@graph·s1)» was the sim RUNNER failing (a host without `unshare -rn` / `bwrap --unshare-net`), not the cell's scene.
+  #   verdicts   runner failures — no measurement: never a regression, never a refusal (the record is set aside)
+  #   retry_max  a scene short only by them is run again by the butler on ANOTHER host (gate-desk avoid_hosts) this many times …
+  #   card_to    … then ONE infra card per cell × head to the seat that owns the runner hosts (the cell stays yellow, no door)
+  infra:
+    verdicts: [infra-error]
+    retry_max: 2
+    card_to: GUARDIAN
 
 # A «must unmet» from the LLM refuses the sign only when the judgment cites BOTH:
 #   clause       — the exact criterion text that is unmet (a verbatim substring of the requirement)
@@ -94,6 +103,7 @@ refuse_must_unmet_when:
 fallback:
   empty_criterion: sign-with-note           # no doneCriterion on the cell
   judge_unavailable: sign-with-note         # no judge port · LLM error/timeout/quota · forbidden provider routed
+  judge_unmeasured: sign-with-note          # JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the judge's JSON did not parse even after ONE repair turn — no measurement, never a refusal
   decomposition_uncertain: sign-with-note   # decomposition rejected by its own review · malformed · no must segment
   judgment_untrusted: sign-with-note        # malformed judgment · wrong row count · invented evidence id
   must_unmet_uncited: sign-with-note        # «must unmet» without clause + contradicting evidence

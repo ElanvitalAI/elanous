@@ -4,11 +4,22 @@ import { assessSeatSurge, SEAT_SURGE_WINDOW_MS, type SeatSurgeEvent, type SeatSu
 import type { MsgStore } from './msg-store.js';
 
 export function readSeatSurge(store: MsgStore, seat: string, now: number, root?: string): SeatSurgeStatus {
-  const rows = store.db.query(`SELECT sender, recipient, created_at FROM msg_messages
-    WHERE (sender = ? OR recipient = ?) AND created_at >= ? AND created_at <= ?
-      AND NOT (kind = 'notice' AND body LIKE '[seat-surge] %') ORDER BY created_at, id`)
-    .all(seat, seat, new Date(now - SEAT_SURGE_WINDOW_MS).toISOString(), new Date(now).toISOString()) as Array<{ sender: string; recipient: string; created_at: string }>;
-  const events: SeatSurgeEvent[] = rows.map((r) => ({ type: 'mail', from: r.sender, to: r.recipient, at: Date.parse(r.created_at) }));
+  const rows = store.db.query(`SELECT sender, recipient, created_at, door, kind, body, refs_json FROM msg_messages
+    WHERE (sender = ? OR recipient = ?) AND created_at >= ? AND created_at <= ? ORDER BY created_at, id`)
+    .all(seat, seat, new Date(now - SEAT_SURGE_WINDOW_MS).toISOString(), new Date(now).toISOString()) as Array<{ sender: string; recipient: string; created_at: string; door: string | null; kind: string | null; body: string; refs_json: string | null }>;
+  const events: SeatSurgeEvent[] = rows.map((r) => {
+    // Pre-door ledgers cannot recover arbitrary provenance. Recognize only specific established producer signatures.
+    let refs: unknown = [];
+    try { refs = JSON.parse(r.refs_json ?? '[]'); } catch { /* unknown legacy provenance remains direct */ }
+    const steward = Array.isArray(refs) && refs.some((ref) => typeof ref === 'string' && ref.startsWith('steward:'));
+    const legacy = (r.kind === 'notice' && r.body.startsWith('[seat-surge] '))
+      || (r.kind === 'assign' && r.body.startsWith('[SEAT-ASSIGN]'))
+      || (steward && r.body.startsWith('[행정관 · '));
+    const door = r.door ?? '';
+    const automated = door.startsWith('graph:') || door.startsWith('op-wake:')
+      || ['seat-assign', 'steward-space', 'seat-surge'].includes(door) || legacy;
+    return { type: 'mail', from: r.sender, to: r.recipient, at: Date.parse(r.created_at), automated };
+  });
   for (const wake of divertedSince('self-wake', seat, 0, root).entries) events.push({ type: 'self-wake', seat, at: Date.parse(wake.at) });
   return assessSeatSurge(seat, events, now);
 }

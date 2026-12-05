@@ -22,6 +22,7 @@ export interface SpreadPolicy {
   readonly reviewHandGatePenalty: number;
   readonly dispatchWindowSec: number;
   readonly coresPerSlot: number;
+  readonly minDiskFreeMb: number;
 }
 
 export const hostSpreadPolicyPath = (root = resolve(import.meta.dir, '../../..')): string =>
@@ -44,6 +45,7 @@ export function parseHostSpreadPolicy(text: string): SpreadPolicy {
     reviewHandGatePenalty: num('review_hand_gate_penalty', 0),
     dispatchWindowSec: num('dispatch_window_sec', 0),
     coresPerSlot: num('cores_per_slot', 1),
+    minDiskFreeMb: num('min_disk_free_mb', 0),
   };
 }
 
@@ -64,6 +66,8 @@ export function liveHostSpreadPolicy(path = hostSpreadPolicyPath()): SpreadPolic
       hardLoadMax: 1, // 출처: #41518 — saturation ceiling.
       reviewHandGatePenalty: 0.35, // 출처: #41518 — review/hand-first soft gate penalty.
       dispatchWindowSec: 120, // 출처: #41518 — burst dedup window.
+      // 출처: #42844 — same floor as hand_wt_age.hold in macrophage-hygiene.yaml.
+      minDiskFreeMb: 20480,
       coresPerSlot: 4, // 출처: #41518 — default cores per gate slot.
     };
   }

@@ -68,19 +68,19 @@ drivers:
       graph-ship: [eln, self, implement, --no-open-pr, --json, --base, 'elanous:default-branch', --feature-file, '{goal_file}']
       eln: [eln, agent, --json, '{goal}']
       eln-model: [eln, --provider, auto, --model, '{model}', agent, --json, '{goal}']
-      # ELAN-DOCUMENT-BODY (12-04 KD run7 aws2: four document departments wrote real envelopes, then `self implement --open-pr`
-      # hit the PR guard «inventory-unknown» and nothing was delivered): a document body = the Elan's brain as an agent in its own
-      # work dir · output = artifacts/ + envelopes · no PR · GitHub never asked. PR only for code changes.
-      # the brain rides the contract env (ELANOUS_LLM_MODEL · the Elan's brain) — `--provider/--model` are root-TUI flags only
-      # (12-04 run8 aws2: «--provider is for the root Next TUI session only» → every document body died in 3 s)
-      document: [eln, agent, --json, '{goal}']
+      # HETERO-M1-WORKGRAPH-RUNTIME (hetero-body@1 · graphs/contracts/hetero-body.yaml work_graph.runtime): a non-code body walks its
+      # completion's work graph (graphs/work/<completion>.yaml · missing → the completion's default composition) in its plain work dir
+      # — no PR, GitHub never asked (ELAN-DOCUMENT-BODY) · {work_graph} = that file · {work_input} = the graph-run envelope
+      # {ask, context, prior}. At its end the body writes elanous/handoff@1 (partial on a goal timeout). Replaces the one-turn
+      # `document` agent runtime (no dual path). The brain rides the contract env (ELANOUS_LLM_MODEL).
+      work-graph: [eln, graph, run, '{work_graph}', --json, --input, '{work_input}']
     # the generic body selector: the deliverable kind an Elan declares (task.organs.deliverable · default code) → the runtime its
     # child-harness body runs. A template names only its kind; which body makes that kind is decided here, for every organ.
     deliverable_runtime:
       code: graph
-      document: document
-      data: document
-      media: document
+      document: work-graph
+      data: work-graph
+      media: work-graph
     # runtime → engine. graph = one process walks the graph to a terminal; the end is its JSON {stage, ok, runId} judged by the
     # graph's own terminal_status. agent = the `eln agent --json` turn loop below (continue:). A runtime not named = agent.
     engines:
@@ -89,7 +89,7 @@ drivers:
       graph-ship: graph
       eln: agent
       eln-model: agent
-      document: agent
+      work-graph: graph
     graph_engine:
       graph: graphs/units/si-pipeline/si-pipeline.yaml   # the graph the self-implement door walks (runGraph · #42322 default)
       entrance: fleet-child-harness                       # launch stamp → door fleet-batch on the child's run ledger
@@ -100,7 +100,7 @@ drivers:
     done_artifact:
       graph: { pr-opened: pr, merge-ready: pr, merged: pr }   # terminal → artifact (worktree-completed · no-changes need none)
       agent: pr                                              # an agent-engine «done» must name a PR (#N or …/pull/N)
-      runtime: { document: envelope }                        # a document body's «done» = ≥1 valid elan-artifact@1 envelope (no PR)
+      runtime: { work-graph: envelope }                      # a non-code body's «done» = ≥1 valid elan-artifact@1 envelope (no PR)
     collect_tail_lines: 40
     # capsule worktrees and salvage patches live under the repo (shared read-only base = its object store · write layer = the worktree).
     workspace_dir: .worktrees/capsule

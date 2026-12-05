@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: REMOTE-CHILD-TEST-UNIVERSE-1
+    module: src/ux-sim/sim-world/harness/remote-child-test-universe-1.ts

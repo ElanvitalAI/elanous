@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { CompanySpaceJoinForm } from './CompanySpaceJoinForm';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
   computeStorageMeter,
@@ -44,6 +46,8 @@ function appStatusLabel(status: 'live' | 'simulation' | 'draft' | undefined): st
 
 export default function SpaceHomePage() {
   const { client } = useDaemon();
+  const { desktop } = useDesktopShell();
+  const [confirmedSpaces, setConfirmedSpaces] = useState<readonly SpaceEntry[]>([]);
   const [snapshot, setSnapshot] = useState<SpaceHomeSnapshot | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'offline'>('loading');
@@ -78,7 +82,7 @@ export default function SpaceHomePage() {
         if (!active) return;
         if (normalized && normalized.spaces.length > 0) {
           setSnapshot(normalized);
-          setSelectedId(normalized.defaultSpaceId ?? normalized.spaces[0]!.id);
+          setSelectedId(current => current ?? normalized.defaultSpaceId ?? normalized.spaces[0]!.id);
           setLoadState('ready');
           return;
         }
@@ -90,7 +94,7 @@ export default function SpaceHomePage() {
         if (!active) return;
         const fallback = fallbackPersonalSpaceFromApps(Array.isArray(apps) ? apps : []);
         setSnapshot(fallback);
-        setSelectedId(fallback.defaultSpaceId ?? 'personal');
+        setSelectedId(current => current ?? fallback.defaultSpaceId ?? 'personal');
         setLoadState('ready');
       } catch {
         if (!active) return;
@@ -102,14 +106,22 @@ export default function SpaceHomePage() {
     return () => { active = false; };
   }, [client]);
 
-  const spaces: readonly SpaceEntry[] = snapshot?.spaces ?? [];
+  const homeSpaces = snapshot?.spaces ?? [];
+  const spaces = [
+    ...homeSpaces.map(space => {
+      const confirmed = confirmedSpaces.find(org => org.id === space.id && space.kind === 'org');
+      return confirmed ? { ...space, ...confirmed, apps: space.apps } : space;
+    }),
+    ...confirmedSpaces.filter(org => !homeSpaces.some(space => space.id === org.id)),
+  ];
   const activeSpace = selectActiveSpace(spaces, selectedId, snapshot?.defaultSpaceId);
+  const membershipOnly = activeSpace?.kind === 'org' && !homeSpaces.some(space => space.id === activeSpace.id);
   const storageMeter = computeStorageMeter(activeSpace?.storage);
   const trialBadge = activeSpace ? computeTrialBadge(activeSpace) : null;
   const isReadOnlySpace = activeSpace?.status === 'grace' || activeSpace?.status === 'suspended';
 
   useEffect(() => {
-    if (activeViewTab !== 'goal' || !activeSpace) return;
+    if (activeViewTab !== 'goal' || !activeSpace || membershipOnly) return;
     let active = true;
     setGoalLoading(true);
     setGoalError(null);
@@ -124,7 +136,7 @@ export default function SpaceHomePage() {
         if (active) setGoalLoading(false);
       });
     return () => { active = false; };
-  }, [activeViewTab, activeSpace?.id, client]);
+  }, [activeViewTab, activeSpace?.id, client, membershipOnly]);
 
   const handleGoalSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -199,11 +211,19 @@ export default function SpaceHomePage() {
         </div>
       </header>
 
-      {loadState === 'loading' && (
+      {desktop && (
+        <CompanySpaceJoinForm client={client} onConfirmed={space => {
+          setConfirmedSpaces(current => [...current.filter(org => org.id !== space.id), space]);
+          setSelectedId(space.id);
+          setActiveViewTab('overview');
+        }} />
+      )}
+
+      {loadState === 'loading' && !activeSpace && (
         <p role="status" className="text-sm text-muted-foreground">Loading space…</p>
       )}
 
-      {loadState === 'offline' && (
+      {loadState === 'offline' && !activeSpace && (
         <section role="status" className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
           <h2 className="font-semibold text-foreground">Daemon not connected</h2>
           <p className="mt-1">Connect your local daemon to load personal and organization spaces, apps, and storage usage.</p>
@@ -215,7 +235,7 @@ export default function SpaceHomePage() {
         </section>
       )}
 
-      {loadState === 'ready' && activeSpace && (
+      {activeSpace && (
         <>
           <section aria-label="Space switcher" className="flex flex-wrap gap-2" role="tablist">
             {spaces.map((space) => {
@@ -243,6 +263,10 @@ export default function SpaceHomePage() {
             })}
           </section>
 
+          {membershipOnly ? (
+            <p className="text-sm text-muted-foreground">Company membership confirmed. Space details are unavailable.</p>
+          ) : (
+            <>
           <nav aria-label="Space view tabs" className="flex flex-wrap gap-2 border-b border-border pb-2" role="tablist">
             <button
               type="button"
@@ -672,6 +696,8 @@ export default function SpaceHomePage() {
               </article>
             )}
           </section>
+            </>
+          )}
             </>
           )}
         </>

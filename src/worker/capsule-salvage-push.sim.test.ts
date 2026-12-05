@@ -7,9 +7,9 @@
 //   B1 background subagents: one finishes after two polls, one stays past the wait → follow-up turn names both
 //   B2 only a capsule child waits · policy literals from the repo YAML
 import { expect, test } from 'bun:test';
-import type { ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { endAfterSalvage, loadSalvagePushPolicy, needsSalvagePush, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
@@ -41,6 +41,66 @@ function fakeOps(state: { dirty: boolean; ahead: number; pushFails?: boolean }) 
   return { ops, calls, prs };
 }
 const end = (state: 'done' | 'blocked' | 'budget', reason: string) => ({ state, turns: 1, sessionId: 'S1', reply: 'r', reason });
+
+test('real git preserves a dirty capsule diff in the pushed salvage branch', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'salvage-real-'));
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git(dir, 'init', '--bare', remote);
+    git(dir, 'clone', remote, work);
+    git(work, 'config', 'user.name', 'Test');
+    git(work, 'config', 'user.email', 'test@example.invalid');
+    writeFileSync(join(work, 'source.txt'), 'before\n');
+    git(work, 'add', 'source.txt');
+    git(work, 'commit', '-m', 'base');
+    const base = git(work, 'rev-parse', 'HEAD').trim();
+    git(work, 'push', 'origin', 'HEAD:refs/heads/main');
+    git(work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    writeFileSync(join(work, 'source.txt'), 'after\n');
+    const originalDiff = git(work, 'diff', 'HEAD');
+    const outcome = end('blocked', 'done without artifact: no PR named');
+    const result = salvagePush({ id: 'real', goal: 'preserve work', baseSha: base, end: outcome, policy: SP, ops: {
+      git: (args) => git(work, ...args),
+      openDraftPr: () => 'https://example.invalid/draft/1',
+    } });
+    expect(result.pushed).toBe(true);
+    expect(git(dir, '--git-dir', remote, 'diff', base, 'refs/heads/capsule/real')).toBe(originalDiff);
+    expect(endAfterSalvage(outcome, result).state).toBe('done');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real git push failure keeps the capsule commit for recovery', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'salvage-reject-'));
+  const work = join(dir, 'work');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git(dir, 'init', work);
+    git(work, 'config', 'user.name', 'Test');
+    git(work, 'config', 'user.email', 'test@example.invalid');
+    writeFileSync(join(work, 'source.txt'), 'before\n');
+    git(work, 'add', 'source.txt');
+    git(work, 'commit', '-m', 'base');
+    const base = git(work, 'rev-parse', 'HEAD').trim();
+    git(work, 'remote', 'add', 'origin', join(dir, 'missing.git'));
+    writeFileSync(join(work, 'source.txt'), 'after\n');
+    const originalDiff = git(work, 'diff', 'HEAD');
+    const outcome = end('budget', 'tool cap');
+    const result = salvagePush({ id: 'reject', goal: 'preserve work', baseSha: base, end: outcome, policy: SP, ops: {
+      git: (args) => git(work, ...args),
+      openDraftPr: () => { throw new Error('must not open PR after push failure'); },
+    } });
+    expect(result.pushed).toBe(false);
+    expect(result.line).toContain('salvage push failed:');
+    expect(git(work, 'diff', base, 'HEAD')).toBe(originalDiff);
+    expect(endAfterSalvage(outcome, result).state).toBe('budget');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('S1 done without its PR, uncommitted green work → commit · push capsule/<id> · draft PR → done WITH that PR', () => {
   const f = fakeOps({ dirty: true, ahead: 0 });

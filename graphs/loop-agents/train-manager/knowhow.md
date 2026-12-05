@@ -49,3 +49,15 @@
 - 종류: playbook
 - 검증: 2026-11-29 참 (src/kit/pr-aging/pr-aging.test.ts PR triage 시뮬 엣지)
 - 출처: 대표 11-29 21:4x · 상태: active
+
+## K-TRAIN-MANAGER-DUTY-TICK 틱이 늦으면 다시 틱 — 착지 판단은 대리하지 않는다 (2026-12-05)
+- 의무: tick · lane-order (homeostasis) · 대리 없음(착지 판단은 결정적 플레이북이 아니다).
+- 증상: last-tick.json 30분+ 정지 · lane-order.json 2시간+ 정지인데 틱도 멈춤.
+- 먼저 볼 것: eln loop homeostasis status train-manager · eln loop trigger fires train-manager-agent.
+- 처방(힐링): 안쪽 와치독이 멈춘 턴을 끊고 재틱 → 재기동(최대 횟수) → 사람 카드 한 장.
+- 하지 말 것: 착지 동결 없음 · 직접 머지 금지.
+- 올릴 곳: 사람 카드(텔레그램) · COS 다이제스트 한 줄.
+- 재는 명령: eln loop homeostasis status train-manager
+- 종류: playbook
+- 검증: 2026-12-05 참
+- 출처: 대표 12-05 08:31 · 상태: active

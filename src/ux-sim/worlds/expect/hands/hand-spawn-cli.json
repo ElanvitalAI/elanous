@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-SPAWN-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-04 HAND-SPAWN-CLI",
+      "reason": "spawnHand (the code `eln hand spawn` runs) opens one hand on a federation-declared host with no tty and types the first line itself, leaves a seat-registry row plus a federation.yaml seat and HND space entry, launches it with the API keys and the OAuth token stripped, passes the gate and the real first-screen classifier, and holds a work-ledger claim of a real cell; an undeclared host, a residual key env and a credits-mode screen each refuse with nothing opened."
+    }
+  }
+}

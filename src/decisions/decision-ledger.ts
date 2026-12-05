@@ -137,7 +137,12 @@ function validate(input: RaiseInput, historical = false): RaiseInput {
     }
   }
   if (!Array.isArray(input.options) || (input.options.length < 2 && !(historical && input.options.length === 0))) throw new Error('at least two options required');
-  const options = input.options.map(o => ({ key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')) }));
+  const options = input.options.map(o => {
+    if (o.reasons !== undefined && (!Array.isArray(o.reasons) || !o.reasons.length || o.reasons.length > 6)) throw new Error('option reasons must be a list of 1..6 chips');
+    const reasons = o.reasons?.map(r => { const t = safe(single(r, 'option reason')); if (Array.from(t).length > 40) throw new Error('option reason chip exceeds 40 characters'); return t; });
+    const defaultReason = o.defaultReason === undefined ? undefined : (() => { const t = safe(single(o.defaultReason, 'option default reason')); if (Array.from(t).length > 300) throw new Error('option default reason exceeds 300 characters'); return t; })();
+    return { key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')), ...(reasons ? { reasons } : {}), ...(defaultReason ? { defaultReason } : {}) };
+  });
   if (options.some(o => !/^[a-z]$/.test(o.key)) || new Set(options.map(o => o.key)).size !== options.length) throw new Error('option keys must be unique lowercase letters');
   const recommendation = 'skipped' in input.recommendation
     ? { skipped: true as const, reason: safe(single(input.recommendation.reason, 'skip reason')) }

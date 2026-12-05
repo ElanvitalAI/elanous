@@ -16,8 +16,10 @@ function selfUpdateOutputTail(output: string): string {
   return Array.from(lines.join('\n')).slice(-20_000).join('');
 }
 
+const SELF_UPDATE_REASON_TAIL_CHARS = 4_000;
+
 function selfUpdateReasonTail(tail: string): string {
-  return Array.from(tail).slice(-4_000).join('');
+  return Array.from(tail).slice(-SELF_UPDATE_REASON_TAIL_CHARS).join('');
 }
 
 export interface SelfUpdateOptions {
@@ -443,7 +445,7 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
   catch (error) { return restore(`설치기 예외(${String(error).slice(0, 200)})`, null); }
   const after = readInstallRecord(root);
   const versionName = versionDirName(after?.versionDir);
-  if (result.status !== 0) return restore(`설치기 실패(rc=${result.status}: ${result.stderr.slice(0, 200)})`, versionName);
+  if (result.status !== 0) return restore(`Installer failed (exit code ${result.status}): ${selfUpdateReasonTail(result.stderr.trimEnd())}`, versionName);
   if (!versionName || !installEntryExists(root, versionName)) return restore('빈 판(진입 파일 없음)', versionName);
   // A version nexus cannot serve the PWA from is not switched to: headless boot refuses it
   // («setup incomplete: PWA build») and the service manager crash-loops (gcp1 12-03).

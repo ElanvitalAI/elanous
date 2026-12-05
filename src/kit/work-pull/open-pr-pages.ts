@@ -19,14 +19,18 @@ export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: r
   const t: SnapshotTarget = { slug: repo ?? null, ...(target.cwd ? { cwd: target.cwd } : {}) };
   // GH-QUOTA-BURN-1204: this reader is the counter's refresher — GitHub's rate_limit (free) at most once per refresh_sec per host,
   // so the doors' HOLD / pacing gates read a current window without an extra call per gh call.
-  if (policy.rateWindow) { try { currentRateWindow(effectiveInstanceRoot(), Date.now(), policy.rateWindow, liveRateLimitFetch); } catch { /* advice only */ } }
+  if (timeoutMs === undefined && policy.rateWindow) { try { currentRateWindow(effectiveInstanceRoot(), Date.now(), policy.rateWindow, liveRateLimitFetch); } catch { /* advice only */ } }
   try {
-    return readOpenPrSnapshot(t, {
+    const snapshot = readOpenPrSnapshot(t, {
       stateRoot: effectiveInstanceRoot(), now: Date.now, policy, sleep: sleepSync,
-      // The refresh pages the whole list: its own timeout is the policy wait, not the caller's short child budget.
-      timeoutMs: Math.max(timeoutMs ?? 0, policy.snapshot.waitForRefresherSec * 1000),
+      ...(timeoutMs === undefined ? {} : { timeoutMs, totalTimeoutMs: timeoutMs }),
       run: (args, opts) => runGhCliWithResult(args, opts),
-    }).prs;
+    });
+    // A bounded work-pull must not turn missing or out-of-date PRs into permission to reassign.
+    if (timeoutMs !== undefined && (snapshot.source === 'stale' || snapshot.skipped?.length)) {
+      throw new Error('open PR snapshot is stale or incomplete');
+    }
+    return snapshot.prs;
   } catch (e) {
     if (e instanceof GhGovernorRefusal) throw e;
     throw new Error(`gh open PRs: ${e instanceof Error ? e.message : String(e)}`);

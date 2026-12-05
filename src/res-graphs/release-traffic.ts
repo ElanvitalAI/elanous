@@ -23,20 +23,43 @@ import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { hostsByTag, resourceFacts, tryHostTagSchema, type HostTagSchema, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { liveFacts, type Facts } from '../loops/trigger-facts.js';
 
-export const RESERVE: Record<string, number> = { 'msb1': 1, 'aws1': 5 };
-/** Restore value when the window was adopted (baseline unknown) — CEO 11-25 «restore msb1=5». 'aws1': left as is. */
-export const RESTORE_DEFAULT: Record<string, number> = { 'msb1': 5 };
 export const RESERVE_LEAD_MIN = 120;
 export const REHEARSAL_LEAD_MIN = 15;
 export const SLIP_CARD_MIN = 30;
 export const PUBLISH_TIMEOUT_MIN = 120;
 export const ABORT_RESTORE_MIN = 30;
 export const LOCK_STALE_MS = 10 * 60_000;
-const ABSORB_HOST = 'aws1';
-const RELEASE_HOST = 'msb1';
+/** HOSTS-FROM-REGISTRY-TAGS (대표 12-05 15:43 «aws1 하드코드도 문제»): which host is held during the release window and which absorbs
+ *  the rest — the registry tags role:release-host / role:release-absorb (graphs/policies/host-registry.yaml topics.release-traffic),
+ *  with the slot numbers in that topic's params. No tagged absorb host (e.g. the VM was retired) = «absorb offline» → local fallback. */
+export interface TrafficHosts {
+  readonly release: string | null;
+  readonly absorb: string | null;
+  /** reserve-window slots per host */
+  readonly reserve: Readonly<Record<string, number>>;
+  /** restore value when the window was adopted (baseline unknown) */
+  readonly restoreDefault: Readonly<Record<string, number>>;
+  /** slots the absorb host (or its local fallback) takes */
+  readonly absorbSlots: number;
+}
+export function trafficHostsFromRegistry(facts: ResourceFacts, schema: HostTagSchema | null = tryHostTagSchema()): TrafficHosts {
+  const p = schema?.topics['release-traffic']?.params ?? {};
+  const n = (k: string, d: number): number => (typeof p[k] === 'number' && Number.isFinite(p[k]) ? p[k] as number : d);
+  // state:active only (health is the liveness check's job below — an unhealthy absorb host is «offline», not «absent»).
+  const release = hostsByTag('role:release-host health:*', { facts, schema })[0] ?? null;
+  const absorb = hostsByTag('role:release-absorb health:*', { facts, schema }).find(h => h !== release) ?? null;
+  return trafficHostsOf(release, absorb, { releaseSlots: n('release_host_slots', 1), restoreSlots: n('release_host_restore_slots', 5), absorbSlots: n('absorb_slots', 5) });
+}
+/** Pure: the traffic plan for a given release / absorb host pair (sims and tests name the pair; live reads it from the registry). */
+export function trafficHostsOf(release: string | null, absorb: string | null, slots: { releaseSlots: number; restoreSlots: number; absorbSlots: number } = { releaseSlots: 1, restoreSlots: 5, absorbSlots: 5 }): TrafficHosts {
+  const reserve: Record<string, number> = {};
+  if (release) reserve[release] = slots.releaseSlots;
+  if (absorb) reserve[absorb] = slots.absorbSlots;
+  return { release, absorb, reserve, restoreDefault: release ? { [release]: slots.restoreSlots } : {}, absorbSlots: slots.absorbSlots };
+}
 
 export type Phase = 'idle' | 'reserve' | 'restore' | 'abort';
 export interface TrafficState {
@@ -57,6 +80,8 @@ export interface TrafficDeps {
   updateAll: () => boolean;
   card: (body: string, to: string) => void;
   owner: () => string;
+  /** Release / absorb hosts and slot numbers (default: the registry tags via hostFacts — trafficHostsFromRegistry). */
+  hosts?: () => TrafficHosts;
 }
 export interface TickResult {
   outcome: 'ok' | 'busy' | 'fail'; phase: Phase; version: string | null; changes: string[]; cards: string[]; why: string;
@@ -184,6 +209,12 @@ export function trafficTick(d: TrafficDeps): TickResult {
       changes.push(`${host} ${from ?? '∅'}→${to}${d.live ? '' : ' (shadow)'}${ok ? '' : ' FAILED'}`);
       return ok;
     };
+    // HOSTS-FROM-REGISTRY-TAGS: the two hosts come from the registry tags every tick (a retire moves them · no constant).
+    const th = d.hosts ? d.hosts() : trafficHostsFromRegistry(d.hostFacts ? d.hostFacts() : resourceFacts());
+    const NO_ABSORB = '(no role:release-absorb host)';
+    const ABSORB_HOST = th.absorb ?? NO_ABSORB;
+    const RELEASE_HOST = th.release ?? '(no role:release-host host)';
+    const RESERVE = th.reserve; const RESTORE_DEFAULT = th.restoreDefault;
     let failed = false; const failures: string[] = []; // LOOP-EXCEPTION-WATCH: a fail always says why
     const offlineHosts: string[] = [];
     let localFallbackOrder: string[] = [];
@@ -191,17 +222,17 @@ export function trafficTick(d: TrafficDeps): TickResult {
     if (phase === 'reserve') {
       if (st.phase === 'idle' || !st.phase) st.phase = 'reserve';
       const hostFactsSnapshot = d.hostFacts ? d.hostFacts() : null;
-      const absorbLiveness = assessHostLiveness(ABSORB_HOST, hostFactsSnapshot, d.hostUp);
+      const absorbLiveness = th.absorb ? assessHostLiveness(ABSORB_HOST, hostFactsSnapshot, d.hostUp) : { live: false, reason: 'no host tagged role:release-absorb in the registry' };
       const desiredReserve: Record<string, number> = { ...RESERVE };
       if (!absorbLiveness.live) {
         offlineHosts.push(ABSORB_HOST);
-        desiredReserve[ABSORB_HOST] = 0;
+        if (th.absorb) desiredReserve[ABSORB_HOST] = 0;
         localFallbackOrder = rankLocalFallbackHosts(hostFactsSnapshot, d.hostUp);
         const picked = localFallbackOrder.find((h) => h !== RELEASE_HOST) ?? localFallbackOrder[0] ?? null;
         fallbackHost = picked;
         st.fallbackHost = picked;
         if (picked && picked !== RELEASE_HOST) {
-          desiredReserve[picked] = RESERVE[ABSORB_HOST]!;
+          desiredReserve[picked] = th.absorbSlots;
         }
         audit({ host: ABSORB_HOST, offline: true, reason: absorbLiveness.reason, fallbackHost: picked, localFallbackOrder });
         cardOnce(
@@ -247,8 +278,8 @@ export function trafficTick(d: TrafficDeps): TickResult {
             : why;
         if (set(host, want, cur, stepReason)) st.applied[host] = want; else { failed = true; failures.push(`set ${host} pregateSlots ${cur ?? '?'}→${want} failed`); }
       }
-      if (!d.hostUp(RELEASE_HOST)) cardOnce(`down-${RELEASE_HOST}`, `release host ${RELEASE_HOST} is not reachable during the reserve window — release graph needs it; absorb host ${ABSORB_HOST} keeps ${desiredReserve[ABSORB_HOST]} slots.`);
-      const absorb = f[`res.lease.${ABSORB_HOST}.live`];
+      if (th.release && !d.hostUp(RELEASE_HOST)) cardOnce(`down-${RELEASE_HOST}`, `release host ${RELEASE_HOST} is not reachable during the reserve window — release graph needs it; absorb host ${ABSORB_HOST} keeps ${desiredReserve[ABSORB_HOST] ?? 0} slots.`);
+      const absorb = th.absorb ? f[`res.lease.${ABSORB_HOST}.live`] : false;
       if ((absorb !== true || !absorbLiveness.live) && !st.leaseRequested) {
         st.leaseRequested = true;
         const capReason = !absorbLiveness.live

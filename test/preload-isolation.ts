@@ -114,6 +114,7 @@ if (inheritedOperatingRoot) {
   pendingEvents.push(['operating-state-dir-replaced', { inherited: inheritedStateDir }]);
 }
 if (inheritedHarnessRun || inheritedOperatingRoot || !inheritedStateDir) {
+
   const isolated = join(tmpdir(), `elanous-test-global-${process.pid}`);
   mkdirSync(isolated, { recursive: true });
   process.env.ELANOUS_STATE_DIR = isolated;

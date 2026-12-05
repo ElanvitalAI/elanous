@@ -156,7 +156,7 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     assign: (version, cellId, seat, options) => { const done = assignItem(version, cellId, seat, options); return { from: done.from, outcome: done.outcome }; },
     post: mail => {
       const store = openMsgStore();
-      try { return { id: store.post(mail).id }; } finally { store.close(); }
+      try { return { id: store.post({ ...mail, door: 'seat-assign' }).id }; } finally { store.close(); }
     },
     wake: (seat, mailId, from) => wakeRecipient(seat, mailId, { from, kind: 'assign' }),
     pool: () => preapprovedPool(resolveSeatStateRoot()),

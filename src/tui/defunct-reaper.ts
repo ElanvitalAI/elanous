@@ -19,6 +19,7 @@
 // No TUI imports: `exec-in-place.ts` imports `preparePreExecReap` from the loop-watchdog worker thread too.
 
 import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 
 /** Env variable carrying live direct child PIDs across an in-place `execve` restart. */
 export const PRE_EXEC_CHILD_PIDS_ENV = 'ELANOUS_PRE_EXEC_CHILD_PIDS';
@@ -142,9 +143,40 @@ export function parseDirectChildrenPs(psOutput: string, parentPid: number): Dire
   return out;
 }
 
-/** Read direct child processes of `parentPid` via `ps -axo pid,ppid,stat`. Fail-soft on error or win32. */
+/** ELN-TUI-TYPING-LATENCY — Linux reads its own children from /proc (/proc/<pid>/task/<tid>/children ⊕ each child's
+ *  stat): no `ps -ax` of the whole host, which blocked the TUI loop ~100–150 ms every sweep on a busy host (hundreds of
+ *  processes). Null when /proc cannot answer (no CONFIG_PROC_CHILDREN, not Linux) → the `ps` read. */
+export function readDirectChildrenFromProc(parentPid: number, procRoot = '/proc'): DirectChildSnapshot[] | null {
+  if (process.platform !== 'linux' && procRoot === '/proc') return null;
+  try {
+    const pids = new Set<number>();
+    for (const tid of readdirSync(`${procRoot}/${parentPid}/task`)) {
+      for (const token of readFileSync(`${procRoot}/${parentPid}/task/${tid}/children`, 'utf8').split(/\s+/u)) {
+        const pid = Number.parseInt(token, 10);
+        if (Number.isSafeInteger(pid) && pid > 0 && pid !== parentPid) pids.add(pid);
+      }
+    }
+    const out: DirectChildSnapshot[] = [];
+    for (const pid of [...pids].sort((a, b) => a - b)) {
+      let stat: string;
+      try { stat = readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); }
+      catch { continue; } // reaped between the two reads
+      const close = stat.lastIndexOf(')');
+      const state = close >= 0 ? stat.slice(close + 2, close + 3) : '';
+      if (!state) continue;
+      out.push({ pid, stat: state, zombie: state === 'Z' });
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Read direct child processes of `parentPid` (Linux: /proc; else `ps -axo pid,ppid,stat`). Fail-soft on error or win32. */
 export function readDirectChildren(parentPid: number = process.pid): DirectChildSnapshot[] {
   if (process.platform === 'win32' || !Number.isInteger(parentPid) || parentPid <= 0) return [];
+  const fromProc = readDirectChildrenFromProc(parentPid);
+  if (fromProc) return fromProc;
   try {
     const res = spawnSync('ps', ['-axo', 'pid,ppid,stat'], { encoding: 'utf8', timeout: PS_TIMEOUT_MS });
     if (res.status !== 0 || typeof res.stdout !== 'string') return [];

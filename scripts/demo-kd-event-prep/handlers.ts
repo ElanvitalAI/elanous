@@ -14,7 +14,8 @@ import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry, InProcessHandlerResult } from '../../src/graph-runner/in-process-registry.js';
+import { lookupLlmTierSpec } from '../../src/model-tier/llm-tier-map.js';
+import type { InProcessHandler, InProcessHandlerRegistry, InProcessHandlerResult } from '../../src/graph-runner/in-process-registry.js';
 
 export const GRAPH_DIR = resolve(import.meta.dir, '../../graphs/demo/kd-event-prep');
 export const FIXTURE_DIR = join(GRAPH_DIR, 'fixtures');
@@ -138,6 +139,7 @@ export interface Bag {
   laneOf: (node: string) => Lane;
   /** the brain each Elan actually thought with (call=model ref). */
   brainsUsed: Record<string, string[]>;
+  llm?: Pick<typeof import('../../src/llm.js'), 'codexOAuthAvailable' | 'streamLLM'>;
 }
 
 /** Reload what the steps wrote — Elans (LLM nodes) and code nodes share one truth: the files in the run folder. */
@@ -173,7 +175,7 @@ async function think(bag: Bag, lane: Lane, call: string, promptIn: string | read
     if (recorded && existsSync(recorded)) { const text = readFileSync(recorded, 'utf8'); writeFileSync(join(dir, `${call}.out`), text); return text; }
     throw new Error(`replay: no recorded answer for ${elan.id}/${call} (${recorded || 'no --replay dir'})`);
   }
-  const llm = await import('../../src/llm.js');
+  const llm = bag.llm ?? await import('../../src/llm.js');
   const images = (opts.files ?? []).filter((f) => existsSync(f) && /\.(png|jpe?g|webp)$/iu.test(f));
   const content = images.length
     ? [{ type: 'text' as const, text: prompt }, ...images.map((f) => ({ type: 'image' as const,
@@ -181,17 +183,18 @@ async function think(bag: Bag, lane: Lane, call: string, promptIn: string | read
     : prompt;
   const tried: string[] = [];
   for (const ref of elan.brains) {
-    if (ref === 'codex' && !process.env.KD_CODEX_MODEL) {
+    const codexOverride = ref === 'codex' ? process.env.KD_CODEX_MODEL?.trim() : undefined;
+    if (ref === 'codex' && !codexOverride && !llm.codexOAuthAvailable()) {
       tried.push('codex: no codex sign-in on this host');
-      bag.log.emit({ kind: 'signal', lane, note: `${elan.name} brain skip — codex (no codex sign-in on this host · cell KD-MBP-CODEX-LOGIN)`, data: { call, brain: 'codex', skip: 'no-login' } });
+      bag.log.emit({ kind: 'signal', lane, note: `${elan.name} brain skip — codex (no codex sign-in on this host)`, data: { call, brain: 'codex', skip: 'no-login' } });
       continue;
     }
-    const model = ref === 'codex' ? process.env.KD_CODEX_MODEL! : ref;
+    const model = ref === 'codex' ? codexOverride || lookupLlmTierSpec('openai-codex', 'better').model : ref;
     const route = model.startsWith('claude:') ? 'acp:claude-code' : model.startsWith('agy:') ? 'acp:antigravity' : 'native';
     bag.log.emit({ kind: 'signal', lane, note: `${elan.name} thinking — ${call} (${route} · ${model}${images.length ? ` · sees ${images.length} image` : ''})`,
       data: { call, brain: { route, model }, prompt: relative(bag.outDir, join(dir, `${call}.prompt.md`)) } });
     try {
-      const text = await llm.streamLLM([{ role: 'user', content }], () => {}, { model, usageSite: `kd-event-prep:${elan.id}` } as never);
+      const text = await llm.streamLLM([{ role: 'user', content }], () => {}, { model, usageSite: `kd-event-prep:${elan.id}` });
       if (BLOCKED.test(text) || !text.trim()) throw new Error(BLOCKED.test(text) ? text.slice(text.search(BLOCKED)).split('\n').slice(0, 3).join(' ') : 'empty answer');
       writeFileSync(join(dir, `${call}.out`), text);
       writeFileSync(join(dir, `${call}.brain.json`), `${JSON.stringify({ route, model }, null, 2)}\n`);
@@ -234,9 +237,16 @@ async function higgsfield(bag: Bag, lane: Lane, model: string, args: readonly st
   const url = job?.result_url ?? /https:\/\/\S+?\.(?:png|jpg|jpeg|webp|mp4)/u.exec(r.stdout)?.[0];
   if (r.code !== 0 || !url) return { ok: false, credits: 0, need: `higgsfield ${model}: ${(r.stderr || r.stdout).trim().split('\n').at(-1)?.slice(0, 200) ?? 'no result'}` };
   bag.credits += Number.isFinite(credits) ? credits : 0;
-  const res = await fetch(url);
+  let bytes: ArrayBuffer;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return { ok: false, credits, need: `higgsfield ${model}: image download returned HTTP ${res.status}` };
+    bytes = await res.arrayBuffer();
+  } catch {
+    return { ok: false, credits, need: `higgsfield ${model}: image download failed` };
+  }
   mkdirSync(dirname(outFile), { recursive: true });
-  writeFileSync(outFile, Buffer.from(await res.arrayBuffer()));
+  writeFileSync(outFile, Buffer.from(bytes));
   return { ok: true, file: outFile, url, credits: Number.isFinite(credits) ? credits : 0, ...(job?.id ? { jobId: job.id } : {}) };
 }
 
@@ -483,7 +493,7 @@ export function packageIndex(b: Bag, checks: Check[], cover: string): string {
   const r = b.req!; const rel = (p?: string | null) => (p ? relative(join(b.outDir, 'package'), p) : '');
   const pass = checks.filter((c) => c.ok === true).length; const fail = checks.filter((c) => c.ok === false).length; const na = checks.filter((c) => c.ok === null).length;
   const card = (title: string, dept: string, body: string) => `<section class="card"><div class="dept">${esc(dept)}</div><h2>${esc(title)}</h2>${body}</section>`;
-  const img = (p?: string | null) => (p && existsSync(p) ? `<img src="${esc(rel(p))}" alt="">` : '<p class="na">not produced</p>');
+  const img = (p?: string | null, missing = 'not produced') => (p && existsSync(p) ? `<img src="${esc(rel(p))}" alt="">` : `<p class="na">${missing}</p>`);
   const promoMp4 = typeof b.promo?.mp4 === 'string' ? b.promo.mp4 : null;
   return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proposal package — ${esc(r.client)} · ${esc(r.event)}</title>
 <style>body{margin:0;font:15px/1.55 system-ui,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;background:#fbfbfd;color:#1d2751}header{padding:28px 32px;background:#0FA3A3;color:#fff}header h1{margin:0 0 6px;font-size:26px}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:18px;padding:24px 32px}.card{background:#fff;border:1px solid #e3e6ee;border-radius:10px;padding:16px 18px}.card img,.card video{width:100%;border-radius:8px}.dept{font-size:12px;color:#0b7f7f;font-weight:600}.card h2{margin:4px 0 10px;font-size:17px}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #eef0f4;padding:5px 6px;text-align:left;vertical-align:top}.ok{color:#137333}.bad{color:#c5221f}.na{color:#8a90a0}pre{white-space:pre-wrap;font:13px/1.5 inherit;max-height:340px;overflow:auto;background:#f6f7fa;padding:10px;border-radius:8px}</style></head><body>
@@ -492,8 +502,8 @@ export function packageIndex(b: Bag, checks: Check[], cover: string): string {
 ${card('Captain cover note', '공통 · Captain Elan', `<pre>${esc(cover)}</pre>`)}
 ${card('Requirements table', '마이스사업본부 · MICE Elan', `<p><a href="${esc(rel(join(b.outDir, 'mice', 'requirements.md')))}">requirements.md</a> · <a href="${esc(rel(join(b.outDir, 'mice', 'requirements.json')))}">json</a></p><table><tr><td>Booth</td><td>${r.booth.widthM}×${r.booth.depthM} m = ${r.booth.areaM2} ㎡ · ≤ ${r.booth.maxHeightM} m</td></tr><tr><td>Budget</td><td>${krw(r.budgetKrw)} KRW</td></tr><tr><td>Due</td><td>${esc(r.proposalDue)}</td></tr><tr><td>Key message</td><td>${esc(r.keyMessage)}</td></tr></table>`)}
 ${card('Proposal draft', '마이스사업본부 · MICE Elan', `<p><a href="${esc(rel(join(b.outDir, 'mice', 'proposal-draft.md')))}">proposal-draft.md</a></p><pre>${esc((b.proposal ?? '').slice(0, 2400))}</pre>`)}
-${card('Booth image — concept', '디자인사업본부 · Design Elan', img(b.boothV1))}
-${card('Booth image — partial edit', '디자인사업본부 · Design Elan', `${img(b.boothV2)}<p>${esc(b.editNote ?? '')}</p>`)}
+${card('Booth image — concept', '디자인사업본부 · Design Elan', img(b.boothV1, '«no image»'))}
+${card('Booth image — partial edit', '디자인사업본부 · Design Elan', `${img(b.boothV2, '«no image»')}<p>${esc(b.editNote ?? '')}</p>`)}
 ${card('Booth 3D mock-up', '디자인사업본부 · Design Elan', `${img(b.shot3d)}<p><a href="${esc(rel(b.app3d))}">Open the 3D app</a> (drag to rotate)</p>`)}
 ${card('Budget & schedule (Excel, formulas kept)', '행정 · Admin Elan', b.sheet ? `<p><a href="${esc(rel(b.sheet.file))}">budget-schedule.xlsx</a> · <a href="${esc(rel(b.sheet.preview))}">formula preview</a></p><table><tr><td>Total (VAT excl.)</td><td>${krw(b.sheet.total)} KRW</td></tr><tr><td>VAT</td><td>${krw(b.sheet.vat)} KRW</td></tr><tr><td>Formulas</td><td>${b.sheet.formulas} (XLOOKUP · SUMIFS · WORKDAY · IF)</td></tr></table>` : '<p class="na">not produced</p>')}
 ${card('Promo video', '공통 · Promo Elan', promoMp4 && existsSync(promoMp4) ? `<video src="${esc(rel(promoMp4))}" controls poster="${esc(rel(typeof b.promo?.poster === 'string' ? b.promo.poster : ''))}"></video>` : `<p class="na">${esc(String(b.promo?.need ?? 'not produced'))}</p>`)}
@@ -570,7 +580,7 @@ export function createKdHandlers(bag: Bag): InProcessHandlerRegistry {
     // LLM (sees the image) + tool · 디자인 — the person's edit request (HITL node) or the Elan's own RFP-based pick → partial edit
     'booth-image-edit': async () => {
       const r = req(); const d = dir('design');
-      if (!bag.boothV1) { need('booth-image-edit', 'no concept image to edit (booth-image did not produce one)'); return failed('no concept image'); }
+      if (!bag.boothV1) { need('booth-image-edit', 'no concept image to edit (booth-image did not produce one)'); return ok({ edited: false, reason: 'no concept image' }); }
       const human = existsSync(join(d, 'edit-request.json')) ? JSON.parse(readFileSync(join(d, 'edit-request.json'), 'utf8')) as { text?: string; by?: string } : {};
       if (human.text) handoff('edit-request', 'booth-image-edit', join(d, 'edit-request.json'), `the person's edit request → Design Elan: «${human.text}»`);
       const plan = await thinkJson<{ edit: string; change: string }>(bag, 'design', 'booth-image-edit-plan', [

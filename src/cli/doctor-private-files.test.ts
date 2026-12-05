@@ -21,6 +21,53 @@ function fixture() {
 }
 
 describe('doctor private files', () => {
+  test('honors ELANOUS_STATE_DIR and repairs the owned target of a state directory link', () => {
+    const f = fixture();
+    const stateLink = join(f.root, 'custom-state');
+    try {
+      symlinkSync(f.configDir, stateLink);
+      const deps = { home: f.root, env: { ELANOUS_STATE_DIR: stateLink }, cacheDir: join(f.root, 'missing-cache') };
+      expect(planDoctorFixes(deps).items).toContainEqual(expect.objectContaining({
+        id: 'private-files', path: stateLink, status: 'fixable',
+      }));
+      const result = applyDoctorFixes(deps, true, new Set(['private-files']));
+      expect(result.exitCode).toBe(0);
+      expect(mode(f.configDir)).toBe(0o700);
+      expect(lstatSync(stateLink).isSymbolicLink()).toBe(true);
+    } finally { f.cleanup(); }
+  });
+
+  test('reports a state link to a file as a manual item and still plans PATH setup', () => {
+    const f = fixture();
+    const stateLink = join(f.root, 'file-link');
+    try {
+      symlinkSync(join(f.configDir, 'config.json'), stateLink);
+      const plan = planDoctorFixes({
+        home: f.root, configDir: stateLink, env: { SHELL: '/bin/bash' },
+        readiness: { platform: 'linux', installPrefix: join(f.root, 'install'), pathEntries: [] },
+      });
+      expect(plan.manual).toContainEqual(expect.objectContaining({
+        id: 'private-files', status: 'manual', remedy: 'The state directory link must point to a directory.',
+      }));
+      expect(plan.items).toContainEqual(expect.objectContaining({ id: 'install-path', status: 'fixable' }));
+    } finally { f.cleanup(); }
+  });
+
+  test('records a failed private files probe and continues planning', () => {
+    const f = fixture();
+    try {
+      const plan = planDoctorFixes({
+        home: f.root, configDir: f.configDir, env: { SHELL: '/bin/bash' },
+        readiness: { platform: 'linux', installPrefix: join(f.root, 'install'), pathEntries: [] },
+        readdir: () => { throw new Error('Unable to read state'); },
+      });
+      expect(plan.items).toContainEqual(expect.objectContaining({
+        id: 'private-files', status: 'failed', reason: 'Unable to read state',
+      }));
+      expect(plan.items).toContainEqual(expect.objectContaining({ id: 'install-path', status: 'fixable' }));
+    } finally { f.cleanup(); }
+  });
+
   test('scan uses only names and lstat; fix retains owner bits and never touches unrelated entries', () => {
     const f = fixture();
     const log = spyOn(debug, 'log').mockImplementation(() => {});

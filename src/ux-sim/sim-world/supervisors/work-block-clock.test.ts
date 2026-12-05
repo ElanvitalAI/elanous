@@ -1,7 +1,8 @@
 // WORK-BLOCK-CLOCK sim scene under bun test (seeds 1–5 inside one run) — the pack row in sim-world-supervisors.yaml runs the
 // same module through `eln sim world run supervisors`.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { liveBlockView } from '../../../kit/work-pull/block-view.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
@@ -9,6 +10,20 @@ import { simWorldScenarios } from './work-block-clock.js';
 import { blockClockStage, blockKindRefusal, legacyPullPolicy, parsePullPolicy } from '../../../kit/work-pull/index.js';
 import { buildResumeBlockRow, projectBlockQuestions, summarizeBlockQuestions } from '../../../kit/work-pull/block-question.js';
 import type { CellBlockRow } from '../../../steward/space/cell-block.js';
+import { isAwaitingJudge, syncBlockClock } from '../../../fed-state/block-clock.js';
+import { liveCellLanes } from '../../../steward/space/sources.js';
+import { parseMergeLog } from '../../../release-loop/green-triage.js';
+
+test('judge block protection uses actual merged PR and receipt classification', () => {
+  const lanes = liveCellLanes('0.3.39', [
+    { id: 'MERGED', title: 'merged', status: 'yellow', evidence: 'PR #40000 merged · PREGATE-GREEN/40000-df730c26eafa-minim5' },
+    { id: 'NORMAL', title: 'normal', status: 'yellow', evidence: 'work in progress' },
+  ], { triage: { merged: parseMergeLog(`${'a'.repeat(40)}\tfix: merged (#40000)`), greenLanes: ['40000-df730c26eafa-minim5'] } }).cells;
+  expect(isAwaitingJudge({ cell: 'MERGED', on: 'JUDGE-BUTLER' }, lanes)).toBe(true);
+  expect(isAwaitingJudge({ cell: 'NORMAL', on: 'JUDGE-BUTLER' }, lanes)).toBe(false);
+  expect(isAwaitingJudge({ cell: 'MERGED', on: 'TC' }, lanes)).toBe(false);
+  expect(isAwaitingJudge({ cell: 'MERGED', on: 'JUDGE-BUTLER' }, null)).toBe(true);
+});
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -25,6 +40,43 @@ test('SUP-WORK-BLOCK-CLOCK · seeds 1–5 green', async () => {
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
   const rows = (events.find((e) => e.kind === 'work-block-clock')?.data as { rows: Array<{ seed: number }> }).rows;
   expect(rows.map((r) => r.seed)).toEqual([1, 2, 3, 4, 5]);
+});
+
+test('clock preserves judge waits but releases an ordinary unanswered block', () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'clock-judge-')); dirs.push(stateRoot);
+  const released: string[] = [];
+  const common = { version: '0.4.5', by: 'HAND-1', at: '2026-12-01T00:00:00Z', answered: false };
+  syncBlockClock([
+    { ...common, cell: 'MERGED', on: 'JUDGE-BUTLER', awaitingJudge: true },
+    { ...common, cell: 'UNMERGED', on: 'TC' },
+  ], {
+    stateRoot, now: new Date('2026-12-01T03:00:00Z'),
+    clock: { answerMin: 45, escalateMin: 65, releaseMin: 90, escalateTo: 'OP', escalateLadder: ['OP'], sender: 'BLOCK-CLOCK' },
+    isCoordinator: () => false, coordinatorOf: () => 'OP', post: () => null,
+    release: (b) => { released.push(b.cell); return true; }, note: () => true,
+  });
+  expect(released).toEqual(['UNMERGED']);
+});
+
+test('assignment door retains expired judge waits and releases ordinary blocks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'block-door-')); dirs.push(root);
+  mkdirSync(join(root, 'steward'));
+  const common = { op: 'block', version: '0.4.5', by: 'HAND-1', at: '2026-12-01T00:00:00Z' };
+  const rows = [
+    { ...common, cell: 'MERGED', on: 'JUDGE-BUTLER' },
+    { ...common, cell: 'UNMERGED', on: 'JUDGE-BUTLER' },
+    { ...common, cell: 'OTHER', on: 'TC' },
+  ];
+  writeFileSync(join(root, 'steward', 'cell-blocks.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n'));
+  const clock = { answerMin: 45, escalateMin: 65, releaseMin: 90, escalateTo: 'OP', escalateLadder: ['OP'], sender: 'BLOCK-CLOCK' };
+  const view = liveBlockView('0.4.5', { parentOf: () => 'OP' }, [], root, clock, true, () => ({ MERGED: 'judge', UNMERGED: 'work' }));
+  const now = Date.parse('2026-12-01T03:00:00Z');
+  expect(view.clockOf({ id: 'MERGED' }, now)).toBe('unanswered');
+  expect(view.stateOf({ id: 'MERGED' }, 'HAND-2', now)).not.toBe('ready');
+  expect(view.stateOf({ id: 'UNMERGED' }, 'HAND-2', now)).toBe('ready');
+  expect(view.stateOf({ id: 'OTHER' }, 'HAND-2', now)).toBe('ready');
+  const unavailable = liveBlockView('0.4.5', { parentOf: () => 'OP' }, [], root, clock, true, () => null);
+  expect(unavailable.stateOf({ id: 'MERGED' }, 'HAND-2', now)).not.toBe('ready');
 });
 
 test('block clock stages (literal minutes)', () => {

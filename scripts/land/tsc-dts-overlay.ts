@@ -114,7 +114,7 @@ export function buildOverlay(tree: string, dts: Dts, roots: readonly string[], p
   if (cp.status !== 0) spawnSync('cp', ['-a', `${dts.dir}/.`, dir]);
   // Desktop is outside the land declaration program, but gate roots (including tests) can import it.
   // Preserve its sources and package-local dependencies without making them extra program entries.
-  const sourcePrefixes = [...(opts.sourcePrefixes ?? []), 'apps/desktop/'];
+  const sourcePrefixes = [...(opts.sourcePrefixes ?? []), 'apps/desktop/', 'apps/pwa/'];
   const tracked = git(tree, ['ls-files', '--', ...policy.radius.landRootPrefixes, 'types', ...sourcePrefixes]).split('\n').filter(Boolean);
   const authored: string[] = [];
   const place = (file: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); rmSync(join(dir, file), { force: true }); try { linkSync(join(tree, file), join(dir, file)); } catch { copyFileSync(join(tree, file), join(dir, file)); } };
@@ -132,10 +132,12 @@ export function buildOverlay(tree: string, dts: Dts, roots: readonly string[], p
   const entries = [...new Set(roots)].filter((f) => existsSync(join(tree, f)));
   for (const name of readdirSync(tree)) if (/^tsconfig[^/]*\.json$/.test(name)) copyFileSync(join(tree, name), join(dir, name));
   symlinkSync(join(tree, 'node_modules'), join(dir, 'node_modules'));
-  const desktopModules = join(tree, 'apps/desktop/node_modules');
-  if (existsSync(desktopModules)) {
-    mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
-    symlinkSync(desktopModules, join(dir, 'apps/desktop/node_modules'));
+  for (const app of ['desktop', 'pwa']) {
+    const appModules = join(tree, `apps/${app}/node_modules`);
+    if (existsSync(appModules)) {
+      mkdirSync(join(dir, `apps/${app}`), { recursive: true });
+      symlinkSync(appModules, join(dir, `apps/${app}/node_modules`));
+    }
   }
   // An authored .d.ts joins the overlay only when the extended config's own program has it: types/next-process-env-mirror.d.ts
   // belongs to tsconfig.pwa-env.json alone, and in the root pass it made NODE_ENV required (62 false TS2345 on a test root, #42590).

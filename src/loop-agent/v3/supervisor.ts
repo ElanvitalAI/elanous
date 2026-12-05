@@ -46,7 +46,7 @@ export function cardFromCompiled(card: AgentCard, c: CompiledAgent, orgPath?: st
   const kpi = c.kpis.find(k => k.name === card.kpi.name) ?? c.kpis[0];
   return {
     ...card,
-    supervisor: supervisorSeat(c.supervisor, card.supervisor, orgPath ? { path: orgPath } : {}),
+    supervisor: supervisorSeat(c.supervisor, card.supervisor, orgPath ? { path: orgPath } : {}, c.address),
     goal: c.goal || card.goal,
     kpi: kpi ? { name: kpi.name, target: kpi.target, dir: kpi.dir, unit: kpi.unit || card.kpi.unit } : card.kpi,
     rights: { ...card.rights, maxPerTick: num(p, 'max_per_tick', card.rights.maxPerTick), cooldownMin: num(p, 'cooldown_min', card.rights.cooldownMin) },

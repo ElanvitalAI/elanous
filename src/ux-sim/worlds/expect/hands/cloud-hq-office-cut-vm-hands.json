@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/CLOUD-HQ-OFFICE-CUT-VM-HANDS": {
+      "expect": "red",
+      "reason": "Pure planning functions (detectOfficeCut, planScaleUp, planRelease, detectOfficeReturn, planShrink) pass synthetic checks, but live automation (office-cut.live.ts, guardian trigger recipe, automatic slot-release ledger entries, and office-cut.json receipt persistence) is not implemented on main.",
+      "redReason": "office-cut.live.ts and guardian trigger wiring do not persist occupancy-release ledger entries or office-cut.json receipts automatically"
+    }
+  }
+}

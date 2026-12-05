@@ -188,22 +188,47 @@ export const TEST_FAKE_LLM_DELAY_WHEN_ENV = 'ELANOUS_TEST_FAKE_LLM_DELAY_WHEN';
 
 let toolCallSeq = 0;
 
-/** 마지막(system 꼬리표 제외) 메시지가 사람 발화면 그 글, 도구 결과(또는 사람 아님)면 null. */
-function lastHumanText(messages: LLMMessage[]): string | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const last = messages[i]!;
-    if (last.role === 'system') continue;
-    if (last.role !== 'user') return null;
-    if (typeof last.content === 'string') return last.content;
-    if (last.content.some((block) => block.type === 'tool_result')) return null;
-    return last.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
-  }
-  return null;
+export const PREPARATION_PROMPT_PREFIX = 'Prepare the result contract and six-level evidence ladder together in this single preparation call.';
+export const PREPARATION_USAGE_SITE = 'research-turn-preparation';
+
+/** Index of the newest non-system message — trailing `role === 'system'` notices (routing fallback / deferred tools) sit after the human prompt or tool result. */
+function lastNonSystemIndex(messages: readonly LLMMessage[]): number {
+  let i = messages.length - 1;
+  while (i >= 0 && messages[i]!.role === 'system') i -= 1;
+  return i;
+}
+
+/** Newest non-system user message text, or null for non-user / tool_result messages. Keeps preparation prompts intact for SCRIPT_SKIP_WHEN and FAIL_WHEN. */
+function lastHumanText(messages: readonly LLMMessage[]): string | null {
+  const idx = lastNonSystemIndex(messages);
+  if (idx < 0) return null;
+  const last = messages[idx]!;
+  if (last.role !== 'user') return null;
+  if (typeof last.content === 'string') return last.content;
+  if (last.content.some((block) => block.type === 'tool_result')) return null;
+  return last.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+}
+
+function isPreparationPrompt(messages: readonly LLMMessage[], opts?: LLMOpts): boolean {
+  if (opts?.usageSite !== PREPARATION_USAGE_SITE) return false;
+  const raw = lastHumanText(messages);
+  return raw !== null && raw.startsWith(PREPARATION_PROMPT_PREFIX);
+}
+
+/** Same as lastHumanText, but excludes internal result-contract preparation prompts so tool/delay scripts target the turn itself. */
+function lastTurnHumanText(messages: readonly LLMMessage[], opts?: LLMOpts): string | null {
+  return isPreparationPrompt(messages, opts) ? null : lastHumanText(messages);
+}
+
+function shouldScriptDelay(messages: readonly LLMMessage[], opts?: LLMOpts): boolean {
+  if (isPreparationPrompt(messages, opts)) return false;
+  const when = process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV];
+  return !when || (lastTurnHumanText(messages, opts) ?? '').includes(when);
 }
 
 /** `[{"when":"<marker>","parallel":[{"name":…,"args":…}, …]}]` — several tool calls in ONE assistant message (a real parallel batch),
  *  answered for a person's message that carries the marker. Results come back as the next turn's tool results, then the fixed reply. */
-function scriptedParallelCalls(messages: LLMMessage[]): LLMStreamEvent[] | null {
+function scriptedParallelCalls(messages: LLMMessage[], opts?: LLMOpts): LLMStreamEvent[] | null {
   const raw = process.env[TEST_FAKE_LLM_TOOL_CALL_ENV];
   if (!raw) return null;
   let rules: Array<{ when?: unknown; parallel?: unknown }>;
@@ -211,7 +236,7 @@ function scriptedParallelCalls(messages: LLMMessage[]): LLMStreamEvent[] | null 
     const parsed = JSON.parse(raw) as typeof rules[number] | typeof rules;
     rules = Array.isArray(parsed) ? parsed : [parsed];
   } catch { return null; }
-  const text = lastHumanText(messages);
+  const text = lastTurnHumanText(messages, opts);
   if (text === null) return null;
   for (const rule of rules) {
     if (typeof rule?.when !== 'string' || !Array.isArray(rule.parallel) || !text.includes(rule.when)) continue;
@@ -225,7 +250,7 @@ function scriptedParallelCalls(messages: LLMMessage[]): LLMStreamEvent[] | null 
   return null;
 }
 
-function scriptedToolCall(messages: LLMMessage[]): LLMStreamEvent | null {
+function scriptedToolCall(messages: LLMMessage[], opts?: LLMOpts): LLMStreamEvent | null {
   const raw = process.env[TEST_FAKE_LLM_TOOL_CALL_ENV];
   if (!raw) return null;
   type ToolRule = { when?: unknown; name?: unknown; args?: unknown; after?: { name?: unknown; args?: unknown };
@@ -244,7 +269,7 @@ function scriptedToolCall(messages: LLMMessage[]): LLMStreamEvent | null {
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index]!;
       if (message.role !== 'user') continue;
-      const text = lastHumanText([message]);
+      const text = lastTurnHumanText([message], opts);
       if (text === null) continue;
       promptIndex = index;
       promptText = text;
@@ -289,12 +314,14 @@ function scriptedToolCall(messages: LLMMessage[]): LLMStreamEvent | null {
     return { type: 'tool_call', id: `call_fake_llm_tool_${++toolCallSeq}_sequence_${completedCalls}`, name: next.name as string, args };
   }
   if (typeof spec.name !== 'string') continue;
-  const text = lastHumanText(messages);
+  const idx = lastNonSystemIndex(messages);
+  const rawHuman = lastHumanText(messages);
+  const text = lastTurnHumanText(messages, opts);
   let selectedName: string = spec.name;
   let selectedArgs: unknown = spec.args;
-  if (text === null) {
-    const prior = messages.at(-2);
-    const result = messages.at(-1);
+  if (rawHuman === null) {
+    const prior = idx >= 1 ? messages[idx - 1] : undefined;
+    const result = idx >= 0 ? messages[idx] : undefined;
     const after = spec.after;
     if (!after || typeof after.name !== 'string'
       || prior?.role !== 'assistant' || !Array.isArray(prior.content)
@@ -303,7 +330,7 @@ function scriptedToolCall(messages: LLMMessage[]): LLMStreamEvent | null {
       || !result.content.some(block => block.type === 'tool_result')) continue;
     selectedName = after.name;
     selectedArgs = after.args;
-  } else if (!text.includes(spec.when)) continue;
+  } else if (text === null || !text.includes(spec.when)) continue;
   const args = selectedArgs && typeof selectedArgs === 'object' ? { ...selectedArgs as Record<string, unknown> } : {};
   if (args.taskId === '$humanTaskId') {
     const match = text?.match(/\btaskId=([A-Za-z0-9_-]+)/);
@@ -315,11 +342,10 @@ function scriptedToolCall(messages: LLMMessage[]): LLMStreamEvent | null {
   return null;
 }
 
-async function scriptedDelay(messages: LLMMessage[], signal?: AbortSignal): Promise<boolean> {
+async function scriptedDelay(messages: LLMMessage[], opts?: LLMOpts): Promise<boolean> {
+  const signal = opts?.signal;
   const ms = Number(process.env[TEST_FAKE_LLM_DELAY_MS_ENV] ?? 0);
-  if (!Number.isFinite(ms) || ms <= 0) return !signal?.aborted;
-  const when = process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV];
-  if (when && !(lastHumanText(messages) ?? '').includes(when)) return !signal?.aborted;
+  if (!Number.isFinite(ms) || ms <= 0 || !shouldScriptDelay(messages, opts)) return !signal?.aborted;
   if (signal?.aborted) return false;
   return await new Promise<boolean>((resolve) => {
     const finish = (completed: boolean) => {
@@ -341,7 +367,7 @@ export const testFakeLlmProvider: LLMProvider = {
   async *chat(messages: LLMMessage[], _opts?: LLMOpts): AsyncGenerator<string, void, unknown> {
     captureRequest(messages);
     consumeScriptStep(messages);
-    if (!await scriptedDelay(messages, _opts?.signal)) return;
+    if (!await scriptedDelay(messages, _opts)) return;
     yield testFakeLlmResponse(messages);
   },
   async *streamChat(messages: LLMMessage[], _opts?: LLMOpts): AsyncGenerator<LLMStreamEvent, void, unknown> {
@@ -353,9 +379,8 @@ export const testFakeLlmProvider: LLMProvider = {
     // alive without triggering the production stream-idle watchdog.
     const tickMs = Number(process.env.ELANOUS_TEST_FAKE_LLM_HEARTBEAT_MS ?? 0);
     const durationMs = Number(process.env[TEST_FAKE_LLM_DELAY_MS_ENV] ?? 0);
-    const when = process.env[TEST_FAKE_LLM_DELAY_WHEN_ENV];
     if (Number.isFinite(tickMs) && tickMs > 0 && Number.isFinite(durationMs) && durationMs > 0
-      && (!when || (lastHumanText(messages) ?? '').includes(when))) {
+      && shouldScriptDelay(messages, _opts)) {
       const deadline = Date.now() + durationMs;
       while (Date.now() < deadline) {
         if (_opts?.signal?.aborted) return;
@@ -373,7 +398,7 @@ export const testFakeLlmProvider: LLMProvider = {
         });
         if (!completed) return;
       }
-    } else if (!await scriptedDelay(messages, _opts?.signal)) return;
+    } else if (!await scriptedDelay(messages, _opts)) return;
     if (step?.startsWith('stall:')) {
       yield { type: 'text', delta: step.slice('stall:'.length) };
       const signal = _opts?.signal;
@@ -381,9 +406,9 @@ export const testFakeLlmProvider: LLMProvider = {
       else if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
       return;
     }
-    const parallelBatch = scriptedParallelCalls(messages);
+    const parallelBatch = scriptedParallelCalls(messages, _opts);
     if (parallelBatch) { for (const batchCall of parallelBatch) yield batchCall; return; }
-    const call = scriptedToolCall(messages);
+    const call = scriptedToolCall(messages, _opts);
     if (call) { yield call; return; }
     const chunks = responseChunks(testFakeLlmResponse(messages));
     const rawChunkDelay = process.env[TEST_FAKE_LLM_CHUNK_DELAY_MS_ENV];

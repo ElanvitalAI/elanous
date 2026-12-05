@@ -19,7 +19,7 @@ import { debug } from '../debug/log.js';
 import { resolveFreshGrokCredential } from '../grok/credential.js';
 import { memoryQuantityBytes } from '../task-orchestrator/surfaces/pod-lease.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
-import { shellQuote } from './task-hand.js';
+import { shellQuote } from './shell-quote.js';
 import type { ProviderAccessMirror } from '../oauth/provider-access-mirror.js';
 
 /** `taskAgent.parentHost` 설정 칸. */

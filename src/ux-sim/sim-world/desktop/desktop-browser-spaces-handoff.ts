@@ -93,6 +93,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       check(`${reason} handoff`, { mode: handoff?.mode, reason: handoff?.reason, blocked },
         { mode: 'handed-off', reason, blocked: ['handed-off', 'handed-off', 'handed-off', 'handed-off'] });
+      // Inject a rejected human login/OTP: the wall remains, and no Done is emitted.
+      // These are real pane actions, not a simulated policy result.
+      const failedAuth = [];
+      for (const action of ['open', 'snapshot', 'click', 'type', 'evaluate', 'fill', 'takeover'] as const) {
+        failedAuth.push(await refusal(pane.agentAction(action, { url: 'https://account.example/private', selector: 'a', text: 'x', expression: 'document.title' })));
+      }
+      check(`${reason} rejected authentication blocks progression`, { blocked: failedAuth, loads: tab.loads },
+        { blocked: Array(7).fill('handed-off'), loads: ['https://account.example/'] });
+      // A mistaken Done is not proof of authentication. Probe the actual takeover path
+      // separately so its failure cannot be concealed by the successful recovery below.
+      const premature = rig(ctx.universeRoot);
+      const pending = premature.pane.agentAction('open', { url: 'https://account.example/' });
+      premature.views[1]!.wall = { ...tab.wall };
+      await pending;
+      premature.views[0]!.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://done');
+      const earlyTakeover = await refusal(premature.pane.agentAction('takeover', {}));
+      const earlyRead = await refusal(premature.pane.agentAction('snapshot', {}));
+      check(`${reason} premature Done cannot bypass failed authentication`, { earlyTakeover, earlyRead },
+        { earlyTakeover: 'handed-off', earlyRead: 'handed-off' });
       tab.wall = { passwordFields: 0, otpFields: 0, frameUrls: [] };
       views[0]!.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://done');
       const beforeTakeover = await refusal(pane.agentAction('snapshot', {}));

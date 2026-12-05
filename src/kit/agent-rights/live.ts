@@ -120,9 +120,11 @@ export function evaluateVmBudgetGuard(
   return { deny: false };
 }
 
-/** `~` → home · `{state}` → this universe's state root · `{seat-state}` → the HQ seat-state root (seat-identity) — the profile YAML names no absolute path. */
+/** `~` → home · `{state}` → this universe's state root · `{hq-repo}` → the HQ repository · `{seat-state}` → the HQ seat-state root (seat-identity) — the profile YAML names no absolute path. */
 const expandIn = (stateRoot: string, p: string): string => {
   if (p.startsWith('{state}')) return join(stateRoot, p.slice('{state}'.length));
+  // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: `{hq-repo}` → the HQ repository (the profile's run cwd)
+  if (p.startsWith('{hq-repo}')) return join((require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR, p.slice('{hq-repo}'.length));
   if (p.startsWith('{seat-state}')) return join((require('../../seat/seat-identity.js') as typeof import('../../seat/seat-identity.js')).seatStateRoot(), p.slice('{seat-state}'.length));
   return p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p;
 };
@@ -150,8 +152,10 @@ export function liveProfilePorts(
   const sources = opts.sshHosts ?? ['els-hosts', 'hq-standby'];
   const expand = (p: string): string => expandIn(stateRoot, p);
   return {
-    exec(argv, timeoutMs) {
-      const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); // not-policy: output buffer bound
+    exec(argv, timeoutMs, cwd) {
+      // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the profile's cwd (expanded) when it exists — else the process cwd (never a spawn failure)
+      const dir = cwd ? expand(cwd) : null;
+      const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: timeoutMs, ...(dir && existsSync(dir) ? { cwd: dir } : {}), maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); // not-policy: output buffer bound
       const out = `${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}${r.error ? `\n${r.error.message}` : ''}`;
       return { rc: r.error || r.signal ? null : r.status, out };
     },

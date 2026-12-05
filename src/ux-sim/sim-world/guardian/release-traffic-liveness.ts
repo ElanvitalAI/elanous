@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import type { ResourceFacts } from '../../../kit/resource-facts/types.js';
-import { readAudit, RESERVE, trafficTick } from '../../../res-graphs/release-traffic.js';
+import { readAudit, trafficHostsOf, trafficTick } from '../../../res-graphs/release-traffic.js';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 interface GuardianTrafficLivenessUniverse {
@@ -63,6 +63,9 @@ async function runGuardianTrafficHostLiveness(
   const env = ctx.device<GuardianTrafficLivenessUniverse>('GRD-TRAFFIC-LIVENESS-UNIVERSE');
   const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
+  // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
+  const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
+  const RESERVE = trafficHosts.reserve;
   const reserveAbsorbTarget = RESERVE[absorbHost]!;
   const releaseTarget = RESERVE[localFirst!]!;
 
@@ -86,6 +89,7 @@ async function runGuardianTrafficHostLiveness(
   const capAsks: string[] = [];
 
   const runTick = () => trafficTick({
+    hosts: () => trafficHosts,
     root: env.root,
     live: true,
     now: () => clock,

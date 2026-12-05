@@ -1574,7 +1574,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       rmSync(join(root, 'current'), { force: true });
       symlinkSync(`versions/${name}`, join(root, 'current'));
       // install.sh moves current first (ln -sfn) and can fail afterwards, before writing install.json.
-      if (opts.failAfterRelink) return { status: 1, stderr: 'package.json unreadable' };
+      if (opts.failAfterRelink) return { status: 1, stderr: `Installer started\n${'Progress output\n'.repeat(500)}Bootstrap failed: config directory is not a directory\n` };
       writeFileSync(join(root, 'install.json'), JSON.stringify({ version: '0.2.16-dev.0', versionDir: `versions/${name}`, source: checkout, installedAt: '2026-10-06T00:00:00.000Z', commit: sha12 }));
       return { status: 0, stderr: '' };
     },
@@ -1692,7 +1692,9 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     try {
       const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { empty: true, failAfterRelink: true }));
       expect(result.exitCode).toBe(1);
-      expect(result.reason).toContain('설치기 실패');
+      expect(result.reason).toContain('Installer failed (exit code 1)');
+      expect(result.reason).toContain('Bootstrap failed: config directory is not a directory');
+      expect(result.reason).not.toContain('Installer started');
       expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa', commit: 'aaaaaaaaaaaa' });
     } finally { rmSync(root, { recursive: true, force: true }); }

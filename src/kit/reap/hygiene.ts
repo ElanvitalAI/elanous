@@ -637,7 +637,8 @@ export function collectLinuxProcCwdPaths(io: {
   return cwds;
 }
 
-function defaultResolveBusyPaths(): readonly string[] {
+/** Live busy entries (every process argv ⊕ every process cwd) — throws when a living cwd cannot be read (fail-closed). */
+export function defaultResolveBusyPaths(): readonly string[] {
   const entries: string[] = [];
   const psStdout = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   for (const line of psStdout.split(/\r?\n/)) {
@@ -665,7 +666,8 @@ const DEFAULT_GIT_WT_DEPS: GitWorktreeHygieneDeps = {
   now: () => new Date(),
 };
 
-function matchesBusyEntry(wtPath: string, entry: string): boolean {
+/** True when a process argv / cwd entry names `wtPath` (or a path under it). */
+export function matchesBusyEntry(wtPath: string, entry: string): boolean {
   if (entry === wtPath || entry.startsWith(`${wtPath}/`)) return true;
   let from = 0;
   while (from <= entry.length - wtPath.length) {

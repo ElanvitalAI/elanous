@@ -11,17 +11,18 @@
 //   creditAccounts[.<provider>] accounts allowed to spend paid credits (absent provider = unrestricted)
 import { hostsFor, isRoutePurpose, ROUTE_PURPOSES, workerHosts } from './route.js';
 import type { ResourceFacts } from './types.js';
+import type { HostProbe } from '../../guardian-agent/hosts.js';
 
 export type FactValue = string | number | boolean | null | readonly unknown[] | Record<string, unknown>;
 
-/** Pure: the value for a key, or undefined when the key is unknown. */
-export function factGet(facts: ResourceFacts, key: string): FactValue | undefined {
+/** The value for a key; hosts.pregate additionally probes disk. */
+export function factGet(facts: ResourceFacts, key: string, probe?: (host: string) => HostProbe): FactValue | undefined {
   const [head, ...rest] = key.split('.');
   const tail = rest.join('.');
   switch (head) {
     case 'hosts':
       if (!tail) return facts.hosts as unknown as readonly unknown[];
-      return isRoutePurpose(tail) ? hostsFor(tail, { facts }) : undefined;
+      return isRoutePurpose(tail) ? hostsFor(tail, { facts, probe }) : undefined;
     case 'workers': return workerHosts({ facts });
     case 'host': return (facts.hosts.find(h => h.host === tail) as unknown as Record<string, unknown>) ?? undefined;
     case 'review':

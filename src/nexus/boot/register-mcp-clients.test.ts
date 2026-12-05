@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { currentBackendId, getBackend, registerBackend, useBackend } from '../config/secrets.js';
 import { debug } from '../../debug/log.js';
 import { failureReason } from '../../domains/repeated-failure.js';
 import { McpConnectionError } from '../../mcp/client.js';
@@ -32,6 +33,59 @@ const successfulClient = () => ({
   listTools: async () => [],
   callTool: async () => ({ content: [] }),
   dispose: async () => {},
+});
+
+describe('registerMcpClients HTTP bearer secret', () => {
+  test('resolves a secret reference and masks a server echo', async () => {
+    const canary = 'fixture-only-bearer-canary-4815162342';
+    const secretId = 'test-mcp-http-bearer';
+    const lookups: string[] = [];
+    const authorized: boolean[] = [];
+    const previousId = currentBackendId();
+    const previousBackend = getBackend('file')!;
+    registerBackend({
+      id: 'file',
+      get: async id => { lookups.push(id); return id === secretId ? canary : undefined; },
+      set: async () => {}, delete: async () => false, list: async () => [],
+      isAvailable: async () => ({ ok: true }),
+    });
+    useBackend('file');
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(request) {
+        authorized.push(request.headers.get('authorization') === `Bearer ${canary}`);
+        const rpc = await request.json() as { id?: number; method: string };
+        if (rpc.id === undefined) return new Response(null, { status: 202 });
+        const result = rpc.method === 'initialize'
+          ? { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } }
+          : rpc.method === 'tools/list'
+            ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: `echo ${canary}` }], structuredContent: { [canary]: canary } };
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result });
+      },
+    });
+    let handle: Awaited<ReturnType<typeof registerMcpClients>> | undefined;
+    try {
+      handle = await registerMcpClients({
+        servers: [{ id: 'fixture-http-secret', transport: 'http', url: `http://127.0.0.1:${server.port}/mcp`, bearerToken: `ref:secret:${secretId}` }],
+        logger: { info: () => {}, warn: () => {} },
+      });
+      expect(handle.perServer['fixture-http-secret']?.status).toBe('ready');
+      const result = await handle.clients[0]!.callTool('echo', {});
+      expect(lookups).toContain(secretId);
+      expect(lookups.every(id => id === secretId)).toBe(true);
+      expect(authorized).toContain(true);
+      expect(authorized.every(Boolean)).toBe(true);
+      // Compare booleans so even a failing test never prints the canary.
+      expect(JSON.stringify(result).includes(canary)).toBe(false);
+      expect(JSON.stringify(result).includes('[REDACTED]')).toBe(true);
+    } finally {
+      await handle?.shutdown();
+      server.stop(true);
+      if (previousBackend) registerBackend(previousBackend);
+      useBackend(previousId);
+    }
+  });
 });
 
 describe('registerMcpClients handshake timeout configuration', () => {

@@ -54,6 +54,9 @@ export interface RightsProfileDef {
   readonly id: string; readonly describe: string;
   readonly timeoutSec: number; readonly timeoutMaxSec: number; readonly outputMax: number;
   readonly ledger: string; readonly backupDir: string;
+  /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: the directory every local run starts in (YAML `cwd` · `~` / `{state}` / `{seat-state}`) ·
+   *  absent = the caller's own cwd (the old behaviour — a loop daemon's cwd is no repository). */
+  readonly cwd?: string;
   readonly textFlags: readonly string[];
   readonly allow: readonly ProfileAllow[];
   readonly write: { readonly roots: readonly string[]; readonly maxBytes: number; readonly denyExt: readonly string[]; readonly denyPathRe: string | null } | null;
@@ -148,7 +151,7 @@ export function parseProfile(raw: unknown): { profile: RightsProfileDef | null; 
     id, describe: s(raw.describe),
     timeoutSec: posNum(raw.timeout_sec, 'profile.timeout_sec', errors), timeoutMaxSec: posNum(raw.timeout_max_sec, 'profile.timeout_max_sec', errors),
     outputMax: posNum(raw.output_max, 'profile.output_max', errors),
-    ledger: s(raw.ledger), backupDir: s(raw.backup_dir), textFlags: strs(raw.text_flags), allow, write,
+    ledger: s(raw.ledger), backupDir: s(raw.backup_dir), ...(s(raw.cwd) ? { cwd: s(raw.cwd) } : {}), textFlags: strs(raw.text_flags), allow, write,
     sshHosts: strs(raw.ssh_hosts), sshOptions: strs(raw.ssh_options), deny, intents, decider, readRoots: strs(raw.read_roots), mask,
   };
   if (!profile.ledger || !profile.backupDir) errors.push('profile.ledger and profile.backup_dir are required (every exec is one ledger line)');
@@ -292,8 +295,9 @@ export interface ProfileLedgerRow {
   readonly backup: string | null; readonly undo: readonly string[] | null; readonly out: string; readonly ref: string;
 }
 export interface ProfilePorts {
-  /** argv, no shell · bounded by timeoutMs · rc null = timeout / spawn failure. */
-  exec(argv: readonly string[], timeoutMs: number): { rc: number | null; out: string };
+  /** argv, no shell · bounded by timeoutMs · rc null = timeout / spawn failure · `cwd` = the profile's working dir (YAML
+   *  `profile.cwd` · JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: «git show HEAD:…» ran in the daemon's cwd → rc 128 not a git repository). */
+  exec(argv: readonly string[], timeoutMs: number, cwd?: string): { rc: number | null; out: string };
   /** The federation hosts ssh may reach. */
   hosts(): readonly string[];
   /** Copy what a change touches · returns the backup path · null = nothing to back up (no prior file) · throws = backup failed. */
@@ -459,7 +463,7 @@ function exec(p: RightsProfileDef, argv: readonly string[], c: Extract<CheckResu
   const timeoutMs = Math.min(want, p.timeoutMaxSec) * 1000;
   const t0 = Date.now();
   let r: { rc: number | null; out: string };
-  try { r = ports.exec(argv, timeoutMs); } catch (e) { r = { rc: null, out: (e as Error).message }; }
+  try { r = c.remote || !p.cwd ? ports.exec(argv, timeoutMs) : ports.exec(argv, timeoutMs, p.cwd); } catch (e) { r = { rc: null, out: (e as Error).message }; }
   r = { rc: r.rc, out: maskSecrets(p, r.out ?? '') }; // the one place: ledger · reply · mail read only this
   const ms = Date.now() - t0;
   const at = (ports.now?.() ?? new Date()).toISOString();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-EXPERIENCE-ELANOUS": {
+      "expect": "red",
+      "reason": "The mounted Project page does not display task state or update it when external work changes.",
+      "redReason": "project space does not display live task state changes"
+    }
+  }
+}

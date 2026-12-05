@@ -88,3 +88,6 @@ export const ELS_AGENTS_ANSWER_PATH = '/v1/els/agents/answer';
 
 /** `GET/POST /v1/space/goals` — MARKET-CORE-GOAL-TAB: Member Space Goal tab runs, evidence cards, and approvals. */
 export const SPACE_GOALS_PATH = '/v1/space/goals';
+
+export const COMPANY_SPACE_JOIN_PATH = '/v1/space/company-code';
+export const MEMBER_ORG_CODE_PATH = '/v1/members/org-code';

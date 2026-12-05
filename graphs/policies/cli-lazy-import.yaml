@@ -71,6 +71,21 @@ commands:
     budget: 700
   - args: [git, rev-parse, HEAD]
     budget: 120
+  # CLI-SPAWN-LIGHT (0.4.6 P0) — the 12-05 gcp1 spawn mix: graph code nodes fire `loop agent|body <id> tick` (~12/min),
+  # every fenced crontab line boots `hq fence` first, supervisors read/write fed-state, the OP dashboard probes `usage`.
+  # Measured on aws2 (sim universe): full tree ~3,960 modules · 2.5–3.3 CPU-s each → light 0.1–1.4 CPU-s.
+  - args: [loop, agent, list, --json]
+    budget: 400
+  - args: [loop, body, watchers-check-agent, show, --json]
+    budget: 400
+  - args: [hq, fence, --role, cron, --, 'true']
+    budget: 200
+  - args: [fed, kpi, --json]
+    budget: 400
+  - args: [usage, runs, --by, model, --since, 1h, --json]
+    budget: 400
+  - args: [usage, cache, --since, 1h, --json]
+    budget: 400
   - args: [--help]
     cached: true          # second run is served from the help cache
     budget: 40

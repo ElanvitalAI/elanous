@@ -1,0 +1,7 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "creative-higgsfield",
+  "version": "0.1.0",
+  "description": "Estimate creative credits and submit and retrieve Higgsfield jobs.",
+  "skills": ["./skills"]
+}

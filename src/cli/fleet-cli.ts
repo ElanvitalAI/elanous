@@ -193,6 +193,31 @@ export function registerFleetCommands(program: Command): void {
       }
       if (result.envelopes.some((e) => e.state === 'failed' || e.state === 'refused' || e.state === 'timeout') || result.worktreesLeft > 0) process.exitCode = 1;
     });
+
+  // UNIFIED-FLEET-POOL — one pool over every body (src/worker/fleet-pool.ts · live world src/worker/fleet-pool-live.ts).
+  const poolCmd = fleetCmd.command('pool').description('One pool for every body — no count cap · bodies join/leave as world rows · preemptible leases');
+  poolCmd
+    .command('run')
+    .description('Run step tasks ({id, shape?, steps, stepSec, payer?}) through one pool over this host ⊕ worker hosts until every task is answered')
+    .requiredOption('--tasks <file>', 'JSON array of step tasks')
+    .requiredOption('--hosts <list>', 'Worker hosts (comma-separated) with a child-harness body each')
+    .option('--join-file <file>', 'YAML list of body rows re-read every tick (append a row to join a body mid-run)')
+    .option('--no-local', 'No in-process body on this host')
+    .option('--json', 'Print the report as JSON')
+    .action(async (opts: { tasks: string; hosts: string; joinFile?: string; local?: boolean; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
+      const { runFleetPool } = await import('../worker/fleet-pool-live.js');
+      const tasks = JSON.parse(readFileSync(opts.tasks, 'utf8')) as import('../worker/fleet-pool-live.js').StepTask[];
+      const hosts = opts.hosts.split(',').map((h) => h.trim()).filter(Boolean);
+      const r = await runFleetPool({ tasks, hosts, ...(opts.joinFile ? { joinFile: opts.joinFile } : {}), local: opts.local !== false,
+        onEvent: (l) => { if (!opts.json) console.log(l); } });
+      if (opts.json) { await writeStdoutJson(JSON.stringify(r, null, 2) + '\n'); }
+      else {
+        const s = r.snapshot;
+        console.log(`tasks ${r.tasks} · wall ${r.wallSec}s (old fixed 11 ≥ ${r.oldCapWallSec}s) · peak ${s.peakLive} · delivered ${s.delivered} · failed ${s.failed} · redispatched ${s.redispatched} · resumed ${s.resumedFromCheckpoint} · duplicates ${s.duplicatesDropped} · leases left ${s.leases.length} · parent tokens ${JSON.stringify(s.parentTokens)}`);
+      }
+      if (r.snapshot.failed > 0 || r.snapshot.leases.length > 0) process.exitCode = 1;
+    });
 }
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?} (or strings), else one goal per non-empty line (# = comment). */

@@ -33,6 +33,14 @@ export function configuredRoleLlm(role = 'coordinator', maxTokens = 900, site = 
 
 export interface LivePorts extends AgentPorts { close(): void }
 
+/** SELF-ESCALATION-GUARD (shared by every loop agent's mail port · #292299 TRAIN-MANAGER → TRAIN-MANAGER «KPI 위반»): a request,
+ *  alert or escalation addressed to its own sender goes one step up graphs/policies/liaison-map.yaml instead (kit/liaison
+ *  liveEscalationTarget). Information (`info` · `status`) to oneself is left alone. Fail-open: the address as given. */
+export function escalationTo(from: string, to: string, kind: string): string {
+  if (kind === 'info' || kind === 'status' || from.trim().toUpperCase() !== to.trim().toUpperCase()) return to;
+  try { return (require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js')).liveEscalationTarget(from, to); } catch { return to; }
+}
+
 export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boolean; speak?: (line: string) => void } = {}): LivePorts {
   const stateRoot = opts.stateRoot ?? liveStateRoot();
   const memory = fileAgentMemory(stateRoot, card.id, card.supervisor);
@@ -42,8 +50,9 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     if (!store) { const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js'); store = m.openMsgStore(m.defaultMsgStorePath()); }
     return store;
   };
-  const mail = (key: string, to: string, body: string, kind = 'request'): number | null => {
+  const mail = (key: string, toRaw: string, body: string, kind = 'request'): number | null => {
     try {
+      const to = escalationTo(card.address, toRaw, kind);
       const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       // LOOP-TAB-PARITY ⓓ: every loop mail leaves as ONE line with an evidence id (voice-line.ts · the provenance key when none is named)
       const { loopVoiceLine } = require('./voice-line.js') as typeof import('./voice-line.js');
@@ -159,7 +168,8 @@ export function livePostResult(stateRoot: string, card: AgentCard | undefined, i
       const { openMsgStore, defaultMsgStorePath } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
       const store = openMsgStore(defaultMsgStorePath());
       try {
-        const w = appendOnce(store, key, () => ({ from: c.address, to, body, kind: kind ?? 'info', intent: 'info', refs: [key.slice(0, 200)] }));
+        const dest = escalationTo(c.address, to, kind ?? 'info');
+        const w = appendOnce(store, key, () => ({ from: c.address, to: dest, body, kind: kind ?? 'info', intent: 'info', refs: [key.slice(0, 200)] }));
         return w.fresh ? w.mail.id : null;
       } finally { store.close(); }
     } catch { return false; }

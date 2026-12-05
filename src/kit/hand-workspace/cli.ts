@@ -52,6 +52,37 @@ export function worldRowsFor(s: HandWorkspaceStatus, hostKey: string, at: string
   ];
 }
 
+/** `gc --worktrees` (HAND-WORKTREE-AGE-HYGIENE · kit reap/hand-wt-age): the host pass · `--last [--detach]` = the guardian's
+ *  harvest (last receipt ⊕ free now) and the next pass started detached. One pass at a time (lock beside the receipt). */
+async function handWorktreeAgeGc(o: { last?: boolean; detach?: boolean; hqRoot?: string; apply?: boolean; json?: boolean }): Promise<void> {
+  const k = await import('../reap/hand-wt-age.js');
+  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+  const { handRoot } = await import('./index.js');
+  const policy = k.loadHandWtAgePolicy();
+  const root = handRoot(o.hqRoot ? { hqRoot: o.hqRoot } : {});
+  const receiptFile = k.handWtAgeReceiptPath(effectiveInstanceRoot());
+  if (o.last) {
+    const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.hqRoot ? ['--hq-root', o.hqRoot] : [])];
+    const a = o.detach ? k.answerAndStart({ root, receiptFile, argv, policy })
+      : { schema: 'hand-wt-age-answer/1' as const, root, freeMbNow: k.liveHandWtAgeDeps.freeMb(root), last: k.readHandWtAgeReceipt(receiptFile), running: k.handWtAgeRunning(receiptFile, policy), started: false };
+    out(o.json, a, () => `${a.root}: free ${a.freeMbNow ?? '?'}MB · last pass ${a.last ? `${a.last.at} ${a.last.mode} removed ${a.last.removed.length} salvaged ${a.last.salvaged.length} freed ${Math.round(a.last.freedBytes / 2 ** 20)}MB` : 'none'}`
+      + `${a.running ? ' · a pass is running' : ''}${a.started ? ' · next pass started' : ''}`);
+    return;
+  }
+  if (o.apply && !k.takeHandWtAgeLock(receiptFile, policy)) {
+    out(o.json, { outcome: 'running', receiptFile }, () => 'another hand worktree pass is running on this host');
+    return;
+  }
+  try {
+    const r = k.runHandWtAge({ root, apply: !!o.apply, policy });
+    if (o.apply) k.writeHandWtAgeReceipt(receiptFile, r);
+    out(o.json, r, () => `${o.apply ? 'removed' : 'would remove'} ${r.removed.length} hand trees (salvaged ${r.salvaged.length}) of ${r.trees} · ${r.mode} mode (cutoff ${r.cutoff})`
+      + ` · kept ${Object.entries(r.kept).map(([w, n]) => `${w} ${n}`).join(' · ') || '0'}${r.caches.length ? ` · caches ${r.caches.length}` : ''}`
+      + ` · free ${r.freeMbBefore ?? '?'} → ${r.freeMbAfter ?? '?'}MB${r.refused ? ` · REFUSED ${r.refused}` : ''}`);
+    if (r.refused) process.exitCode = 1;
+  } finally { if (o.apply) k.dropHandWtAgeLock(receiptFile); }
+}
+
 export function registerHandCommands(program: Command): void {
   const hand = program.command('hand').description('Hand folders (kit hand-workspace · graphs/policies/hand-workspace.yaml): one root per host, <root>/<SEAT>/{work,tmp,logs,worktrees}');
   // HAND-SPAWN-CLI: `eln hand spawn | stop` (kit hand-spawn · graphs/policies/hand-spawn.yaml).
@@ -102,14 +133,23 @@ export function registerHandCommands(program: Command): void {
       try { process.stdout.write(`${handWorktreePath(o.seat, o.id, o.hqRoot ? { hqRoot: o.hqRoot } : {})}\n`); }
       catch (e) { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; }
     });
-  ws.command('gc').description('Stale tmp entries of a seat through the macrophage hygiene pass (window ⊕ emergency disk rule) · dry run unless --apply')
-    .requiredOption('--seat <seat>').option('--apply').option('--json')
-    .action(async (o: { seat: string; apply?: boolean; json?: boolean }) => {
+  ws.command('gc').description('Stale tmp entries of a seat through the macrophage hygiene pass (window ⊕ emergency disk rule) · --worktrees = every hand tree '
+    + 'of this host past its age (macrophage-hygiene.yaml hand_wt_age · dirty → patch under _salvage first · pressure mode prunes build caches) · dry run unless --apply')
+    .option('--seat <seat>', 'the seat whose stale tmp entries go (tmp pass)')
+    .option('--worktrees', 'the host pass over every hand tree under this host\'s hand root (HAND-WORKTREE-AGE-HYGIENE)')
+    .option('--last', 'with --worktrees: print the last pass receipt and free space now (the guardian\'s harvest)')
+    .option('--detach', 'with --worktrees --last: also start the next pass (--apply) detached when none runs')
+    .option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)')
+    .option('--apply').option('--json')
+    .action(async (o: { seat?: string; worktrees?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; apply?: boolean; json?: boolean }) => {
+      if (o.worktrees) { await handWorktreeAgeGc(o); return; }
+      if (!o.seat) { process.stderr.write('hand workspace gc: --seat <seat> (tmp pass) or --worktrees (hand tree age pass)\n'); process.exitCode = 1; return; }
+      const seatName = o.seat;
       const { join } = await import('node:path');
       const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
       const h = await import('../reap/hygiene.js');
       const policy = h.loadMacrophageHygienePolicy();
-      const s = handWorkspaceStatus({ tmpStaleHours: policy.tmpGc.staleAgeHours, seat: o.seat });
+      const s = handWorkspaceStatus({ tmpStaleHours: policy.tmpGc.staleAgeHours, seat: seatName });
       const seat = s.seats[0];
       const tmpEntries = (seat?.staleTmp ?? []).map((e) => ({ path: e.path, ageHours: e.ageHours, bytes: 0 }));
       const usedPct = s.freeMb === null ? 0 : (() => { try { const st = require('node:fs').statfsSync(s.root); return 100 - (Number(st.bavail) / Number(st.blocks)) * 100; } catch { return 0; } })();

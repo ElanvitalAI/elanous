@@ -102,7 +102,7 @@ function collectAgents(repo: string, onto: Ontology): Unit[] {
     const d = (parse(readFileSync(join(dir, file), 'utf8')) ?? {}) as Dict;
     const u = blank(`agent:${id}`, 'agent', id, relative(repo, join(dir, file)));
     const card = isObj(d.card) ? d.card : isObj(d.soul) ? { ...d.soul, subject: d.subject } as Dict : {};
-    u.owner = str(isObj(d.supervisor) ? d.supervisor.duty : d.supervisor);
+    u.owner = str(isObj(d.supervisor) ? d.supervisor.duty ?? (d.supervisor.liaison === 'up' ? 'liaison:up' : undefined) : d.supervisor);
     u.lines = readdirSync(dir).reduce((n, f) => n + lineCount(join(dir, f)), 0);
     u.detectors = [str(card.subject), ...strs(card.wake_events)].flatMap(s => s.split(/\s+·\s+/u)).filter(Boolean);
     u.actions = [...new Set([...strs(card.actions), ...strs(d.actions)])];

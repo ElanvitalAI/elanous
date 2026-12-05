@@ -1,0 +1,21 @@
+schema: 1
+world: graph
+scenarios:
+  - id: VERBS-DEFAULT-WATCH
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-RESEARCH
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-DECIDE
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-MAKE
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-EXECUTE
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-VERIFY
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-REMEMBER
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-UNKNOWN-UNIT
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: VERBS-DEFAULT-FAILED-VERB
+    module: src/ux-sim/sim-world/graph/verbs-by-default.ts

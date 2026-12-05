@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "desktop/DESKTOP-NOTICED-CROSS-PROJECT": {
-      "expect": "red",
-      "reason": "The Home Noticed panel is not connected to cross-project proposals.",
-      "redReason": "Home Noticed does not display cross-project memory proposals"
+      "expect": "green",
+      "reason": "Home Noticed shows a cross-project memory suggestion with source, target and evidence; Use persists it into project B memory, Ignore is learned, and each step is an event line.",
+      "greenSince": "2026-12-05"
     }
   }
 }

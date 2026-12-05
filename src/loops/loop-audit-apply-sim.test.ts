@@ -20,6 +20,7 @@ import { runTrafficNode } from '../res-graphs/release-traffic.js';
 import { runNode, type NodeDeps } from '../res-graphs/res-nodes.js';
 import { loadReservation, markReady } from '../res-graphs/burst.js';
 
+import { resetResourceFactsCache } from '../kit/resource-facts/index.js';
 const REPO = join(import.meta.dir, '..', '..');
 const SEEDS = [1, 2, 3];
 let dir: string; let db: Database; let clock: Date;
@@ -29,7 +30,11 @@ beforeEach(() => {
   mkdirSync(join(dir, 'seat'), { recursive: true });
   db = openTriggerRegistry(join(dir, 'state'));
   clock = new Date('2026-11-26T10:00:00Z');
+  // HOSTS-FROM-REGISTRY-TAGS: a synthetic registry — msb1 tagged role:release-host, aws1 role:release-absorb (no live ledger read).
+  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { msb1: { tags: ['role:release-host'] }, aws1: { tags: ['role:release-absorb'], paidApproved: true } } }));
+  process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json'); process.env.RESOURCE_FACTS_LEDGER = join(dir, 'no-ledger.jsonl'); resetResourceFactsCache();
 });
+afterEach(() => { delete process.env.RESOURCE_FACTS_POLICY; delete process.env.RESOURCE_FACTS_LEDGER; resetResourceFactsCache(); });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const seat = () => join(dir, 'seat'); const state = () => join(dir, 'state'); const resRoot = () => join(seat(), 'RES', 'graph-state');

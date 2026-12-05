@@ -44,7 +44,7 @@ async function run(args: string[], env: NodeJS.ProcessEnv, preload: string[] = [
   const r = await simCli(args, {
     mode: 'spawn', entrypoint: wrapper, injectTestFlag: false, cwd: repo, timeoutMs: 90_000,
     stateRoot: env.ELANOUS_STATE_DIR!, env: { ...env, ELANOUS_STATE_DIR: undefined },
-    allowPaths: [[], ['work'], ['release', 'checklist'], ['side', 'ls'], ['git']],
+    allowPaths: [[], ['work'], ['release', 'checklist'], ['side', 'ls'], ['git'], ['loop', 'agent'], ['loop', 'body'], ['hq', 'fence'], ['fed'], ['usage']],
   });
   let modules: string[] = [];
   try { modules = JSON.parse(readFileSync(out, 'utf8')) as string[]; } catch { /* the guard below reports an empty list */ }

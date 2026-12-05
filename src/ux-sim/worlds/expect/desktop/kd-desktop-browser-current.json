@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KD-DESKTOP-BROWSER-CURRENT": {
+      "expect": "green",
+      "reason": "Desktop built-in browser pins latest stable Electron (45.6.1), reports matching Electron/Chromium versions, configures win32/darwin auto-update channels, and keeps persistent sessions across tabs and OAuth popups.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

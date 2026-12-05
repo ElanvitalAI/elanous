@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CEO-COORDINATOR-DECISION-ROUTING": {
+      "expect": "red",
+      "reason": "After the DSP tick assigns the synthetic cell and the inbox pass runs, the delegated request has seen but no done receipt linking the action.",
+      "redReason": "DSP assignment is not linked to the delegated request by a done receipt"
+    }
+  }
+}

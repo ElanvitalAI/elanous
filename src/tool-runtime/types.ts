@@ -78,6 +78,8 @@ export interface ToolRuntimeContext {
   agentHostTools?: LLMToolSpec[];
   /** Host-selected working directory for an Agent spawned through MCP. */
   agentCwd?: string;
+  /** Trusted workspace for declarative CLI file arguments. */
+  cliToolCwd?: string;
   agentDispatchTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   buildChildToolCatalog?: (cwd: string) => {
     specs: LLMToolSpec[];

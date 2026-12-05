@@ -1,0 +1,15 @@
+# GUARDIAN hygiene class `brain-key` (대표 08:54 §1b · subscription · key · 401) — account switching is 대표 manual (memory: «Claude
+# 전환 = 대표 수동»): the kit scans expiry and sends ONE card with the commands; the brain route itself fails over in uses.yaml.
+playbook_id: guardian-brain-key
+duty: brain-key
+owner: guardian
+recipe: K-GUARDIAN-DUTY-KEYS
+inputs: { warn_h: 48 }
+entry_node: scan
+nodes:
+  - { node_id: scan, op: creds.scan }
+  - { node_id: card, op: card, text: '두뇌·키 교체 필요 — eln loop guardian keys · 재로그인은 대표' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: scan, on: outcome, map: { '*': card } }
+  - { from: card, on: outcome, map: { '*': done } }

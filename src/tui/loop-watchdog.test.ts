@@ -151,3 +151,52 @@ test('worker: an armed hard stall execs the restart argv in place (same pid)', a
     rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+describe('stall phase label (ELN-TUI-TYPING-LATENCY)', () => {
+  function clocked() {
+    let clock = 0;
+    let tick: (() => void) | null = null;
+    const logs: Array<{ event: string } & Record<string, unknown>> = [];
+    const dog = createLoopWatchdog({
+      log: (_category, event, data) => { logs.push({ event, ...data }); },
+      now: () => clock,
+      setIntervalFn: (fn) => { tick = fn; return {}; },
+      clearIntervalFn: () => { tick = null; },
+    });
+    return { dog, logs, advance: (ms: number) => { clock += ms; }, beat: () => tick?.() };
+  }
+
+  test('a block outside every phase after a short render is labelled idle, not the render sub-phase', () => {
+    const h = clocked();
+    h.dog.phase('render:vanish');
+    h.advance(20);
+    h.dog.phase('idle');
+    h.advance(6_980); // the store reload ran outside any named phase
+    h.beat();
+    expect(h.logs).toEqual([{ event: 'stall', ms: 6000, phase: 'idle', consecutive: 1, degraded: false }]);
+  });
+
+  test('a slow store reload is named reload — in-band (its own frame report) and by the heartbeat', () => {
+    const h = clocked();
+    h.dog.phase('reload');
+    h.advance(7_000);
+    h.dog.frame(7_000);
+    h.dog.phase('idle');
+    h.beat();
+    expect(h.logs).toEqual([
+      { event: 'stall', ms: 7000, phase: 'reload', consecutive: 1, degraded: false },
+      { event: 'stall', ms: 6000, phase: 'reload', consecutive: 2, degraded: false },
+    ]);
+  });
+
+  test('a long render between beats is still named by its phase', () => {
+    const h = clocked();
+    h.dog.phase('idle');
+    h.advance(100);
+    h.dog.phase('render:history');
+    h.advance(6_900);
+    h.dog.phase('idle');
+    h.beat();
+    expect(h.logs).toEqual([{ event: 'stall', ms: 6000, phase: 'render:history', consecutive: 1, degraded: false }]);
+  });
+});

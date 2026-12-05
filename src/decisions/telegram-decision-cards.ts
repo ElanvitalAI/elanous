@@ -3,7 +3,7 @@
 import type { TelegramBot, TgCallbackQuery } from '../telegram.js';
 import type { UserConfig } from '../user-config/types.js';
 import { debug } from '../debug/log.js';
-import { DECISION_DATA_PREFIX, DecisionCardService, ghPrReplier, type CardTransport, type CardView } from './decision-cards.js';
+import { DECISION_BATCH_DATA_PREFIX, DECISION_DATA_PREFIX, DecisionCardService, ghPrReplier, loadDecisionCardUi, type CardTransport, type CardView, type DecisionCardUi } from './decision-cards.js';
 import { ensureApprovalSigner } from './approval-signer.js';
 import { decisionSurfaces, decisionTier } from '../work-canvas/hitl.js';
 
@@ -58,6 +58,9 @@ export function attachTelegramDecisionCards(bot: TelegramBot, cfg: UserConfig, o
   try { ensure?.(); }
   catch (error) { debug.log('release.proof', 'ensure-failed', { reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' }); }
   const replyTarget = (cfg.raw?.decisions as { replyGhPr?: unknown } | undefined)?.replyGhPr;
+  // v2 card knobs (graphs/policies/decision-card-ui.yaml) — unreadable = snooze · reminders · batch digest off (the card still works).
+  let ui: DecisionCardUi | null = null;
+  try { ui = loadDecisionCardUi(); } catch (error) { debug.log('decisions.telegram', 'ui-policy-unreadable', { reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' }); }
   const service = opts.service ?? new DecisionCardService({
     transport: telegramTransport(bot, owner),
     ownerIds: [owner],
@@ -65,15 +68,37 @@ export function attachTelegramDecisionCards(bot: TelegramBot, cfg: UserConfig, o
     // Elan ask stays on the desktop (Work card · badge); every decision without a tier keeps today's card.
     sendFilter: (entry) => decisionSurfaces(entry).telegram,
     deferredReason: (entry) => `tier-${decisionTier(entry)}`,
+    ui,
     ...(typeof replyTarget === 'string' && replyTarget ? { replyToRaiser: ghPrReplier(replyTarget) } : {}),
   });
   current = service;
   const unsubscribe = bot.onCallbackQuery(async (q: TgCallbackQuery) => {
-    if (!q.data.startsWith(DECISION_DATA_PREFIX)) return;
-    const outcome = await service.tap(String(q.userId), q.data);
+    const batch = q.data.startsWith(DECISION_BATCH_DATA_PREFIX);
+    if (!batch && !q.data.startsWith(DECISION_DATA_PREFIX)) return;
+    const ctx = q.chatId !== undefined ? { chatId: String(q.chatId) } : {};
+    const outcome = batch ? await service.batchTap(String(q.userId), q.data, ctx) : await service.tap(String(q.userId), q.data, ctx);
     const where = q.chatId !== undefined && q.messageId !== undefined ? { chat: q.chatId, message: q.messageId } : null;
     switch (outcome.kind) {
-      case 'refused': await bot.answerCallbackQuery(q.id, { text: '권한이 없습니다' }); return;
+      case 'refused': await bot.answerCallbackQuery(q.id, { text: outcome.reason === 'stale' ? '지난 버튼입니다 — 최신 카드에서 눌러 주세요' : outcome.reason === 'private-chat-only' ? '대표 개인 대화에서만 서명할 수 있습니다' : '권한이 없습니다' }); return;
+      case 'info': {
+        await bot.answerCallbackQuery(q.id, { text: outcome.toast });
+        if (q.chatId !== undefined) await bot.sendMessage(q.chatId, outcome.text).catch(() => undefined);
+        return;
+      }
+      case 'shown': await bot.answerCallbackQuery(q.id, { text: outcome.toast }); return;
+      case 'reason-requested': {
+        await bot.answerCallbackQuery(q.id, { text: outcome.toast });
+        // The typed reason is captured only in the owner's private chat (chat id = the tapping user · service.tap refuses `rx`
+        // anywhere else), so no other member's text can become the owner's reason.
+        if (q.chatId === undefined || String(q.chatId) !== String(q.userId)) return;
+        await bot.sendMessage(q.chatId, `✍️ ${outcome.id} ${outcome.key.toUpperCase()} 의 사유를 한 줄로 답장해 주세요(취소: /cancel).`);
+        bot.captureNextText(q.chatId, undefined, (text) => {
+          if (text) void service.reasonReply(String(q.userId), outcome.id, text).then((r) => {
+            if (q.chatId !== undefined) void bot.sendMessage(q.chatId, r.kind === 'decided' ? r.toast : '사유를 기록하지 못했습니다 — 카드에서 다시 골라 주세요');
+          });
+        });
+        return;
+      }
       case 'ignored': case 'unknown': await bot.answerCallbackQuery(q.id, { text: '알 수 없는 결정입니다' }); return;
       case 'memo-requested': {
         // The next text in a GROUP could come from another allow-listed member — capture only in the owner's private chat.

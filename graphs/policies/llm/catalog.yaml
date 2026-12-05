@@ -98,6 +98,7 @@ models:
     routes:
       - { name: claude-acp, provider: claude, channel: acp, billing: subscription, model_id: opus }
       - { name: claude-hand, provider: claude, channel: hand, billing: subscription, model_id: opus }
+      - { name: agy-claude-opus, provider: agy, channel: acp, billing: subscription, model_id: claude-opus-5-5-high }
       - { name: claude-opus, provider: anthropic, channel: api, billing: credit }
     notes: 'CEO 12-03 «opus 최신 5.5» · ⛔ overage 금지(구독만)'
   claude-sonnet-5-5:
@@ -112,6 +113,7 @@ models:
     price: { input: 2, output: 10, cached_input: 0.2, cache_write: 2.5 }
     thinking: true
     routes:
+      - { name: agy-claude-sonnet, provider: agy, channel: acp, billing: subscription, model_id: claude-sonnet-5-5-high }
       - { name: claude-sonnet, provider: anthropic, channel: api, billing: credit }
       - { name: bedrock-sonnet, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-sonnet-5-5 }
     notes: '정책 경로 밖 · high 후보(LLM-BRAIN-TIERS §3 등급 밖·보류)'

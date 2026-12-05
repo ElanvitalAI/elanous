@@ -217,6 +217,12 @@ export interface LLMOpts {
       measure: (messages: LLMMessage[]) => number,
       targetChars: number,
     ) => Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null>;
+    /** Last rung: archive in-turn text/tool results until the wire fits. Honors the same archive policy as `trimOldest`. */
+    shrinkOverCap?: (
+      messages: LLMMessage[],
+      measure: (messages: LLMMessage[]) => number,
+      maxChars: number,
+    ) => Promise<{ messages: LLMMessage[]; reason: string; shrunk: number } | null>;
     /** Target of `trimOldest` as a share of maxChars (`chat.requestSize.trimTargetRatio`). */
     trimTargetRatio?: number;
     /** Receives compacted provider messages so the tool-loop can replace its canonical history. */

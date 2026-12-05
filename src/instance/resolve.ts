@@ -140,14 +140,15 @@ export function treeDerivedRootFor(cwd: string): string | null {
 }
 
 /** state-dir/config-dir 의 동일한 실효 뿌리. 명시는 memo 보다 앞서 읽는다. */
-export function effectiveInstanceRoot(): string {
+export function effectiveInstanceRoot(env: NodeJS.ProcessEnv = process.env, home?: string): string {
   try {
     const { getElanousConfigDirOverride } = require('../elanous-config-dir.js') as typeof import('../elanous-config-dir.js');
     const ov = getElanousConfigDirOverride();
     if (ov) return resolveInstance({ explicitFlagRoot: ov }).root;
   } catch { /* 부팅 초기에는 아래 층으로 */ }
-  const stamp = process.env.ELANOUS_STATE_DIR?.trim();
+  const stamp = env.ELANOUS_STATE_DIR?.trim();
   if (stamp) return resolveInstance({ stampedStateDir: stamp }).root;
+  if (home !== undefined) return resolveInstance({ prodRoot: prodInstanceRoot(home) }).root;
   if (memoRoot) return memoRoot;
   memoRoot = resolveInstance().root;
   return memoRoot;

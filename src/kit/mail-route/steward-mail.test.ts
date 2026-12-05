@@ -238,3 +238,24 @@ describe('sim — an 11-27-shaped hour at the OP mailbox', () => {
     expect(r.wouldWakesPerHour).toBeLessThanOrEqual(20);
   });
 });
+
+describe('wake KPI boundaries are observation, not an urgent gate', () => {
+  test('20 and 21 immediate wakes remain urgent; another window recovers', () => {
+    const p = policy();
+    for (const count of [20, 21]) {
+      const inputs = Array.from({ length: count }, (_, i) => mail({ body: `urgent ${i}`, kind: 'question', min: i }));
+      const report = shadowReport(shadowRows(inputs, { policy: p }), 1, p);
+      expect(report.wakeNow).toBe(count);
+      expect(report.wouldWakesPerHour).toBe(count);
+    }
+    const report = shadowReport(shadowRows([mail({ kind: 'question', min: 61 })], { policy: p }), 1, p);
+    expect(report.wouldWakesPerHour).toBe(1);
+  });
+  test('digest produces one wake per recipient per time window', () => {
+    const p = policy();
+    const rows = shadowRows([mail({ body: 'one', min: 1 }), mail({ body: 'two', min: 2 }), mail({ body: 'three', min: 11 })], { policy: p });
+    const report = shadowReport(rows, 1, p);
+    expect(report.digest).toBe(3);
+    expect(report.digestBatches).toBe(2);
+  });
+});

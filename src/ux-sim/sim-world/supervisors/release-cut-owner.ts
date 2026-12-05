@@ -102,7 +102,7 @@ async function night(ctx: SimWorldScenarioContext, seed: number, hand: boolean):
     post: (_to, _kind, b) => { mails.push(b); return `msg#${mails.length}`; },
     planOptions: { seatState: root, repo: join(root, 'repo'), instanceRoot: root, cli: 'elanous' },
     readNextNotes: () => '## What you get\nsim\n',
-    handCut: defaultHandCut({ worktree: () => wt, head: (w) => { try { return readFileSync(join(w, 'HEAD.sim'), 'utf8').trim(); } catch { return null; } } }),
+    handCut: defaultHandCut({ worktree: () => wt, verify: () => null, head: (w) => { try { return readFileSync(join(w, 'HEAD.sim'), 'utf8').trim(); } catch { return null; } } }),
     preAuthGo: async () => ({ ok: false, reason: 'sim' }),
     start: (step, _cmd, logPath, rcPath) => {
       started.push(step.id);

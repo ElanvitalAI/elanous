@@ -306,7 +306,8 @@ export function reconcileCodexTokensFromMirror(
   const mirrorExp = mirror.expiresAt;
   // elanous's freshness = its access-token exp (fall back to stored
   // expiresAt, then -∞ when there is no usable token at all).
-  const elanousExp = state
+  // CODEX-OWNER-SELF-REFRESH — a row without `tokens` ({ codexHome } only) has no freshness: the home's login wins.
+  const elanousExp = state?.tokens
     ? (jwtExpMs(state.tokens.accessToken) ?? state.tokens.expiresAt ?? Number.NEGATIVE_INFINITY)
     : Number.NEGATIVE_INFINITY;
   // Mirror only wins when STRICTLY fresher — avoids ping-pong when both
@@ -317,8 +318,8 @@ export function reconcileCodexTokensFromMirror(
     accessToken: mirror.accessToken,
     refreshToken: mirror.refreshToken,
     expiresAt: mirrorExp,
-    ...(state?.tokens.scope ? { scope: state.tokens.scope } : {}),
-    tokenType: state?.tokens.tokenType ?? 'Bearer',
+    ...(state?.tokens?.scope ? { scope: state.tokens.scope } : {}),
+    tokenType: state?.tokens?.tokenType ?? 'Bearer',
   };
   // Persist adoption so the next refresh uses the LIVE refresh token
   // instead of the revoked one. authMode stays 'chatgpt' (the only OAuth

@@ -67,6 +67,7 @@ card:
     - 런 실패(run-ledger stop·run-status failed)
     - changed-tsc exit 124
     - 멈춘 손(승인 창 · 외부 결정 · 판정/착지/pregate 대기 · 무출력) — max_wait 로 5분마다 본다
+    - 칸 막힘(steward/cell-blocks.jsonl · work:blocked) — 무엇을 기다리는지로 분류해 치유자 한 번 → 한 단계 위 → COS (graphs/policies/block-heal.yaml)
   voice_role: coordinator
   fallback_seat: TC
 goal: "실패→재성공 비율을 0.5 이상으로 — 진단 카드 ⊕ 기반 실패 자동 재실행 1회"
@@ -87,6 +88,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   rail_window_min: 20   # 레일(설치 ⊕ els kickstart) 뒤 이 안에 난 예외 = 재기동 사고 → 한 번 정상화
   loop_normalize_attempts: 2   # 정상화 사다리: ① 다시 돌림 ② 이유를 잡으며 다시 돌림 → 그다음은 주인(L0) 카드
   loop_case_sla_min: 60   # 이 안에 정상(마지막 실행 done)으로 안 돌아오면 사다리와 상관없이 올린다 — «본 채로» 남지 않음
+  dead_loop_retry_min: 60   # DEAD-LOOP-DEPUTY (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE 12-04): 카드 뒤에도 이만큼 계속 예외인 루프는 런 닥터(대리)가 레지스트리 문으로 다시 돌린다 — 그래프당 이 간격에 1회
   # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
   act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
   lesson_repeat_min: 3   # the same action failing 3× in a row on one kind of subject → ONE lesson with the cause
@@ -113,18 +115,26 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   brain_timeout_sec: 90
   brain_picks_max: 3   # actions one judge turn may add (each still passes the action's own checks · max_per_tick caps the tick)
   brain_choice_hands_max: 6   # the brain's table: stalled hands considered (oldest first) × their fenced rungs
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escalate.after_min 60 — 한 단계 오르기 전에 풀린다
+  deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)
 # RUN-DOCTOR-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i). Brain tier (대표 12-03 «핵심 3 apex · 나머지
 # terra»): RUN-DOCTOR = brain-high (terra subscription first · uses.yaml loop-voice grades). Brain blocked = the rules' ladder alone.
 elan:
   self_check: { after_min: $policies.self_check_after_min }
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
-  - { name: re_success_ratio, at_least: $policies.re_success_ratio_min, unit: "비율" }
-  - { name: hand_stall_p50_min, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
-  - { name: stalled_hands_over_10m, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
-  - { name: hands_stalled_min, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
-  - { name: stall_to_resolve_p50, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
-  - { name: hands_idle_with_work, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
+  - { name: re_success_ratio, tier: info, at_least: $policies.re_success_ratio_min, unit: "비율" }
+  - { name: hand_stall_p50_min, tier: info, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
+  - { name: stalled_hands_over_10m, tier: info, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
+  - { name: hands_stalled_min, tier: info, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
+  - { name: stall_to_resolve_p50, tier: info, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
+  - { name: hands_idle_with_work, tier: info, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
+  - { name: block_resolve_p50_min, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: pending, note: "열린 칸 막힘 열림→해소 p50 · 원장 = loop-agents/run-doctor/block-heal.jsonl(#42816) — 해소 시각 집계 노드 없음 · RUN-DOCTOR-BLOCKS-SELF-HEAL 후속" }
+  - { name: deputy_takeover_min, tier: info, at_most: $policies.deputy_takeover_max_min, unit: "분", source: pending, note: "수호자 duty:late → RUN-DOCTOR 대리 인수까지 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (health.judged).
@@ -156,6 +166,9 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 supervises:
   - { graph: run-supervisor-agent, kpis: [zombie_runs] }        # stall → close · the lowest rung under the re-run ladder
   - { graph: autopsy-agent, kpis: [unclassified_deaths] }       # death classification feeds this doctor's diagnosis
+  - { graph: homeostasis-outer-run-doctor, kpis: [] }     # CORE-ELAN-DUTY-SLA-RECOVERY: GUARDIAN 의 의무 SLA ⊕ 대리(플레이북만)
+  - { graph: homeostasis-outer-op, kpis: [] }             # OP 고리의 바깥 층(off-HQ 탐침 밀어주기 포함)
+  - { graph: homeostasis-drill, kpis: [] }                # 주간 항상성 훈련(시뮬 우주)
   # TA-LAND-NORMALIZE (대표 11-30 05:2x «TA 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): TA 런 → 착지 비율 = 이 닥터 몫
   # (구현 손 = TC · 상류 칸 주인) — 막힌 꼴마다 기존 그래프 처방 한 번 → 같은 꼴 3회 = 상류 칸
   - { graph: ta-land-rate, kpis: [ta_land_rate] }               # TA 착지율 (kind ta-land.observe · graphs/triggers/ta-land-rate.yaml)
@@ -167,7 +180,7 @@ wake:
   registered_as: run-doctor-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"}]}
+      predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]}
       cooldown_min: 2
       max_wait_min: 5   # RUN-DOCTOR-HAND-STALL-OWNER: a hand on an approval window must not wait 30 min for the next look
       on_max_wait: fire
@@ -219,3 +232,20 @@ levels:
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
 space: SUP
+
+# CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). RUN-DOCTOR is GUARDIAN's
+# deputy and its mutual watcher; it has no deputy of its own (rung b skipped → one human card).
+homeostasis:
+  brain_family: openai-codex         # brain-high = terra first — the same family as GUARDIAN (the gate warns · decision in the PR)
+  tick: { kind: json, file: last-tick.json, path: at }
+  duties:
+    - id: tick
+      observe: { kind: json, file: last-tick.json, path: at }
+      max_lag_min: 15                # condition wake · max_wait 5 min
+      recipe: K-RUN-DOCTOR-DUTY-TICK
+    - id: diagnose
+      observe: { kind: mtime, file: diagnoses.jsonl }
+      max_lag_min: 240
+      progress: { kind: json, file: last-tick.json, path: at }   # E10: ticking with nothing to diagnose = quiet, not late
+      progress_window_min: 20
+      recipe: K-RUN-DOCTOR-DUTY-TICK

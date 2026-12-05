@@ -5,6 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { ChildLlmSelection } from '../../../src/agent/run-context.js';
 import { defaultSeams } from '../../../src/self-implement/seams.js';
+import { nativeBrain, plainDraft, plainWorkdir } from './plain-dir.js';
 
 type Context = {
   graphId: string;
@@ -114,6 +115,13 @@ function changedFileSnapshot(cwd: string): Map<string, string> {
 
 async function run(): Promise<void> {
   const ctx = context();
+  // HETERO-M1-VERB-PLAIN-DIR: a unit context naming a plain `workdir` (no worktree) drafts there — native body · sha256 folder
+  // snapshot · envelope · handoff@1 (scripts/graph-units/verbs/plain-dir.ts). A worktree keeps the code path below untouched.
+  if (plainWorkdir(ctx)) {
+    const { feature } = implementationRequestFromContext(ctx, {});
+    process.stdout.write(`${JSON.stringify(await plainDraft(ctx, feature, { brain: nativeBrain }))}\n`);
+    return;
+  }
   const cwd = targetWorktree(ctx);
   const implementationRequest = implementationRequestFromContext(ctx, {
     ELANOUS_GRAPH_CHILD_LLM_PROVIDER: process.env.ELANOUS_GRAPH_CHILD_LLM_PROVIDER,

@@ -1,6 +1,6 @@
 import { classifyTurnFailure, TURN_FAILURE_CAUSE_LABELS } from '../chat/error-card.js';
 import { isQuotaWording, parseResetAt } from '../../llm/quota-reset.js';
-import { NEXT_TUI_AUTH_FAILURE_TEXT, type NextTuiAuthFailureKind } from '../../tui-client/next-auth-preflight.js';
+import { NEXT_TUI_AUTH_FAILURE_TEXT, nextTuiAuthFailureKindOf, type NextTuiAuthFailureKind } from '../../tui-client/next-auth-preflight.js';
 /** Next basic chat projects public turn text without transport or tool payloads. */
 const clean = (text: string): string => text.replace(/\r\n?/g, '\n')
   .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ');
@@ -30,6 +30,8 @@ export function turnReplyFailureMessage(
   error?: string,
 ): string | null {
   if (!failed) return null;
+  // CODEX-OWNER-SELF-REFRESH — the owner failure carries `name:reason` codes (built from a fixed enum); keep them.
+  if (authFailureKind === 'codex-owner-auth-failed' && error && nextTuiAuthFailureKindOf(error) === 'codex-owner-auth-failed') return error.trim();
   const known = projectKnownAuthFailure(authFailureKind);
   if (known) return known;
   // Class of cause only (never the raw error text): provider failure vs cut stream vs timeout, etc.

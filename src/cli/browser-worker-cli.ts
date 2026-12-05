@@ -111,6 +111,21 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       process.on('SIGTERM', quit);
       await new Promise(() => undefined);
     });
+  const service = companion.command('service').description('Manage the per-user companion hub service');
+  for (const action of ['install', 'stop', 'restart'] as const) {
+    service.command(action).description(`${action} the companion hub service`).action(async () => {
+      try {
+        if (getElanousConfigDirOverride()) throw new Error('Service management is unavailable with a custom config directory');
+        const executable = Bun.which('eln');
+        if (!executable) throw new Error('Installed eln executable not found on PATH');
+        const { controlHubService } = await import('../browser-companion/hub-service.js');
+        console.log(controlHubService(action, executable, ['work', 'browser', 'companion', 'serve']));
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      }
+    });
+  }
   companion.command('status')
     .description('Is the extension paired, which tabs are shared, and the pairing code while none is paired')
     .action(async () => {

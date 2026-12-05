@@ -266,25 +266,30 @@ export function appendRepairRow(stateRoot: string, row: RepairRow): void {
 const FAILURES: readonly RepairResultKind[] = ['red', 'failed'];
 /** PR·head → why it is off the land line: a rework case (an author must decide) · max_failures failed repairs (unrepairable). */
 export type ExcludedState = 'rework' | 'unrepairable' | 'vanished';
-export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures'>): Map<string, { state: ExcludedState; why: string }> {
-  const fails = new Map<string, number>(); const out = new Map<string, { state: ExcludedState; why: string }>();
+/** `detail` = the deciding repair row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT reads its conflict file list). */
+export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures'>): Map<string, { state: ExcludedState; why: string; detail: string }> {
+  const fails = new Map<string, number>(); const out = new Map<string, { state: ExcludedState; why: string; detail: string }>();
   for (const r of rows) {
     const k = `${r.pr}@${r.head}`;
-    if (r.result === 'vanished') out.set(k, { state: 'vanished', why: `repair lane: content vanished — the PR's own diff is empty after a main merge (close recommended · ${r.why.split('\n')[0]!.slice(0, 160)})` });
-    if (r.result === 'rework') out.set(k, { state: 'rework', why: `repair lane: semantic conflict — the author reworks (${r.why.split('\n')[0]!.slice(0, 160)})` });
+    if (r.result === 'vanished') out.set(k, { state: 'vanished', why: `repair lane: content vanished — the PR's own diff is empty after a main merge (close recommended · ${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
+    if (r.result === 'rework') out.set(k, { state: 'rework', why: `repair lane: semantic conflict — the author reworks (${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
     if (FAILURES.includes(r.result)) {
       const n = (fails.get(k) ?? 0) + 1; fails.set(k, n);
-      if (n >= policy.maxFailures && !out.has(k)) out.set(k, { state: 'unrepairable', why: `repair lane: unrepairable after ${n} failed repairs (${r.why.split('\n')[0]!.slice(0, 160)})` });
+      if (n >= policy.maxFailures && !out.has(k)) out.set(k, { state: 'unrepairable', why: `repair lane: unrepairable after ${n} failed repairs (${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
     }
   }
   return out;
 }
 /** The land graph's read: open PR → why its CURRENT head is off the land line (no slot · no churn re-record). */
 export function landExcluded(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, string> {
-  const out = new Map<number, string>();
+  return new Map([...landExcludedDetail(stateRoot, prs, policy)].map(([n, e]) => [n, e.why] as const));
+}
+/** landExcluded with the state and the deciding row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT routes rework heads by it). */
+export function landExcludedDetail(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, { state: ExcludedState; why: string; detail: string }> {
+  const out = new Map<number, { state: ExcludedState; why: string; detail: string }>();
   if (!policy) return out;
   const ex = excludedHeads(readRepairRows(stateRoot).filter(r => !r.synthetic), policy);
-  for (const p of prs) { const e = ex.get(`${p.number}@${p.head}`); if (e) out.set(p.number, e.why); }
+  for (const p of prs) { const e = ex.get(`${p.number}@${p.head}`); if (e) out.set(p.number, e); }
   return out;
 }
 

@@ -1,0 +1,121 @@
+// `eln world host …` — HOSTS-FROM-REGISTRY-TAGS: the host / cloud VM registry's one CLI door (src/resource-ledger/host-registry.ts).
+//   ls [--tag <selector>] [--all] [--json]          read: active hosts (or every row) with effective tags · state · health
+//   show <host> [--json]                            read: one row ⊕ its world-actor audit lines
+//   add <host> --tag t… --reason r [--kind vm|host] create (idempotent upsert · writers only)
+//   tag <host> [--add t…] [--remove t…] --reason r  update tags
+//   set <host> [--health h] [--heartbeat-at …] …    update GUARDIAN-only fields (GUARDIAN / loop:guardian only)
+//   retire <host> --reason r                        retire (leaves every consumer · row kept)
+//   rm <host> --reason r                            remove (state removed · row kept · retire=never)
+//   restore <host> --reason r                       back to active
+//   proposals [--host h] [--json]                   proposal / refusal rows (what GUARDIAN reviews)
+//   reconcile [--apply] [--json]                    GUARDIAN: registry ↔ cloud census drift (safe heals applied with --apply)
+//   topics [--json]                                 the YAML topics with the hosts each selector picks now
+// Writers: host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian). Anyone else's write lands as a proposal (exit 4).
+import type { Command } from 'commander';
+import type { HostOp, HostWrite, HostWritePlan } from './host-registry.js';
+
+const collect = (v: string, prev: string[] = []): string[] => [...prev, ...v.split(/[\s,]+/u).filter(Boolean)];
+const writer = (o: { by?: string }): string => o.by ?? process.env.ELANOUS_ACTOR ?? process.env.ELANOUS_TRACK ?? 'OP';
+
+function report(plan: HostWritePlan, json?: boolean): void {
+  if (json) console.log(JSON.stringify(plan));
+  else console.log(`${plan.result} · ${plan.why}`);
+  process.exitCode = plan.result === 'refused' ? 3 : plan.result === 'proposed' ? 4 : 0;
+}
+
+export function registerHostSubcommands(world: Command): void {
+  const host = world.command('host').description('Host / cloud VM registry (GUARDIAN-owned · tags from graphs/policies/host-registry.yaml) — add · ls · tag · set · retire · rm · restore · reconcile');
+
+  host.command('ls').description('Hosts with effective tags · state · health (default: active · ready hosts the selector picks)')
+    .option('--tag <selector>', 'tag selector: space = AND · | = OR · state:/health: terms override the active·ready default')
+    .option('--all', 'every row (active ⊕ retired ⊕ removed), no selector default').option('--json')
+    .action(async (o: { tag?: string; all?: boolean; json?: boolean }) => {
+      const rf = await import('../kit/resource-facts/index.js');
+      const f = rf.resourceFacts();
+      const rows = [...f.hosts, ...(f.retiredHosts ?? [])];
+      const picked = o.all ? rows : rf.selectFrom(rows.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' })), o.tag ?? '', rf.tryHostTagSchema());
+      if (o.json) { console.log(JSON.stringify(picked)); return; }
+      if (!picked.length) { console.log(`no host matches ${o.tag ?? '(active · ready)'}`); return; }
+      for (const h of picked) console.log(`${h.host.padEnd(26)} ${(h.state ?? 'active').padEnd(8)} ${(h.registryHealth ?? '-').padEnd(11)} ${(h.tags ?? []).join(' ')}`);
+    });
+
+  host.command('show <host>').description('One registry row ⊕ its audit lines').option('--json')
+    .action(async (name: string, o: { json?: boolean }) => {
+      const r = await import('./resource-ledger.js'); const w = await import('./world-registry.js'); const hr = await import('./host-registry.js');
+      const events = r.readResourceLedger(); const v = w.foldWorld(events, new Date());
+      const row = hr.hostRowOf(v.actors, name);
+      if (!row) { console.error(`world host show: ${name} is not in the registry`); process.exitCode = 1; return; }
+      const audit = [...w.eventsFor(events, `host:${name}`), ...w.eventsFor(events, `vm:${name}`)].filter(e => e.event === 'world-actor').slice(-20);
+      const props = hr.hostProposals(events, name).slice(0, 10);
+      if (o.json) { console.log(JSON.stringify({ row, audit, proposals: props })); return; }
+      console.log(`${row.host} · ${row.kind} · state ${row.state} · health ${row.health ?? '-'} · tags ${row.tags.join(' ') || '-'}`);
+      for (const e of audit) if (e.event === 'world-actor') console.log(`  ${e.at} ${e.by} ${String(e.actor.meta?.registryOp ?? '-')} — ${String(e.actor.meta?.registryReason ?? e.actor.purpose ?? '')}`.slice(0, 220));
+      for (const p of props) console.log(`  ${p.at} ${p.by} ${p.op} ${p.result} — ${p.why}`.slice(0, 220));
+    });
+
+  const write = async (op: HostOp, name: string, o: Record<string, unknown>): Promise<void> => {
+    const hr = await import('./host-registry.js');
+    const w: HostWrite = {
+      op, host: name, by: writer(o as { by?: string }), reason: String(o.reason ?? ''),
+      ...(o.kind ? { kind: o.kind as 'host' | 'vm' } : {}),
+      ...(Array.isArray(o.tag) && o.tag.length ? { addTags: o.tag as string[] } : {}),
+      ...(Array.isArray(o.add) && o.add.length ? { addTags: o.add as string[] } : {}),
+      ...(Array.isArray(o.remove) && o.remove.length ? { removeTags: o.remove as string[] } : {}),
+      ...(typeof o.health === 'string' ? { health: o.health } : {}),
+      ...(typeof o.heartbeatAt === 'string' ? { lastHeartbeatAt: o.heartbeatAt } : {}),
+      ...(typeof o.heartbeatSource === 'string' ? { lastHeartbeatSource: o.heartbeatSource } : {}),
+      ...(typeof o.sanitizeAt === 'string' ? { lastSanitizeAt: o.sanitizeAt } : {}),
+      ...(typeof o.sanitizeVerdict === 'string' ? { sanitizeVerdict: o.sanitizeVerdict } : {}),
+      ...(typeof o.goldenImage === 'string' ? { goldenImage: o.goldenImage } : {}),
+      ...(Array.isArray(o.capacity) && o.capacity.length ? { capacity: Object.fromEntries((o.capacity as string[]).map(kv => { const [k, v] = kv.split('='); return [k!, Number(v)]; })) } : {}),
+    };
+    report(hr.writeHost(w), o.json as boolean | undefined);
+  };
+  const common = (c: Command) => c.requiredOption('--reason <text>', 'why (audited)').option('--by <who>', 'writer (default ELANOUS_ACTOR, ELANOUS_TRACK, else OP)').option('--json');
+
+  common(host.command('add <host>').description('Create a registry row (idempotent · writers only)').option('--tag <tag>', 'tag (repeatable · axis:value)', collect).option('--kind <k>', 'vm (cloud) · host (owned)'))
+    .action(async (name: string, o: Record<string, unknown>) => write('add', name, o));
+  common(host.command('tag <host>').description('Add / remove tags').option('--add <tag>', 'tag to add (repeatable)', collect).option('--remove <tag>', 'tag to remove (repeatable)', collect))
+    .action(async (name: string, o: Record<string, unknown>) => write('tag', name, o));
+  common(host.command('set <host>').description('GUARDIAN-only fields: health · heartbeat · sanitize · golden image · capacity')
+    .option('--health <h>', 'ready · degraded · down · sanitizing · onboarding · retired').option('--heartbeat-at <iso>').option('--heartbeat-source <s>')
+    .option('--sanitize-at <iso>').option('--sanitize-verdict <v>').option('--golden-image <id>').option('--capacity <k=v>', 'cores= memGb= memAvailGb= diskFreeGb= load1= (repeatable)', collect))
+    .action(async (name: string, o: Record<string, unknown>) => write('set', name, o));
+  common(host.command('retire <host>').description('Retire: the host leaves every consumer at once (row kept)')).action(async (name: string, o: Record<string, unknown>) => write('retire', name, o));
+  common(host.command('rm <host>').description('Remove: state removed (row kept · retire=never)')).action(async (name: string, o: Record<string, unknown>) => write('rm', name, o));
+  common(host.command('restore <host>').description('Back to active')).action(async (name: string, o: Record<string, unknown>) => write('restore', name, o));
+
+  host.command('proposals').description('Proposal / refusal rows (newest first)').option('--host <h>').option('--json')
+    .action(async (o: { host?: string; json?: boolean }) => {
+      const r = await import('./resource-ledger.js'); const hr = await import('./host-registry.js');
+      const rows = hr.hostProposals(r.readResourceLedger(), o.host).slice(0, 50);
+      if (o.json) { console.log(JSON.stringify(rows)); return; }
+      console.log(rows.length ? rows.map(p => `${p.at} ${p.by} ${p.op} ${p.host} ${p.result} — ${p.why}`).join('\n') : 'no proposals');
+    });
+
+  host.command('reconcile').description('GUARDIAN: registry ↔ cloud census (aws · gcp) drift · --apply applies the safe heals as loop:guardian')
+    .option('--apply', 'apply safe heals and record proposals (the reconcile graph passes it)').option('--json')
+    .action(async (o: { apply?: boolean; json?: boolean }) => {
+      const hr = await import('./host-registry.js');
+      const { spawnSync } = await import('node:child_process'); const { elanousCliArgv } = await import('../instance/cli-bin.js');
+      // escalate_to = CROWN: the OP door relays a 대표 review card by Telegram (OPS rule «[OP · 대표 검토 요청]»).
+      const escalate = (body: string): boolean => { const [cmd, ...pre] = elanousCliArgv(); const r = spawnSync(cmd!, [...pre, 'msg', 'post', '--from', 'GUARDIAN', '--to', 'OP', '--kind', 'coord', '--body', body], { encoding: 'utf8', timeout: 30_000 }); return !r.error && r.status === 0; };
+      const rep = await hr.reconcileClouds({ apply: !!o.apply, escalate });
+      if (o.json) { console.log(JSON.stringify(rep)); }
+      else {
+        console.log(`reconcile · measured ${rep.measured.join(',') || '-'} · unavailable ${rep.unavailable.join(',') || '-'} · drift ${rep.drift.length} · applied ${rep.applied.length} · proposed ${rep.proposed.length}`);
+        for (const d of rep.drift) console.log(`  ${d.kind} ${d.host} (${d.provider})${d.safe ? ' [safe]' : ''} — ${d.detail}`);
+      }
+      // Outcome line for the graph node: fail only when nothing was measured or a self-heal failed.
+      process.exitCode = rep.measured.length === 0 || rep.unavailable.length > 0 || rep.escalations.some(e => e.includes('self-heal failed')) || rep.escalationFailures.length > 0 ? 1 : 0;
+    });
+
+  host.command('topics').description('YAML topics (graphs/policies/host-registry.yaml) with the hosts each selector picks now').option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const rf = await import('../kit/resource-facts/index.js');
+      const schema = rf.loadHostTagSchema();
+      const rows = Object.entries(schema.topics).map(([k, t]) => ({ topic: k, select: t.select, hosts: rf.hostsByTag(t.select, { schema }), consumer: t.consumer, effect: t.effect }));
+      if (o.json) { console.log(JSON.stringify(rows)); return; }
+      for (const r of rows) console.log(`${r.topic.padEnd(18)} ${r.select.padEnd(42)} → ${r.hosts.join(' ') || '(none)'}\n${''.padEnd(19)}${r.effect}`);
+    });
+}

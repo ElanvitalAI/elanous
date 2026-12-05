@@ -100,7 +100,7 @@ export function registerGuardianCommands(loop: Command): void {
                 agentId: GUARDIAN_ID, address: 'GUARDIAN', supervisor: 'OP', now: d.now,
                 kpi: { name: 'subs_kpi_breached', target: gp('subs_kpi_breached_max'), dir: 'at_most', unit: '서브' },
                 value: r.elan.value, unobservable: r.elan.unobservable, facts: r.elan.facts, facet: r.elan.facet, acted: r.elan.acted,
-                actions: ['assign-proposal', 'review-cap-raise', 'register-graph', 'flap-hold', 'catalog-mark', 'lease-close', 'swarm-reclaim', 'input-cut', 'vm-burst', 'route-away', 'reap', 'refresh-key', 'refresh-fuel', 'mirror-push', 'lease-renew'],
+                actions: ['assign-proposal', 'review-cap-raise', 'register-graph', 'flap-hold', 'catalog-mark', 'lease-close', 'swarm-reclaim', 'input-cut', 'vm-burst', 'route-away', 'reap', 'refresh-key', 'refresh-fuel', 'mirror-push', 'lease-renew', ...Object.keys(spec.contract?.graphOrgans ?? {})],
               }, d.stateRoot);
               const post = withVoiceDoor(def.compiled?.voice.door ?? null, ['OP'], d.post);
               for (const i of res.incidents) post(`${i.key}:${d.now.toISOString().slice(0, 10)}`, i.owner, i.detail);

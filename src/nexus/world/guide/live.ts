@@ -109,7 +109,7 @@ export function refreshWorldGuide(stateRoot: string, o: { adapter?: GuideAdapter
     let lastAge: number | null = null;
     try { lastAge = store.latest()?.ageMin ?? null; } catch { lastAge = null; }
     store.close();
-    writeGuideSnapshot(stateRoot, { version: null, changed: false, ageMin: lastAge ?? 1_000_000, gaps, adapter, error: e instanceof Error ? e.message : String(e), at: now().toISOString() });
+    writeGuideSnapshot(stateRoot, { version: null, changed: false, ageMin: lastAge, gaps, adapter, error: e instanceof Error ? e.message : String(e), at: now().toISOString() });
     return { ok: false, version: null, changed: false, errors: [e instanceof Error ? e.message : String(e)], gaps, reposted: [], line: `world guide: write refused — ${e instanceof Error ? e.message : String(e)}` };
   }
   store.close();

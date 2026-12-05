@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { loadavg, cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { defaultLandDeps, refreshLandLocalGit } from '../../cli/land-graph-cli.js';
-import { appendLedger, readLedger, security4Hits, TERRA_CLEAR } from '../land-graph.js';
+import { appendLedger, readHolds, readLedger, reviewHoldOf, vetoFor } from '../land-graph.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
 import { readSmartMergeReceipt } from '../smart-merge/body.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
@@ -78,6 +78,9 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     if (pr.state !== 'OPEN') { skipped.push({ pr: n, why: `state ${pr.state}` }); continue; }
     if (pr.draft) { skipped.push({ pr: n, why: 'draft' }); continue; }
     if (pr.base !== 'main') { skipped.push({ pr: n, why: `base ${pr.base}` }); continue; }
+    // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a land hold / JUD veto boards no train (the land graph honoured it; the train did not).
+    const veto = vetoFor(d, readHolds(d.stateRoot), pr);
+    if (veto) { skipped.push({ pr: n, why: `held: ${veto}`.slice(0, 200) }); continue; }
     // The head is read fresh from GitHub's ref (a cached PR view may be minutes old · 12-04 07:21 lane lesson): the fetched ref wins.
     const head = fetched.get(n) ?? fetchPrHead(paths.repo, n);
     if (head === null) { skipped.push({ pr: n, why: 'PR head ref unreadable (fetch failed)', transient: true }); continue; }
@@ -92,7 +95,12 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     const added = base.ok ? git(paths.repo, ['diff', '-U0', '--no-color', base.out, pr.head]) : { ok: false, out: '' };
     if (!added.ok) { skipped.push({ pr: n, why: 'head diff unreadable (merge-base missing)', transient: true }); continue; }
     if (hasConflictMarkers(added.out)) { skipped.push({ pr: n, why: 'conflict markers in the head — never boards (repair first)' }); continue; }
-    cars.push({ pr: n, head: pr.head, files: pr.files.length ? pr.files : null, changedLines: lines, priorRefusals: refusals.get(n) ?? 0, receipt: receipt.dir });
+    // LAND-TRAIN-HOLD-REVIEW-REQUIRED (12-05 #42826 · #42831): a held mark or a FAIL on this head never boards (definitive skip:
+    // the lane re-appends after a new head); no clearing review yet → the car boards and the review node reviews it first.
+    const rh = reviewHoldOf(d, pr, receipt);
+    if (rh && !rh.admit && rh.cls !== 'review-required') { skipped.push({ pr: n, why: rh.why }); continue; }
+    cars.push({ pr: n, head: pr.head, files: pr.files.length ? pr.files : null, changedLines: lines, priorRefusals: refusals.get(n) ?? 0, receipt: receipt.dir,
+      ...(rh && !rh.admit ? { reviewRequired: true } : {}) });
   }
   return { cars, skipped };
 }
@@ -334,11 +342,8 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       return readFileSync(paths.ledgerFile, 'utf8').split('\n').filter(Boolean).slice(-4000)
         .flatMap((l) => { try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
     },
-    securityRequired(car) {
-      if (!car.files || !security4Hits(car.files).length) return false;
-      const t = d.terra?.(car.pr, car.head) ?? null;
-      return !(t && TERRA_CLEAR.includes(t.verdict.toLowerCase()) && !t.securityFindings.length);
-    },
+    // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the intake's admission says whether this head still needs a review (land-review-hold.yaml).
+    securityRequired(car) { return car.reviewRequired === true; },
     async review(car): Promise<ReviewResult> {
       await new Promise<void>((done) => {
         const child = spawnElanous(['self', 'review', String(car.pr)], { stdio: 'ignore' });
@@ -347,8 +352,16 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         child.on('error', () => { clearTimeout(timer); done(); });
       });
       const t = d.terra?.(car.pr, car.head) ?? null;
-      if (!t) return { verdict: 'none', securityFindings: [], findings: [] };
-      return { verdict: TERRA_CLEAR.includes(t.verdict.toLowerCase()) ? 'PASS' : 'FAIL', securityFindings: t.securityFindings.filter(Boolean), findings: t.mustFix ?? [] };
+      // The verdict is the admission over EVERY review of this head (a FAIL stays a FAIL when a later reviewer clears · a CROWN/OP
+      // waiver admits), not the latest record alone (12-05 #42831: Terra FAIL, then an ACP WARN on the same head boarded it).
+      const pr = await d.prNow(car.pr).catch(() => null);
+      const rh = pr ? reviewHoldOf(d, { ...pr, head: car.head }, { dir: car.receipt }) : null;
+      const securityFindings = t?.securityFindings.filter(Boolean) ?? [];
+      const findings = t?.mustFix ?? [];
+      if (!rh) return { verdict: 'none', securityFindings, findings: ['PR unreadable after review'] };
+      if (rh.admit) return { verdict: 'PASS', securityFindings, findings };
+      if (rh.cls === 'review-required') return { verdict: 'none', securityFindings, findings };
+      return { verdict: 'FAIL', securityFindings, findings: [rh.why, ...findings] };
     },
     requestFix(car, findings) {
       // The land ledger's refusal row: the train manager (terminal owner of land refusals) cards the author for a stacked fix.

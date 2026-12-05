@@ -25,6 +25,15 @@ describe('pwa build gate (GATE-PWA)', () => {
     expect(r.out).toContain('[pwa-gate] FAIL');
   });
 
+  test('a failed webpack build for a PWA lib change blocks landing', () => {
+    const r = run(['apps/pwa/src/lib/live-public.ts'], graphOf([]), {
+      status: 1, output: "Module not found: Can't resolve '../../../../src/share/public-mask.js'",
+    });
+    expect(r.builds).toBe(1);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain('Module not found');
+  });
+
   test('an unrelated src change is «해당 없음» and builds nothing', () => {
     const r = run(['src/steward/triage.ts'], graphOf(['src/maturity/feature-maturity.ts']));
     expect(r).toMatchObject({ rc: 0, builds: 0 });

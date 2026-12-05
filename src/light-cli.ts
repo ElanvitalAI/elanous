@@ -158,6 +158,37 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
       registerWorkCommands(program);
       break;
     }
+    case 'loop-dump': {
+      const loop = program.command('loop').description('Loop agents — dump · probe (light lane)');
+      const [{ registerDumpCommand }, { registerProbeCommand }] = await Promise.all([import('./loop-agent/v3/loop-dump-cli.js'), import('./loop-agent/v3/coord-probe-cli.js')]);
+      registerDumpCommand(loop); registerProbeCommand(loop);
+      break;
+    }
+    case 'loop-agent': {
+      // CLI-SPAWN-LIGHT — `loop agent …` / `loop body …`: the same registrar src/loops/loop-cli.ts mounts on the full tree.
+      const loop = program.command('loop').description('Inspect and control graph-backed loop agents (light lane: agent · body)');
+      const { registerAgentCommands } = await import('./loop-agent/cli.js');
+      registerAgentCommands(loop);
+      break;
+    }
+    case 'hq-fence': {
+      const hq = program.command('hq').description('본부 임대 — 하트비트·중재·단일 작성자 래퍼');
+      const { registerHqFenceCommand } = await import('./hq/hq-fence-cli.js');
+      registerHqFenceCommand(hq);
+      break;
+    }
+    case 'fed': {
+      const fed = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
+      const { registerFedLedgerCommands } = await import('./fed-state/fed-ledger-commands.js');
+      registerFedLedgerCommands(fed);
+      break;
+    }
+    case 'usage': {
+      const [{ registerUsageCommand }, { registerUsageDailyCommand }] = await Promise.all([import('./cli/usage-cli.js'), import('./cli/usage-daily-cli.js')]);
+      registerUsageCommand(program);
+      registerUsageDailyCommand(program);
+      break;
+    }
     case 'gateway': {
       const { registerGitGhCommands } = await import('./cli/git-gh-cli.js');
       registerGitGhCommands(program);

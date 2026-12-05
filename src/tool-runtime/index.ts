@@ -80,6 +80,7 @@ import { goalAuthorRuntime } from './goal-author-runtime.js';
 import { bootstrapMcpProxyRuntimes } from './mcp-proxy-bootstrap.js';
 import { SELF_COGNITION_RUNTIMES } from './self-cognition-runtimes.js';
 import { ELANOUS_CONTROL_RUNTIMES } from './elanous-control-runtimes.js';
+import { BUILTIN_CLI_TOOLS } from './builtin-cli-tools.js';
 import { DESKTOP_BROWSER_RUNTIMES } from './desktop-browser-runtimes.js';
 import { COMPANION_BROWSER_RUNTIMES } from './companion-browser-runtimes.js';
 import { BROWSER_CONTRACT_RUNTIMES } from './browser-contract-runtimes.js';
@@ -197,6 +198,7 @@ export function registerAllDefaultToolRuntimes(opts: RegisterAllDefaultToolRunti
   for (const rt of SELF_COGNITION_RUNTIMES) registerToolRuntime(rt);
   for (const rt of ELANOUS_CONTROL_RUNTIMES) registerToolRuntime(rt);
   // DESKTOP-BROWSER-AGENT-TOOLS — the desktop app's in-app browser (MCP surface · loopback bridge).
+  for (const rt of BUILTIN_CLI_TOOLS) registerToolRuntime(rt);
   for (const rt of DESKTOP_BROWSER_RUNTIMES) registerToolRuntime(rt);
   for (const rt of COMPANION_BROWSER_RUNTIMES) registerToolRuntime(rt);
   // ELANOUS-BROWSER-ONE-CONTRACT — browser_bodies · browser_act · browser_move (the router picks the body).

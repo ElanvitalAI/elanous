@@ -1,0 +1,24 @@
+# GUARDIAN duty `host-facts` — executable playbook. Prose recipe: knowhow.md K-GUARDIAN-DUTY-HOSTS.
+# A host that does not answer for unreachable_runs kit runs in a row is excluded (world fact health=unhealthy) — per host.
+playbook_id: guardian-host-facts
+duty: host-facts
+owner: guardian
+recipe: K-GUARDIAN-DUTY-HOSTS
+for_each: hosts
+inputs:
+  unreachable_runs: 3
+  pressure_pct: 92
+  exclude_pct: 97
+  include_below_pct: 85
+entry_node: recipe
+nodes:
+  - { node_id: recipe, op: recipe.load }
+  - { node_id: probe, op: disk.measure }
+  - { node_id: reach, op: hosts.reach }
+  - { node_id: exclude, op: host.exclude }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: recipe, on: outcome, map: { '*': probe } }
+  - { from: probe, on: outcome, map: { '*': reach } }
+  - { from: reach, on: outcome, map: { unreachable: exclude, ok: done } }
+  - { from: exclude, on: outcome, map: { '*': done } }

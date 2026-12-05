@@ -567,7 +567,7 @@ export const DEFAULT_PREGATE_TOOL = join(homedir(), 'elanous-hq/seat-state/RES/t
 export function liveEffects(config: StewardSpaceConfig | undefined): StewardEffects {
   const mail = (m: StewardMail): void => {
     const store = openMsgStore(defaultMsgStorePath());
-    try { store.append({ from: STEWARD_SENDER, to: m.to, body: m.body, kind: m.kind, intent: m.intent, refs: m.refs }); } finally { store.close(); }
+    try { store.append({ from: STEWARD_SENDER, to: m.to, body: m.body, kind: m.kind, intent: m.intent, refs: m.refs, door: 'steward-space' }); } finally { store.close(); }
   };
   const pending: Promise<unknown>[] = [];
   const incidentIo = () => {
@@ -584,7 +584,7 @@ export function liveEffects(config: StewardSpaceConfig | undefined): StewardEffe
       const store = openMsgStore(defaultMsgStorePath());
       let id: number | null = null;
       try {
-        id = store.append({ from: STEWARD_SENDER, to: seat, kind: 'assign', intent: 'request', refs: [`cell:${r.cell}`, `steward:${by.replace(/^steward:/u, '')}`], deadlineAt: due,
+        id = store.append({ from: STEWARD_SENDER, to: seat, kind: 'assign', intent: 'request', door: 'steward-space', refs: [`cell:${r.cell}`, `steward:${by.replace(/^steward:/u, '')}`], deadlineAt: due,
           doneWhen: `칸 ${r.cell} 에 PR 또는 근거 갱신`,
           body: `${why} — ${r.cell} 를 네 이름으로 잡았다(\`eln work next\` 문 · ${r.line}${r.cell !== planned ? ` · 계획 ${planned} 대신 문이 고른 칸` : ''}). 지금 시작: eln release checklist evidence ${r.cell} --json · 못 하면 eln work block ${r.cell} · 기한 ${due.slice(11, 16)}Z` }).id;
       } finally { store.close(); }
@@ -681,7 +681,7 @@ export function liveEffects(config: StewardSpaceConfig | undefined): StewardEffe
       const due = new Date(Date.now() + 30 * 60_000).toISOString();
       const store = openMsgStore(defaultMsgStorePath());
       try {
-        store.append({ from: STEWARD_SENDER, to: seat, kind: 'assign', intent: 'request', refs: [`cell:${cellId}`, `steward:${actor}`], deadlineAt: due,
+        store.append({ from: STEWARD_SENDER, to: seat, kind: 'assign', intent: 'request', door: 'steward-space', refs: [`cell:${cellId}`, `steward:${actor}`], deadlineAt: due,
           doneWhen: `칸 ${cellId} 에 PR 또는 근거 갱신`,
           body: `${why}\n배정: 칸 ${cellId} (판 ${version}) → ${seat}\n완료 = 칸 근거 갱신 또는 PR · 기한 ${due.slice(11, 16)}Z\n못 하면 «reject: <사유>» 한 줄 회신 — 다음 틱이 다른 손을 찾습니다.` });
       } finally { store.close(); }

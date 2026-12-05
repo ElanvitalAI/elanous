@@ -12,6 +12,7 @@
 // (256 KiB 상한 · .1 한 세대 — child-results 와 같은 규칙).
 
 import { appendFileSync, mkdirSync, renameSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { ElsCore } from './core.js';
@@ -110,21 +111,95 @@ function defaultSubscribeLedger(ledgerPath: string, log: (line: string) => void)
     const prefix = basename(ledgerPath);
     let stopped = false;
     let watcher: FSWatcher | undefined;
+    let bellWatcher: FSWatcher | undefined;
+    let eventsWatcher: FSWatcher | undefined;
+    let nodeWatcher: ChildProcess | undefined;
     let rearmTimer: ReturnType<typeof setTimeout> | undefined;
     const arm = (): void => {
       if (stopped) return;
       try {
+        watcher?.close();
+        bellWatcher?.close();
+        eventsWatcher?.close();
+        nodeWatcher?.kill();
+        nodeWatcher = undefined;
+        // Watch the committed-write sidecar itself: macOS directory watches can miss every child event.
+        // Create without truncating before subscribing so the first append cannot race file creation.
+        mkdirSync(dir, { recursive: true });
+        const eventsPath = `${ledgerPath}.events`;
+        appendFileSync(eventsPath, '');
+        eventsWatcher = watch(eventsPath, { persistent: true }, (event) => {
+          onChange();
+          // Reattach after replacement/deletion; no periodic polling.
+          if (event === 'rename' && !stopped && rearmTimer === undefined) {
+            rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+            rearmTimer.unref?.();
+          }
+        });
+        eventsWatcher.on('error', (error) => {
+          log(`els: mail wake events watch error (${error instanceof Error ? error.message : String(error)}) — re-arm in 15s`);
+          if (!stopped && rearmTimer === undefined) {
+            rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+            rearmTimer.unref?.();
+          }
+        });
+        // Bun 1.4.2 on macOS can silently drop fs.watch callbacks even for files. Node's
+        // kqueue-backed file watch works there; the startup signal also closes the spawn race.
+        if (process.platform === 'darwin' && typeof Bun !== 'undefined') {
+          const child = spawn('node', ['-e', `const fs = require('node:fs');
+const w = fs.watch(process.argv[1], event => process.stdout.write(event + '\\n'));
+w.on('error', () => process.exit(1)); process.stdout.write('ready\\n');`, eventsPath],
+            { stdio: ['ignore', 'pipe', 'ignore'] });
+          nodeWatcher = child;
+          child.stdout?.on('data', (chunk: Buffer) => {
+            if (stopped || nodeWatcher !== child) return;
+            onChange();
+            if (chunk.toString().includes('rename') && rearmTimer === undefined) {
+              rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+              rearmTimer.unref?.();
+            }
+          });
+          child.on('error', error => log(`els: mail wake node watch unavailable: ${error.message}`));
+          child.on('exit', (code) => {
+            if (stopped || nodeWatcher !== child) return;
+            log(`els: mail wake node watch exited (${code}) — re-arm in 15s`);
+            if (rearmTimer === undefined) {
+              rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+              rearmTimer.unref?.();
+            }
+          });
+        }
+        // Directory watches on macOS need not report subsequent writes to an existing WAL/events file.
+        // Bells use atomic rename, so their own directory reliably changes on every committed post/ack.
+        const bellDir = join(dir, 'inbox');
+        mkdirSync(bellDir, { recursive: true });
+        bellWatcher = watch(bellDir, { persistent: true }, (_event, filename) => {
+          if (filename === null || String(filename).endsWith('.bell')) onChange();
+        });
         watcher = watch(dir, { persistent: true }, (_event, filename) => {
-          if (typeof filename === 'string' && (filename === prefix || filename.startsWith(`${prefix}-`))) onChange();
+          if (filename === null || (typeof filename === 'string' && (filename === prefix || filename.startsWith(`${prefix}-`) || filename.startsWith(`${prefix}.events`)))) onChange();
+        });
+        bellWatcher.on('error', (error) => {
+          log(`els: mail wake bell watch error (${error instanceof Error ? error.message : String(error)}) — re-arm in 15s`);
+          if (!stopped && rearmTimer === undefined) {
+            rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+            rearmTimer.unref?.();
+          }
         });
         watcher.on('error', (error) => {
           log(`els: mail wake ledger watch error (${error instanceof Error ? error.message : String(error)}) — re-arm in 15s`);
           if (stopped) return;
-          rearmTimer = setTimeout(arm, REARM_MS);
-          rearmTimer.unref?.();
+          if (rearmTimer === undefined) {
+            rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+            rearmTimer.unref?.();
+          }
         });
       } catch (error) {
         log(`els: mail wake ledger watch unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        if (!stopped && rearmTimer === undefined) {
+          rearmTimer = setTimeout(() => { rearmTimer = undefined; arm(); onChange(); }, REARM_MS);
+          rearmTimer.unref?.();
+        }
       }
     };
     arm();
@@ -132,6 +207,10 @@ function defaultSubscribeLedger(ledgerPath: string, log: (line: string) => void)
       stopped = true;
       if (rearmTimer !== undefined) clearTimeout(rearmTimer);
       watcher?.close();
+      bellWatcher?.close();
+      eventsWatcher?.close();
+      nodeWatcher?.kill();
+      nodeWatcher = undefined;
     };
   };
 }

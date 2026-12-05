@@ -649,6 +649,12 @@ async function loadFreshCodexAccount(
     observeCodexAuth('no-credential', { storeKey: account.storeKey, mirrorPath: mirrorPath ?? null });
     return null;
   }
+  // CODEX-OWNER-SELF-REFRESH — a row with no `tokens` (12-03 gcp1: a test fixture `{ codexHome }`) is «no credential»,
+  //   not a crash: the TypeError text («…tokens.expiresAt») was read as «expired» and sent the owner to ask itself for a mirror.
+  if (!state.tokens) {
+    observeCodexAuth('no-credential', { storeKey: account.storeKey, mirrorPath: mirrorPath ?? null, reason: 'no-tokens' });
+    return null;
+  }
   if (!isExpiringSoon(state, CODEX_REFRESH_BUFFER_MS)) {
     // ⛔ 「갱신 안 함」도 남긴다 — 안 남기면 「안 돌았다」와 「필요 없었다」가 «같은 침묵»이 된다.
     observeCodexAuth('fresh', {

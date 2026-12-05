@@ -1,0 +1,35 @@
+# GUARDIAN duty `disk-pressure` — executable playbook (deterministic · no LLM). Prose recipe: knowhow.md K-GUARDIAN-DUTY-DISK.
+# Run by: the guardian-survival trigger (--by GUARDIAN) · the deputy RUN-DOCTOR on duty:late (--by RUN-DOCTOR --degraded) · by hand
+# `eln loop homeostasis kit guardian disk-pressure`. Per host (for_each) — a host's exclusion/re-admission never flips another (E7).
+playbook_id: guardian-disk-pressure
+duty: disk-pressure
+owner: guardian
+recipe: K-GUARDIAN-DUTY-DISK
+for_each: hosts
+inputs:
+  pressure_pct: 92       # at/above → relief doors
+  exclude_pct: 97        # still at/above after relief → exclude the host from placement
+  include_below_pct: 85  # a host this kit excluded comes back only below this (hysteresis)
+entry_node: recipe
+nodes:
+  - { node_id: recipe, op: recipe.load }
+  - { node_id: measure, op: disk.measure }
+  # Relief doors on the host, in order: regenerable build caches (tsc-dts · pregate bun cache · bun cache) and aged hand worktrees
+  # with a salvage patch first (HAND-WORKTREE-AGE-HYGIENE #42812 · its pressure mode prunes the YAML cache list). The doors own
+  # their salvage and their «never personal app caches or the trash» rule — this playbook only calls them.
+  - node_id: relieve
+    op: doors.run
+    doors:
+      - ['hand', 'workspace', 'gc', '--apply']
+      - ['hand', 'workspace', 'gc', '--worktrees', '--apply']
+  - { node_id: after, op: disk.after }
+  - { node_id: exclude, op: host.exclude }
+  - { node_id: include, op: host.include }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: recipe, on: outcome, map: { '*': measure } }
+  - { from: measure, on: outcome, map: { pressure: relieve, recovered: include, ok: done, unreachable: done } }
+  - { from: relieve, on: outcome, map: { '*': after } }
+  - { from: after, on: outcome, map: { low: exclude, ok: done, unreachable: done } }
+  - { from: exclude, on: outcome, map: { '*': done } }
+  - { from: include, on: outcome, map: { '*': done } }

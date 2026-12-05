@@ -79,3 +79,41 @@ test('preload clears inherited LLM and escalation selection env in every startup
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// CODEX-OWNER-SELF-REFRESH (12-03 gcp1) — a seat pane exports ELANOUS_STATE_DIR=~/.elanous (source=explicit); a test run
+// from it overwrote the operational auth.json. The inherited operational root is isolated; any other dir is kept.
+test('preload isolates an inherited state dir that is the operational ~/.elanous, and keeps any other dir', () => {
+  const root = mkdtempSync(join(tmpdir(), 'preload-operational-root-'));
+  const fixture = join(root, 'operational-root.test.ts');
+  writeFileSync(fixture, `
+    import { expect, test } from 'bun:test';
+    test('state dir after preload', () => {
+      const dir = process.env.ELANOUS_STATE_DIR ?? '';
+      if (process.env.EXPECT_KEPT) {
+        expect(dir).toBe(process.env.EXPECT_KEPT);
+      } else {
+        expect(dir === process.env.EXPECT_NOT).toBe(false);
+        expect(dir.includes('elanous-test-global-')).toBe(true);
+        expect(process.env.ELANOUS_STATE_DIR_SOURCE).toBeUndefined();
+      }
+    });
+  `);
+  const home = join(root, 'home');
+  const childEnv = { ...process.env };
+  for (const key of ['ELANOUS_RUN_ID', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'EXPECT_KEPT', 'EXPECT_NOT']) delete childEnv[key];
+  const cases = [
+    { name: 'operational root', env: { HOME: home, ELANOUS_STATE_DIR: `${home}/.elanous`, ELANOUS_STATE_DIR_SOURCE: 'explicit', EXPECT_NOT: `${home}/.elanous` } },
+    { name: 'operational root with trailing slash', env: { HOME: home, ELANOUS_STATE_DIR: `${home}/.elanous/`, EXPECT_NOT: `${home}/.elanous/` } },
+    { name: 'other dir', env: { HOME: home, ELANOUS_STATE_DIR: `${root}/state-dir`, EXPECT_KEPT: `${root}/state-dir` } },
+  ];
+  try {
+    for (const c of cases) {
+      const result = Bun.spawnSync({ cmd: [process.execPath, 'test', fixture], cwd: process.cwd(), env: { ...childEnv, ...c.env }, stdout: 'pipe', stderr: 'pipe' });
+      const stderr = new TextDecoder().decode(result.stderr);
+      expect(result.exitCode, `${c.name}\n${stderr}`).toBe(0);
+      expect(stderr.includes(' 1 pass'), `${c.name}\n${stderr}`).toBe(true);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

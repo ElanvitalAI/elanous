@@ -153,6 +153,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   host_unreachable_sla_min: 30   # nothing in policy fixes a host that does not answer — the L0 after this grace
   overload_case_sla_min: 60   # route away ⊕ reap on the host — still over after this → the L0
   orphan_case_sla_min: 60   # exact-PID reap every macrophage spawn — orphans left after this → the L0
+  hand_disk_case_sla_min: 120   # HAND-WORKTREE-AGE-HYGIENE: a host still held for disk (hand tree pass ⊕ pressure caches ran) this long → the L0
   fuel_stale_sla_min: 30   # refresh the usage snapshot — still stale after this → the L0
   # ── 기준선관 (STATE-CONVERGE · 대표 12-01 «수호자 = 원격 머신 전체 새너타이징 · 행동권은 넓게») — what is desired = host-baseline.yaml ·
   #    what the guardian may NOT do = rights.yaml (deny list) · the numbers only here
@@ -231,6 +232,11 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   vm_drain_stale_min: 30   # a lease draining this long (12-03: «stop exit 3» on a cloud host) is closed once the cloud says the VM is not running
   vm_cred_card_every_h: 6   # a start that failed on credentials / permission → one first-class card per host per this window
   vm_hosts_broken_max: 0   # KPI: cloud hosts absent-but-offered · flapping unheld · stale draining leases after the sweep
+  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+  prescription_consume_p50_max_min: 30   # Source: 진단 엘란 주기 30분(COORD-PROBE-30M) — 처방은 다음 진단 전에 소비
+  host_registry_drift_max: 0   # Source: HOSTS-FROM-REGISTRY-TAGS (대표 12-05 15:45) — 원장과 클라우드는 같아야 한다 · 남은 드리프트 = 안전 수복 못 한 행
+  remnant_cost_usd_per_day_max: 0   # Source: 대표 12-05 14:10 «정리된 머신 즉시 삭제» — 퇴역했는데 아직 과금되는 VM 0
+  healthy_hosts_ratio_min: 0.9   # Source: 배치 제외(시간 묶음)·회복 복귀 뒤 남는 호스트 — 10대 중 1대 수리 중까지
 
 # GUARDIAN-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i) · brain tier = apex (대표 12-03 «핵심 3 = OP·COS·수호자
 # apex(sol→terra→opus→grok)»). Brain blocked = the rules alone ⊕ «brain blocked» in the contradiction line.
@@ -263,6 +269,13 @@ elan:
       hands_gap: []
       world_guide_age_min: []
       elan_contract_defects: []
+      host_registry_drift: [registry-reconcile]      # HOSTS-FROM-REGISTRY-TAGS · graph organ (graph_organs below)
+      remnant_cost_usd_per_day: [vm-retire]          # HOSTS-FROM-REGISTRY-TAGS · graph organ — the CROWN stop request (never a cloud delete)
+    # Organs a procedure graph runs (not this pulse): the graph writes its organ file each run ({ at · acted · declined }) and the
+    # pulse reads it as the organ's act or its decline (kit/elan-resident readGraphOrgans · a stale / missing file = a decline).
+    graph_organs:
+      registry-reconcile: { graph: host-registry-reconcile, file: organs/registry-reconcile.json }
+      vm-retire: { graph: host-registry-reconcile, file: organs/vm-retire.json }
     silence_bus_every_min: $policies.elan_silence_bus_every_min
     activation: { grace_min: $policies.elan_activation_grace_min, repair_to: RUN-DOCTOR }
 # OP-PHASE-LEDGER (대표 12-01 21:0x «'가속해 주세요' … 국면이 바뀌어야 · OP 가 조율»): the guardian follows the OP phase
@@ -282,37 +295,45 @@ phase:
     # publishes supply (room · ceiling) and reads the A's queue
     # COS-CALIBRATE-AUTO-ADOPT ⑤: RES-PLANNER rate_per_h was null (no source declared) — the land lane's rate = the hourly verdict's lands/h
     rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', path: [lands], jsonl: true }
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
+# tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
+# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:   # the first is the one the retro and the v3 reflection read (본다 → 정상화: every case closed or with its owner)
-  - { name: unnormalized_cases, at_most: $policies.unnormalized_cases_max, unit: "건" }
-  - { name: host_load_per_cpu, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
-  - { name: orphans_over_2h, at_most: $policies.orphans_over_2h_max, unit: "개" }
-  - { name: host_baseline_drift, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
-  - { name: supply_lag_min, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
+  - { name: unnormalized_cases, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
+  - { name: host_load_per_cpu, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
+  - { name: orphans_over_2h, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
+  - { name: host_baseline_drift, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
+  - { name: supply_lag_min, tier: info, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
   # GUARDIAN-KPI-FROM: the one KPI `eln loop agent list|status` and the supervisor-auditor read (src/loop-agent/v3/listed.ts) — the
   # seven sub KPI rows the pulse rolls up into its own snapshot, counted where the sub missed its KPI (ok null = 모름, not counted)
-  - { name: subs_kpi_breached, at_most: $policies.subs_kpi_breached_max, unit: "서브", from: { file: last-pulse.json, path: kpi, where: { ok: false } } }
+  - { name: subs_kpi_breached, tier: info, at_most: $policies.subs_kpi_breached_max, unit: "서브", from: { file: last-pulse.json, path: kpi, where: { ok: false } } }
   # HAND-POOL-LEDGER-SCALE — the hand pool graph's snapshot (src/kit/hand-pool-scale/live.ts writeHandPoolSnapshot)
-  - { name: hand_utilization, at_least: $policies.hand_utilization_min, unit: "비율", from: { file: hand-pool.json, path: kpi.utilization } }
-  - { name: hand_ready_per_idle, at_most: $policies.hand_ready_per_idle_max, unit: "칸/손", from: { file: hand-pool.json, path: kpi.readyPerIdleHand } }
-  - { name: hand_first_turn_fail_rate, at_most: $policies.hand_first_turn_fail_max, unit: "비율", from: { file: hand-pool.json, path: kpi.firstTurnFailRate } }
+  - { name: hand_utilization, tier: info, at_least: $policies.hand_utilization_min, unit: "비율", from: { file: hand-pool.json, path: kpi.utilization } }
+  - { name: hand_ready_per_idle, tier: info, at_most: $policies.hand_ready_per_idle_max, unit: "칸/손", from: { file: hand-pool.json, path: kpi.readyPerIdleHand } }
+  - { name: hand_first_turn_fail_rate, tier: info, at_most: $policies.hand_first_turn_fail_max, unit: "비율", from: { file: hand-pool.json, path: kpi.firstTurnFailRate } }
   # STAGE-SLOTS-BY-PRESSURE — the stage slot graph's snapshot (src/kit/stage-slots/live.ts writeStageSlotsSnapshot · all 5 stages live)
-  - { name: land_slot_wait_p50, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
-  - { name: test_slot_wait_p50, at_most: $policies.test_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.test.kpi.waitP50 } }
-  - { name: impl_slot_wait_p50, at_most: $policies.impl_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.impl.kpi.waitP50 } }
-  - { name: review_slot_wait_p50, at_most: $policies.review_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.review.kpi.waitP50 } }
-  - { name: release_slot_wait_p50, at_most: $policies.release_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.release.kpi.waitP50 } }
+  - { name: land_slot_wait_p50, tier: info, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
+  - { name: test_slot_wait_p50, tier: info, at_most: $policies.test_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.test.kpi.waitP50 } }
+  - { name: impl_slot_wait_p50, tier: info, at_most: $policies.impl_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.impl.kpi.waitP50 } }
+  - { name: review_slot_wait_p50, tier: info, at_most: $policies.review_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.review.kpi.waitP50 } }
+  - { name: release_slot_wait_p50, tier: info, at_most: $policies.release_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.release.kpi.waitP50 } }
   # BURST-READY — the res-burst-lease snapshot (src/res-graphs/res-nodes.ts window-done · kpi_file) · a failed ready run = one incident (kit/incident)
-  - { name: burst_hosts_ready, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
+  - { name: burst_hosts_ready, tier: info, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
   # HAND-MODEL-ENFORCE — the hand-model-enforce tick snapshot (src/seat/hand-model-enforce-tick.ts)
-  - { name: out_of_policy_model_tabs, at_most: $policies.out_of_policy_model_tabs_max, unit: "탭", from: { file: hand-model-enforce.json, path: outOfPolicy } }
+  - { name: out_of_policy_model_tabs, tier: info, at_most: $policies.out_of_policy_model_tabs_max, unit: "탭", from: { file: hand-model-enforce.json, path: outOfPolicy } }
   # HAND-SPAWN-CLI PR2 — the hand-converge tick snapshot (src/kit/hand-spawn/converge-tick.ts)
-  - { name: lands_per_hour_deficit, at_most: $policies.lands_per_hour_deficit_max, unit: "착지/h", from: { file: kpi-capacity.json, path: deficit.lands } }   # KPI-TARGET-CAPACITY-AUTOSCALE · 목표(throughput-targets) − 실측
-  - { name: hands_gap, at_most: $policies.hands_gap_max, unit: "손", from: { file: hand-converge.json, path: gap } }
+  - { name: lands_per_hour_deficit, tier: info, at_most: $policies.lands_per_hour_deficit_max, unit: "착지/h", from: { file: kpi-capacity.json, path: deficit.lands } }   # KPI-TARGET-CAPACITY-AUTOSCALE · 목표(throughput-targets) − 실측
+  - { name: hands_gap, tier: info, at_most: $policies.hands_gap_max, unit: "손", from: { file: hand-converge.json, path: gap } }
   # WORLD-GUIDE-VIA-NEXUS (대표 12-02 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를») — the world-guide-refresh tick snapshot
   # (src/nexus/world/guide/live.ts writeGuideSnapshot · refresh failing = the last good version's age keeps growing)
-  - { name: world_guide_age_min, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
+  - { name: world_guide_age_min, tier: info, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
   # ELAN-INTELLIGENCE-CONTRACT — the contract's own per-tick file (kit/elan-resident writeContractFile · silence ⊕ blind, target 0)
-  - { name: elan_contract_defects, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
+  - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
+  - { name: prescription_consume_p50_min, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: pending, note: "처방 원장 행(desired-state) 생성→소비 지연 p50 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY(수호자 처방 소비)" }
+  # HOSTS-FROM-REGISTRY-TAGS — the host-registry-reconcile graph's KPI file (graphs/loop-agents/guardian/nodes/host-reconcile.ts writeOrgans)
+  - { name: host_registry_drift, tier: info, at_most: $policies.host_registry_drift_max, unit: "행", from: { file: host-registry.json, path: kpi.drift } }
+  - { name: remnant_cost_usd_per_day, tier: info, at_most: $policies.remnant_cost_usd_per_day_max, unit: "$/일", from: { file: host-registry.json, path: kpi.remnantCostUsdPerDay } }
+  - { name: healthy_hosts_ratio, tier: info, at_least: $policies.healthy_hosts_ratio_min, unit: "비율", source: pending, note: "인프라 위생 등급 건강 호스트 ÷ 전체 · 측정원 = COORD-PROBE-30M(#42822 FED-AUDITOR 등급표)" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (supplied | denied).
@@ -363,6 +384,8 @@ supervises:
   - { graph: decision-bus, kpis: [unanswered_mail_past_sla] }        # 우체국(post) · 결정 → HQ 버스 포인터 · 미읽음 카드
   - { graph: rail-watch, kpis: [subs_kpi_breached] }                 # 우체국(post) sub absorbs: rail-watch (레일 회귀 즉시 카드)
   - { graph: gh-mirror, kpis: [subs_kpi_breached] }                  # 연료(fuel) · GitHub 예산 · 미러
+  - { graph: codex-mirror, kpis: [subs_kpi_breached] }               # 연료(fuel) · HOSTS-FROM-REGISTRY-TAGS — codex 접근 토큰 미러(대상 = 원장 태그 role:codex-mirror · 고정 목록 없음)
+  - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
   # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──
@@ -398,6 +421,8 @@ supervises:
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv
   - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
   - { graph: gate-desk, kpis: [unnormalized_cases] }      # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 게이트 접수처 · 감독 GUARDIAN · D18 쌍)
+  - { graph: guardian-survival, kpis: [] }                  # CORE-ELAN-DUTY-SLA-RECOVERY ③ 생존 의무(디스크 · 처방) — 두뇌 없이
+  - { graph: homeostasis-outer-guardian, kpis: [] }         # 상호 감시: GUARDIAN 이 RUN-DOCTOR 의 의무 SLA 를 본다
 wake:
   registered_as: guardian
   owner: OP   # the registry's exception card (no tick / goal missed) — sub-coordinator rank = OP 직속
@@ -436,6 +461,7 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: scale-proposal, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: paid-vm-card, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: reap, channel: self, target: self, serves: [orphans_over_2h], cost: $policies.cost_act }
+  - { id: hand-wt-age, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }   # HAND-WORKTREE-AGE-HYGIENE: per-host hand tree age pass ⊕ disk hold/release (macrophage-hygiene.yaml hand_wt_age)
   - { id: refresh-fuel, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: fuel-card }
   - { id: fuel-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: phase-set, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
@@ -838,9 +864,9 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
     name: 대식세포
     duty: 위생 · 고아 회수 · 잔재 · 정비 창의 무거운 정리
     absorbs: [machine-sanitize, harness-gc, orphan-test-universes, leftover-launchd-cron]
-    actions: [reap]
-    policies: [orphans_over_2h_max]
-    kpi: { text: "고아 2h 초과 0 · 잔재 0", name: orphans_over_2h, at_most: $policies.orphans_over_2h_max }
+    actions: [reap, hand-wt-age]
+    policies: [orphans_over_2h_max, hand_disk_case_sla_min]
+    kpi: { text: "고아 2h 초과 0 · 잔재 0 · 디스크 보류 호스트 0", name: orphans_over_2h, at_most: $policies.orphans_over_2h_max }
     every_min: $policies.macrophage_every_min
     ttl_min: $policies.macrophage_ttl_min
     events: [host-overload, orphans]
@@ -848,7 +874,11 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
     kind: resource-check
     resource: hosts
     resource_check:
-      run: [reap]   # port: exact-PID reap of the planned orphans (src/guardian-agent/body.ts · reaper.ts) → one reap-host row per listed host
+      # reap = exact-PID reap of the planned orphans (src/guardian-agent/body.ts · reaper.ts) → one reap-host row per listed host
+      # hand-wt-age = HAND-WORKTREE-AGE-HYGIENE (대표 12-05 08:09): every host's last hand tree pass (graphs/policies/macrophage-hygiene.yaml
+      #   hand_wt_age — age · pressure caches · hold) harvested ⊕ the next started there detached ⊕ meta.diskGc / meta.diskHold written
+      #   into its world row (a held host is reserved — out of hand placement and pregate — until the pass releases it)
+      run: [reap, hand-wt-age]
       checks:
         orphans:
           rows: reap-host
@@ -856,14 +886,24 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
           why: "고아 2h+ {facts.left}{?facts.cands: (회수 {facts.killed} · 건너뜀 {facts.skipped})}"
           complete: false
           acted: { action: reap, when: { facts_not: { cands: 0 } }, ok_if: { facts_not: { killed: 0 } }, line: "killed {facts.killed} · skipped {facts.skipped}" }
+        hand-disk:
+          rows: hand-disk-host
+          normal_if: { status_not: [held] }
+          why: "{?status=held:디스크 보류 — {facts.why}}{?status!=held:{status} · 여유 {facts.freeMbNow|or:?}MB}{?facts.removed: · 지운 손 트리 {facts.removed}}{?facts.salvaged: (패치 보관 {facts.salvaged})}"
+          complete: false
+          acted: { action: hand-wt-age, when: { status: [held, pressure, released] }, ok_if: { status_not: [held] }, line: "{status} · 여유 {facts.freeMbNow|or:?}MB · 지움 {facts.removed}" }
       line:
-        value: "고아 회수 {run.reap.n}{?run.reap.n: ({run.reap.byHost})} · 남은 2h+ 고아 {run.reap.left}"
+        value: "고아 회수 {run.reap.n}{?run.reap.n: ({run.reap.byHost})} · 남은 2h+ 고아 {run.reap.left} · 손 트리 지움 {run.hand-wt-age.removed|or:?} · 디스크 보류 {run.hand-wt-age.heldN|or:?}{?run.hand-wt-age.held: ({run.hand-wt-age.held})}"
         ok: [{ zero: [run.reap.left] }]
     detectors:
       - id: orphans
         normal: "no test universe older than 2 h without a live owner on any sanitized host"
         normalize: [reap]
         escalate: { to: l0, sla_min: $policies.orphan_case_sla_min }
+      - id: hand-disk
+        normal: "no host held for disk — every hand host keeps hand_wt_age.hold free after its hand tree pass"
+        normalize: [hand-wt-age]
+        escalate: { to: l0, sla_min: $policies.hand_disk_case_sla_min }
   - id: patrol
     name: 순찰대
     duty: 수명 순찰 ①카드 PR 없음 ②부모 없는 프로세스 ③임대 없는 부모 · 부검 감지
@@ -1151,3 +1191,46 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+
+# CORE-ELAN-DUTY-SLA-RECOVERY (대표 12-05 08:27 · 08:31 · 08:34 · 08:35 · 08:50) — duties, not liveness. Kit defaults:
+# graphs/policies/homeostasis.yaml (vitals ⊕ adaptive bands · self-heal ladder · ladder budgets) — only the duties and the deputy
+# live here. Each duty links its executable playbook (homeostasis/<duty>.yaml · deterministic · no LLM) and its prose recipe (the
+# knowhow.md item of the same duty). RUN-DOCTOR deputises: it runs ONLY these playbooks under a single-writer lease, never this
+# agent's brain. GUARDIAN never grades its own outcomes — the auditor elan verifies prescriptions.
+homeostasis:
+  deputy: run-doctor
+  recovers_by: pulse                 # the handback signal: GUARDIAN's own pulse back in SLA (hysteresis in the kit ladder)
+  brain_family: openai-codex         # apex = sol → terra first (graphs/policies/llm/uses.yaml) — the gate compares with the deputy
+  doors:
+    tick: ['loop', 'guardian', 'pulse', '--json']
+    restart: ['loop', 'guardian', 'pulse', '--json']
+  tick: { kind: json, file: last-pulse.json, path: at }
+  duties:
+    - id: pulse
+      observe: { kind: json, file: last-pulse.json, path: at }
+      max_lag_min: 10
+      playbook: graphs/loop-agents/guardian/homeostasis/pulse.yaml
+      recipe: K-GUARDIAN-DUTY-PULSE
+    - id: disk-pressure
+      observe: { kind: json, file: '{state}/homeostasis/duty-facts/guardian.disk-pressure.GUARDIAN.json', path: at }   # the playbook's own completion fact
+      max_lag_min: 30
+      playbook: graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml
+      recipe: K-GUARDIAN-DUTY-DISK
+    - id: host-facts
+      observe: { kind: jsonl, file: '{state}/resource-ledger/events.jsonl', where: { event: world-actor, by: 'loop:guardian/lease' }, at: at, tail_bytes: 4000000 }
+      max_lag_min: 30
+      # E10: the pulse still moving = the lease sub is slow, not dead (no takeover while GUARDIAN progresses)
+      progress: { kind: json, file: last-pulse.json, path: at }
+      progress_window_min: 10
+      playbook: graphs/loop-agents/guardian/homeostasis/host-facts.yaml
+      recipe: K-GUARDIAN-DUTY-HOSTS
+    - id: credential-expiry
+      observe: { kind: json, file: '{state}/homeostasis/duty-facts/guardian.credential-expiry.GUARDIAN.json', path: at }
+      max_lag_min: 180
+      playbook: graphs/loop-agents/guardian/homeostasis/credential-expiry.yaml
+      recipe: K-GUARDIAN-DUTY-KEYS
+    - id: consume-prescriptions
+      observe: { kind: queue, file: '{state}/coord-homeostasis/prescriptions.jsonl', consumed: '{state}/coord-homeostasis/prescriptions-consumed.jsonl', id: finding, deadline: deadline }
+      max_lag_min: 15                # lag-ratio budget only — a queue fact is a deadline: late the moment it passes (#42826 must-fix 4)
+      playbook: graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml
+      recipe: K-GUARDIAN-DUTY-RX

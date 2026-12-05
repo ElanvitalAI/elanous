@@ -1,0 +1,22 @@
+# LAND-AUTOFIX-ON-MERGE-CONFLICT (0.4.5 P0 · 대표 12-05 08:09 «랜딩 20, 초록 10 목표로 계속 달릴 수 있도록») — where a PR goes once
+# the repair lane (src/kit/smart-merge/repair-lane.ts) has merged origin/main into it and real code conflicts are left.
+#
+# S: 12-05 08:1x KST — 8 open PRs (#36898 40474 40894 40905 40974 40988 41743 42757) showed «wait no-receipt» in
+#    `eln land graph status` all night. Each had a same-head PREGATE-RED receipt stopped at merge-main, and the repair lane had
+#    already merged main into each one (generated / ledger files settle by its policy: take_main · generators · main_wins_keys)
+#    and left OWN code hunks («rework»). The land graph then skipped the head silently: no ledger row (status kept the old
+#    no-receipt row), no refusal class (so no LAND-REPAIR cell), and no close card even for a 3-week-old PR.
+# A: the land graph routes a rework / unrepairable head itself (src/land-graph/conflict-route.ts):
+#    · a PR younger than pr_age_days, or with fewer than conflict_files_min conflicting files → refusal class merge-conflict →
+#      one LAND-REPAIR-<PR> board cell with the conflict file list (graphs/loop-agents/land-steward/repair-cell.yaml) — a hand fixes it.
+#    · a PR at least pr_age_days old with at least conflict_files_min conflicting files → one close-proposal card through the
+#      PR-aging close path (stage close-proposal · card_to of graphs/policies/pr-aging.yaml) — the land graph never closes a PR.
+#    Both write one ledger decision row per change, so status shows the real state.
+# Read by name; change a value here, not in TS.
+version: 1
+
+close_proposal:
+  # PR age = now − PR createdAt (smart-merge pushes keep the head young, so the head age never reaches pr-aging.yaml's 14 days).
+  pr_age_days: 7
+  # conflicting files the repair lane left (own-file hunks / structured conflict list) — at least this many → close proposal.
+  conflict_files_min: 2

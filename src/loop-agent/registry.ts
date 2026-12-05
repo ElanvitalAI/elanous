@@ -98,4 +98,7 @@ registerKindBody('memory-steward.observe', async () => ((await import('./v3/memo
 // BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 · 실행에 제약이 없도록») — a coordinator seat as a loop: one situation KPI ⊕ a
 // declared rights table (deny list = L0 card) that the KPI turn and the voice pick from (graphs/loop-agents/brd · graphs/policies/brd.yaml ·
 // src/loop-agent/v3/rights-turn-kind.ts ⊕ kit/agent-rights).
+// COORD-PROBE-30M — the diagnosis elan fed-auditor: seven vital signs ⊕ infra hygiene → grades · prescriptions for GUARDIAN · verify next cycle
+// (graphs/loop-agents/fed-auditor · graphs/policies/coord-homeostasis.yaml · src/loop-agent/v3/coord-homeostasis-kind.ts ⊕ src/kit/coord-homeostasis).
+registerKindBody('coord-homeostasis.observe', async () => ((await import('./v3/coord-homeostasis-kind.js')) as { createCoordHomeostasisBody: BodyFactory }).createCoordHomeostasisBody);
 registerKindBody('rights-turn.observe', async () => ((await import('./v3/rights-turn-kind.js')) as { createRightsTurnBody: BodyFactory }).createRightsTurnBody);
