@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/VERB-ON-HAND-TAB-L1": {
+      "expect": "green",
+      "greenSince": "HETERO-M1-VERB-ON-HAND-TAB",
+      "reason": "Seven shipped verb units return verified graph receipts through synthetic hand tabs across eln, Codex, Claude, and agy."
+    },
+    "hands/VERB-ON-HAND-TAB-TAB-EXITED": {
+      "expect": "green",
+      "greenSince": "HETERO-M1-VERB-ON-HAND-TAB",
+      "reason": "An exited tab fails the graph with a pane receipt and no automatic replay."
+    },
+    "hands/VERB-ON-HAND-TAB-APPROVAL-PENDING": {
+      "expect": "green",
+      "greenSince": "HETERO-M1-VERB-ON-HAND-TAB",
+      "reason": "An approval prompt routes to human intervention with its pane receipt."
+    },
+    "hands/VERB-ON-HAND-TAB-SCREEN-STALLED": {
+      "expect": "green",
+      "greenSince": "HETERO-M1-VERB-ON-HAND-TAB",
+      "reason": "A stale screen routes to human intervention with its pane receipt."
+    }
+  }
+}

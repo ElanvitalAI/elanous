@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: CLI-CHAT-AGENT-ASK-CONFIG-DRIFT
+    module: src/ux-sim/sim-world/cli/config-source-consistency.ts

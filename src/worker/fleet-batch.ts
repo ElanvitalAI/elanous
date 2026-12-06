@@ -22,6 +22,10 @@
 // never pushed) — the timeout stop names itself (GOAL_TIMEOUT_STOP) so the capsule salvages its work to a draft PR like a budget
 // end; a timed-out capsule whose end carries that PR is a result: envelope `done` with a `CHILD_RESULT <id> pr=<n>` line (the
 // fleet conductor's harvest queues its pregate) — the summary still says it timed out.
+// FLEET-BATCH-GOAL-DELIVERABLE (12-06 · hetero union): a batch goal may name what it delivers — `deliverable` (code · document ·
+// data · media) and/or `completion` (task-hand COMPLETION_KINDS) — and the capsule's params carry them, so a non-code goal grows
+// the hetero-body work-graph body (graphs/work/<completion>.yaml) instead of a code body. Neither named = a code body (today).
+// An unknown kind, or a deliverable that contradicts its completion (code vs plain), is a `refused` envelope before any spawn.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
@@ -41,11 +45,18 @@ export interface FleetBatchPolicy {
   readonly osReserveMb: number;
   /** CPU cores one capsule needs. */
   readonly cpuPerCapsule: number;
+  /** FLEET-GATE-RESERVE: on a host with at least `minCpus` cores, `cpus` cores no capsule may take — the gates' (pregate · ratchet ·
+   *  tsc) room · absent = none (a small single machine keeps every core). */
+  readonly gateReserve?: { readonly minCpus: number; readonly cpus: number };
   readonly maxParallel: number;
   readonly pollMs: number;
   readonly goalTimeoutMin: number;
   /** true: on the declared HQ host heavy children are placed elsewhere or refused, never run locally. */
   readonly refuseLocalOnHq: boolean;
+  /** ELAN-LIGHT-BODY-SLOTS: bodies whose work is a model's (document · data · media work graphs — no build, no test run) — their own
+   *  RSS, no test peak, and no CPU share (the host's load does not gate them; RAM and max_parallel still do) · absent = every body
+   *  is a code capsule. */
+  readonly lightBodies?: { readonly kinds: readonly string[]; readonly capsuleRssMb: number };
 }
 
 const posInt = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
@@ -68,9 +79,24 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
     testPeakMb: need('test_peak_mb', nonNeg(raw.test_peak_mb), 'a number ≥ 0 is required'),
     osReserveMb: need('os_reserve_mb', nonNeg(raw.os_reserve_mb), 'a number ≥ 0 is required'),
     cpuPerCapsule: need('cpu_per_capsule', typeof raw.cpu_per_capsule === 'number' && raw.cpu_per_capsule > 0 ? raw.cpu_per_capsule : null, 'a number > 0 is required'),
+    ...(raw.gate_reserve === undefined ? {} : (() => {
+      const g = (raw.gate_reserve ?? {}) as Record<string, unknown>;
+      const minCpus = nonNeg(g.min_cpus); const cpus = nonNeg(g.cpus);
+      if (minCpus === null) errors.push('batch.gate_reserve.min_cpus: a number ≥ 0 is required');
+      if (cpus === null) errors.push('batch.gate_reserve.cpus: a number ≥ 0 is required');
+      return minCpus === null || cpus === null ? {} : { gateReserve: { minCpus, cpus } };
+    })()),
     maxParallel: need('max_parallel', posInt(raw.max_parallel), 'a positive integer is required'),
     pollMs: need('poll_ms', posInt(raw.poll_ms), 'a positive integer is required'),
     goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
+    ...(raw.light_bodies === undefined ? {} : (() => {
+      const l = (raw.light_bodies ?? {}) as Record<string, unknown>;
+      const kinds = Array.isArray(l.kinds) && l.kinds.length && l.kinds.every(k => typeof k === 'string' && k) ? (l.kinds as string[]) : null;
+      const rss = posInt(l.capsule_rss_mb);
+      if (!kinds) errors.push('batch.light_bodies.kinds: a non-empty list of deliverable kinds is required');
+      if (rss === null) errors.push('batch.light_bodies.capsule_rss_mb: a positive integer is required');
+      return kinds && rss !== null ? { lightBodies: { kinds, capsuleRssMb: rss } } : {};
+    })()),
     refuseLocalOnHq: need('refuse_local_on_hq', typeof raw.refuse_local_on_hq === 'boolean' ? raw.refuse_local_on_hq : null, 'true or false is required'),
   };
   return errors.length > 0 ? { policy: null, errors } : { policy: p, errors };
@@ -111,13 +137,18 @@ export interface BatchSlots {
 
 /** Pure: how many capsules may run at once. RAM: (min(total − reserve, available)) ÷ (capsule rss + test peak) —
  *  16 GiB → 3 · 32 GiB → 8 with the policy's 450 + 3100 MiB and 4096 MiB reserve. CPU: (cores − load) ÷ cores per capsule. */
-export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: number | null = null): BatchSlots {
-  const perCapsuleMb = policy.capsuleRssMb + policy.testPeakMb;
+export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: number | null = null, deliverable: string | null = null): BatchSlots {
+  const light = deliverable !== null && !!policy.lightBodies?.kinds.includes(deliverable);
+  const perCapsuleMb = light ? policy.lightBodies!.capsuleRssMb : policy.capsuleRssMb + policy.testPeakMb;
   const usableRamMb = Math.max(0, Math.min(host.totalRamMb - policy.osReserveMb, host.freeRamMb));
   const ramSlots = Math.floor(usableRamMb / perCapsuleMb);
-  const cpuSlots = Math.floor(Math.max(0, host.cpus - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
+  // FLEET-GATE-RESERVE (12-06 msb1 load 108–128 on 32 cores: 16 nested decompose batches each saw idle cores — gates timed out):
+  // the reserved cores are never handed to capsules, whatever the load reads now.
+  const reserve = policy.gateReserve && host.cpus >= policy.gateReserve.minCpus ? policy.gateReserve.cpus : 0;
+  const cpuSlots = Math.floor(Math.max(0, host.cpus - reserve - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
   const llm = llmSlots === null ? null : Math.max(0, Math.floor(llmSlots));
-  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ['cpu', cpuSlots], ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]]), ['max_parallel', policy.maxParallel]];
+  // a light body waits on a model, not on this host's cores — the load never gates it (RAM · max_parallel · llm still do)
+  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]]), ['max_parallel', policy.maxParallel]];
   let [limitedBy, slots] = candidates[0]!;
   for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
   return { slots, ramSlots, cpuSlots, llmSlots: llm, maxParallel: policy.maxParallel, limitedBy, perCapsuleMb, usableRamMb };
@@ -139,6 +170,73 @@ export interface BatchGoal {
   /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the open PR this goal repairs — its capsule starts on that PR's head (not the default
    *  branch) and its commits go back to that PR's branch (src/worker/fleet-child-harness.ts repair target). */
   readonly pr?: number;
+  /** FLEET-DECOMPOSE-FLEET-FAILURES: failures of this cell across the fleet (the caller's count) — the size node takes the larger of
+   *  this and the host's own outcomes ledger. */
+  readonly pastFailures?: number;
+  /** FLEET-BATCH-GOAL-DELIVERABLE: the deliverable kind this goal makes (worker-fleet.yaml child-harness deliverable_runtime) —
+   *  absent = code. */
+  readonly deliverable?: string;
+  /** FLEET-BATCH-GOAL-DELIVERABLE: the completion kind (task-hand COMPLETION_KINDS) — picks the work graph a non-code body walks. */
+  readonly completion?: string;
+}
+
+/** The kinds a batch goal may name — read from the policies, never from a list here (see loadBatchBodyKinds). */
+export interface BatchBodyKinds {
+  /** task-hand COMPLETION_KINDS. */
+  readonly completions: readonly string[];
+  /** hetero-body work_graph.code_completions — a completion that is code work. */
+  readonly codeCompletions: readonly string[];
+  /** hetero-body work_graph.deliverable_completion — a plain deliverable's completion when the goal names none. */
+  readonly deliverableCompletion: Readonly<Record<string, string>>;
+  /** child-harness deliverable_runtime kind → true when its body is plain (done = envelope, no checkout) · false = code. */
+  readonly deliverables: Readonly<Record<string, boolean>>;
+}
+
+export type BatchGoalBody =
+  | { readonly ok: true; readonly code: boolean; readonly params: Readonly<{ deliverable?: string; completion?: string }> }
+  | { readonly ok: false; readonly refused: string };
+
+/**
+ * Pure: the body a batch goal grows. Neither kind named → code (no params · today's body). A completion alone that is not code
+ * work takes the plain deliverable whose default completion it is, else the first plain deliverable in policy order (every plain
+ * deliverable runs the same work-graph runtime — the completion picks the graph). Unknown kinds and a code/plain contradiction
+ * are refused, never guessed.
+ */
+export function resolveBatchGoalBody(goal: Pick<BatchGoal, 'deliverable' | 'completion'>, kinds: BatchBodyKinds | null | undefined): BatchGoalBody {
+  const deliverable = goal.deliverable?.trim() || null;
+  const completion = goal.completion?.trim() || null;
+  if (!deliverable && !completion) return { ok: true, code: true, params: {} };
+  if (!kinds) return { ok: false, refused: 'this batch knows no deliverable/completion kinds — a goal naming one is never run as code' };
+  if (completion && !kinds.completions.includes(completion)) return { ok: false, refused: `unknown completion ${completion} (known: ${kinds.completions.join(' · ')})` };
+  if (deliverable && !Object.hasOwn(kinds.deliverables, deliverable)) return { ok: false, refused: `unknown deliverable ${deliverable} (known: ${Object.keys(kinds.deliverables).join(' · ')})` };
+  const completionIsCode = completion ? kinds.codeCompletions.includes(completion) : null;
+  if (deliverable) {
+    const plain = kinds.deliverables[deliverable]!;
+    if (completionIsCode !== null && completionIsCode === plain) {
+      return { ok: false, refused: `deliverable ${deliverable} (${plain ? 'plain body' : 'code body'}) contradicts completion ${completion} (${completionIsCode ? 'code work' : 'non-code work'})` };
+    }
+    return { ok: true, code: !plain, params: { deliverable, ...(completion ? { completion } : {}) } };
+  }
+  if (completionIsCode) return { ok: true, code: true, params: { completion: completion! } };
+  const plainKinds = Object.keys(kinds.deliverables).filter((k) => kinds.deliverables[k]);
+  const chosen = plainKinds.find((k) => kinds.deliverableCompletion[k] === completion) ?? plainKinds[0];
+  if (!chosen) return { ok: false, refused: `completion ${completion} needs a plain body but no deliverable kind runs one` };
+  return { ok: true, code: false, params: { deliverable: chosen, completion: completion! } };
+}
+
+/** The live kinds: task-hand COMPLETION_KINDS ⊕ graphs/contracts/hetero-body.yaml ⊕ worker-fleet.yaml child-harness engine. */
+export async function loadBatchBodyKinds(): Promise<BatchBodyKinds> {
+  const [{ COMPLETION_KINDS }, { loadHeteroBodyContract }, { loadChildHarnessEngineSettings, bodyNeedsCheckout }] = await Promise.all([
+    import('../task-agent/task-hand.js'), import('../kit/hetero-body/contract.js'), import('./child-harness-graph.js'),
+  ]);
+  const contract = loadHeteroBodyContract();
+  const settings = loadChildHarnessEngineSettings(workerFleetPolicyPath());
+  return {
+    completions: [...COMPLETION_KINDS],
+    codeCompletions: [...contract.workGraph.codeCompletions],
+    deliverableCompletion: { ...contract.workGraph.deliverableCompletion },
+    deliverables: Object.fromEntries(Object.keys(settings.deliverableRuntime).map((k) => [k, !bodyNeedsCheckout(settings, k)])),
+  };
 }
 
 export interface BatchLane {
@@ -264,6 +362,8 @@ export interface RunFleetBatchInput {
   readonly cellDoor?: BatchCellDoor;
   /** The lease seat of this batch run — unique per run (two runs never share it), default `${owner}`. */
   readonly claimSeat?: string;
+  /** FLEET-BATCH-GOAL-DELIVERABLE — the kinds a goal may name (loadBatchBodyKinds). Absent: a goal naming one is refused. */
+  readonly bodyKinds?: BatchBodyKinds | null;
 }
 
 /** The assignment door's cell hooks (src/worker/assign.ts fleetDoor, structural) — the batch never writes a lease itself. */
@@ -324,7 +424,14 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const v = validateElanWorkdirContract(input.workdir.contract, { scope: 'run', policy: input.workdir.policy });
     if (!v.ok) return notRun('refused', elanWorkdirRefusalLine(v));
   }
-  if (input.dryRun) return notRun('planned', 'dry run — nothing spawned');
+  if (input.dryRun) {
+    const env = ids.map((id) => {
+      const body = resolveBatchGoalBody(byId.get(id)!, input.bodyKinds);
+      return body.ok ? { ...base(id), state: 'planned' as const, summary: `dry run — nothing spawned${body.code ? '' : ` · ${body.params.deliverable} body · completion ${body.params.completion ?? '(default)'}`}` }
+        : { ...base(id), state: 'refused' as const, summary: body.refused };
+    });
+    return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
+  }
   if (plan.slots.slots < 1) return notRun('refused', `no slot on ${plan.placement.host}: limited by ${plan.slots.limitedBy} (ram ${plan.slots.ramSlots} · cpu ${plan.slots.cpuSlots} · llm ${plan.slots.llmSlots ?? '—'})`);
 
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -336,6 +443,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const runOne = async (id: string): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
     if (input.signal?.aborted) return { ...base(id), state: 'stopped', summary: 'batch stopped before this goal started' };
+    const body = resolveBatchGoalBody(g, input.bodyKinds);
+    if (!body.ok) return { ...base(id), state: 'refused', summary: body.refused };
     const cellId = g.cellId?.trim();
     if (!cellId) return runCapsule(id, null);
     if (!input.cellDoor) return { ...base(id), state: 'refused', summary: `cell ${cellId}: no assignment door — a cell goal is never run unclaimed` };
@@ -350,10 +459,12 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
 
   const runCapsule = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
+    const body = resolveBatchGoalBody(g, input.bodyKinds); // runOne refused a bad one before the claim
     let spawned;
     try {
       spawned = await input.fleet.spawn({ target: input.kind, goal: g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}) } });
+        params: { ...(input.params ?? {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
+          ...(body.ok ? body.params : {}) } });
     } catch (error) {
       return { ...base(id), state: 'refused', summary: `spawn threw: ${errText(error)}` };
     }

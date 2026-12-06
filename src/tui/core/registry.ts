@@ -143,6 +143,17 @@ export const NEXT_TUI_ROUTE_REGISTRY: readonly NextTuiRoute[] = [
     helpSummary: 'Combined usage and remaining quota',
   },
   {
+    id: 'seat',
+    action: 'command',
+    slash: ['/seat'],
+    slashPrefixes: ['/seat'],
+    phrases: [],
+    roles: ['human'],
+    minimumMaturity: 'stable',
+    requiredFlags: [],
+    helpSummary: 'Seat driver: status · takeover [force] (a passive duplicate tab takes the seat)',
+  },
+  {
     id: 'autopilot',
     action: 'command',
     slash: ['/autopilot'],

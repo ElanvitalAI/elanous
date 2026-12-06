@@ -1,0 +1,17 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-ELAN-COLORS
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-CLEARS-AFTER-RECEIPT
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-PERSON-TAKES-OVER
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-TWO-ELANS-ONE-TAB
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-NARROW-ZOOM
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-STALE-DRAW
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts

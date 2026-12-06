@@ -10,6 +10,7 @@
 // Screen: one status line through the active turn's status sink (the Next
 // TUI REPL child installs it per streaming turn).
 import { debug } from '../debug/log.js';
+import { terminateGraceMs } from '../shell-primitive/terminate-tree.js';
 
 /** Default shell timeout when the call names none. Claude Code Bash default (2 min) —
  *  see the comparison table in 내부 문서 `ELN-STEER-AND-TOOL-WATCHDOG`. */
@@ -26,7 +27,8 @@ export const SHELL_MIN_TIMEOUT_MS = 1_000;
 export const SHELL_STALL_NO_OUTPUT_MS = 180_000;
 /** SIGTERM → SIGKILL escalation, and the grace after SIGKILL before the result is forced
  *  even if an escaped grandchild still holds the output pipe open. */
-export const SHELL_KILL_GRACE_MS = 2_000;
+/** ONE-KILL (WORKER-UNIFY §2-3) — the same number every tree kill uses: graphs/policies/process-terminate.yaml grace_ms. */
+export const SHELL_KILL_GRACE_MS = terminateGraceMs();
 /** Next TUI host: how long Esc waits for the REPL child to answer a shell-activity snapshot
  *  before treating the child itself as stalled (the 63-minute «Checking shell execution» path). */
 export const SHELL_SNAPSHOT_REPLY_TIMEOUT_MS = 5_000;

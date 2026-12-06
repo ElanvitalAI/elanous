@@ -26,7 +26,7 @@ import { nextReleaseAfter } from '../release-loop/release-next.js';
 import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
-  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
+  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, hasWouldRunSteps, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
   releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
 } from '../release-loop/release-graph-exec.js';
 import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
@@ -456,7 +456,9 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           const s = loadRun(stateRoot, v);
           const vd = virtualClock(d, v, o.at);
           // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
-          if (!s || (s.done && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000)) continue;
+          if (!s) continue;
+          const promotesShadow = vd.mode(s.version) === 'live' && hasWouldRunSteps(s);
+          if (s.done && !promotesShadow && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
           activeEntries.push({ version: v, state: s });
         }
         const liveMode = !o.at && config?.mode === 'live';

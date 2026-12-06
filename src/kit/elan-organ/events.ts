@@ -28,7 +28,7 @@ export interface OrganEventContext {
   /** slot → the Elan instance on it (null = not started yet). */
   readonly slotElan?: (slot: string) => string | null;
   /** The units the organ formed on (id → role · goal) — organ.formed nodes. */
-  readonly units?: ReadonlyArray<{ readonly id: string; readonly role?: string; readonly goal?: string }>;
+  readonly units?: ReadonlyArray<{ readonly id: string; readonly role?: string; readonly goal?: string; readonly title?: string }>;
 }
 
 const elanName = (role: string): string => `${role.charAt(0).toUpperCase()}${role.slice(1)} Elan`;
@@ -52,7 +52,7 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
         break;
       case 'open-channel':
         push('organ.formed', { title: ctx.spec.title, depts: organDepts(ctx.spec),
-          nodes: (ctx.units ?? []).map(u => ({ id: u.id, label: u.goal ?? u.id, dept: u.role ?? null, deps: [] })) }, `The organ is formed (${(ctx.units ?? []).length} units).`);
+          nodes: (ctx.units ?? []).map(u => ({ id: u.id, label: u.title ?? u.goal ?? u.id, dept: u.role ?? null, deps: [] })) }, `The organ is formed (${(ctx.units ?? []).length} units).`);
         break;
       case 'elect':
         push('member.joined', { member: { id: m.by, name: 'Captain Elan', role: 'captain' } });
@@ -91,7 +91,7 @@ export type ElanFact =
   | { readonly kind: 'started'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
   | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string }
   | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: { readonly id: string; readonly kind: string; readonly title: string; readonly path: string; readonly version?: number } }
-  | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string }
+  | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string; /** the role's current Elan (null = none yet → the slot) */ readonly to?: string | null }
   | { readonly kind: 'memory'; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
 
 /** Pure: the driver's Elan facts → organ-event@1 lines. */
@@ -109,7 +109,11 @@ export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventConte
     } else if (f.kind === 'artifact') {
       push('artifact.produced', { node: f.node, dept: f.role, artifact: { id: f.artifact.id, kind: f.artifact.kind, title: f.artifact.title, sub: f.artifact.path, url: f.artifact.path, ...(f.artifact.version ? { version: f.artifact.version } : {}) } });
     } else if (f.kind === 'refused') {
-      push('signal.sent', { from: f.by, to: f.role, kind: `${f.by}-refused`, slot: f.slot, text: f.why });
+      // to = a tile: the role's current Elan, else the refused slot itself (a role name has no tile · #43099 §8a)
+      push('signal.sent', { from: f.by, to: f.to ?? f.slot, dept: f.role, kind: `${f.by}-refused`, slot: f.slot, text: f.why });
+      // ELAN-STAGE-LIVE-RUN: the slot the captain split for never got an Elan — it leaves (12-06 real run: a busy door every tick
+      // re-split the four parts and the stage grew 16 empty tiles that pushed the working Elans into «+14 more»)
+      push('member.left', { member: f.slot, dept: f.role, why: f.why });
     } else {
       const n = f.note;
       push('memory.saved', { lesson: n.lesson, stats: { elans: n.taskElans, artifacts: f.artifacts, humanTouches: f.humanTouches, selfFixes: n.resplits + n.reelections } }, 'The organ is gone — what it learned stays.');

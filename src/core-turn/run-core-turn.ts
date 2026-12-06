@@ -1433,9 +1433,11 @@ export async function runCoreTurn(
       })();
     }
     let providerFinishReason: string | undefined;
+    let toolBudgetExhausted: true | undefined;
     const streamOptions = (availableTools: typeof tools, signal: AbortSignal = ctx.signal) => ({
       tools: availableTools,
       onFinishReason: (reason: string) => { providerFinishReason = reason; },
+      ...(!researchTurn ? { onToolBudgetExhausted: () => { toolBudgetExhausted = true; } } : {}),
       longAnswer: /설계|아키텍처|RFC|상세|자세히|보고서|design|architecture|detailed|comprehensive/i.test(ctx.userText ?? ''),
       // OP #124624 — every core-turn stream call carries a turn-kind usageRole so `llm.usage` rows keep `role`:
       // research turns keep 'research'; general turns stamp 'main' (UsageRole = ModelRole | 'main').
@@ -2196,6 +2198,7 @@ export async function runCoreTurn(
         finalText,
         ...(providerFinishReason ? { providerFinishReason } : {}),
         ...(ctx.callbacks?.onTurnComplete ? { finalPhaseAnswer } : {}),
+        ...(toolBudgetExhausted ? { toolBudgetExhausted } : {}),
       };
     } catch (err) {
       const stopReason = classifyStopReason(err, ctx.signal);

@@ -157,6 +157,20 @@ describe('scene: verbs from a page', () => {
 });
 
 describe('step receipts → graph runner nodes', () => {
+  test('preview receipts preserve shown and failed outcomes, and approval leaves the action with the person', async () => {
+    const w = bridgeWith();
+    const target = { x: 30, y: 20, label: 'Submit quote' };
+    const card = w.bridge.requestBrowserConfirmation('click', '#submit', target, page);
+    w.bridge.recordAction({ ...page, action: 'click', input: '#submit', ok: true, result: 'Waiting for confirmation', ms: 100, cursor: 'cursor_shown', card: card.cardId });
+    w.bridge.recordAction({ ...page, action: 'scroll', input: '#below', ok: true, result: 'done', ms: 100, cursor: 'cursor_failed' });
+    expect(w.bridge.ledger.list()).toMatchObject([
+      { action: 'scroll', status: 'ok', cursor: 'cursor_failed' },
+      { action: 'click', status: 'waiting', cursor: 'cursor_shown', card: card.cardId },
+    ]);
+    expect((await w.bridge.decide(card.cardId, 'approve', 'desktop')).text).toBe('Approved. Complete this action in the browser tab.');
+    expect(w.cli).toEqual([]);
+  });
+
   test('browser actions and verbs promote to verify · human · subgraph · autopsy graphs the graph runner accepts', async () => {
     const w = bridgeWith();
     const opened = w.bridge.recordAction({ action: 'open', url: 'https://dart.fss.or.kr/report/1', title: 'Q3 report', input: 'https://dart.fss.or.kr/report/1', ok: true, result: 'done', ms: 812 });

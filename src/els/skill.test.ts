@@ -3,7 +3,8 @@
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
 import { registerElsCommands, skillVerbs } from '../cli/els-cli.js';
-import { ELS_PANE_ENV } from './skill.js';
+import { ELS_PANE_ENV, elsSkillText } from './skill.js';
+import { SHORTCUT_GROUPS } from './key-bindings.js';
 
 const sideOf = (): Command => {
   const program = new Command();
@@ -16,7 +17,7 @@ const CAPTURED_VERBS = [
   'els seat set <seat>', 'els supervisor on', 'els supervisor off', 'els supervisor status', 'els serve', 'els mcp serve', 'els acp serve',
   'els ls', 'els new [command...]', 'els read <pane>', 'els status <pane>', 'els grep <pattern>', 'els send <pane> <text>',
   'els do <pane> <text>', 'els snapshot <pane>', 'els record <pane>', 'els input <pane> <text>', 'els workspace list', 'els workspace create [command...]', 'els workspace close <workspace>',
-  'els workspace move <workspace>', 'els tab list', 'els tab move <tab>', 'els attach <pane>', 'els pane list',
+  'els workspace move <workspace>', 'els tab list', 'els tab move <tab>', 'els attach [pane]', 'els pane list',
   'els pane read <pane>', 'els pane send-text <pane> <text>', 'els pane run <pane> <text>', 'els pane send-keys <pane> <keys...>',
   'els pane close <pane>', 'els import herdr',
 ];
@@ -70,5 +71,21 @@ test('`els --help` ends with the pointer for agents', () => {
   const side = sideOf();
   side.configureOutput({ writeOut: (chunk) => { help += chunk; } });
   side.outputHelp();
+  expect(help.split('\n')[0]).toBe('Usage: els [options] [command]');
   expect(help.trimEnd().split('\n').at(-1)).toBe('Agents: run `els --skill` for the usage guide (verbs, rules, what not to do).');
+});
+
+// ELS-DOCS-CANON (대표 12-06 11:5x): the guide names the right side panel (three views · the hidden side-shell workspace) and
+// carries every key group from the one key table — so a surface a person can see is never missing from the agent guide.
+test('the guide maps the right side panel and lists every key group from the key table', () => {
+  const text = elsSkillText([]);
+  expect(text).toContain('## Screen map');
+  expect(text).toContain('`els where --json`');
+  expect(text).toContain('`els side width <cols|%>`');
+  expect(text).toContain('**Right side panel**');
+  for (const view of ['**Shell**', '**Files**', '**Obsidian**']) expect(text).toContain(view);
+  expect(text).toContain('`els ls --ws els-side`');
+  expect(text).toContain('`ctrl+b e` Show or collapse');
+  for (const group of SHORTCUT_GROUPS) expect(text).toContain(`- **${group}** — `);
+  expect(text).toContain('`` ctrl+b ` ``');
 });

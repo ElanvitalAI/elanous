@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-APPS": {
+      "expect": "green",
+      "reason": "Apps shows in the side menu without the advanced switch; an instructor's Photo Booth (Booth Studio manifest contract) published into «KD class» is found by «photo» in «From your space» (Instructor · KD class · Verified) with the marketplace copy hidden; the first Run asks «Uses: camera, files in this project» and installs nothing until accepted, and a re-publish between the confirm and the click asks again; accepted, it installs and the chat page opens it in a focused app cell with camera allowed; the second run is one click, the app moves to My apps and reuses its cell; the last 3 apps run are pinned newest first; a full grid gives the oldest app cell's place or refuses without closing anything; a bad permission or a non-https entry is refused at publish — all through the real GET/POST /v1/apps/catalog routes.",
+      "pages": "Check 14 renders the REAL Apps screen (AppsView) and the REAL chat-page cell host (CellShell, desktop window): Run → one line → Allow and run → a frame with the app's address, camera on / microphone none, sandboxed without top-navigation or popup escape, named elanous-app:<id>.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

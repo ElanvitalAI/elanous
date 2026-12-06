@@ -172,7 +172,10 @@ export function resetPhaseMemo(): void { memo = null; }
 
 // ── aliases · tiers · roles ───────────────────────────────────────────────────────────────────────────────────────────
 
-export interface ResolvedModel { readonly alias: string; readonly provider: string; readonly model: string; readonly pays: 'subscription' | 'credits'; readonly runtime: string | null; readonly channel?: 'acp' | null }
+export interface ResolvedModel { readonly alias: string; readonly provider: string; readonly model: string; readonly pays: 'subscription' | 'credits'; readonly runtime: string | null; readonly channel?: 'acp' | null;
+  /** FLEET-CAPSULE-MIX: the accounts.yaml provider whose windows pay for this model when it is not the runtime provider (hands.yaml
+   *  models.<id>.accounts — `glm` runs on the `zai` plan) · absent = the provider pays for itself. */
+  readonly payer?: string | null }
 /** A route that runs over ACP (resource-facts engine `<x>-acp`). */
 const acpRoute = (r: { engine?: string } | undefined): boolean => typeof r?.engine === 'string' && r.engine.endsWith('-acp');
 type Routes = Readonly<Record<string, { provider: string; model: string; cost: string }>>;
@@ -193,7 +196,8 @@ const payOfProvider = (provider: string): 'subscription' | 'credits' => (provide
 export function resolveAlias(p: RolesPackRaw, alias: string, o: { routes?: Routes; tierMap?: TierMapLookup } = {}, seen: readonly string[] = []): ResolvedModel | null {
   if (seen.includes(alias)) return null;
   const hm = isObj(p.hands.models) && isObj((p.hands.models as Obj)[alias]) ? (p.hands.models as Obj)[alias] as Obj : null;
-  if (hm) return { alias, provider: String(hm.provider ?? '?'), model: String(hm.model ?? '?'), pays: payOfProvider(String(hm.provider ?? '')), runtime: null };
+  if (hm) return { alias, provider: String(hm.provider ?? '?'), model: String(hm.model ?? '?'), pays: payOfProvider(String(hm.provider ?? '')), runtime: null,
+    ...(typeof hm.accounts === 'string' && hm.accounts !== hm.provider ? { payer: hm.accounts } : {}) };
   const a = isObj(p.roles) && isObj(p.roles.aliases) && isObj((p.roles.aliases as Obj)[alias]) ? (p.roles.aliases as Obj)[alias] as Obj : null;
   if (!a) return null;
   const runtime = typeof a.runtime === 'string' ? a.runtime : null;

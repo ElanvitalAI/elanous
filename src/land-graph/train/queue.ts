@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { Car, LandTrainPolicy } from './plan.js';
 import { composeTrain } from './plan.js';
+import { stackParentOf } from './stacks.js';
 import type { TrainRunResult } from './body.js';
 
 export interface QueueLine { pr: number; note: string }
@@ -50,7 +51,9 @@ export function fileQueueStore(file: string, lock = `${file}.lk`): QueueStore {
 
 export interface ServeDeps {
   queue: QueueStore;
-  resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean }[] }>;
+  resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean;
+    /** TRAIN-INTAKE-REVIEW-PARK: a review hold of this head (review FAIL · hold mark) — stays queued, parked until the admission lifts */
+    hold?: { head: string } }[] }>;
   runTrain(cars: readonly Car[]): Promise<TrainRunResult>;
   ledger(event: Record<string, unknown>): void;
   wait(ms: number): Promise<void>;
@@ -61,6 +64,11 @@ export interface ServeDeps {
   /** Needs-merge repair (the smart-merge graph): bring a parked car onto main. The new head returns through unpark (it needs a
    *  GREEN receipt — the smart-merge receipt over the old head's GREEN counts, see resolveCars). Absent = parked cars only wait. */
   repair?(car: { pr: number; head: string }): Promise<{ outcome: string; head?: string; detail?: string }>;
+  /** LAND-TRAIN-BATCH-RESTORE: a stacked child rides without its parent only once the parent landed on main (true) · null/false/absent = not shown. */
+  landed?(pr: number): boolean | null;
+  /** TRAIN-REVIEW-READBACK-EARLY: a settled review exists on this head now (REVIEW-LOOP settled it · or a clearing PASS/WARN) — a
+   *  review-held car is due at once instead of at the end of its hold backoff. null/false/absent = wait for the backoff. */
+  reviewSettled?(pr: number, head: string): boolean | null;
   /** Stop once nothing is in flight and this says so (tests · sims); live = never. */
   stop?(): boolean;
 }
@@ -70,16 +78,35 @@ export interface ServeDeps {
  * in flight, take exactly those lines from the queue. Skipped PRs (closed · draft · no same-head GREEN receipt · conflict markers)
  * leave the queue with a ledger line — the lane re-appends them after a new pregate.
  */
-export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFiles: ReadonlySet<string>, busyPrs: ReadonlySet<number>): Promise<Car[]> {
+export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFiles: ReadonlySet<string>, busyPrs: ReadonlySet<number>,
+  onHold?: (s: { pr: number; why: string; head: string }) => void): Promise<Car[]> {
   const window = deps.queue.read().filter((q) => !busyPrs.has(q.pr)).slice(0, policy.intake.window);
   if (!window.length) return [];
-  const { cars, skipped } = await deps.resolve(window.map((q) => q.pr));
+  const resolved = await deps.resolve(window.map((q) => q.pr));
+  const parentOf = new Map(window.map((q) => [q.pr, stackParentOf(q.note)]));
+  const cars = resolved.cars.map((c) => { const p = parentOf.get(c.pr); return p ? { ...c, stackParent: p } : c; });
+  const skipped = resolved.skipped;
   // A definitive skip (closed · draft · base · no receipt · conflict markers) leaves the queue; a transient one (GitHub or git
   // unreadable right now) stays queued for the next pick.
-  const gone = skipped.filter((s) => !s.transient);
+  // TRAIN-INTAKE-REVIEW-PARK (12-06 P0): a review hold (a review FAIL · an explicit hold mark) can lift WITHOUT a new head — a
+  // CROWN/OP or delegated waiver row, a reader fix, a policy change. It stays in the queue file (survives a train restart) and is
+  // parked in memory (out of the window, re-read every hold backoff by unpark) — never dropped like closed · draft · no receipt.
+  const holds = onHold ? skipped.filter((s) => !s.transient && s.hold) : [];
+  for (const s of holds) onHold!({ pr: s.pr, why: s.why, head: s.hold!.head });
+  const gone = skipped.filter((s) => !s.transient && !(onHold && s.hold));
   if (gone.length) deps.queue.take(gone.map((s) => s.pr));
   if (skipped.length) deps.ledger({ event: 'train.intake-skip', skipped });
-  const free = cars.filter((c) => c.files !== null && !c.files.some((f) => busyFiles.has(f)));
+  // a stacked child carries its parent's changes: it rides with its parent (same train · composeTrain keeps the order) or after the
+  // parent landed — never while the parent is in another train in flight or parked, never ahead of it
+  const boardable = cars.filter((c) => c.files !== null && !c.files.some((f) => busyFiles.has(f)));
+  // a parent counts only if it can board this pick itself (in the window AND boardable) — else only a landed parent lets the child go;
+  // walked to a fixpoint so a chain whose root cannot board holds all of it
+  let free = boardable;
+  for (let changed = true; changed;) {
+    const here = new Set(free.map((c) => c.pr));
+    const next = free.filter((c) => c.stackParent === undefined || (!busyPrs.has(c.stackParent) && (here.has(c.stackParent) || deps.landed?.(c.stackParent) === true)));
+    changed = next.length !== free.length; free = next;
+  }
   const { train } = composeTrain(free, policy);
   if (train.length) deps.queue.take(train.map((c) => c.pr));
   return train;
@@ -90,8 +117,9 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   const busyFiles = new Set<string>(); const busyPrs = new Set<number>();
   const inFlight = new Set<Promise<void>>();
   // Parked cars (conflict with main): out of the queue until resolve shows a new head with a GREEN receipt.
-  const parked = new Map<number, { head: string; why: string; until?: number; transport?: boolean }>();
+  const parked = new Map<number, { head: string; why: string; until?: number; transport?: boolean; /** still a line in the queue file (an intake review hold) */ queued?: boolean }>();
   const transportHolds = new Map<number, number>();
+  const earlyReadback = new Set<string>();
   const now = deps.now ?? (() => Date.now());
   // Smart-merge runs in flight (not trains: they hold no worker) · the head each PR was last sent with (one try per head).
   const repairing = new Set<number>(); const repairedHead = new Map<number, string>();
@@ -115,15 +143,30 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     const { cars, skipped } = await deps.resolve(prs);
     for (const car of cars) {
       const p = parked.get(car.pr)!;
-      const due = p.until !== undefined && now() >= p.until;
+      // TRAIN-REVIEW-READBACK-EARLY (12-07 00:3x P0 · lands 3/h): a held car waited the full hold backoff (600 s) after its review
+      // had already settled — every security-4 car paid one extra backoff. A backoff hold on the same head whose review settled is due now.
+      let settled = false;
+      // once per head: a car held again after its settled review waits the normal backoff (no hot re-board loop)
+      if (p.until !== undefined && car.head === p.head && now() < p.until && deps.reviewSettled && !earlyReadback.has(`${car.pr}@${car.head}`)) {
+        try { settled = deps.reviewSettled(car.pr, car.head) === true; } catch { settled = false; }
+        if (settled) earlyReadback.add(`${car.pr}@${car.head}`);
+      }
+      const due = p.until !== undefined && (now() >= p.until || settled);
       if (car.head === p.head && !due) continue; // same head, backoff not over (or none: still the conflicting one)
       parked.delete(car.pr);
       if (car.head !== p.head) transportHolds.delete(car.pr);
-      deps.queue.requeue([{ pr: car.pr, note: (car.head !== p.head ? `unparked: new head ${car.head.slice(0, 12)} with a GREEN receipt (was: ${p.why})` : `unparked: backoff over (was: ${p.why})`).slice(0, 200) }]);
-      deps.ledger({ event: 'train.unpark', pr: car.pr, head: car.head, why: car.head !== p.head ? 'new head' : 'backoff' });
+      // an intake review hold never left the queue file: unparking is just letting the window see it again
+      const sameWhy = settled ? 'review settled' : 'backoff';
+      if (p.queued) { deps.ledger({ event: 'train.unpark', pr: car.pr, head: car.head, why: car.head !== p.head ? 'new head' : settled ? 'review settled' : 'review hold lifted' }); continue; }
+      deps.queue.requeue([{ pr: car.pr, note: (car.head !== p.head ? `unparked: new head ${car.head.slice(0, 12)} with a GREEN receipt (was: ${p.why})` : `unparked: ${sameWhy === 'backoff' ? 'backoff over' : 'review settled'} (was: ${p.why})`).slice(0, 200) }]);
+      deps.ledger({ event: 'train.unpark', pr: car.pr, head: car.head, why: car.head !== p.head ? 'new head' : sameWhy });
     }
     // closed · merged · base changed → nothing to wait for (a missing receipt on a new head keeps it parked)
-    for (const s of skipped) if (!s.transient && /^state |^base /.test(s.why)) { parked.delete(s.pr); deps.ledger({ event: 'train.unpark-drop', pr: s.pr, why: s.why }); }
+    for (const s of skipped) if (!s.transient && /^state |^base /.test(s.why)) {
+      parked.delete(s.pr);
+      for (const k of earlyReadback) if (k.startsWith(`${s.pr}@`)) earlyReadback.delete(k); // the serve process is long-lived
+      deps.ledger({ event: 'train.unpark-drop', pr: s.pr, why: s.why });
+    }
   };
   const sum = { trains: 0, landed: [] as number[], culprits: [] as number[], requeued: [] as number[], parked: [] as number[], cards: [] as number[] };
   const launch = (train: Car[]): void => {
@@ -173,7 +216,13 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       // Let the event loop breathe before each pick (12-04 14:2x live: resolve is synchronous git and a conflict-only train
       // settles in microtasks, so back-to-back picks never yielded — finished shard children sat unreaped 6+ min, checks stalled).
       await new Promise<void>((r) => setImmediate(r));
-      const train = await pickTrain(deps, policy, busyFiles, busyPrs);
+      const train = await pickTrain(deps, policy, busyFiles, new Set([...busyPrs, ...parked.keys()]), (h) => {
+        if (parked.has(h.pr)) return;
+        const until = now() + policy.intake.holdBackoffSec * 1000;
+        parked.set(h.pr, { head: h.head, why: h.why.slice(0, 120), until, queued: true });
+        sum.parked.push(h.pr);
+        deps.ledger({ event: 'train.parked', pr: h.pr, head: h.head, why: `review hold (queued): ${h.why.slice(0, 160)}`, until: new Date(until).toISOString() });
+      });
       if (!train.length) break;
       launch(train); picked = true;
     }

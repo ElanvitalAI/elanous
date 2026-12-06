@@ -103,7 +103,12 @@ export interface ScaleOutEvent {
     | 'committed'
     | 'commit-fenced'
     | 'lease-renewed'
-    | 'scaled-to-zero';
+    | 'scaled-to-zero'
+    | 'door-failed'
+    | 'parked'
+    | 'unparked'
+    | 'reconciled-out'
+    | 'breaker-probe';
   readonly shardKey?: string;
   readonly capsuleId?: string;
   readonly workerId?: string;
@@ -221,6 +226,12 @@ export class ScaleOutExecutor {
   private readonly cards: ScaleL0Card[] = [];
   private budgetEpisodeOpen = false;
   private readonly durationRatios: number[] = [];
+  /** SCALE-POISON-PARK: door failures per item id (cell/PR@head) · back-off gate · parked items (12-06 · the same 12 failures re-leased >1100 times) */
+  private readonly attempts = new Map<string, { n: number; lastAtMs: number; reason: string }>();
+  private readonly notBefore = new Map<string, number>();
+  private readonly parked = new Map<string, { untilMs: number; atMs: number; reason: string; attempts: number; shardKey?: string }>();
+  /** SCALE-POISON-PARK breaker: open = at most `probe` new capsules this tick (half-open) — null = closed */
+  private breakerProbe: number | null = null;
 
   readonly metrics: ScaleOutMetrics = {
     enqueuedTotal: 0,
@@ -302,7 +313,12 @@ export class ScaleOutExecutor {
       const key = shardKeyFor(this.policy.shardBy, item);
       const workerId = leaseWorkerIdFor(this.agentId, key);
       const alreadyQueued = this.queue.some((q) => shardKeyFor(this.policy.shardBy, q) === key);
-      if (this.committedShards.has(key) || this.active.has(workerId) || alreadyQueued) {
+      const park = this.parked.get(item.id);
+      if (park && nowMs >= park.untilMs) {
+        this.parked.delete(item.id); this.attempts.delete(item.id);
+        this.events.push({ atMs: nowMs, kind: 'unparked', shardKey: key, workKind: item.kind, reason: park.reason });
+      }
+      if (this.committedShards.has(key) || this.active.has(workerId) || alreadyQueued || this.parked.has(item.id)) {
         this.metrics.duplicateCoalesced += 1;
         this.events.push({ atMs: nowMs, kind: 'duplicate-coalesced', shardKey: key, workKind: item.kind });
         continue;
@@ -339,6 +355,96 @@ export class ScaleOutExecutor {
     return true;
   }
 
+  /**
+   * SCALE-POISON-PARK (12-06 · judge 0.02 / review 0 over 50 · the same 12 shards re-leased >1100 times while 171/138 waited): a
+   * capsule whose door FAILED gives its slot back now (no stalled row held for a TTL), and its item goes to the BACK of the queue
+   * behind a back-off (retry_backoff_min × 2^(attempt−1)) — never the front. After retry_max failures of the same item (same
+   * cell/PR@head) it is parked for park_min: the body's next enqueue of that item coalesces, a new head is a new item. Without
+   * retry_max in agent.yaml the item is only requeued at the back (legacy agents keep retrying).
+   */
+  failLease(lease: LeasedCapsule, nowMs = this.nowFn(), reason = 'door-failed', cls: 'failed' | 'infra' | 'permanent' = 'failed'): 'requeued' | 'parked' | 'unknown-lease' {
+    const entry = this.active.get(lease.workerId);
+    if (!entry || entry.lease.capsuleId !== lease.capsuleId) return 'unknown-lease';
+    const row = this.registry.getWorker(lease.workerId);
+    if (row && row.owner === lease.capsuleId) {
+      this.registry.setActualState(lease.workerId, 'failed');
+      this.registry.deleteWorker(lease.workerId);
+    }
+    entry.state = 'failed';
+    this.closeElsTab(entry, 'failed', reason);
+    this.active.delete(lease.workerId);
+    this.events.push({ atMs: nowMs, kind: 'door-failed', shardKey: lease.shardKey, capsuleId: lease.capsuleId, workerId: lease.workerId,
+      host: lease.host, generation: lease.generation, workKind: lease.item.kind, reason });
+    return this.recordFailure(lease.item, lease.shardKey, nowMs, reason, 'back', cls);
+  }
+
+  private recordFailure(item: ScaleWorkItem, shardKey: string, nowMs: number, reason: string, at: 'front' | 'back', cls: 'failed' | 'infra' | 'permanent' = 'failed'): 'requeued' | 'parked' {
+    const prev = this.attempts.get(item.id);
+    // CAPSULE-OUTCOME-CLASS: an infra failure (slot busy · host refused · requeue exit) is the host's, not the item's — no attempt
+    // spent, a flat back-off; a permanent one (PR merged / closed) parks at once.
+    const retryMaxPolicy = this.policy.retryMax ?? null;
+    const n = cls === 'infra' ? (prev?.n ?? 0) : cls === 'permanent' && retryMaxPolicy !== null ? Math.max(retryMaxPolicy, (prev?.n ?? 0) + 1) : (prev?.n ?? 0) + 1;
+    this.attempts.set(item.id, { n, lastAtMs: nowMs, reason: reason.slice(0, 200) });
+    const retryMax = this.policy.retryMax ?? null;
+    if (cls === 'permanent' || (retryMax !== null && n >= retryMax)) { // permanent parks with or without retry_max (terra r1)
+      const parkMs = (this.policy.parkMin ?? this.policy.queueAgeTargetMin) * MINUTE_MS;
+      this.parked.set(item.id, { untilMs: nowMs + parkMs, atMs: nowMs, reason: reason.slice(0, 200), attempts: n, shardKey });
+      this.notBefore.delete(item.id);
+      this.events.push({ atMs: nowMs, kind: 'parked', shardKey, workKind: item.kind, reason: `${n}× ${reason}`.slice(0, 200) });
+      return 'parked';
+    }
+    const backoffMin = at === 'front' ? 0 : this.policy.retryBackoffMin ?? 0; // a crash had no verdict — retry at once, still counted
+    if (backoffMin > 0) this.notBefore.set(item.id, nowMs + backoffMin * MINUTE_MS * (cls === 'infra' ? 1 : 2 ** Math.max(0, n - 1)));
+    if (at === 'front') this.queue.unshift(item); else this.queue.push(item);
+    return 'requeued';
+  }
+
+  /**
+   * SCALE-POISON-PARK: the body's snapshot is the truth of what still waits. A queued item the source no longer lists (PR merged ·
+   * closed · head moved · cell gone · already judged) is dropped; a parked one too (its park ends with it). `null` = the source was
+   * unreadable this wake → nothing is dropped. Returns the dropped count.
+   */
+  reconcileQueue(incoming: readonly ScaleWorkItem[] | null, nowMs = this.nowFn()): number {
+    if (incoming === null) return 0;
+    const want = new Set(incoming.map((i) => shardKeyFor(this.policy.shardBy, i)));
+    const wantIds = new Set(incoming.map((i) => i.id));
+    let dropped = 0;
+    for (let k = this.queue.length - 1; k >= 0; k--) {
+      const it = this.queue[k]!;
+      const key = shardKeyFor(this.policy.shardBy, it);
+      if (want.has(key)) continue;
+      this.queue.splice(k, 1); this.notBefore.delete(it.id); this.attempts.delete(it.id);
+      this.knownShards.delete(key); // the source withdrew it — not a drop
+      dropped += 1;
+      this.events.push({ atMs: nowMs, kind: 'reconciled-out', shardKey: key, workKind: it.kind, reason: 'not-in-source' });
+    }
+    for (const [id, p] of [...this.parked.entries()]) if (!wantIds.has(id)) { this.parked.delete(id); this.attempts.delete(id); if (p.shardKey) this.knownShards.delete(p.shardKey); }
+    return dropped;
+  }
+
+  /** SCALE-HEAD-GATE: drop queued items `keep` refuses (closed PR · moved head) — the persisted queue, not only new arrivals. */
+  pruneQueue(keep: (item: ScaleWorkItem) => boolean, nowMs = this.nowFn()): number {
+    let dropped = 0;
+    for (let k = this.queue.length - 1; k >= 0; k--) {
+      const it = this.queue[k]!;
+      if (keep(it)) continue;
+      const key = shardKeyFor(this.policy.shardBy, it);
+      this.queue.splice(k, 1); this.notBefore.delete(it.id); this.attempts.delete(it.id); this.knownShards.delete(key);
+      dropped += 1;
+      this.events.push({ atMs: nowMs, kind: 'reconciled-out', shardKey: key, workKind: it.kind, reason: 'head-gate' });
+    }
+    return dropped;
+  }
+
+  /** SCALE-POISON-PARK breaker (capsule_success_ratio_min): `probe` = at most this many new capsules per tick while open · null closes it. */
+  setBreaker(probe: number | null): void {
+    this.breakerProbe = probe === null ? null : Math.max(0, Math.floor(probe));
+  }
+
+  parkedItems(): ReadonlyArray<{ id: string; untilMs: number; atMs: number; reason: string; attempts: number }> {
+    return [...this.parked.entries()].map(([id, p]) => ({ id, ...p }));
+  }
+
   /** Reap expired leases from WorkerRegistryStore, close their els tabs, and requeue uncompleted items for reassignment. */
   reapExpired(nowMs = this.nowFn()): ScaleWorkItem[] {
     const requeued: ScaleWorkItem[] = [];
@@ -357,9 +463,9 @@ export class ScaleOutExecutor {
       this.active.delete(workerId);
 
       if (!this.committedShards.has(entry.lease.shardKey)) {
-        // Re-insert at front so retried item finishes inside queue_age_target_min.
-        this.queue.unshift(entry.lease.item);
-        requeued.push(entry.lease.item);
+        // A crashed capsule's item goes back to the front (it never got a verdict) — counted as an attempt, so a shard that kills
+        // its capsule every time is parked too (SCALE-POISON-PARK).
+        if (this.recordFailure(entry.lease.item, entry.lease.shardKey, nowMs, 'lease-ttl-expired', 'front') === 'requeued') requeued.push(entry.lease.item);
         this.metrics.reassignedCount += 1;
         this.events.push({
           atMs: nowMs,
@@ -442,7 +548,12 @@ export class ScaleOutExecutor {
       nowMs,
       durationRatio: this.durationRatio(),
     });
-    const toSpawn = Math.min(Math.max(0, desired - liveWorkers.length), totalHostRoom, this.queue.length);
+    const ready = this.queue.filter((q) => (this.notBefore.get(q.id) ?? 0) <= nowMs).length;
+    let toSpawn = Math.min(Math.max(0, desired - liveWorkers.length), totalHostRoom, ready);
+    if (this.breakerProbe !== null && toSpawn > this.breakerProbe) {
+      this.events.push({ atMs: nowMs, kind: 'breaker-probe', reason: `breaker open — ${this.breakerProbe} of ${toSpawn}` });
+      toSpawn = this.breakerProbe;
+    }
     const spawned: LeasedCapsule[] = [];
 
     // per-kind and per-lane counts of what runs now (JSO-REVIEW-CAP · RSO-REVIEWER-FAILOVER · RSO-SUPPLY-SWITCH)
@@ -472,6 +583,7 @@ export class ScaleOutExecutor {
       let idx = -1; let lane: string | null | undefined;
       for (let k = 0; k < this.queue.length; k++) {
         const cand = this.queue[k]!;
+        if ((this.notBefore.get(cand.id) ?? 0) > nowMs) continue;
         const cap = this.kindCaps.get(cand.kind);
         if (cap !== undefined && (byKind.get(cand.kind) ?? 0) >= cap) continue;
         const l = laneFor(cand);
@@ -756,6 +868,9 @@ export class ScaleOutExecutor {
       budgetEpisodeOpen: this.budgetEpisodeOpen,
       durationRatios: [...this.durationRatios],
       cards: [...this.cards],
+      attempts: Object.fromEntries(this.attempts),
+      notBefore: Object.fromEntries(this.notBefore),
+      parked: Object.fromEntries(this.parked),
     };
   }
 
@@ -770,6 +885,9 @@ export class ScaleOutExecutor {
     this.budgetEpisodeOpen = st.budgetEpisodeOpen;
     this.durationRatios.splice(0, this.durationRatios.length, ...st.durationRatios);
     this.cards.splice(0, this.cards.length, ...st.cards);
+    this.attempts.clear(); for (const [k, v] of Object.entries(st.attempts ?? {})) this.attempts.set(k, v);
+    this.notBefore.clear(); for (const [k, v] of Object.entries(st.notBefore ?? {})) this.notBefore.set(k, v);
+    this.parked.clear(); for (const [k, v] of Object.entries(st.parked ?? {})) this.parked.set(k, v);
     this.hadActive = this.active.size > 0;
   }
 
@@ -779,7 +897,8 @@ export class ScaleOutExecutor {
     for (const e of this.active.values()) byHost[e.lease.host] = (byHost[e.lease.host] ?? 0) + 1;
     const oldest = this.queue.reduce((m, i) => Math.max(m, nowMs - i.enqueuedAtMs), 0);
     return { at: new Date(nowMs).toISOString(), agent: this.agentId, queued: this.queue.length, capsules: this.active.size, byHost,
-      oldestQueueAgeMin: Math.round(oldest / MINUTE_MS * 10) / 10, targetMin: this.policy.queueAgeTargetMin, maxParallel: this.policy.maxParallel, cardsOwed: this.cards.length };
+      oldestQueueAgeMin: Math.round(oldest / MINUTE_MS * 10) / 10, targetMin: this.policy.queueAgeTargetMin, maxParallel: this.policy.maxParallel, cardsOwed: this.cards.length,
+      parked: this.parked.size, backingOff: this.queue.filter((q) => (this.notBefore.get(q.id) ?? 0) > nowMs).length, breakerOpen: this.breakerProbe !== null };
   }
 
   /** Zero-drop audit: every unique enqueued shard is either completed, in-flight, or still queued. */
@@ -787,6 +906,7 @@ export class ScaleOutExecutor {
     const accounted = new Set<string>(this.committedShards);
     for (const entry of this.active.values()) accounted.add(entry.lease.shardKey);
     for (const item of this.queue) accounted.add(shardKeyFor(this.policy.shardBy, item));
+    for (const p of this.parked.values()) if (p.shardKey) accounted.add(p.shardKey); // parked = accounted (SCALE-POISON-PARK)
     let dropped = 0;
     for (const key of this.knownShards) if (!accounted.has(key)) dropped += 1;
     return dropped;
@@ -816,6 +936,10 @@ export interface ScaleOutState {
   readonly budgetEpisodeOpen: boolean;
   readonly durationRatios: readonly number[];
   readonly cards: readonly ScaleL0Card[];
+  /** SCALE-POISON-PARK (absent in older rows = empty) */
+  readonly attempts?: Readonly<Record<string, { n: number; lastAtMs: number; reason: string }>>;
+  readonly notBefore?: Readonly<Record<string, number>>;
+  readonly parked?: Readonly<Record<string, { untilMs: number; atMs: number; reason: string; attempts: number; shardKey?: string }>>;
 }
 
 export interface ScaleOutStatus {
@@ -828,6 +952,9 @@ export interface ScaleOutStatus {
   readonly targetMin: number;
   readonly maxParallel: number;
   readonly cardsOwed: number;
+  readonly parked?: number;
+  readonly backingOff?: number;
+  readonly breakerOpen?: boolean;
 }
 
 const STATE_TABLE = 'CREATE TABLE IF NOT EXISTS scale_out_state (agent_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL)';

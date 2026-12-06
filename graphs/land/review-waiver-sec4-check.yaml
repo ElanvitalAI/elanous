@@ -1,0 +1,30 @@
+# DELEGATION-SEC4-EDGE (대표 12-06 15:4x «언제까지 제가 터미널에서 타이핑해야 하나요?») — the independent check of a review FAIL on a
+# PR that touches a security-4 path: one LLM node of a model family different from the reviewer's classifies every residual finding
+# `edge` (a functional / robustness / test gap that is not a security defect) or `security` (could weaken auth, secrets, remote
+# execution or destructive-operation safety), each with a one-sentence reason. Then a rule decision: every finding `edge` → edge ·
+# anything else → doubt (the decision is recorded on the run; both end in `done`). Run by src/land-graph/review-waiver.ts runSec4Check() with the brain chosen by
+# graphs/policies/review-waiver-delegation.yaml `security4_rule.check`; the TS side also refuses (doubt) on a late, malformed,
+# same-family or forbidden-family answer — the rule fallback never waives.
+graph_id: land-review-waiver-sec4-check
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair] }
+entry_node: classify
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: classify, kind: prompt, recipe: 'prompt:review-waiver-sec4-check', max_visits: 1, contract: { inputs: [findings, rationale, files], tools: none, outputs: [verdicts, reasons, outcome] } }
+  - node_id: decide
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [edge, doubt]
+      rules:
+        - { when: 'outcome == edge', choice: edge, rationale: 'every residual finding classified edge (not security)' }
+      default_choice: doubt
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: classify, on: outcome, map: { edge: decide, doubt: decide, fail: failed } }
+  - { from: decide, on: outcome, map: { edge: done, doubt: done, failed: failed, hitl: done } }

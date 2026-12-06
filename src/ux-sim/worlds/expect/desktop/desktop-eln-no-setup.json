@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ELN-NO-SETUP": {
+      "expect": "green",
+      "reason": "An eln started in a desktop pane (ELANOUS_DESKTOP_TERMINAL=1) asks nothing and prints nothing before its chat screen, a plain terminal first run keeps the «Choose setup» chooser, and every desktop pane shell carries the marker.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

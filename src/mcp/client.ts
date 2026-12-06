@@ -29,6 +29,7 @@
 //     SIGKILL. NEXUS shutdown hooks call this; the worst case is
 //     that the child wedged and we kill it after the grace window.
 
+import { terminateGraceMs, terminateTree } from '../shell-primitive/terminate-tree.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { MCP_PROTOCOL_VERSION_LATEST } from './protocol.js';
 import { MCP_APP_HTML_MIME } from '../tool-runtime/mcp-app-mime.js';
@@ -544,7 +545,7 @@ export interface McpClientOpts {
    *  same schedule, but only for `unreachable` — auth-required and
    *  not-mcp never retry. */
   reconnectBackoffMs?: number[];
-  /** Grace window before SIGKILL on dispose(). Default 5000 ms. */
+  /** Grace window before SIGKILL on dispose(). Default graphs/policies/process-terminate.yaml sites.mcp-dispose. */
   shutdownGraceMs?: number;
   /** Per-request HTTP timeout in ms. Default 8000. */
   httpTimeoutMs?: number;
@@ -708,7 +709,7 @@ export class McpClient {
       fetch: opts.fetch ?? ((u, init) => fetch(u, init)),
       logger: opts.logger ?? (() => {}),
       reconnectBackoffMs: opts.reconnectBackoffMs ?? [1000, 5000, 30000],
-      shutdownGraceMs: opts.shutdownGraceMs ?? 5000,
+      shutdownGraceMs: opts.shutdownGraceMs ?? terminateGraceMs('mcp-dispose'),
       httpTimeoutMs: opts.httpTimeoutMs ?? 8000,
       setTimer:
         opts.setTimer ??
@@ -869,25 +870,28 @@ export class McpClient {
     this.sessionId = null;
     this.protocolVersion = null;
     if (!child) return;
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      /* already dead */
-    }
-    await new Promise<void>((resolve) => {
-      const timer = this.opts.setTimer(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          /* already dead */
-        }
-        resolve();
-      }, this.opts.shutdownGraceMs);
-      child.on('exit', () => {
-        timer.cancel();
-        resolve();
-      });
+    // ONE-KILL (WORKER-UNIFY §2-3) — the one tree kill: SIGTERM the server and the processes it started (a `npx …`
+    // wrapper's real server is a grandchild) → shutdownGraceMs → SIGKILL the survivors. The wait ends early on exit.
+    let exited = false;
+    const exitWaiters = new Set<() => void>();
+    child.on('exit', () => { exited = true; for (const wake of exitWaiters) wake(); exitWaiters.clear(); });
+    // The grace wait ends early when the root exits; after that, waits are plain timers (the tree may still hold
+    // survivors — a grandchild that ignored TERM — so the routine keeps polling and SIGKILLs them after the grace).
+    const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+      let done = false;
+      const onExit = (): void => { timer.cancel(); finish(); };
+      const finish = (): void => { if (done) return; done = true; exitWaiters.delete(onExit); resolve(); };
+      const timer = this.opts.setTimer(finish, ms);
+      if (exited) return;
+      exitWaiters.add(onExit);
     });
+    const outcome = await terminateTree(
+      { pid: child.pid, kill: (signal) => (exited ? false : child.kill(signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM')) },
+      { group: false, descendants: true, graceMs: this.opts.shutdownGraceMs, sleep },
+    ).catch((error: unknown) => ({ terminated: false, escalated: false, errors: [String(error)] }));
+    if (outcome.errors.length > 0 && child.pid !== undefined) {
+      this.opts.logger('dispose_terminate_unconfirmed', { id: this.opts.id, pid: child.pid, escalated: outcome.escalated, errors: outcome.errors.slice(0, 5) });
+    }
     this.child = null;
   }
 

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-REQUIRED-AUTO-WAIVER-POLICY
+    module: src/ux-sim/sim-world/judge/review-required-auto-waiver-policy.ts

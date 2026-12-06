@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const card = loadCard('review-loop');
     const body = createReviewLoopBody({ stateRoot: root, card }, deps);
     const tickCtx = { now: new Date('2026-12-01T09:00:00.000Z'), card } as BodyCtx;
-    const policies = { overload_streak_max: 2, overload_cool_min: 30, no_result_min: 15, retry_max: 1, review_waiting_max: 0 };
+    const policies = { overload_streak_max: 2, overload_cool_min: 30, no_result_min: 15, retry_max: 1, review_waiting_max: 0, train_request_max_age_min: 720 };
     const before = await withPolicies(policies, async () => body.observe(tickCtx));
     writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: 'PASS', headCommit: head, reviewer: 'terra' }));
     const after = await withPolicies(policies, async () => body.observe(tickCtx));

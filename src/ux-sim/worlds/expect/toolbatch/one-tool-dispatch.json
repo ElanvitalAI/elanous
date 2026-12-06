@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "toolbatch/ONE-DISPATCH-SAME-HANDLER": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-TOOL-DISPATCH (WORKER-UNIFY §2-4)",
+      "reason": "one registered ToolRuntime called by name from the Next TUI REPL (buildReplTools), the skills runner door and the continuation runner reaches the same handler, stamped tui/skill/chat (seeds 1-2 · legacy+graph)."
+    },
+    "toolbatch/ONE-DISPATCH-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-TOOL-DISPATCH (WORKER-UNIFY §2-4)",
+      "reason": "a name in no catalog gets the same {code:UNKNOWN_TOOL, tool, error:\"Tool '<name>' not available in <scope> …\"} answer on all three surfaces (seeds 1-2 · legacy+graph)."
+    },
+    "toolbatch/ONE-DISPATCH-HOOK-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-TOOL-DISPATCH (WORKER-UNIFY §2-4)",
+      "reason": "each surface's call leaves exactly one tool-runtime.dispatch audit line and one runtime run; an unknown name leaves one audit line and runs nothing (seeds 1-2 · legacy+graph)."
+    }
+  }
+}

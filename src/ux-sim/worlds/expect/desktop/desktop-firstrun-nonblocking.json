@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRSTRUN-NONBLOCKING": {
+      "expect": "green",
+      "reason": "A healthy first launch is silent, and the browser bridge responds and shuts down while a failed check has a sheet open.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

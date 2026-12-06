@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "ops/OP-PHASE-CALIBRATE-V4-KNOBS": {
-      "expect": "red",
-      "reason": "The v4 calibration must choose gate desk or evidence-command levers in the judge-bound dry run.",
-      "redReason": "best dry-run plan does not change a gate desk or evidence-command lever"
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "The v4 calibration must choose gate desk or evidence-command levers in the judge-bound dry run."
     }
   }
 }

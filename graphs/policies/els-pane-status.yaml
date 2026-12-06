@@ -1,0 +1,4 @@
+version: 1
+
+# Number of screen lines shown by els status when it cannot recognize a prompt.
+screen_tail_lines: 5

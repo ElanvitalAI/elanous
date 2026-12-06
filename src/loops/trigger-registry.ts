@@ -26,6 +26,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
+import { currentTriggerRoot, installedTriggerPath, stableTriggerFile } from './trigger-install-paths.js';
 import { debug } from '../debug/log.js';
 import { previousLoopFire } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
@@ -253,7 +254,9 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export function triggerRegistryPath(stateRoot: string): string { return join(stateRoot, 'graph-trigger-registry.db'); }
 
-export function openTriggerRegistry(stateRoot: string): Database {
+const PACKAGE_ROOT = resolve(import.meta.dir, '../..');
+
+export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROOT): Database {
   mkdirSync(stateRoot, { recursive: true });
   const db = new Database(triggerRegistryPath(stateRoot));
   db.exec('PRAGMA busy_timeout = 5000'); // Source: same bounded lock wait as graph-trigger-dispatch-lease.ts.
@@ -305,7 +308,36 @@ export function openTriggerRegistry(stateRoot: string): Database {
     alarm_at TEXT
   )`);
   ensureLaunchTable(db); // TRIGGER-TICK-NONBLOCKING: the launch ledger lives beside the fires
-  return db;
+  try {
+    migrateTriggerFiles(db, packageRoot);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function migrateTriggerFiles(db: Database, root: string): void {
+  const rows = db.query<{ decl_json: string }, []>('SELECT decl_json FROM graph_trigger_registry').all();
+  const updates = rows.flatMap(({ decl_json }) => {
+    const decl = JSON.parse(decl_json) as TriggerDecl;
+    const installed = installedTriggerPath(decl.file);
+    if (!installed || installed.root === currentTriggerRoot(installed.root)) return [];
+    return [{ previous: decl_json, decl, file: stableTriggerFile(decl.file, root) }];
+  });
+  if (!updates.length) return;
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_path_migrations (
+      graph_id TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT NOT NULL, migrated_at TEXT NOT NULL
+    )`);
+    const at = new Date().toISOString();
+    for (const { previous, decl, file } of updates) {
+      const next = { ...decl, file };
+      const changed = db.query('UPDATE graph_trigger_registry SET decl_json = ?, decl_sha = ? WHERE graph_id = ? AND decl_json = ?')
+        .run(JSON.stringify(next), triggerDeclSha(next), decl.graphId, previous).changes;
+      if (changed) db.query('INSERT INTO graph_trigger_path_migrations VALUES (?, ?, ?, ?)').run(decl.graphId, decl.file, file, at);
+    }
+  }).immediate();
 }
 
 export interface OutcomeRow { graphId: string; at: string; summary: string; bad: boolean; badSince: string | null; alarmKey: string | null; alarmCard: string | null; alarmAt: string | null }
@@ -420,7 +452,7 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
   const backoff = Array.isArray(failure.backoff_sec) && failure.backoff_sec.every(v => typeof v === 'number' && v >= 0)
     ? failure.backoff_sec as number[] : [...defaults.backoffSec];
   return {
-    graphId: doc.graph_id, file, owner: loop.owner, ...('agent' in own ? { supervisor: own.agent } : {}), ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
+    graphId: doc.graph_id, file: stableTriggerFile(file, root), owner: loop.owner, ...('agent' in own ? { supervisor: own.agent } : {}), ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
     ...(typeof trigger.time_zone === 'string' ? { timeZone: trigger.time_zone } : {}),
     goal: goal.kind === 'file-mtime' ? { kind: 'file-mtime', path: goal.path as string } : { kind: 'ledger-line', path: goal.path as string, contains: goal.contains as string },
     goalDeadlineMin: num(failure.goal_deadline_min, defaults.goalDeadlineMin),
@@ -490,7 +522,8 @@ function rowFrom(raw: Record<string, unknown>, db: Database): TriggerRow {
  * New triggers start in `shadow` when they declare a legacy path, otherwise `live`. With the default
  * `cutoverAfter` 0 the shadow row only lasts until the next tick, which disables the legacy path and then runs live.
  */
-export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
+export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean; packageRoot?: string } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
+  decl = { ...decl, file: stableTriggerFile(decl.file, options.packageRoot ?? PACKAGE_ROOT) };
   const json = JSON.stringify(decl);
   const declSha = sha(json);
   const at = (options.now ?? new Date()).toISOString();
@@ -686,7 +719,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     debug.log('loops.trigger-registry', 'deferred', { graphId: row.graphId, window, attempt, why });
     return;
   }
-  const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId);
+  const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId, row.goalDeadlineMin);
   const claimed = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey: launchKeyOf(row.graphId, window, attempt), graphPath,
     startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
   if (!claimed) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: `launch ${launchKeyOf(row.graphId, window, attempt)} already open` }); return; }

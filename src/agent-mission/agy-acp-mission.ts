@@ -36,16 +36,18 @@ export async function runAgyAcpMission(
   record: MissionOutRecord,
   prompt: string,
   deps: { runTurn?: (opts: AcpHandTurnOpts) => ReturnType<typeof runAcpHandTurn> } = {},
-): Promise<{ code: number | null; stderr?: string }> {
+): Promise<{ code: number | null; stderr?: string; failureClass?: string; turns?: number }> {
   const env = missionChildEnv(root, record.missionId) as Record<string, string>;
+  let turns = 0;
+  const ledger = createHandEventLedger(root, record.missionId);
   const result = await (deps.runTurn ?? runAcpHandTurn)({
-    spec: AGY_ACP_HAND_SPEC, cwd: record.cwd, prompt, env, emit: createHandEventLedger(root, record.missionId),
+    spec: AGY_ACP_HAND_SPEC, cwd: record.cwd, prompt, env, emit: (kind, payload) => { if (kind === 'turn.provider_started' || kind === 'message.delta' || kind === 'tool.updated') turns = 1; ledger(kind, payload); },
   });
   if (!result.ok) {
     const reason = result.failure
       ? `${result.failure.class}${result.failure.resetAt ? ` resetAt=${result.failure.resetAt}` : ''}: ${result.failure.message}`
       : `stopReason=${result.stopReason ?? 'unknown'}`;
-    return { code: 1, stderr: redactSecretText(`agy acp ${reason}`).slice(0, 2000) };
+    return { code: 1, stderr: redactSecretText(`agy acp ${reason}`).slice(0, 2000), failureClass: result.failure?.class, turns };
   }
   // agy may write the requested output file itself; otherwise the turn text is the answer.
   const written = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;

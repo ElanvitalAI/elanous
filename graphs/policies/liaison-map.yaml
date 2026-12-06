@@ -60,7 +60,7 @@ actors:
   JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록(인프라 사유는 거절이 아니다), answerable: budget, sla_min: 15, up: COS, side: [TRAIN-MANAGER, REVIEW-LOOP], deputy: TRAIN-MANAGER, primary_kpi: greens_per_hour, kpis: { infra_refusals: at_most } }   # infra_refusals = 정보 줄 · 목표 0 · source pending(JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL #42819) — 측정원이 착지하면 agent.yaml kpis·policies 로 옮긴다(smart.test 가 집사 KPI 목록을 고정)   # PIPELINE-RNR: 둘째 칸 = COS(용량) · OP 일급만
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   # RNR-REFRESH-1203: up TC → COS (파이프라인 단계 A 의 둘째 칸 = 용량 주인 COS · lint pipeline-up) · 게이트 수리 뒤 낡은 거절 재평가 = 착지-거부 A
-  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 게이트 수리 뒤 낡은 거절 재평가 · 착지 A(R&R) · landing-heal 주인(정지 = 자기 상향 금지 · 한 단계 위 COS), answerable: budget, sla_min: 15, up: COS, side: [JUDGE-BUTLER, GUARDIAN, TC], deputy: JUDGE-BUTLER, primary_kpi: lands_per_hour, kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most } }
+  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 게이트 수리 뒤 낡은 거절 재평가 · 착지 A(R&R) · landing-heal 주인(정지 = 자기 상향 금지 · 한 단계 위 COS), answerable: budget, sla_min: 15, up: COS, side: [JUDGE-BUTLER, GUARDIAN, TC], deputy: JUDGE-BUTLER, primary_kpi: lands_per_hour, kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most, review_waiver_decision_age_min: at_most } }
   REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: COS, side: [JUDGE-BUTLER, GUARDIAN], deputy: JUDGE-BUTLER }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · 리뷰어 공급 = GUARDIAN(옆)
   # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터» · 18:5x «런닥터 상으로»): 손 정지 확인·해소 A · 등급 상(uses.yaml super) · L0 = OP
   RUN-DOCTOR:     { kind: loop, area: 수호자 대리(응급 키트만) · 런 실패 진단 · 일하다 멈춘 손 확인·해소 · 막힘 자가 치유, answerable: budget, sla_min: 30, up: OP, side: [TC, DSP, GUARDIAN], deputy: GUARDIAN, primary_kpi: block_resolve_p50_min, kpis: { re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most } }
@@ -175,6 +175,7 @@ kpi_tree:
     - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
     - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
     - { stage: 배정-가동, owner: DSP, kpi: working_hands_ratio, sign: '+', measure: null, want: null }   # 일하는 손 비율(대표 12-03 17:00) · 워커 센서스 하나 · 원인 나눔 C = RUN-DOCTOR(멈춤)·GUARDIAN(공급) · <agentHome>/working-hands.json · 상황판 숫자 미연결(미측정)
+    - { stage: 구현-공급, owner: DSP, kpi: fleet_goals_to_pr_ratio, sign: '+', measure: null, want: null }   # FLEET-YIELD-KPI · 함대 지휘자 깔때기(캡슐 실행 → PR) · <agentHome dsp>/fleet-yield.json · 처방 = 지휘자 autopsy(salvage→repair · split · infra) · 상황판 숫자 미연결
     - { stage: 구현,     kpi: re_success_ratio,             sign: '+', measure: null,           want: null }   # A = RUN-DOCTOR · 상황판에 재성공 비율 숫자가 아직 없다(미측정)
     - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
     # PIPELINE-RNR-ONE-STREAM: 파이프라인 단계(graphs/contracts/pipeline.yaml order)의 measure null = eln federation lint error · want = A 의 agent.yaml KPI 목표와 같은 값
@@ -209,6 +210,7 @@ kpi_tree:
     - { stage: 착지-마무리,   owner: TRAIN-MANAGER, kpi: needs_finisher_wait_p50,      sign: '-', measure: null, want: null }
     - { stage: 착지-거부,     owner: TRAIN-MANAGER, kpi: refusals_without_next,        sign: '-', measure: null, want: null }
     - { stage: 열차-체인거부, owner: TRAIN-MANAGER, kpi: hot_file_churn_refusals,      sign: '-', measure: null, want: null }
+    - { stage: 착지-거절꼴,   owner: TRAIN-MANAGER, kpi: land_refusal_top1_cleared_1h, sign: '+', measure: null, want: null }   # LAND-REFUSAL-PATTERN (대표 12-06 09:4x)
     - { stage: 레일-거짓롤백, owner: RAIL-CANARY,   kpi: false_rollbacks,              sign: '-', measure: null, want: null }
     - { stage: 운영-기한,     owner: ADMIN,         kpi: deadline_missed,              sign: '-', measure: null, want: null }
     - { stage: 운영-d7준비,   owner: ADMIN,         kpi: d7_ready_pct,                 sign: '+', measure: null, want: null }
@@ -446,6 +448,23 @@ rnr:
         commands: [eln work block, eln msg post]
         ledgers: [land-graph, fed-state]
         policies: [graphs/policies/ta-land.yaml, graphs/policies/sim-at-land.yaml]
+    # LAND-REFUSAL-PATTERN (대표 12-06 09:3x «꺼진 gcp3 를 pregate 호스트로 계속 찾음 · 열차 매니저가 왜 이리 안 똑똑하나» · 09:4x «로직화·구조화는
+    # OP 가 할 일 아님 · 에이전트 엘란 안에서 · R&R·KPI 수정»): 1h 거절 사유 1위 꼴 → 범주 R 에 신호판 한 줄(우편 0) → 1h 안 반 이하로 안 줄면
+    # 한 단계 위(A 의 up = COS) → 그 위(OP). 새 기관 없음 — TRAIN-MANAGER 는 LAND-TRAIN v2 그래프(graphs/land/train.yaml)의 감독자이고, 꼴 분해·대안은
+    # 그 그래프 adapt 노드의 감독 표(graphs/land/train-situations.yaml `refusals:` · 범주 → R · 그 r 은 이 R 안 · 시험이 잰다)가 한다.
+    착지-거절꼴:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [TRAIN-MANAGER, GATE-DESK, JUDGE-BUTLER, GUARDIAN, REVIEW-LOOP, TC]   # 영수·pregate·재게이트 = GATE-DESK · 판정 = JUDGE-BUTLER · 호스트·슬롯(원장 health) = GUARDIAN · 리뷰 = REVIEW-LOOP · 코드 결함 = TC · 착지 줄 = A
+      C: [FED-AUDITOR, CLAUDE-OP]   # 진단 교차 = FED-AUDITOR · Claude OP = 감사만(행동 0)
+      I: [COS]                      # 1h 안 1위 미해소 = 한 단계 위(올림 1단)
+      kpis: [land_refusal_top1_cleared_1h, land_regate_same_identity, land_ready_but_zero_ticks]
+      note: 감독자 권한(reroute · repair · hitl)으로 v2 그래프를 조정 — 사유 코드만(정규식 0) · 모르는 코드 = 그래프 두뇌 한 번(원장에 기억) · 같은 identity 재게이트 0 · ready 인데 착지 0 연속 = 모순
+      action_rights:
+        commands: [eln signal ls, eln signal respond, eln msg post]
+        ledgers: [land-graph, elan-signals]
+        policies: [graphs/land/train-situations.yaml, graphs/policies/land-train.yaml]
     열차-체인거부:
       kind: stage
       A: TRAIN-MANAGER
@@ -526,6 +545,19 @@ rnr:
         commands: [eln work next, eln work block, eln msg post]
         ledgers: [stage-ledger/assign, release-checklist]
         policies: [graphs/policies/work-pull.yaml, graphs/policies/dispatch.yaml]
+    구현-공급:
+      kind: stage
+      A: DSP
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [DSP]          # 함대 지휘자(graphs/triggers/fleet-conductor.yaml · DSP 감독) = 보드 칸 → 캡슐 골 → 배치 → 수확 → autopsy 처방
+      C: [GUARDIAN, BRD]   # GUARDIAN = 호스트(스팟 우선 · on-demand 넘침 · 지휘자 capacity ask) · BRD = 판 공급
+      I: [OP, TRAIN-MANAGER]
+      kpis: [fleet_goals_to_pr_ratio, fleet_prs_30m]
+      note: FLEET-YIELD-KPI (12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게») — 캡슐 실행 → PR 깔때기(<agentHome dsp>/fleet-yield.json · top_drops) · 처방 = 지휘자 autopsy(salvage→repair · split_when_spent · infra requeue) · 카드는 돈·보안·대표 원문만
+      action_rights:
+        commands: [eln msg post]
+        ledgers: [release-checklist]
+        policies: [graphs/policies/fleet-conductor.yaml, graphs/policies/fleet-decompose.yaml]
     배정-가동:
       kind: stage
       A: DSP

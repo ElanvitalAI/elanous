@@ -1,0 +1,14 @@
+# The capsule Elan's workflow (graph runner v2 YAML · upper supervise layer) — one work unit on its organ, then the end. The outcome
+# the executor signs on is the door's same-head evidence (src/kit/loop-scale-out/elan-runner.ts), not this graph's verdict.
+graph_id: elan-scale-capsule
+version: 1
+entry_node: work
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: work, kind: agent, recipe: 'handler:elan-work', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: work, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

@@ -35,7 +35,7 @@ import { carrySessionProvider, requestNewTuiSession } from './slash/new-session.
 import { COMPACT_BUSY_STATUS, COMPACT_NO_SESSION_STATUS } from './slash/compact-command.js';
 import { RESUME_BUSY_STATUS, parseResumeCommand } from './slash/resume-command.js';
 import { reportTuiProgress, reportTuiTurn } from '../pty-shell/tui-run-state.js';
-import { setTuiForegroundSessionId } from '../capture/tui-self-report.js';
+import { requestTuiSelfRestart as requestTuiSelfRestartNow, setTuiForegroundSessionId } from '../capture/tui-self-report.js';
 import { createNextTuiQueue, type NextTuiSettledTurn, type NextTuiQueueInterruptReason } from './core/queue.js';
 import { stripQueueModelContext, withInterruptedOnPurposeContext, withQueueNoticeContext, withReplacementCandidateContext } from '../chat/interjection.js';
 import { preparePassiveResultCarry } from './passive-result-turn.js';
@@ -445,6 +445,9 @@ interface SlashPickerCandidate { readonly value: string; readonly description: s
 /** Local chat entry: history and input are TUI-owned; turn execution stays shared. */
 export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   if (!process.stdin.isTTY) throw new Error('elanous --tui next requires stdin TTY');
+  // SEAT-TUI-SINGLETON-PASSIVE — decided before anything reads the seat: a second TUI on a driven seat marks itself
+  // passive (seat-identity door → «not a seat»: no seat mail · loops · steward) and never starts autopilot.
+  const seatDrive = (await import('./seat-drive-wire.js')).bootSeatDrive((event, data) => { debug.log('seat.drive', event, data); });
   try { (await import('../seat/seat-local-instructions.js')).ensureSeatLocalInstructions(process.cwd()); }
   catch (error) { debug.log('tui.local-instructions', 'next-start-skipped', { error: error instanceof Error ? error.message : String(error) }); }
   if ((process.stdout.columns || 0) < 20 || (process.stdout.rows || 0) < 6) {
@@ -1962,6 +1965,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const pushNotice = (line: string): void => {
     notices = nextNoticeRows(notices, { kind: 'notice', line: safeStatusText(line) }, noticeGate);
   };
+  // SEAT-TUI-SINGLETON-PASSIVE — passive banner on the first frame; the owner keeps its lease beating (lost → reboot passive).
+  if (seatDrive.banner) pushNotice(seatDrive.banner);
+  const seatDriveBeat = (await import('./seat-drive-wire.js')).startOwnerBeat(seatDrive, {
+    log: (event, data) => { debug.log('seat.drive', event, data); },
+    notice: (line) => { pushNotice(line); try { render(); } catch { /* first frame not painted yet */ } },
+    restart: () => { if (id) { requestTuiSelfRestartNow(`seat-stop:migrate:${id}`, Date.now()); } injectKey(seatStopKey); },
+    quit: () => { injectKey(seatStopKey); },
+  });
   clearBlockedNotices = (causeKey?: string, bannerLine?: string): boolean => {
     const next = nextNoticeRows(
       notices,
@@ -2170,10 +2181,24 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // SESSION-AUTOPILOT — `/autopilot on [goal] | off | resume | hold | goals | status` calls the same controller as the tool.
   slashHandlers.set('autopilot', async (args, context) => {
     const { runAutopilotSlash } = await import('../session-autopilot/autopilot-slash.js');
+    if (seatDrive.passive) { context.chatLines.push(`🚗 autopilot is off in a passive tab — ${seatDrive.banner ?? ''}`); return; }
     if (!autopilot) { context.chatLines.push('🚗 자율주행: 아직 준비 중 (깨움 문이 뜬 뒤 다시)'); return; }
     context.chatLines.push(...runAutopilotSlash(autopilot, args));
     refreshAutopilotChip();
     if (autopilot.isActive() && !busy) armAutopilotWake('slash');
+  });
+  // SEAT-TUI-SINGLETON-PASSIVE — `/seat [status]` · `/seat takeover [force]` (a person's explicit takeover of a driven seat).
+  slashHandlers.set('seat', async (args, context) => {
+    const { runSeatSlash } = await import('./seat-drive-wire.js');
+    let out: { lines: string[]; restart: boolean };
+    try { out = runSeatSlash(seatDrive, args); }
+    catch (error) { context.chatLines.push(`seat: ${String(error).slice(0, 200)}`); return; }
+    context.chatLines.push(...out.lines);
+    if (out.restart && id) {
+      debug.log('seat.drive', 'takeover', { seat: seatDrive.seat, force: args[1] === 'force', pid: process.pid });
+      requestTuiSelfRestartNow(`seat-stop:migrate:${id}`, Date.now());
+      injectKey(seatStopKey);
+    }
   });
   const dispatchSlash = async (name: string, args: string[], context: SignalsSlashContext): Promise<boolean> => {
     const handler = slashHandlers.get(name);
@@ -3532,7 +3557,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let divertedFeed: SelfWakeCoachFeed | null = null;
   let divertedFeedTick: ReturnType<typeof setInterval> | null = null;
   const refreshAutopilotChip = (): void => {
-    const next = autopilot ? autopilot.statusText() : '';
+    const next = autopilot ? autopilot.statusText() : seatDrive.chip;
     const pinsChanged = composePinBlock();
     if (next !== autopilotChip || pinsChanged) { autopilotChip = next; render(); }
   };
@@ -3708,6 +3733,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     } catch (error) { debug.log('autopilot', 'turn-end-failed', { error: String(error).slice(0, 200) }); }
   };
   const startAutopilot = async (): Promise<void> => {
+    // SEAT-TUI-SINGLETON-PASSIVE — the autopilot state file is per folder: a passive tab must not read or drive the owner's goal.
+    if (seatDrive.passive) { debug.log('autopilot', 'passive-skip', { seat: seatDrive.seat }); refreshAutopilotChip(); return; }
     try {
       const [ap, { isCoordinatorSeat }, { join }, { homedir }, { existsSync, appendFileSync }] = await Promise.all([
         import('../session-autopilot/autopilot.js'), import('../seat/seat-role.js'), import('node:path'), import('node:os'), import('node:fs')]);
@@ -5000,10 +5027,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // RESOURCE-OPT-STEWARD (SIM-STEWARD-AB-1125 FU 7·8·9) — every 10 min ⊕ seat-idle events: the steward assigns via
           // `eln seat assign` and mails routine pregate/judge requests; only its refused rows open OP's turn. SeatAssign not
           // installed → the full-table hourly turn above (fail-safe).
-          const [{ createSteward }, { liveStewardAssign, liveStewardRequests }, { watchSeatIdle }] = await Promise.all([
+          const [{ createSteward }, { liveStewardAssign, liveStewardRequests, msgStoreSentLookup }, { watchSeatIdle }] = await Promise.all([
             import('../resource-opt/steward.js'), import('../resource-opt/steward-live.js'), import('../resource-opt/seat-idle-trigger.js')]);
           const steward = createSteward({ build: (refused) => gatherMatchingTable({ seat: 'OP', refused }), assign: liveStewardAssign('OP'),
-            ...liveStewardRequests((mail) => withLedger((store) => store.append(mail))), log: roLog });
+            // RESOURCE-STEWARD-REQUEST-DEDUPE — the ledger (not this process's memory) decides whether a request was already sent.
+            ...liveStewardRequests((mail) => withLedger((store) => store.append(mail)), 'OP', {}, {
+              sent: msgStoreSentLookup((sql, args) => withLedger((store) => store.db.query(sql).all(...(args as (string | number)[])) as unknown[])), log: roLog }), log: roLog });
           const roScheduler = createResourceOptScheduler({ gate: roGate, gather: async () => takePendingTable() ?? gatherMatchingTable({ seat: 'OP' }), steward,
             startTurnIfIdle: (text, opts) => roDoor.gate.startTurnIfIdle(text, opts), notify: (line) => { pushNotice(line); render(); }, log: roLog });
           roScheduler.start();
@@ -6696,6 +6725,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   } finally {
     saveDisplaySnapshot('exit');
     tuiClosed = true;
+    seatDriveBeat.release(); // SEAT-TUI-SINGLETON-PASSIVE — only removes the lease while it is still ours
     offBackgroundProbe(); // CAPSULE-DONE-WAKES-HAND (JUD #42260 should) — a closed TUI's capsule probe never outlives it
     loopWatchdog.dispose();
     (loopWatchdogWorker as LoopWatchdogWorkerHandle | null)?.dispose(); // assigned in an async callback (TS narrows the let to null)

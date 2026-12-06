@@ -11,7 +11,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { DEFAULT_POLICY, judgePost, type ChannelMessage, type ChannelMeta } from '../els/channel-log.js';
+import { DEFAULT_POLICY, judgePost, PING_PONG_WINDOW, type ChannelMessage, type ChannelMeta } from '../els/channel-log.js';
 import type { RoomsPolicy } from './room-policy.js';
 
 export const ROOMS_EVENT_FILE = 'rooms.events.jsonl';
@@ -146,6 +146,11 @@ export const isRoomId = (v: unknown): v is string => typeof v === 'string' && RO
 export const isRoomSpace = (v: unknown): v is RoomSpace => typeof v === 'string' && SPACE_RE.test(v);
 export const isAgentAddress = (v: unknown): v is RoomAgentAddress => typeof v === 'string' && AGENT_RE.test(v);
 export const isHumanAddress = (v: unknown): v is RoomMemberAddress => typeof v === 'string' && HUMAN_RE.test(v);
+
+/** Whether an agent address is authorized by the room policy (listed agent or allowed prefix family). */
+export function isPolicyAllowedAgent(agent: RoomAgentAddress, policy: RoomsPolicy): boolean {
+  return policy.agents.some((a) => a.address === agent) || policy.families.some((f) => agent.startsWith(f.prefix));
+}
 
 /** `@codex` · `codex` · `agent:codex` → `agent:codex`; `@elan:mover` → `elan:mover`; anything else undefined. */
 export function normalizeAgentAddress(raw: string): RoomAgentAddress | undefined {
@@ -404,6 +409,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       const human = isHumanAddress(raw) ? raw : undefined;
       const agent = human ? undefined : normalizeAgentAddress(raw);
       if (!human && !agent) return refuse(400, 'bad-target', `not a person or agent address: ${raw}`);
+      if (agent && !isPolicyAllowedAgent(agent, options.policy)) return refuse(403, 'agent-not-allowed', `agent ${agent} is outside the room policy`);
       if (human === principal.address) return refuse(400, 'bad-target', 'a direct message needs someone else');
       let space: RoomSpace | undefined;
       if (agent) space = principal.spaces.find((s) => s.startsWith('personal:'));
@@ -464,7 +470,9 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!found.ok) return found;
       const agent = normalizeAgentAddress(agentRaw);
       if (!agent) return refuse(400, 'bad-agent', `not an agent address: ${agentRaw} (agent:<name> · elan:<name> · seat:<ID> · hand:<ID>)`);
+      if (!isPolicyAllowedAgent(agent, options.policy)) return refuse(403, 'agent-not-allowed', `agent ${agent} is outside the room policy`);
       const room = found.value;
+      if (room.dm) return refuse(403, 'dm-fixed-participants', 'direct messages have fixed participants — agents cannot be invited');
       if (!room.agents.has(agent)) {
         if (room.agents.size >= lim.agentsMax) return refuse(409, 'too-many-agents', `room has ${room.agents.size} agents (max ${lim.agentsMax})`);
         const joined = ensureJoined(principal, room);
@@ -480,6 +488,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!found.ok) return found;
       const agent = normalizeAgentAddress(agentRaw);
       const room = found.value;
+      if (room.dm) return refuse(403, 'dm-fixed-participants', 'direct messages have fixed participants — agents cannot be removed');
       if (agent && room.agents.has(agent)) {
         append({ type: 'agent.removed', room: roomId, agent, by: principal.address, at: now() });
         appendMessage(room, { kind: 'system', from: 'server', fromKind: 'server', body: `${principal.name ?? principal.address} removed ${agent}` });
@@ -537,6 +546,19 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
           appendMessage(room, { kind: 'system', from: 'server', fromKind: 'server', body: `paused: ${verdict.pause} — two agents answered each other with no person in between. Send a message to resume.` });
         }
         return refuse(verdict.code === 'rate' ? 429 : 409, `refused-${verdict.code}`, verdict.message);
+      }
+      // judgePost's isPingPong only catches strictly alternating 2-agent loops; stop 3+ agent rings or non-strict multi-agent turns too.
+      if (!human) {
+        const tail = room.recent.filter((m) => m.kind !== 'system').slice(-(PING_PONG_WINDOW - 1));
+        if (tail.length === PING_PONG_WINDOW - 1 && tail.every((m) => m.fromKind === 'agent')) {
+          const senders = new Set(tail.map((m) => m.from));
+          senders.add(principal.address);
+          if (senders.size >= 2) {
+            append({ type: 'room.paused', room: room.id, reason: 'ping-pong', at: draftAt });
+            appendMessage(room, { kind: 'system', from: 'server', fromKind: 'server', body: 'paused: ping-pong — agents answered each other with no person in between. Send a message to resume.' });
+            return refuse(409, 'refused-ping-pong', `${PING_PONG_WINDOW} consecutive agent messages with no person in between — paused until a person speaks`);
+          }
+        }
       }
       if (human) {
         const joined = ensureJoined(principal, room);

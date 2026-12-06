@@ -900,6 +900,9 @@ export function resolveHqMoveGraphPath(): string {
 export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner()): HqMovePorts {
   return {
     preflight(ctx) {
+      const probe = runner.run(ctx.to, 'true');
+      if (probe.status !== 0) return { ok: false, measurement: `target ${ctx.to} unreachable: ${(probe.stderr || probe.stdout).trim() || `exit=${probe.status}`}` };
+      if (ctx.direction === 'handback') return { ok: false, measurement: 'handback is not supported by hq move; use hq promote --planned' };
       const lease = runner.lease();
       const mirror = ctx.direction === 'promote'
         ? checkPromotionMirror(ctx.to, runner)
@@ -937,6 +940,7 @@ export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner(
       };
     },
     promoteServices(ctx) {
+      if (ctx.direction === 'handback') return { ok: false, measurement: 'handback is not supported by hq move; use hq promote --planned' };
       if (ctx.dryRun) {
         return { ok: true, measurement: `dry-run: would deploy mirror, bootstrap services, federation up, reconnect remote hands, and rotate the GUARDIAN-delegated release approval signer (if delegated) on ${ctx.to}` };
       }

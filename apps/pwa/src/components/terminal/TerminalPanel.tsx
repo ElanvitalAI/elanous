@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { XtermViewLazy as XtermView } from './XtermView.lazy';
+import { PopupTerminals } from './PopupTerminals';
 import { PtyLiveViewLazy as PtyLiveView } from './PtyLiveView.lazy';
 import { PtyWall } from './PtyWall';
 import { wallFromSearch } from './pty-wall';
@@ -17,7 +18,7 @@ import { TerminalTabs, type InitialTerminalState } from './TerminalTabs';
 import { CompactTerminalBar } from './CompactTerminalBar';
 import { useCompactMode } from '@/lib/compact-mode';
 import { publishTermFontSize, subscribeTermFontSize } from '@/lib/term-focus';
-import { initialTerminalNotice } from './initial-terminal-notice';
+import { initialTerminalNotice, nextInitialTerminalState } from './initial-terminal-notice';
 import { TuiMirrorViewLazy as TuiMirrorView } from './TuiMirrorView.lazy';
 import { TerminalControls } from './TerminalControls';
 import { ModifierBar } from './ModifierBar';
@@ -247,7 +248,9 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
   //    (무인 리뷰 should-fix · 2026-08-18 `#10105`).
   const initialNotice = initialTerminalNotice(initialTerminalState, terminalId !== null);
   const handleInitialTerminalState = useCallback((state: InitialTerminalState): void => {
-    setInitialTerminalState(state);
+    // ⛔ Keep the same object for an equal report — a fresh one re-renders this panel, which hands TerminalTabs a
+    //    new onActiveChange and makes it report again: an endless render loop that froze route changes (rail clicks).
+    setInitialTerminalState((current) => nextInitialTerminalState(current, state));
     if (state.status === 'pending') setTerminalId(null);
   }, []);
   // ⛔ 자동 초기 선택은 «한 번»만 돈다 — 사람이 고른 뒤엔 도구가 다시 안 고른다.
@@ -773,6 +776,7 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
 
   return (
     <div className="flex h-full flex-col">
+      <PopupTerminals client={client} />
       <TerminalTabs
         variant={compact ? 'sheet' : 'default'}
         renderSheet={({ tabs, status, onSwitch, onAdd, actions }) => <CompactTerminalBar activeId={terminalId} tabs={tabs} status={status} onSwitch={onSwitch} onAdd={onAdd} actions={actions}>

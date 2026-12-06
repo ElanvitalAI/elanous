@@ -12,7 +12,7 @@ import { toolInputFingerprint } from './hand-loop-detect.js';
 
 export type HandEventSink = (kind: string, payload: unknown) => void;
 
-export type HandFailureClass = 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy';
+export type HandFailureClass = 'gatekeeper' | 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy';
 
 export interface HandFailure { class: HandFailureClass; message: string; resetAt?: string }
 
@@ -72,10 +72,13 @@ export function decideHandPermission(req: HandPermissionRequest): HandPermission
  *  unambiguous provider wording is classified; everything else is a crash. */
 export function classifyHandFailure(error: unknown, now: () => Date = () => new Date()): HandFailure {
   const message = errorText(error);
+  if (isRecord(error) && error.code === 'AGY_GATEKEEPER_HELD') return { class: 'gatekeeper', message };
   if (error instanceof AcpProtocolViolationError || error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   const code = isRecord(error) && typeof error.code === 'number' ? error.code : undefined;
   if (error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
-  if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage limit|too many requests/i.test(message)) {
+  // Claude Code's subscription wall arrives as JSON-RPC -32603 «Internal error: You've hit your weekly limit · resets …»
+  // (eln OP 12-05 13:00–13:11Z: 12 calls classified protocol → no route-away). Read before the -32603 protocol rule below.
+  if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage limit|too many requests|hit your (?:[\w-]+ )?limit|(?:weekly|daily|session|5-hour|five[ -]hour) limit/i.test(message)) {
     const resetAt = parseResetAt(message, now());
     return { class: 'usage_limit', message, ...(resetAt ? { resetAt } : {}) };
   }

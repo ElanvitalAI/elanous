@@ -21,10 +21,13 @@ export interface ReviewLoopPolicy {
   readonly noResultMin: number;
   readonly retryMax: number;
   readonly reviewWaitingMax: number;
+  /** TRAIN-REVIEW-SELF-DISPATCH: a land-train request older than this (first asked) is no longer served (the train re-asks while it
+   *  still holds the head · a forgotten head never draws a review). */
+  readonly trainRequestMaxAgeMin: number;
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
   return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
-    retryMax: pn('retry_max'), reviewWaitingMax: pn('review_waiting_max') };
+    retryMax: pn('retry_max'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
@@ -37,6 +40,24 @@ export function judgeRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>): R
   return proj.list
     .filter(e => e.scope === 'security-4' && (e.state === 'requested' || (e.state === 'result' && !e.reviewed)))
     .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: 'security-4', ...(e.cell ? { cell: e.cell } : {}) }))
+    .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
+}
+
+/** TRAIN-REVIEW-SELF-DISPATCH (12-06: the land train parked security-4 heads «review gave no verdict» 14×/h and nothing reviewed them —
+ *  this loop read only the land graph's decision rows, the train never writes those): the train's requests in the ONE review ledger
+ *  (via `land-train`) that still need a review — requested, or a result that reviewed nothing (the loop's retry/over-cap rules bound
+ *  them) — only the head the train asked for last (a superseded head is never reviewed) and only within `maxAgeMin` of the train's last ask (a held head is re-asked every hold backoff). */
+export function trainRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>, nowMs: number, maxAgeMin: number): ReviewWait[] {
+  // TRAIN-REVIEW-ASK-ORDER: «asked by the train» and «when» come from the train's own ask rows (trainAskedAt) — never from the
+  // entry's last writer or updatedAt (a review-loop result row changes both, and an older head's late result hid the newer ask).
+  const train = proj.list.filter(e => typeof e.trainAskedAt === 'string');
+  const lastAsked = new Map<number, { head: string; at: string }>();
+  for (const e of train) { const cur = lastAsked.get(e.pr); if (!cur || e.trainAskedAt! > cur.at) lastAsked.set(e.pr, { head: e.head, at: e.trainAskedAt! }); }
+  return train
+    .filter(e => e.state === 'requested' || (e.state === 'result' && !e.reviewed))
+    .filter(e => lastAsked.get(e.pr)?.head === e.head)
+    .filter(e => { const t = Date.parse(e.trainAskedAt!); return Number.isFinite(t) && nowMs - t <= maxAgeMin * 60_000; })
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
@@ -71,6 +92,8 @@ export interface RunRow {
   readonly token: string | null; readonly pid: number | null; readonly startedAt: string; readonly attempt: number; readonly log: string;
   /** JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment for the judge butler. */
   readonly scope?: string;
+  /** REVIEW-REFUSAL-NOT-REVIEWER: this run was started `--full` (after a delta-base-invalid refusal) — never twice in a row. */
+  readonly full?: boolean;
 }
 export interface VerdictRow {
   readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
@@ -89,6 +112,11 @@ export interface ReviewLoopState {
   incidents: string[];
   /** Delta-waiver cards sent (pr@head12 · one per head). */
   waived: string[];
+  /** REVIEW-REFUSAL-NOT-REVIEWER: pr@head12 whose last run was refused `delta-base-invalid` → the next run adds `--full`. */
+  fullNext?: string[];
+  /** TRAIN-REVIEW-SELF-DISPATCH: pr@head12 whose review the door refuses over the r5 cap without an OP allow-list grant — one OP line
+   *  each, never a dispatch. */
+  overCapNoted?: string[];
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
   kpi?: { review_waiting: number; running: number; cap: number | null };
@@ -137,8 +165,28 @@ export function failureReasonFromLog(logTail: string): string | null {
   for (const m of logTail.matchAll(/"failureReason"\s*:\s*("(?:[^"\\]|\\.)*")/gu)) {
     try { const v = JSON.parse(m[1]!) as unknown; if (typeof v === 'string' && v.trim()) last = v; } catch { /* a cut string: skip */ }
   }
-  return last === null ? null : last.replace(/\s+/gu, ' ').trim().slice(0, 200);
+  if (last === null) { const r = refusalFromLog(logTail); return r ? `refused: ${r}` : null; }
+  return last.replace(/\s+/gu, ' ').trim().slice(0, 200);
 }
+
+/** REVIEW-REFUSAL-NOT-REVIEWER (12-06 16:2x 실측: terra·claude-acp «3 failed runs in a row → out 60 min» — every one of those runs
+ *  was `self review` refusing the PR before any model call: `delta-base-invalid` (main-merge-resolution-unknown · delta over the
+ *  char budget) ⊕ `waiver-needed` (round cap)). A refusal is the PR's state, not the reviewer's health: the `self review --json`
+ *  line's `refusal` (⊕ its `deltaRefusal`) → `<refusal>[:<deltaRefusal>]` · none → null. */
+export function refusalFromLog(logTail: string): string | null {
+  const last = (key: string): string | null => {
+    let v: string | null = null;
+    for (const m of logTail.matchAll(new RegExp(`"${key}"\\s*:\\s*"([A-Za-z0-9._:-]{1,80})"`, 'gu'))) v = m[1]!;
+    return v;
+  };
+  const refusal = last('refusal');
+  if (!refusal) return null;
+  const delta = last('deltaRefusal');
+  return delta ? `${refusal}:${delta}` : refusal;
+}
+
+/** A refusal the next run clears by itself with `--full` (the refusal text names it: «전체 검사가 필요하면 --full»). */
+export const refusalWantsFull = (refusal: string | null): boolean => refusal !== null && refusal.startsWith('delta-base-invalid');
 
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 const KNOWN: readonly Reviewer[] = REVIEWERS;
@@ -191,7 +239,10 @@ export type Step =
   // file alone (no slot to release · no overload streak to touch). Before this, such a result kept the PR at review-required forever
   // (hasResult skipped the review, nothing settled it) and people moved the old review file aside to force a fresh review.
   | { readonly action: 'settle'; readonly target: string; readonly adopted: true; readonly pr: number; readonly head: string; readonly state: 'done'; readonly why: string }
-  | { readonly action: 'waiver-card'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string };
+  | { readonly action: 'waiver-card'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string }
+  // TRAIN-REVIEW-SELF-DISPATCH: the review door refuses this head over the r5 cap and the PR is not on the OP allow list — one line to
+  // the L0 (OP) per head, no dispatch (a dispatch would only be refused again).
+  | { readonly action: 'over-cap-note'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string };
 
 export interface PlanInput {
   readonly waits: readonly ReviewWait[];
@@ -205,11 +256,14 @@ export interface PlanInput {
   /** The pick for a waiting PR (the wait carries the scope — the live side reads the author's families for independence). */
   readonly decide: (pr: number, wait: ReviewWait) => ReviewerPick;
   readonly policy: ReviewLoopPolicy;
+  /** TRAIN-REVIEW-SELF-DISPATCH: why the review door would refuse this head over its round cap with no OP grant (null = it would run). */
+  readonly overCap?: (pr: number, head: string) => string | null;
 }
-export interface Plan { readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[] }
+export interface HeldWait { readonly target: string; readonly pr: number; readonly why: string }
+export interface Plan { readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
 
 export function planReviewTick(i: PlanInput): Plan {
-  const steps: Step[] = []; const lines: string[] = []; const incidents: { key: string; detail: string }[] = [];
+  const steps: Step[] = []; const lines: string[] = []; const incidents: { key: string; detail: string }[] = []; const held: HeldWait[] = [];
   for (const run of i.state.runs) {
     const st = i.runStates.get(runKey(run.pr, run.head)) ?? 'running';
     if (st !== 'running') steps.push({ action: 'settle', target: runKey(run.pr, run.head), run, state: st, why: `${run.reviewer} 리뷰 ${st}` });
@@ -222,19 +276,35 @@ export function planReviewTick(i: PlanInput): Plan {
     if (busy.has(k) || i.state.settled[k]) continue;
     // same head only (runKey = pr@head12 of the wait's CURRENT head) — a result of an older head is never applied to the new one
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
+    const over = i.overCap?.(w.pr, w.head) ?? null;
+    if (over) {
+      lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);
+      if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: over });
+      waiting += 1; continue;
+    }
     if ((i.state.retries[k] ?? 0) > i.policy.retryMax) {
       const detail = `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인`;
       lines.push(detail);
+      held.push({ target: k, pr: w.pr, why: detail });
       if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail });
       waiting += 1; continue;
     }
     const pick = i.decide(w.pr, w);
     lines.push(pick.line);
-    if (!pick.reviewer) { if (!i.state.waived.includes(k)) steps.push({ action: 'waiver-card', target: k, pr: w.pr, head: w.head, why: pick.line }); waiting += 1; continue; }
-    if (free <= 0) { waiting += 1; continue; }
+    if (!pick.reviewer) {
+      if (!i.state.waived.includes(k)) steps.push({ action: 'waiver-card', target: k, pr: w.pr, head: w.head, why: pick.line });
+      else held.push({ target: k, pr: w.pr, why: pick.line || `#${w.pr} @${w.head.slice(0, 12)} 미발사: 리뷰어 없음` });
+      waiting += 1; continue;
+    }
+    if (free <= 0) {
+      const why = `#${w.pr} @${w.head.slice(0, 12)} 미발사: ${i.free === null ? '리뷰 슬롯 cap 을 읽지 못함' : '빈 슬롯 0'}`;
+      lines.push(why);
+      held.push({ target: k, pr: w.pr, why });
+      waiting += 1; continue;
+    }
     free -= 1;
     steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
-  return { steps, waiting, lines, incidents };
+  return { steps, waiting, lines, incidents, held };
 }

@@ -26,6 +26,7 @@ import { globalAgentRegistry } from './registry.js';
 import type { AgentRegistry } from './registry.js';
 import type { AgentState } from './types.js';
 import { judgeStop } from './stop-door.js';
+import { recordStop, stopTargetId } from './stop-request.js';
 import type { StopOutcome } from './stop-door.js';
 
 export type AgentStopStatus =
@@ -104,6 +105,10 @@ function isTerminal(state: AgentState): boolean {
 export interface DispatchAgentStopDeps {
   registry?: AgentRegistry;
   requester?: string;
+  /** ONE-STOP-DOOR — who asks (`agent-tool:<session>` default). */
+  who?: string;
+  /** false = the caller (requestStop) records the ledger row itself. */
+  ledger?: boolean;
 }
 
 export async function dispatchAgentStop(
@@ -122,6 +127,10 @@ export async function dispatchAgentStop(
   });
   const record = (result: AgentStopResult): AgentStopResult => {
     result = { ...result, stop: result.stop ?? verdict };
+    if (deps.ledger !== false) {
+      recordStop({ who: deps.who ?? `agent-tool:${deps.requester ?? 'unknown'}`, reason: reason ?? 'AgentStop',
+        target: { kind: 'agent', id: taskId, target: taskId ? stopTargetId('agent', taskId) : '(empty)' } }, result.stop!);
+    }
     debug.log('agent.stop', 'dispatch', {
       taskId: result.taskId,
       stopStatus: result.stopStatus,

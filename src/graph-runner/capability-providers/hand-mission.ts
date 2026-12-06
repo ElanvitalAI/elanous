@@ -476,7 +476,8 @@ export function createHandTurnCapabilityProvider(options: HandMissionCapabilityO
     const pool = typeof options.instances === 'function' ? options.instances() : options.instances;
     let instanceId = 'default-hand';
     if (pool) {
-      const selected = selectCapableHandInstance(pool, requiredCapabilities, nowFn().getTime());
+      const heldInstances = new Set(priorReceipts.filter(receipt => receipt.failureClass === 'gatekeeper').map(receipt => receipt.instanceId));
+      const selected = selectCapableHandInstance(pool.filter(instance => !heldInstances.has(instance.instanceId)), requiredCapabilities, nowFn().getTime());
       if (!selected) {
         const createdAt = nowFn().toISOString();
         const noHandReceipt: HandMissionAttemptReceipt = {

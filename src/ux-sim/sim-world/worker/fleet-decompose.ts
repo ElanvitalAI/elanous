@@ -5,10 +5,17 @@
 // an open-question cell → decision card, no launch · a sub-cell that fails twice → the parent blocked with the autopsy ·
 // a big cell the brain cannot split → indivisible (hand to a tab/Pod · no capsule · no board row · no card) ·
 // every board write refused (HQ relay too) → needs a person, no sub-cell launched.
+// FLEET-BATCH-NO-REFUSE (대표 12-06 · msb1 4/4 BSIM goals refused, 0 launched): a goal listing its new files launches as is · a small
+// listed goal skips the brain even with past failures · a big goal splits over new files the goal lists · indivisible = launched
+// as one capsule · a batch of 16 mixed goals launches 13 and says «launched 13 of 16».
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGoalDecompose, type DecomposeCard, type FleetDecomposePorts } from '../../../worker/fleet-decompose-graph.js';
+import { decomposeBatchGoals, fleetBatchCliSummary } from '../../../worker/fleet-decompose-batch.js';
+import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
+import { createWorkerFleet, type FleetDriver } from '../../../worker/fleet.js';
+import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { loadFleetDecomposePolicy, type DecomposeGoal, type SubCell } from '../../../worker/fleet-decompose.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -74,7 +81,7 @@ interface World {
   readonly root: string;
 }
 
-function world(opts: { plans: unknown[]; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; random: () => number }): World {
+function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; random: () => number }): World {
   const root = mkdtempSync(join(tmpdir(), 'sim-fleet-decompose-'));
   const prompts: string[] = []; const registered: string[] = []; const launches: string[] = []; const cards: DecomposeCard[] = []; const blocked: string[] = [];
   let answer = 0;
@@ -86,7 +93,7 @@ function world(opts: { plans: unknown[]; pastFailures?: Record<string, number>; 
     listFiles: () => [...REPO],
     radiusOf: (files) => files.flatMap((f) => IMPORTERS[f] ?? []),
     pastFailures: (cell) => opts.pastFailures?.[cell] ?? 0,
-    llm: async (system, user) => { prompts.push(`${system}\n${user}`); return JSON.stringify(opts.plans[Math.min(answer++, opts.plans.length - 1)]); },
+    llm: async (system, user) => { prompts.push(`${system}\n${user}`); return JSON.stringify(opts.planFor ? opts.planFor(user) : opts.plans[Math.min(answer++, opts.plans.length - 1)]); },
     register: async (s: SubCell, parent) => {
       if (opts.boardRefuses) return { ok: false, detail: '원장 쓰기는 지금 본부로 보내라 (relay: ssh exit 255)' };
       registered.push(`${s.id}<${parent.cellId}${s.dependsOn.length ? `|after ${s.dependsOn.join('+')}` : ''}`); return { ok: true, detail: 'added' }; },
@@ -156,7 +163,7 @@ async function needsDesignScene(ctx: SimWorldScenarioContext): Promise<Outcome> 
   ));
 }
 
-/** big, but every plan is one step (no split) → rejected max_replans times → indivisible: the caller hands it to a tab/Pod. */
+/** big, but every plan is one step (no split) → rejected max_replans times → indivisible: the caller launches it as one capsule. */
 async function indivisibleScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const one = { subcells: [sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts', 'src/ent/members.ts'])] };
   return inWorld({ plans: [one], pastFailures: { 'ENT-LEDGER-UNIFY': 2 }, random: ctx.random }, BIG_GOAL, (w, out) => first(
@@ -164,7 +171,7 @@ async function indivisibleScene(ctx: SimWorldScenarioContext): Promise<Outcome> 
     same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'decompose', 'verify-plan', 'decompose', 'verify-plan', 'indivisible']),
     same('llm calls', w.prompts.length, 3),
     same('no side effects', [w.registered.length, w.launches.length, w.cards.length, w.blocked.length], [0, 0, 0, 0]),
-    same('summary says tab/Pod', out.summary.includes('big but indivisible') && out.summary.includes('tab/Pod'), true),
+    same('summary says one capsule', out.summary.includes('big but indivisible') && out.summary.includes('launchable as one capsule') && !out.summary.includes('no capsule'), true),
   ));
 }
 
@@ -197,12 +204,107 @@ async function subcellFailsTwiceScene(ctx: SimWorldScenarioContext): Promise<Out
   ));
 }
 
+// ---------- FLEET-BATCH-NO-REFUSE ----------
+
+/** The 12-06 msb1 goal shape: one line, many commas (title_scope_items ≫ 4), two NEW files in a NEW directory. */
+const bsim = (n: string): DecomposeGoal => ({ id: `BSIM-${n}`, cellId: `BSIM-${n}`, files: [`src/sim/browser/${n.toLowerCase()}.ts`, `src/sim/browser/${n.toLowerCase()}.sim.test.ts`],
+  goal: `Add a sim-world browser device for ${n} to src/sim/browser/${n.toLowerCase()}.ts (+ .sim.test.ts): tabs, history, find-in-page, zoom memory, downloads, bookmarks, window bounds. Scenes cover each edge. Done when: the new .sim.test.ts passes.` });
+
+/** a goal listing two new files (dir missing too) → launch as is: the size node never sends it to the brain. */
+async function newFileGoalScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  return inWorld({ plans: [FIVE], random: ctx.random }, bsim('CHROME-OPS'), (w, out) => first(
+    same('terminal', out.terminal, 'launch'),
+    same('path', out.path, ['size', 'route', 'launch']),
+    same('size', [out.size?.size_class, out.size?.as_is, out.size?.listed_files, out.size?.reasons], ['small', true, 2, []]),
+    same('title alone would be big', (out.size?.title_scope_items ?? 0) >= 4, true),
+    same('no brain · no board · no card', [w.prompts.length, w.registered.length, w.cards.length], [0, 0, 0]),
+  ));
+}
+
+/** a goal listing 3 existing files with 4 past failures → still small (as is ≤ size.as_is_max_listed_files) → no decompose. */
+async function smallSkipsDecomposeScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const goal: DecomposeGoal = { ...BIG_GOAL, files: ['src/ent/orgs.ts', 'src/ent/members.ts', 'src/ent/billing.ts'] };
+  return inWorld({ plans: [FIVE], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, random: ctx.random }, goal, (w, out) => first(
+    same('terminal', out.terminal, 'launch'),
+    same('path', out.path, ['size', 'route', 'launch']),
+    same('size', [out.size?.size_class, out.size?.as_is, out.size?.past_failures], ['small', true, 4]),
+    same('no brain', w.prompts.length, 0),
+  ));
+}
+
+/** a goal listing 4 NEW files (> as is bound) with a big title → decompose → the plan names those new files → verify accepts →
+ *  two sub-cells run. Before 12-06 every such plan was rejected «does not exist and neither does src/sim/browser/». */
+async function bigNewFilesSplitScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const files = ['src/sim/browser/a.ts', 'src/sim/browser/a.sim.test.ts', 'src/sim/browser/b.ts', 'src/sim/browser/b.sim.test.ts'];
+  const goal: DecomposeGoal = { id: 'BSIM-PAIR', cellId: 'BSIM-PAIR', files, goal: 'BSIM-PAIR — two browser devices — a, b, c, d, e\n\nDone-when (cell): both sim tests pass' };
+  const plan = { subcells: [sub('BSIM-PAIR-1', files.slice(0, 2)), sub('BSIM-PAIR-2', ['src/sim/browser/b.ts', 'src/sim/browser/c.ts'], ['BSIM-PAIR-1'])] };
+  return inWorld({ plans: [plan], random: ctx.random }, goal, (w, out) => first(
+    same('terminal', out.terminal, 'decomposed'),
+    same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'register', 'fan-out', 'final-verify', 'decomposed']),
+    same('size', [out.size?.size_class, out.size?.as_is, out.size?.listed_files], ['big', false, 4]),
+    same('launches', w.launches, ['BSIM-PAIR-1#1', 'BSIM-PAIR-2#1']),
+  ));
+}
+
+/** 16 goals through the batch split: 6 listed new-file · 4 tiny · 2 big split · 2 indivisible · 1 open question · 1 non-code →
+ *  launched 13 (6 + 4 + 2 indivisible as one capsule each + 1 non-code) · handled 3 (2 decomposed · 1 needs-design) · 0 refused. */
+async function batchSixteenScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const one = (id: string): unknown => ({ subcells: [sub(`${id}-1`, ['src/ent/orgs.ts', 'src/ent/members.ts'])] });
+  const two = (id: string): unknown => ({ subcells: [sub(`${id}-1`, ['src/ent/orgs.ts']), sub(`${id}-2`, ['src/ent/members.ts'], [`${id}-1`])] });
+  const big = (id: string): DecomposeGoal => ({ ...BIG_GOAL, id, cellId: id, goal: BIG_GOAL.goal.replaceAll('ENT-LEDGER-UNIFY', id) });
+  const goals: DecomposeGoal[] = [
+    ...['A', 'B', 'C', 'D', 'E', 'F'].map((n) => bsim(n)),
+    ...[1, 2, 3, 4].map((n) => ({ ...TINY_GOAL, id: `TINY-${n}`, cellId: `TINY-${n}` })),
+    big('SPLIT-1'), big('SPLIT-2'), big('INDIV-1'), big('INDIV-2'),
+    { ...DESIGN_GOAL, id: 'DESIGN-1', cellId: 'DESIGN-1' },
+    { id: 'DOC-1', goal: 'write the release note' },
+  ];
+  const w = world({ plans: [], planFor: (user) => { const id = /SPLIT-\d|INDIV-\d/.exec(user)?.[0] ?? 'X'; return id.startsWith('SPLIT') ? two(id) : one(id); },
+    pastFailures: { 'SPLIT-1': 4, 'SPLIT-2': 4, 'INDIV-1': 4, 'INDIV-2': 4 }, random: ctx.random });
+  try {
+    const split = decomposeBatchGoals(goals.map((g) => ({ goal: g.goal, id: g.id, ...(g.cellId ? { cellId: g.cellId } : {}), ...(g.files ? { files: [...g.files] } : {}),
+    })), (g, onRouted) => runGoalDecompose(g, w.ports, { root: w.root, onRouted }), (g) => g.id === 'DOC-1');
+    const launch = await split.launch;
+    const done = await split.done;
+    // the REAL batch door (runFleetBatch ⊕ createWorkerFleet ⊕ registry) over a fake child-harness driver: the spawn log is the proof
+    const spawnLog: string[] = []; let seq = 0;
+    const driver: FleetDriver = {
+      id: 'child-harness',
+      async spawn(input) { const ref = `c${++seq}`; spawnLog.push(input.goal!.slice(0, 40)); return { ref, registryId: `capsule:${ref}`, adopt: false }; },
+      async collect() { return { tail: 'done', result: { ok: true, summary: 'did it' } }; },
+      async stop() { return 'stopped'; },
+      async cleanup(ref) { return { salvaged: [], removed: [`.worktrees/capsule/${ref}`], left: [] }; },
+    };
+    const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-06T00:00:00.000Z'));
+    let batch;
+    try {
+      const claims: string[] = [];
+      const cellDoor = { claim: (r: { cellId: string }) => { claims.push(r.cellId); return { ok: true as const }; }, bind: () => {}, release: () => {} };
+      batch = await runFleetBatch({ goals: launch, cellDoor, kind: 'child-harness', params: { repo: '/sim/repo' }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
+        host: { hostname: 'sim-host', totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 }, policy: loadFleetBatchPolicy(), sleep: async () => { await Promise.resolve(); } });
+    } finally { store.close(); }
+    const summary = fleetBatchCliSummary(goals.length, batch.envelopes, batch.summary, done.handled,
+      done.outcomes.filter((o) => o.terminal === 'indivisible').map((o) => o.goal));
+    return first(
+      same('launched', launch.map((g) => g.id), ['BSIM-A', 'BSIM-B', 'BSIM-C', 'BSIM-D', 'BSIM-E', 'BSIM-F', 'TINY-1', 'TINY-2', 'TINY-3', 'TINY-4', 'INDIV-1', 'INDIV-2', 'DOC-1']),
+      same('handled', done.handled.map((e) => [e.id, e.lane, e.state]), [['SPLIT-1', 'decompose:decomposed', 'done'], ['SPLIT-2', 'decompose:decomposed', 'done'], ['DESIGN-1', 'decompose:needs-design', 'refused']]),
+      same('no indivisible refusal', done.handled.some((e) => e.lane === 'decompose:indivisible'), false),
+      same('spawned by the batch door', [spawnLog.length, batch.envelopes.filter((e) => e.state === 'done').length], [13, 13]),
+      same('summary opens with launched K', summary.startsWith('launched 13 of 16 · ') && summary.includes('indivisible → one capsule: INDIV-1, INDIV-2'), true),
+    );
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'DECOMPOSE-BIG-FIVE', title: 'goal-decompose: a big cell → 5 sub-cells registered under the parent · launched in dependency waves ({1 ∥ 3} → 2 → 4 → 5) · decomposed', run: bigFiveScene },
   { id: 'DECOMPOSE-CYCLE-REPLAN', title: 'goal-decompose: a cyclic plan is rejected with the cycle named · re-planned · the second plan runs', run: cyclicReplanScene },
   { id: 'DECOMPOSE-TINY-UNTOUCHED', title: 'goal-decompose: a tiny cell → launch as is · no brain · no board row · no child', run: tinyUntouchedScene },
   { id: 'DECOMPOSE-NEEDS-DESIGN', title: 'goal-decompose: open questions → a decision card with them · no launch', run: needsDesignScene },
-  { id: 'DECOMPOSE-INDIVISIBLE', title: 'goal-decompose: a big cell with no valid split after max_replans → indivisible (tab/Pod) · no board row · no child · no card', run: indivisibleScene },
+  { id: 'DECOMPOSE-INDIVISIBLE', title: 'goal-decompose: a big cell with no valid split after max_replans → indivisible (launched as one capsule) · no board row · no child · no card', run: indivisibleScene },
   { id: 'DECOMPOSE-BOARD-UNREGISTERED', title: 'goal-decompose: every board write refused (HQ relay too) → needs a person · no sub-cell launched', run: boardUnregisteredScene },
   { id: 'DECOMPOSE-SUBCELL-FAILS-TWICE', title: 'goal-decompose: a sub-cell fails twice → dependants never start · parent blocked with the autopsy', run: subcellFailsTwiceScene },
+  { id: 'DECOMPOSE-NEW-FILE-GOAL-LAUNCHES', title: 'fleet batch: a one-line goal listing two new files in a new dir → launch as is · no brain', run: newFileGoalScene },
+  { id: 'DECOMPOSE-SMALL-SKIPS', title: 'fleet batch: a goal listing ≤ as_is_max_listed_files files skips decompose even with past failures', run: smallSkipsDecomposeScene },
+  { id: 'DECOMPOSE-BIG-NEW-FILES-SPLIT', title: 'fleet batch: a big goal listing new files splits · verify accepts the listed new files', run: bigNewFilesSplitScene },
+  { id: 'DECOMPOSE-BATCH-SIXTEEN', title: 'fleet batch: 16 mixed goals → launched 13 of 16 (indivisible as one capsule) · 2 decomposed · 1 needs-design · 0 refused for size', run: batchSixteenScene },
 ];

@@ -42,6 +42,7 @@ const ACTION: Record<CompanionBrowserToolName, string> = {
   companion_browser_screenshot: 'screenshot',
   companion_browser_click: 'click',
   companion_browser_type: 'type',
+  companion_browser_scroll: 'scroll',
   companion_browser_navigate: 'navigate',
   companion_browser_fill_credential: 'fill',
 };
@@ -73,6 +74,8 @@ export async function callCompanion(name: CompanionBrowserToolName, args: Record
 
 function summarize(name: CompanionBrowserToolName, b: Record<string, unknown>): string {
   const where = typeof b.url === 'string' ? ` · tab ${String(b.tabId)} ${b.url}${b.title ? ` «${String(b.title)}»` : ''}` : '';
+  const confirmation = b.confirmation as { text?: unknown } | undefined;
+  if (typeof confirmation?.text === 'string') return confirmation.text;
   switch (name) {
     case 'companion_browser_state':
       return b.paired ? `the Elanous extension is connected (${String(b.browser)}) · shared tabs: ${Array.isArray(b.shared) ? b.shared.length : 0}` : 'the companion hub runs but no extension is paired — ask the person to open the Elanous side panel and type the code';
@@ -82,6 +85,7 @@ function summarize(name: CompanionBrowserToolName, b: Record<string, unknown>): 
       return `shared tabs:\n${tabs.map((t) => `- ${t.id}${t.active ? ' (active)' : ''} ${t.url} «${t.title}»`).join('\n')}${typeof b.unsharedTabs === 'number' ? `\n(${b.unsharedTabs} other tabs are not shared and cannot be touched)` : ''}`;
     }
     case 'companion_browser_snapshot': return `${String(b.snapshot ?? '')}${b.truncated ? '\n… (snapshot truncated)' : ''}\n(page${where})`;
+    case 'companion_browser_scroll': return `scrolled to ${String(b.scrolled)}${where}`;
     case 'companion_browser_click': return `clicked ${String(b.clicked)}${where}`;
     case 'companion_browser_type': return `typed ${String(b.typed)} chars into ${String(b.into)}${b.submitted ? ' and pressed Enter' : ''}${where}`;
     case 'companion_browser_fill_credential': {
@@ -116,6 +120,11 @@ const SPECS: Record<CompanionBrowserToolName, LLMToolSpec> = {
   companion_browser_snapshot: { name: 'companion_browser_snapshot', description: 'Accessibility snapshot of a shared tab as «role "name"» lines. Field values are never included. Read-only.', parameters: obj(tabId) },
   companion_browser_screenshot: { name: 'companion_browser_screenshot', description: 'PNG screenshot of a shared tab; returns the saved file path. Read-only.', parameters: obj(tabId) },
   companion_browser_click: { name: 'companion_browser_click', description: "Click the element matching a CSS selector in a shared tab of the person's browser (real mouse events).", parameters: obj({ ...tabId, selector: { type: 'string', description: 'CSS selector' } }, ['selector']) },
+  companion_browser_scroll: {
+    name: 'companion_browser_scroll',
+    description: 'Scroll the element matching a CSS selector into view.',
+    parameters: obj({ ...tabId, selector: { type: 'string' } }, ['selector']),
+  },
   companion_browser_type: { name: 'companion_browser_type', description: 'Type into a text field (CSS selector) in a shared tab. Password fields are refused — ask the person to type secrets themselves.', parameters: obj({ ...tabId, selector: { type: 'string' }, text: { type: 'string' }, clear: { type: 'boolean' }, submit: { type: 'boolean' } }, ['selector', 'text']) },
   companion_browser_fill_credential: {
     name: 'companion_browser_fill_credential',
@@ -129,5 +138,5 @@ export const COMPANION_BROWSER_RUNTIMES: ToolRuntime[] = COMPANION_BROWSER_TOOL_
   id: name,
   spec: SPECS[name],
   surfaces: ['tui', 'mcp'],
-  run: (req: Record<string, unknown>) => run(name, req ?? {}),
+  run: (req, context) => run(name, { ...req, cursorMember: context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id }),
 }));

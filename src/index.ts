@@ -329,6 +329,10 @@ const registerOrgCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'org'
 const registerProxyCommands = (INDEX_FAST_ROOT
   ? (() => undefined)
   : (require('./cli/proxy-cli.js') as typeof import('./cli/proxy-cli.js')).registerProxyCommands) as typeof import('./cli/proxy-cli.js').registerProxyCommands;
+// BODY-LOGIN-ASIDE — `eln body login <host> <body>` (not a fast root: the full tree registers it).
+const registerBodyCommands = (INDEX_FAST_ROOT
+  ? (() => undefined)
+  : (require('./cli/body-login-cli.js') as typeof import('./cli/body-login-cli.js')).registerBodyCommands) as typeof import('./cli/body-login-cli.js').registerBodyCommands;
 const registerHostsCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'hosts'
   ? (() => undefined)
   : (require('./cli/hosts-cli.js') as typeof import('./cli/hosts-cli.js')).registerHostsCommands) as typeof import('./cli/hosts-cli.js').registerHostsCommands;
@@ -1896,6 +1900,8 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./kit/resource-facts/cli.js')).registerRouteCommands(program);
 // GUARDIAN-BRAIN-ROUTER — `eln brain status|for|report|probe` (one door for every brain · 대표 12-04 06:48).
 (await import('./kit/brain-door/cli.js')).registerBrainCommands(program);
+// COMPUTE-GRANT — `eln grant create|share|list|usage|revoke|serve|redeem|me|run` (share compute credit, never the key · 대표 12-06 19:4x).
+(await import('./kit/compute-grant/cli.js')).registerGrantCommands(program);
 // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
 (await import('./kit/gate-desk/cli.js')).registerJobCommands(program);
 // HAND-WORKSPACE (HAND-WORKROOT-ENOENT · 대표 12-02) — `eln hand workspace ensure|status|path|gc`: one hand root per host, the only folder maker.
@@ -1908,6 +1914,11 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./hold-ledger/hold-cli.js')).registerHoldCommands(program);
 // QA-LEDGER-3H-RETRO (대표 11-30 09:3x) — `eln qa ledger|retro`: the question ⊕ answer ledger (a view over ✋ · blocks · mail · judge · land).
 (await import('./kit/qa-ledger/qa-cli.js')).registerQaCommands(program);
+// PIPELINE-CHECK (대표 12-06 15:0x) — `eln pipeline check [--json]`: every stage measured, the bottleneck vs 30 lands/h (graphs/pipeline/check.yaml).
+program.command('pipeline').description('Pipeline checks (supply · implement · gate · review · land · rail · health)')
+  .command('check').description('Measure every pipeline stage, name the bottleneck and its R&R owner — one ledger row (graphs/policies/pipeline-check.yaml)')
+  .option('--json', 'one JSON line').option('--state-root <dir>', 'state root (default: this instance)')
+  .action(async (opts: { json?: boolean; stateRoot?: string }) => { process.exitCode = await (await import('./kit/pipeline-check/run.js')).runPipelineCheckCli(opts); });
 const fedCmd = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
 // CLI-SPAWN-LIGHT — record · kpi · show · backfill: one registrar shared with the light lane (src/light-cli.ts route `fed`).
 (require('./fed-state/fed-ledger-commands.js') as typeof import('./fed-state/fed-ledger-commands.js')).registerFedLedgerCommands(fedCmd);
@@ -6698,6 +6709,21 @@ selfCmd
     if (!!opts.classificationFrom !== !!opts.classificationTo) { ui.error('분류 요청에는 --classification-from 과 --classification-to 둘 다 필요합니다.'); process.exit(2); }
     const prArgs = prParts.flatMap((p) => String(p).split(/[,\s]+/).filter(Boolean)); // 번호/#번호/URL·콤마목록.
     if (!prArgs.length) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
+    // REVIEW-REMOTE-PLACEMENT (대표 12-06 19:0x): the door chooses where the review body runs — POOL-CAPS review_cap 0 here (mshq) →
+    // the same argv runs on the least-loaded remote host with review_cap > 0 (only the result comes back) · none → wait here.
+    {
+      const placement = await import('./agent-substrate/review-placement.js');
+      const { effectiveInstanceRoot } = await import('./instance/resolve.js');
+      let rc: number | null = null;
+      try {
+        const deps = placement.livePlacementDeps(effectiveInstanceRoot());
+        rc = await placement.placeSelfReview({ localHost: deps.localHost, reviewArgv: placement.selfReviewArgvOf(process.argv), prArgs, env: process.env, policy: placement.loadReviewPlacementPolicy() }, deps);
+      } catch (error) {
+        // an unreadable placement policy never blocks a review — it runs here as before (and says so)
+        process.stderr.write(`self review: placement unavailable (${error instanceof Error ? error.message : String(error)}) — reviewing here\n`);
+      }
+      if (rc !== null) process.exit(rc);
+    }
     // ⭐ 본문은 seam(`runSelfReviewCliCommand`)에 있다 — 이 액션은 **의존 배선만** 한다.
     //   이유: 이 트랙이 고친 결함이 payload 가 아니라 **배선**(sink 가 --acp 분기 안에 있었다)이라,
     //   소스 문자열 검사가 아니라 **런타임 호출**로 잠가야 했다. index.ts 클로저 안에서는 그게
@@ -7336,6 +7362,7 @@ registerCopilotCommands(program);
 registerOpsCommands(program);
 registerCatalogCommands(program);
 registerHostsCommands(program);
+registerBodyCommands(program);
 registerOrgCommands(program);
 registerRnrCommands(program);
 registerFederationCommands(program);
@@ -13416,7 +13443,9 @@ async function main(): Promise<void> {
       return;
     }
     const { isNexusDaemonLive, nexusDaemonLiveHint } = await import('./cli/nexus-daemon-hint.js');
-    if (isNexusDaemonLive()) console.log(nexusDaemonLiveHint());
+    // DESKTOP-ELN-NO-SETUP: a desktop pane is already inside the app that holds the web app — no pointer to it.
+    const { insideDesktopTerminal } = await import('./onboarding/desktop-terminal.js');
+    if (!insideDesktopTerminal() && isNexusDaemonLive()) console.log(nexusDaemonLiveHint());
   }
 
   if (args.length > 0) {
@@ -13508,6 +13537,8 @@ async function main(): Promise<void> {
           const result = await runFirstRun({
             config: cfg,
             chooseProvider: async (detected) => {
+              // DESKTOP-ELN-NO-SETUP: no menu inside the desktop — the first usable provider, else the chat screen explains.
+              if ((await import('./onboarding/desktop-terminal.js')).insideDesktopTerminal()) return detected[0] ?? null;
               const { promptProviderMenu } = await import('./onboarding/first-run.js');
               return promptProviderMenu((prompt) => setupIO.ask(prompt), detected);
             },
@@ -13520,6 +13551,7 @@ async function main(): Promise<void> {
             // DEMO-ZEROBASE-FIXES: inside an els pane the menu prompt cannot take `els send`; open the chat screen instead,
             // where the first turn names the next step (login / key).
             if (process.env.ELANOUS_ELS_PANE) return null;
+            if ((await import('./onboarding/desktop-terminal.js')).insideDesktopTerminal()) return null;
             const { runFirstRunProviderSetup } = await import('./cli/setup-keys.js');
             return runFirstRunProviderSetup(setupIO, { config, loginWithCodex });
             },

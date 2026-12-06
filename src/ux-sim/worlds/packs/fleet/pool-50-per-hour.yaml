@@ -1,0 +1,8 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: POOL-50-PER-HOUR
+    module: src/ux-sim/sim-world/worker/pool-50-per-hour.ts
+cases:
+  fixed: { verdict: RED, binding: 'pregate per_host=1' }
+  room: { verdict: GREEN, minimum_per_hour: 50 }

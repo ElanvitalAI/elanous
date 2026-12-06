@@ -119,10 +119,34 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           const walked = await runAgentBody({ agentId: id, stateRoot, body: compiled.body });
           // TC-SUPER-AGENT-TICK: the walk leaves one tick record (goal file) unless a node already wrote it this tick
           try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
+          // ELAN-JUDGE-REVIEW (대표 12-06 13:3x): a listed body with agent.yaml `elan:` (judge-butler) is a resident Elan — one organ pass after
+          // the walk (kit/elan-resident/declared runListedElan → runPulseElan: contract file · self-check · brain · missing organs) · fail-open.
+          let elanPass: unknown = null;
+          if (compiled.elan?.contract) {
+            try {
+              const dec = await import('../kit/elan-resident/declared.js');
+              const { liveElanOrganDeps } = await import('../kit/elan-resident/live.js');
+              const { supervisorSeat } = await import('./v3/agent-yaml.js');
+              const existence = [compiled.soul.purpose, ...compiled.soul.serves.map(x => `섬기는 이: ${x}`), `목표: ${compiled.goal}`].filter(Boolean).join('\n');
+              const seat = supervisorSeat(compiled.supervisor, 'OP', {}, compiled.address);
+              elanPass = await dec.runListedElan({
+                agentId: id, address: compiled.address, supervisor: seat, stateRoot, home: agentHome(stateRoot, id), now: new Date(),
+                spec: compiled.elan, kpis: compiled.kpis, actions: compiled.actions.map(a => a.id), ran: walked.runs,
+                maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, // not-policy: fallback = guardian's elan_kpi_max_age_min
+                deps: liveElanOrganDeps(id, stateRoot, existence),
+                post: (key, to, body) => {
+                  const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+                  const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
+                  const store = m.openMsgStore(m.defaultMsgStorePath());
+                  try { appendOnce(store, key, () => ({ from: compiled.address, to, kind: 'request', intent: 'request', refs: [`loop:${id}`, key], body })); } finally { store.close(); }
+                },
+              });
+            } catch (e) { elanPass = { error: e instanceof Error ? e.message : String(e) }; }
+          }
           const entry = walked.runs.find(x => x.node === compiled.body.entry);
           const others = walked.runs.filter(x => x !== entry && x.outcome !== 'skip');
           print({ ...(entry?.summary && typeof entry.summary === 'object' ? entry.summary as object : {}), nodes: walked.runs.map(x => ({ node: x.node, kind: x.kind, outcome: x.outcome, ...(x.error ? { error: x.error } : {}) })),
-            ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])) }, o.json,
+            ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])), ...(elanPass ? { elanOrgans: elanPass } : {}) }, o.json,
             [entry?.text ?? (entry?.error ? `${id} ${entry.node} error: ${entry.error}` : ''), ...others.map(x => x.text ?? `${x.node} error: ${x.error}`)].filter(Boolean).join('\n'));
           if (walked.failed) throw walked.failed;
           return;
@@ -144,7 +168,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         const { cardsRoot: cr } = await import('./card.js');
         const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
         // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
-        // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤5 per tick in one line → seen (= ack) → decision / commitment on the
+        // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
         // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
         // BRD-LOOP-AGENT: an agent that replaces a seat tab (agent.yaml rights_turn.tab · the same address) leaves the mail to that
         // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.

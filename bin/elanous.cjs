@@ -277,7 +277,7 @@ function packedVersion() {
 
 function aliasElsArgv(args, argv1 = process.argv[1] || '') {
   const invokedAsEls = argv1.split(/[\\/]/).pop().replace(/\.(mjs|cjs|js)$/, '') === 'els';
-  return invokedAsEls && args[0] !== 'side' ? ['side', ...args] : args;
+  return invokedAsEls ? ['side', ...args] : args;
 }
 
 async function main(args = process.argv.slice(2), env = process.env) {

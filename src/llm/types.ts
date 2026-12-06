@@ -176,6 +176,8 @@ export interface LLMOpts {
   longAnswer?: boolean;
   /** Receives the terminal provider reason, including after a continuation. */
   onFinishReason?(reason: string): void;
+  /** The local tool router reached its turn limit and had no final synthesis. */
+  onToolBudgetExhausted?(): void;
   signal?: AbortSignal;
   /** Override the text-stream idle watchdog per request (milliseconds). */
   streamIdleTimeoutMs?: number;

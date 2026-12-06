@@ -25,7 +25,12 @@ const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 export interface PhaseTargets { readonly landsPerHour: number; readonly greensPerHour: number }
 export interface PhaseDef { readonly name: string; readonly targets: PhaseTargets | null; readonly fast: boolean; readonly defaultUntilH: number; readonly maxUntilH: number; readonly why: string }
 export interface BudgetCapSource { readonly key: string; readonly file: string; readonly path: readonly string[]; readonly unit: string }
-export interface SimKnob { readonly owner: string; readonly knob: string; readonly field: string; readonly stage: string; readonly step: number; readonly max: number; readonly scale?: number; readonly invert?: number }
+export interface SimKnob { readonly owner: string; readonly knob: string; readonly field: string; readonly stage: string; readonly step: number; readonly max: number; readonly min?: number; readonly offset?: number; readonly scale?: number; readonly invert?: number; readonly resource?: boolean }
+export function isResourceKnob(policy: PhasePolicy, owner: string, knob: string): boolean {
+  return policy.simKnobs.find(k => k.owner === owner && k.knob === knob)?.resource ?? policy.resource.actors.includes(owner);
+}
+
+export interface ExcludedSimKnob { readonly owner: string; readonly knob: string; readonly why: string }
 export interface PhasePolicy {
   readonly schema: string; readonly calibrator: string; readonly decider: string; readonly defaultPhase: string;
   readonly phases: Readonly<Record<string, PhaseDef>>;
@@ -36,6 +41,7 @@ export interface PhasePolicy {
       readonly fit: Readonly<Record<string, { readonly field: string; readonly grid: readonly number[] }>> } };
   readonly bottleneckOwner: Readonly<Record<string, { readonly stage: string; readonly owner: string }>>;
   readonly simKnobs: readonly SimKnob[];
+  readonly excludedSimKnobs?: readonly ExcludedSimKnob[];
   /** 대표 21:5x C안: the resource side (RES-PLANNER forecasts · GUARDIAN signs). */
   readonly recovery: { readonly autoEnter: boolean; readonly windowMin: number; readonly requester: string; readonly notify: string };
   readonly resource: { readonly planner: string; readonly signer: string; readonly horizonH: number; readonly everyMin: number; readonly staleAfterMin: number; readonly avgRows: number; readonly actors: readonly string[] };
@@ -78,8 +84,19 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
   const simKnobs: SimKnob[] = (Array.isArray(d.sim_knobs) ? d.sim_knobs : []).map((raw, i) => {
     const s = obj(raw); const at = `sim_knobs[${i}]`;
     if (typeof s.knob !== 'string' || typeof s.field !== 'string' || typeof s.stage !== 'string') bad(at);
-    return { owner: addr(s.owner, `${at}.owner`), knob: s.knob as string, field: s.field as string, stage: s.stage as string, step: num(s, 'step', at), max: num(s, 'max', at),
-      ...(typeof s.scale === 'number' ? { scale: s.scale } : {}), ...(typeof s.invert === 'number' ? { invert: s.invert } : {}) };
+    const step = num(s, 'step', at, -Infinity);
+    const min = s.min === undefined ? undefined : num(s, 'min', at, -Infinity);
+    const max = num(s, 'max', at, -Infinity);
+    if (!step || (min !== undefined && min > max) || (step < 0 && min === undefined)) bad(at);
+    return { owner: addr(s.owner, `${at}.owner`), knob: s.knob as string, field: s.field as string, stage: s.stage as string, step, min, max,
+      ...(typeof s.scale === 'number' ? { scale: s.scale } : {}), ...(typeof s.invert === 'number' ? { invert: s.invert } : {}),
+      ...(s.offset === undefined ? {} : { offset: num(s, 'offset', at, -Infinity) }),
+      ...(typeof s.resource === 'boolean' ? { resource: s.resource } : {}) };
+  });
+  const excludedSimKnobs: ExcludedSimKnob[] = (Array.isArray(d.excluded_sim_knobs) ? d.excluded_sim_knobs : []).map((raw, i) => {
+    const e = obj(raw); const at = `excluded_sim_knobs[${i}]`;
+    if (typeof e.knob !== 'string') bad(at);
+    return { owner: addr(e.owner, `${at}.owner`), knob: e.knob as string, why: typeof e.why === 'string' ? e.why : '' };
   });
   return {
     schema: PHASE_SCHEMA, calibrator: addr(d.calibrator, 'calibrator'), decider: addr(d.decider, 'decider'), defaultPhase, phases, budgetCaps,
@@ -93,6 +110,7 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
           if (typeof f.field !== 'string' || !Array.isArray(f.grid) || !f.grid.length || !f.grid.every(x => typeof x === 'number')) bad(`calibration.dryrun.fit.${stage}`);
           return [stage, { field: f.field as string, grid: f.grid as number[] }]; })) } },
     bottleneckOwner, simKnobs,
+    ...(excludedSimKnobs.length ? { excludedSimKnobs } : {}),
     recovery: (() => { const r = obj(d.recovery); if (typeof r.auto_enter !== 'boolean') bad('recovery.auto_enter');
       return { autoEnter: r.auto_enter as boolean, windowMin: num(r, 'window_min', 'recovery', 1), requester: addr(r.requester, 'recovery.requester'), notify: addr(r.notify, 'recovery.notify') }; })(),
     resource: (() => { const r = obj(d.resource); return { planner: addr(r.planner, 'resource.planner'), signer: addr(r.signer, 'resource.signer'), horizonH: num(r, 'horizon_h', 'resource', 1),

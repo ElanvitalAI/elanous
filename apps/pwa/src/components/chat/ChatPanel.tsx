@@ -56,7 +56,7 @@ export function ChatPanel(props: ChatPanelProps = {}) {
   }, [sessionId]);
 
   const conversationButton = (
-    <button type="button" onClick={() => setDrawerOpen(true)} aria-label="대화 목록" aria-expanded={drawerOpen} aria-controls="chat-conversation-drawer" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-muted">
+    <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Chats" aria-expanded={drawerOpen} aria-controls="chat-conversation-drawer" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-muted">
       <Menu className="h-4 w-4" aria-hidden="true" />
     </button>
   );
@@ -79,8 +79,8 @@ export function ChatPanel(props: ChatPanelProps = {}) {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {!compact && (
           <div className="shrink-0 border-b border-border bg-background px-3 py-2 md:hidden">
-            <button type="button" onClick={() => setDrawerOpen(true)} aria-label="대화 목록" aria-expanded={drawerOpen} aria-controls="chat-conversation-drawer" className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-muted">
-              <Menu className="h-4 w-4" aria-hidden="true" /> 대화 목록
+            <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Chats" aria-expanded={drawerOpen} aria-controls="chat-conversation-drawer" className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-muted">
+              <Menu className="h-4 w-4" aria-hidden="true" /> Chats
             </button>
           </div>
         )}
@@ -88,9 +88,9 @@ export function ChatPanel(props: ChatPanelProps = {}) {
       </div>
       {drawerOpen && (
         <div className={compact ? 'fixed inset-0 z-50' : 'fixed inset-0 z-50 md:hidden'}>
-          <button type="button" aria-label="대화 목록 닫기" onClick={() => setDrawerOpen(false)} className="absolute inset-0 bg-black/50" />
-          <aside id="chat-conversation-drawer" role="dialog" aria-modal="true" aria-label="대화 목록" className="relative h-full w-[min(260px,85vw)] bg-background shadow-xl">
-            <button type="button" aria-label="대화 목록 닫기" onClick={() => setDrawerOpen(false)} className="absolute right-2 top-2 z-10 rounded p-1 hover:bg-muted"><X className="h-4 w-4" /></button>
+          <button type="button" aria-label="Close chats" onClick={() => setDrawerOpen(false)} className="absolute inset-0 bg-black/50" />
+          <aside id="chat-conversation-drawer" role="dialog" aria-modal="true" aria-label="Chats" className="relative h-full w-[min(260px,85vw)] bg-background shadow-xl">
+            <button type="button" aria-label="Close chats" onClick={() => setDrawerOpen(false)} className="absolute right-2 top-2 z-10 rounded p-1 hover:bg-muted"><X className="h-4 w-4" /></button>
             <ChatConversationList onSelect={() => setDrawerOpen(false)} />
           </aside>
         </div>

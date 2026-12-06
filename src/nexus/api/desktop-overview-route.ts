@@ -16,6 +16,7 @@ import { paneStatus } from '../../els/pane-status.js';
 import {
   classifyPane,
   DESKTOP_PANE_ID,
+  launchLine,
   paneInputBytes,
   parseDesktopOverviewPolicy,
   type DesktopOverviewPolicy,
@@ -157,6 +158,8 @@ export interface DesktopOverviewPaneDeps {
   readonly projectFolder: (projectId: string) => Promise<string | null>;
   /** The folder a pane without a project starts in. */
   readonly defaultFolder: () => string;
+  /** DESKTOP-FIRST-SCREEN — the folder a desktop pane ran in (Resume continues there), or null when the daemon does not know it. */
+  readonly paneFolder?: (terminalId: string) => Promise<string | null>;
   /** Start a desktop pane shell in `cwd` and type `command` + Enter into it (empty = a plain shell). Returns its id. */
   readonly spawnPane: (opts: { cwd: string; command: string }) => Promise<string>;
 }
@@ -170,11 +173,19 @@ export async function handleDesktopOverviewPane(req: Request, deps: DesktopOverv
   const launcher = policy.picker.launchers.find((l) => l.id === body?.launcher);
   if (!launcher) return json({ error: 'unknown-launcher' }, 400);
   const projectId = typeof body?.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null;
-  const cwd = projectId ? await deps.projectFolder(projectId) : deps.defaultFolder();
+  // Resume of a pane continues in that pane's own folder (the daemon's record — never a path from the request).
+  const fromPane = typeof body?.fromPane === 'string' && DESKTOP_PANE_ID.test(body.fromPane) ? body.fromPane : null;
+  const paneCwd = fromPane && deps.paneFolder ? await deps.paneFolder(fromPane) : null;
+  // Resume never falls back to another folder: that would continue some other session.
+  if (body?.fromPane !== undefined && body?.resume === true && !paneCwd) return json({ error: 'pane-folder-unknown' }, 404);
+  const cwd = paneCwd ?? (projectId ? await deps.projectFolder(projectId) : deps.defaultFolder());
   if (!cwd) return json({ error: 'unknown-project' }, 404);
   try {
-    const terminalId = await deps.spawnPane({ cwd, command: launcher.command });
-    console.log(`[desktop] split agent=${launcher.id} pane=${terminalId} project=${projectId ?? 'none'}`);
+    // DESKTOP-FIRST-SCREEN — Resume (continue the CLI's last session here) or the «What do you want to do?» line as its prompt.
+    const resume = body?.resume === true;
+    const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
+    const terminalId = await deps.spawnPane({ cwd, command: launchLine(launcher, { resume, prompt }) });
+    console.log(`[desktop] split agent=${launcher.id} pane=${terminalId} project=${projectId ?? 'none'}${resume ? ' resume' : ''}${prompt ? ' prompt' : ''}`);
     return json({ terminalId, launcher: launcher.id, cwd });
   } catch (error) {
     return json({ error: 'spawn-failed', reason: error instanceof Error ? error.message : String(error) }, 500);

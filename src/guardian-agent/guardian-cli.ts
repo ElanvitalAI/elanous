@@ -60,7 +60,11 @@ export function registerGuardianCommands(loop: Command): void {
   g.command('pulse').description('The thin body (LLM 0 · every trigger tick): aggregate hosts · supervisors → KPI table → spawn due sub-agents (맥박 · 임대관 · 연료관 · 대식세포 …) → final route')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
+        const t0 = Date.now();
         const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
+        // GUARDIAN-PULSE-BUDGET: a brain turn (≤ brain_timeout_sec each) starts only inside pulse_budget_sec — past it the turn waits
+        // for the next pulse (named in the report), so the trigger node (600 s) always sees the pulse end
+        const pastBudget = async (): Promise<boolean> => Date.now() - t0 > (await import('./def.js')).gp('pulse_budget_sec') * 1000;
         // GUARDIAN-FULL-ELAN · WORKER-UNIFY: idle = the census — the ONE worker census (hand pool ⊕ els panes ⊕ worker registry ·
         // async) is read once before the sync pulse — VM hands and ACP harness children count · unreadable = unknown (null)
         const census = await (await import('../worker/census.js')).liveWorkerCensus().catch(() => null);
@@ -74,7 +78,9 @@ export function registerGuardianCommands(loop: Command): void {
           // table · no step left = blocked → the next pulse cards the first-class owner; rung 1 already ran)
           try {
             const def = (await import('./def.js')).guardianDef();
-            for (const s of def.subs) if (s.kind === 'fire' && s.fire?.brain) {
+            if (await pastBudget()) Object.assign(r, { fireJudge: { deferred: 'pulse past pulse_budget_sec' } });
+            else for (const s of def.subs) if (s.kind === 'fire' && s.fire?.brain) {
+              if (await pastBudget()) { Object.assign(r, { fireJudge: { deferred: `pulse past pulse_budget_sec before ${s.id}` } }); break; }
               // GUARDIAN-FULL-ELAN: the one brain port of the shared resident form (kit/elan-resident liveElanBrain — a uses.yaml grade,
               // a route id or an ACP ref · no silent fallback to the coordinator LLM)
               const llm = (await import('../kit/elan-resident/live.js')).liveElanBrain(GUARDIAN_ID, s.fire.brain.grade, (await import('./def.js')).gp('brain_timeout_sec') * 1000);
@@ -90,7 +96,8 @@ export function registerGuardianCommands(loop: Command): void {
           try {
             const def = (await import('./def.js')).guardianDef();
             const spec = def.compiled?.elan ?? null;
-            if (spec && r.elan) {
+            if (spec && r.elan && await pastBudget()) Object.assign(r, { elanOrgans: { deferred: 'pulse past pulse_budget_sec' } });
+            else if (spec && r.elan) {
               const { runPulseElan } = await import('../kit/elan-resident/pulse.js');
               const { liveElanOrganDeps } = await import('../kit/elan-resident/live.js');
               const { withVoiceDoor } = await import('../kit/mail-door/voice-door.js');
@@ -118,6 +125,7 @@ export function registerGuardianCommands(loop: Command): void {
           // only on `guardian tick`, which no trigger calls.
           const inbox = await guardianOwnInbox().catch(() => null);
           if (inbox && (inbox.read || inbox.hands.open || inbox.fold.seen)) Object.assign(r, { inbox });
+          Object.assign(r, { cliElapsedMs: Date.now() - t0 }); // GUARDIAN-PULSE-BUDGET: the whole command (census ⊕ body ⊕ brain turns) vs the 600 s node
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
         } finally { d.close(); }
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }

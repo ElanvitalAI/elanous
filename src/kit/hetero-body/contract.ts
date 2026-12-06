@@ -7,11 +7,12 @@
 //    `writeHandoffManifest` / `verifyHandoffManifest` (elanous/handoff@1 · sha256 per file) · `salvageWritesHandoff` · `doorFor`.
 // 세 얼굴: 관측 = the manifest (files · sha256 · partial · reason) / 판단 근거 = this contract / 수복과 인계 = every refusal names its file.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { readArtifactEnvelopes } from '../elan-organ/artifact.js';
+import { parseArtifactEnvelope } from '../elan-organ/artifact.js';
+import { HandoffDirectory } from './directory.js';
 
 export type HeteroDoor = 'mission' | 'acp' | 'fleet-child-harness' | 'native';
 const DOORS: readonly HeteroDoor[] = ['mission', 'acp', 'fleet-child-harness', 'native'];
@@ -41,7 +42,12 @@ export interface HeteroBodyContract {
   readonly doors: Readonly<Record<string, HeteroDoor>>;
   readonly refuseUnknownBody: string;
   readonly receiptFields: readonly string[];
+  /** Why a body try did not end ok — first matching class wins (case-insensitive phrases on word edges). */
+  readonly probeReasons: readonly ProbeReason[];
+  /** The harness writes an envelope per deliverable when the body wrote none (envelope_fallback). */
+  readonly envelopeFallback: { readonly department: string; readonly by: string; readonly defaultKind: string; readonly kinds: Readonly<Record<string, string>> };
 }
+export interface ProbeReason { readonly class: string; readonly startFailure: boolean; readonly phrases: readonly string[] }
 
 export const HETERO_BODY_CONTRACT_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'graphs', 'contracts', 'hetero-body.yaml');
 
@@ -59,6 +65,7 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
   if (doc.schema !== 'hetero-body@1') errors.push('schema: expected hetero-body@1');
   const w = obj(doc.work_graph) ? doc.work_graph : {};
   if (!text(w.path) || !w.path.includes('{completion}')) errors.push('work_graph.path: text with {completion}');
+  if (text(w.path) && (!inside(w.path) || dirname(w.path).includes('{completion}'))) errors.push('work_graph.path: completion must be in the filename of a relative path');
   if (!obj(w.deliverable_completion) || !Object.values(w.deliverable_completion).every(text)) errors.push('work_graph.deliverable_completion: kind → completion');
   if (!texts(w.code_completions)) errors.push('work_graph.code_completions: list');
   if (!text(w.runtime)) errors.push('work_graph.runtime: text');
@@ -84,6 +91,15 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
   if (!text(doc.refuse_unknown_body)) errors.push('refuse_unknown_body: text');
   const rc = obj(doc.receipt) ? doc.receipt : {};
   if (!texts(rc.fields) || !rc.fields.includes('body') || !rc.fields.includes('handoff')) errors.push('receipt.fields: list with body and handoff');
+  const probeReasons: ProbeReason[] = [];
+  if (!Array.isArray(doc.probe_reasons) || !doc.probe_reasons.length) errors.push('probe_reasons: list of { class, start_failure, phrases }');
+  else for (const [i, row] of doc.probe_reasons.entries()) {
+    if (!obj(row) || !text(row.class) || typeof row.start_failure !== 'boolean' || !texts(row.phrases)) { errors.push(`probe_reasons[${i}]: { class, start_failure, phrases }`); continue; }
+    probeReasons.push({ class: row.class, startFailure: row.start_failure, phrases: row.phrases });
+  }
+  const ef = obj(doc.envelope_fallback) ? doc.envelope_fallback : {};
+  if (!text(ef.department) || !/^[a-z][a-z0-9_-]*$/u.test(ef.department) || !text(ef.by) || !text(ef.default_kind) || !obj(ef.kinds) || !Object.values(ef.kinds).every(text))
+    errors.push('envelope_fallback: { department (lowercase), by, default_kind, kinds: ext → kind }');
   if (errors.length) return { errors };
   return { contract: {
     schema: 'hetero-body@1',
@@ -96,6 +112,8 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
     doors: d as Record<string, HeteroDoor>,
     refuseUnknownBody: doc.refuse_unknown_body as string,
     receiptFields: rc.fields as string[],
+    probeReasons,
+    envelopeFallback: { department: ef.department as string, by: ef.by as string, defaultKind: ef.default_kind as string, kinds: ef.kinds as Record<string, string> },
   } };
 }
 
@@ -113,10 +131,29 @@ export type WorkGraphChoice =
 
 /** Which graph a child body walks: the goal's completion, else its deliverable kind's completion. Code stays on si-pipeline. */
 export function workGraphFor(c: HeteroBodyContract, goal: { readonly completion?: string | null; readonly deliverable?: string | null }): WorkGraphChoice {
-  const completion = goal.completion ?? (goal.deliverable === 'code' ? c.workGraph.codeCompletions[0] : goal.deliverable ? c.workGraph.deliverableCompletion[goal.deliverable] : undefined);
+  const completion = goal.completion ?? (goal.deliverable === 'code' ? c.workGraph.codeCompletions[0] : goal.deliverable && Object.hasOwn(c.workGraph.deliverableCompletion, goal.deliverable) ? c.workGraph.deliverableCompletion[goal.deliverable] : undefined);
   if (!completion) return { kind: 'refused', reason: `no completion for deliverable ${goal.deliverable ?? '(none)'} (work_graph.deliverable_completion: ${Object.keys(c.workGraph.deliverableCompletion).join(' · ')})` };
+  if (!/^[a-z][a-z0-9-]*$/u.test(completion)) return { kind: 'refused', reason: 'Invalid work graph completion' };
   if (c.workGraph.codeCompletions.includes(completion)) return { kind: 'code', completion };
-  return { kind: 'work-graph', completion, path: fill(c.workGraph.path, { completion }), runtime: c.workGraph.runtime };
+  const path = fill(c.workGraph.path, { completion });
+  if (!inside(path) || dirname(normalize(path)) !== dirname(normalize(c.workGraph.path))) {
+    return { kind: 'refused', reason: 'Work graph path is outside its configured directory' };
+  }
+  return { kind: 'work-graph', completion, path, runtime: c.workGraph.runtime };
+}
+
+/** Publication metadata carried in run state, independently of the handoff files. */
+export interface HandoffReference {
+  readonly artifactsDir: string;
+  readonly manifestPath: string;
+  readonly manifestSha256: string;
+}
+
+export function parseHandoffReference(value: unknown): HandoffReference | null {
+  if (!obj(value) || !text(value.artifactsDir) || !isAbsolute(value.artifactsDir)
+    || !text(value.manifestPath) || !isAbsolute(value.manifestPath)
+    || typeof value.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.manifestSha256)) return null;
+  return { artifactsDir: value.artifactsDir, manifestPath: value.manifestPath, manifestSha256: value.manifestSha256 };
 }
 
 export interface HandoffFile { readonly path: string; readonly sha256: string; readonly bytes: number }
@@ -130,75 +167,177 @@ export interface HandoffManifest {
   readonly reason: string | null;
 }
 
-const sha256 = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
-const inside = (root: string, rel: string) => {
-  if (!rel || isAbsolute(rel)) return false;
-  const n = normalize(rel);
-  return n !== '..' && !n.startsWith(`..${sep}`) && !relative(root, join(root, n)).startsWith('..');
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const inside = (rel: string) => {
+  const path = normalize(rel);
+  return !isAbsolute(rel) && !rel.includes('\0') && path !== '.' && path !== '..' && !path.startsWith(`..${sep}`);
 };
+const nodeId = (node: unknown): node is string => typeof node === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(node);
+const envelopeFile = (path: string) => !path.includes(sep) && path.endsWith('.artifact.json');
+
+function envelopeProblem(envelopes: ReadonlyMap<string, string>, files: ReadonlySet<string>, partial: boolean): string | undefined {
+  if (!partial && !envelopes.size) return 'A completed handoff requires an artifact envelope';
+  for (const [id, target] of envelopes) {
+    if (!inside(target)) return `Artifact envelope ${id} has an invalid target path`;
+    if (!partial && !files.has(normalize(target))) return `Artifact envelope ${id} is missing its target file`;
+  }
+}
 
 /** The handoff dir and manifest path of one maker node under the run's artifacts dir. */
 export function handoffPaths(c: HeteroBodyContract, artifactsDir: string, node: string): { dir: string; manifest: string; files: string } {
-  const dir = join(artifactsDir, fill(c.handoff.dir, { node }));
-  return { dir, manifest: join(dir, c.handoff.manifest), files: join(dir, 'files') };
+  const subdir = fill(c.handoff.dir, { node });
+  if (!nodeId(node) || !inside(subdir) || !inside(c.handoff.manifest) || dirname(c.handoff.manifest) !== '.') {
+    throw new Error('Invalid handoff node or path');
+  }
+  const dir = join(artifactsDir, subdir);
+  const manifest = join(dir, c.handoff.manifest);
+  const files = join(dir, 'files');
+  if (manifest === files) throw new Error('Invalid handoff manifest path');
+  return { dir, manifest, files };
 }
 
-/**
- * Hand a maker body's files over: copy each listed file (relative to `sourceDir`) into the handoff dir, hash the COPY, and write
- * elanous/handoff@1. `partial` + `reason` = a salvage handoff (timeout · budget). Refused → nothing is written.
- */
+/** Publish the complete handoff directory in one rename. A published node is immutable. */
 export function writeHandoffManifest(c: HeteroBodyContract, input: {
   readonly artifactsDir: string; readonly node: string; readonly body: string; readonly sourceDir: string; readonly files: readonly string[];
   readonly partial?: boolean; readonly reason?: string | null;
-}): { ok: true; manifestPath: string; manifest: HandoffManifest } | { ok: false; refusals: string[] } {
+}): { ok: true; manifestPath: string; manifestSha256: string; manifest: HandoffManifest } | { ok: false; refusals: string[] } {
   const picked = doorFor(c, input.body);
   if ('refused' in picked) return { ok: false, refusals: [picked.refused] };
-  const door = picked.door;
-  if (input.files.length > c.handoff.maxFiles) return { ok: false, refusals: [fill(c.handoff.refusals.too_many, { count: input.files.length, max: c.handoff.maxFiles })] };
-  const refusals: string[] = [];
-  for (const f of input.files) {
-    if (!inside(input.sourceDir, f)) refusals.push(fill(c.handoff.refusals.outside, { file: f }));
-    else if (!existsSync(join(input.sourceDir, f)) || !statSync(join(input.sourceDir, f)).isFile()) refusals.push(fill(c.handoff.refusals.missing, { file: f }));
+  const refuse = (why: string) => ({ ok: false as const, refusals: [why] });
+  let source: HandoffDirectory | undefined;
+  let trustedParent: HandoffDirectory | undefined;
+  let publishParent: HandoffDirectory | undefined;
+  try {
+    const p = handoffPaths(c, input.artifactsDir, input.node);
+    const paths = new Set<string>();
+    for (const file of input.files) {
+      if (!inside(file)) return refuse(fill(c.handoff.refusals.outside, { file }));
+      paths.add(normalize(file));
+    }
+
+    source = HandoffDirectory.open(input.sourceDir);
+    // 내부 문서: an envelope already in the folder rides along only when it names a file of THIS handoff — in a
+    // folder several makers share, an earlier maker's envelope (its target not in this list) belongs to that maker's handoff, not this one
+    // (12-06: the second maker's handoff was refused «envelope … is missing its target file»). An envelope this turn wrote is always in.
+    const listed = new Set(paths);
+    for (const name of source.entries().filter(envelopeFile).sort()) {
+      if (listed.has(name)) continue;
+      // read through the no-follow door (a symlinked envelope still refuses the handoff) · a malformed one still rides in and is refused below
+      const e = parseArtifactEnvelope(source.readFile(name).toString('utf8'));
+      if (!('envelope' in e) || !inside(e.envelope.path) || listed.has(normalize(e.envelope.path))) paths.add(name);
+    }
+    if (paths.size > c.handoff.maxFiles) return refuse(fill(c.handoff.refusals.too_many, { count: paths.size, max: c.handoff.maxFiles }));
+
+    const root = resolve(input.artifactsDir);
+    const parent = dirname(root);
+    trustedParent = HandoffDirectory.open(parent);
+    const destination = relative(parent, resolve(p.dir));
+    const envelopes = new Map<string, string>();
+    // The staging directory is private and lives under the trusted run parent, outside the maker's tree.
+    const stagingName = trustedParent.stage();
+    let staging: HandoffDirectory | undefined;
+    let published = false;
+    try {
+      staging = trustedParent.directory(stagingName);
+      const files: HandoffFile[] = [];
+      const stagedFiles = relative(p.dir, p.files);
+      staging.directory(stagedFiles, true).close();
+      for (const file of [...paths].sort()) {
+        const data = source.readFile(file);
+        if (envelopeFile(file)) {
+          const parsed = parseArtifactEnvelope(data.toString('utf8'));
+          if ('errors' in parsed) return refuse(fill(c.handoff.refusals.bad_manifest, { path: file, why: parsed.errors.join(', ') }));
+          if (envelopes.has(parsed.envelope.id)) return refuse(fill(c.handoff.refusals.bad_manifest, { path: file, why: 'duplicate envelope ID' }));
+          envelopes.set(parsed.envelope.id, parsed.envelope.path);
+        }
+        staging.writeFile(join(stagedFiles, file), data);
+        files.push({ path: file, sha256: sha256(data), bytes: data.length });
+      }
+      const partial = input.partial === true;
+      const problem = envelopeProblem(envelopes, paths, partial);
+      if (problem) return refuse(fill(c.handoff.refusals.bad_manifest, { path: p.manifest, why: problem }));
+      const manifest: HandoffManifest = { apiVersion: c.handoff.api, node: input.node, from: { body: input.body, door: picked.door }, files,
+        envelopes: [...envelopes.keys()], partial, reason: input.reason ?? null };
+      const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+      const manifestSha256 = sha256(manifestBytes);
+      staging.writeFile(c.handoff.manifest, manifestBytes);
+      publishParent = trustedParent.directory(dirname(destination), true);
+      try {
+        trustedParent.publish(stagingName, publishParent, basename(destination));
+        published = true;
+      } catch (e) {
+        // A racing writer or retry may have already published the same handoff.
+        const previous = verifyHandoffManifest(c, input.artifactsDir, p.manifest, manifestSha256);
+        if (!previous.ok) throw e;
+      }
+      return { ok: true, manifestPath: p.manifest, manifestSha256, manifest };
+    } finally {
+      staging?.close();
+      if (!published) trustedParent.discard(stagingName);
+    }
+  } catch (e) {
+    return refuse(fill(c.handoff.refusals.bad_manifest, { path: input.node, why: (e as Error).message }));
+  } finally {
+    publishParent?.close();
+    trustedParent?.close();
+    source?.close();
   }
-  if (refusals.length) return { ok: false, refusals };
-  const p = handoffPaths(c, input.artifactsDir, input.node);
-  mkdirSync(p.files, { recursive: true });
-  const files: HandoffFile[] = input.files.map((f) => {
-    const to = join(p.files, normalize(f));
-    mkdirSync(dirname(to), { recursive: true });
-    cpSync(join(input.sourceDir, f), to);
-    return { path: normalize(f), sha256: sha256(to), bytes: statSync(to).size };
-  });
-  const envelopes = readArtifactEnvelopes(input.sourceDir).envelopes.map((e) => e.id);
-  const manifest: HandoffManifest = { apiVersion: 'elanous/handoff@1', node: input.node, from: { body: input.body, door }, files, envelopes,
-    partial: input.partial === true, reason: input.reason ?? null };
-  writeFileSync(p.manifest, `${JSON.stringify(manifest, null, 2)}\n`);
-  return { ok: true, manifestPath: p.manifest, manifest };
 }
 
-/** The receiving body's check: the manifest is handoff@1 and every file is there with the maker's sha256. */
-export function verifyHandoffManifest(c: HeteroBodyContract, manifestPath: string):
-  { ok: true; manifest: HandoffManifest; root: string; outcome: 'ready' | 'partial' } | { ok: false; refusals: string[] } {
-  let m: unknown;
-  try { m = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch (e) {
-    return { ok: false, refusals: [fill(c.handoff.refusals.bad_manifest, { path: manifestPath, why: (e as Error).message })] };
-  }
+/** The caller supplies the publication digest from trusted run state, independently of the handoff directory. */
+export function verifyHandoffManifest(c: HeteroBodyContract, artifactsDir: string, manifestPath: string, manifestSha256: string):
+  { ok: true; manifest: HandoffManifest; readManifest(): Buffer; readFile(path: string): Buffer | undefined; outcome: 'ready' | 'partial' } | { ok: false; refusals: string[] } {
   const bad = (why: string) => ({ ok: false as const, refusals: [fill(c.handoff.refusals.bad_manifest, { path: manifestPath, why })] });
-  if (!obj(m) || m.apiVersion !== 'elanous/handoff@1') return bad('apiVersion');
-  if (!Array.isArray(m.files) || !m.files.every((f) => obj(f) && text(f.path) && text(f.sha256) && Number.isSafeInteger(f.bytes))) return bad('files');
-  if (m.files.length > c.handoff.maxFiles) return { ok: false, refusals: [fill(c.handoff.refusals.too_many, { count: m.files.length, max: c.handoff.maxFiles })] };
-  const root = join(dirname(manifestPath), 'files');
-  const refusals: string[] = [];
-  for (const f of m.files as HandoffFile[]) {
-    if (!inside(root, f.path)) { refusals.push(fill(c.handoff.refusals.outside, { file: f.path })); continue; }
-    const at = join(root, f.path);
-    if (!existsSync(at)) { refusals.push(fill(c.handoff.refusals.missing, { file: f.path })); continue; }
-    const got = sha256(at);
-    if (got !== f.sha256) refusals.push(fill(c.handoff.refusals.changed, { file: f.path, want: f.sha256.slice(0, 12), got: got.slice(0, 12) }));
+  let root: HandoffDirectory | undefined;
+  let files: HandoffDirectory | undefined;
+  try {
+    const manifestRel = relative(resolve(artifactsDir), resolve(manifestPath));
+    if (!inside(manifestRel)) return bad('manifest is outside the run artifacts directory');
+    root = HandoffDirectory.open(artifactsDir);
+    const manifestBytes = root.readFile(manifestRel);
+    if (sha256(manifestBytes) !== manifestSha256) return bad('manifest digest differs from the published handoff');
+    const m: unknown = JSON.parse(manifestBytes.toString('utf8'));
+    if (!obj(m) || m.apiVersion !== c.handoff.api || !nodeId(m.node) || typeof m.partial !== 'boolean'
+      || (m.reason !== null && typeof m.reason !== 'string')) return bad('metadata');
+    if (!obj(m.from) || !text(m.from.body) || !Object.hasOwn(c.doors, m.from.body) || m.from.door !== c.doors[m.from.body]) return bad('from');
+    if (!Array.isArray(m.envelopes) || !m.envelopes.every(text) || new Set(m.envelopes).size !== m.envelopes.length) return bad('envelopes');
+    if (!Array.isArray(m.files) || !m.files.every((f) => obj(f) && text(f.path) && typeof f.sha256 === 'string'
+      && /^[a-f0-9]{64}$/u.test(f.sha256) && typeof f.bytes === 'number' && Number.isSafeInteger(f.bytes) && f.bytes >= 0)) return bad('files');
+    if (m.files.length > c.handoff.maxFiles) return { ok: false, refusals: [fill(c.handoff.refusals.too_many, { count: m.files.length, max: c.handoff.maxFiles })] };
+    const p = handoffPaths(c, resolve(artifactsDir), m.node);
+    if (p.manifest !== resolve(manifestPath)) return bad('manifest path does not match its node');
+    files = root.directory(relative(resolve(artifactsDir), p.files));
+    const checked = new Map<string, Buffer>();
+    const envelopes = new Map<string, string>();
+    const refusals: string[] = [];
+    for (const f of m.files as HandoffFile[]) {
+      if (!inside(f.path) || normalize(f.path) !== f.path || checked.has(f.path)) return bad('invalid or duplicate file path');
+      const data = files.readFile(f.path);
+      checked.set(f.path, data);
+      const got = sha256(data);
+      if (got !== f.sha256) refusals.push(fill(c.handoff.refusals.changed, { file: f.path, want: f.sha256.slice(0, 12), got: got.slice(0, 12) }));
+      else if (data.length !== f.bytes) return bad(`byte count differs for ${f.path}`);
+      else if (envelopeFile(f.path)) {
+        const parsed = parseArtifactEnvelope(data.toString('utf8'));
+        if ('errors' in parsed || envelopes.has(parsed.envelope.id)) return bad(`invalid or duplicate envelope in ${f.path}`);
+        envelopes.set(parsed.envelope.id, parsed.envelope.path);
+      }
+    }
+    if (refusals.length) return { ok: false, refusals };
+    if (envelopes.size !== m.envelopes.length || !m.envelopes.every((id) => envelopes.has(id))) return bad('envelopes do not match delivered files');
+    const problem = envelopeProblem(envelopes, new Set(checked.keys()), m.partial);
+    if (problem) return bad(problem);
+    const manifest = m as unknown as HandoffManifest;
+    return { ok: true, manifest, readManifest: () => Buffer.from(manifestBytes), readFile(path) {
+      const data = checked.get(path);
+      return data && Buffer.from(data);
+    }, outcome: manifest.partial ? 'partial' : 'ready' };
+  } catch (e) {
+    return bad((e as Error).message);
+  } finally {
+    files?.close();
+    root?.close();
   }
-  if (refusals.length) return { ok: false, refusals };
-  const manifest = m as unknown as HandoffManifest;
-  return { ok: true, manifest, root, outcome: manifest.partial ? 'partial' : 'ready' };
 }
 
 /** A stopped body writes a partial handoff before cleanup only for these stop reasons (a supervisor's abort never). */
@@ -211,5 +350,39 @@ export function salvageWritesHandoff(c: HeteroBodyContract, stopReason: string |
 /** body → door · an unknown body is refused with the contract's line (never guessed). */
 export function doorFor(c: HeteroBodyContract, body: string): { door: HeteroDoor } | { refused: string } {
   const door = c.doors[body];
-  return door ? { door } : { refused: fill(c.refuseUnknownBody, { body, known: Object.keys(c.doors).join(' · ') }) };
+  return Object.hasOwn(c.doors, body) ? { door } : { refused: fill(c.refuseUnknownBody, { body, known: Object.keys(c.doors).join(' · ') }) };
+}
+
+const edge = (p: string): string => {
+  const esc = p.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return `${/^\w/u.test(p) ? '\\b' : ''}${esc}${/\w$/u.test(p) ? '\\b' : ''}`;
+};
+const probeMatchers = new WeakMap<HeteroBodyContract, { reason: ProbeReason; re: RegExp }[]>();
+/** The probe reason a body's failure text names (first matching row of probe_reasons) — null = none (a plain error). */
+export function probeReasonOf(c: HeteroBodyContract, failure: string): ProbeReason | null {
+  let m = probeMatchers.get(c);
+  if (!m) { m = c.probeReasons.map((reason) => ({ reason, re: new RegExp(reason.phrases.map(edge).join('|'), 'iu') })); probeMatchers.set(c, m); }
+  return m.find((x) => x.re.test(failure))?.reason ?? null;
+}
+
+/** HETERO-ENVELOPE-FALLBACK: the envelopes the harness writes for deliverables a body left without one — one per file, id
+ *  «<department>.<stem>» (lowercase · unique · never an existing file name), kind from the extension table. Pure (the caller writes). */
+export function fallbackEnvelopes(c: HeteroBodyContract, files: readonly string[], producedBy: { readonly body: string; readonly node: string },
+  taken: (name: string) => boolean = () => false): { file: string; envelope: Record<string, unknown> }[] {
+  const ef = c.envelopeFallback;
+  const used = new Set<string>();
+  const out: { file: string; envelope: Record<string, unknown> }[] = [];
+  for (const path of files) {
+    if (envelopeFile(path)) continue;
+    const base = path.split(/[\\/]/u).pop() ?? path;
+    const dot = base.lastIndexOf('.');
+    const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const stem = (dot > 0 ? base.slice(0, dot) : base).toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^[^a-z]+/u, '') || 'file';
+    let id = `${ef.department}.${stem}`;
+    for (let n = 2; used.has(id) || taken(`${id}.artifact.json`); n++) id = `${ef.department}.${stem}-${n}`;
+    used.add(id);
+    out.push({ file: `${id}.artifact.json`, envelope: { apiVersion: 'elanous/elan-artifact@1', id, kind: ef.kinds[ext] ?? ef.defaultKind, title: base, path,
+      producedBy: { elan: ef.by, template: producedBy.body, role: producedBy.node }, version: 1, facts: { envelope_by: ef.by } } });
+  }
+  return out;
 }

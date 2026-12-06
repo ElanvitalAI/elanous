@@ -27,6 +27,7 @@ rights:
     - review
     - settle
     - waiver-card
+    - over-cap-note
   never_auto:
     - GLM 리뷰어 (CEO 11-01 — 폴백도 아님)
     - 판정 기준 변경 · HOLD 생성/해제
@@ -51,6 +52,7 @@ policies:
   no_result_min: 15
   retry_max: 1
   review_waiting_max: 0
+  train_request_max_age_min: 720
   max_per_tick: 8
   cooldown_min: 1
   escalate_after_min: 60
@@ -61,3 +63,13 @@ policies:
   scale_per_host: 4
   scale_lease_ttl_min: 2
   capsule_success_ratio_min: 0.8
+  scale_retry_max: 2
+  scale_retry_backoff_min: 10
+  scale_park_min: 240
+  self_check_after_min: 30
+  brain_per_hour_max: 2
+  brain_timeout_sec: 90
+  brain_picks_max: 1
+  contract_silence_bus_every_min: 60
+  activation_grace_min: 30
+  elan_kpi_max_age_min: 60

@@ -1,0 +1,56 @@
+# WORKER-HETERO 통합 시나리오 (워커 통합 ⊕ 연합 하니스) — 정본 = 내부 문서 `WORKER-UNIFY` §5-U (대표 12-06 12:4x).
+# One run list: `eln sim run union` walks every combined scenario's sim scenes (S-A…S-L worker unify ⊕ H-1…H-6 hetero bodies).
+# No new scene code here — each row is the shipped scene that proves one step of a combined scenario (its own module).
+# A scenario with no row (S-I relay · S-J Telegram stop · H-3 mixed-body reduce) is a gap cell in §5-U.
+schema: 1
+world: union
+scenarios:
+  # S-A long build in an els tab → done event · notice
+  # (capsule-events/C3 — Next TUI shell detach → one done turn — is red on main 12-06: cell WU-SA-C3-PARENT-SETTLED · not listed until green)
+  - { id: W-CAPSULE-VISIBLE-IN-ELS-TAB, module: src/ux-sim/sim-world/worker/capsule-visible-in-els-tab.ts }
+  # S-B mixed fan-out ⊕ reduce · failed branch re-run
+  - { id: WORKER-MIXED, module: src/ux-sim/sim-world/worker/scenarios.ts }
+  - { id: MAP-REDUCE-SHARD-FAILS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  # S-C chat subagent seen as a child · child crash → one notice
+  # (capsule-events/S3-AGENT — production Agent boundary — expects red at home · not listed until green)
+  - { id: SUBAGENT-CHILD-CRASH, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  # S-D urgent mail to a busy teammate
+  - { id: C4, module: src/ux-sim/sim-world/capsule-events/c4-agent-background.ts }
+  - { id: R1-urgent-band, module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts }
+  # S-E supervisor restarts a stuck worker
+  - { id: WORKER-STALL, module: src/ux-sim/sim-world/worker/scenarios.ts }
+  - { id: SUP-WORKER-STALL-RESTART, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
+  # S-F seat handoff (one migrate command)
+  - { id: E-SEAT-MIGRATE-ONE-COMMAND, module: src/ux-sim/sim-world/els/seat-migrate.ts }
+  # S-G remote msb1 tab = a registry worker on place.host · disconnect
+  - { id: REMOTE-NEW-CLOSE, module: src/ux-sim/sim-world/els-remote/remote-loopback.ts }
+  - { id: SSH-DISCONNECT, module: src/ux-sim/sim-world/els-remote/attach-refusal.ts }
+  # S-H Pod job as a tab
+  - { id: ELS-POD-TAB-S4-SH, module: src/ux-sim/sim-world/els/pod-tab.ts }
+  # S-I relay — only the refusal half exists (relay host refused) · the relay join itself is 미구현
+  - { id: REMOTE-ATTACH-REFUSAL, module: src/ux-sim/sim-world/els-remote/remote-loopback.ts }
+  # S-J stop — the registry stop door (orphan stop); the Telegram card surface is 미구현
+  - { id: SUP-WORKER-ORPHAN-STOP, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
+  # S-K secret command inline-isolated
+  - { id: SHELL-ISOLATION-SK, module: src/ux-sim/sim-world/capsule-events/shell-isolation-sk.ts }
+  # S-L external CLI as a structured tab · approval card
+  - { id: HAND-SPAWN-CLI, module: src/ux-sim/sim-world/hands/hand-spawn-cli.ts }
+  - { id: WORKER-CLI-APPROVAL, module: src/ux-sim/sim-world/worker/cli-worker-approval.ts }
+  # H-1 / H-2 one goal on each body (codex · claude · agy · claude-acp · child-harness · native) → same receipt ⊕ handoff
+  - { id: BODY-PARITY, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  - { id: VERB-PLAIN-DIR, module: src/ux-sim/sim-world/graph/verb-plain-dir.ts }
+  # H-3 fan-out over bodies by shape
+  - { id: FLEET-POOL-BODY-BY-SHAPE, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
+  # H-4 signed out / rate-limited body → the next body by fit
+  - { id: BODY-FALLBACK, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  # H-2 / H-4 why a body could not run (not-installed · not-logged-in · handshake-mismatch · env-missing) ⊕ the mix.yaml fallback order
+  - { id: BODY-PROBE-WHY, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  # H-2 agy: the goal's wording vs the output contract — the harness writes the missing envelope
+  - { id: BODY-ENVELOPE-FALLBACK, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  # H-5 rework ⊕ handoff integrity
+  - { id: VERB-PLAIN-DIR-NO-HANDOFF, module: src/ux-sim/sim-world/graph/verb-plain-dir.ts }
+  - { id: BODY-HANDOFF-CHANGED, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  - { id: CHILD-WORK-GRAPH-TIMEOUT-PARTIAL, module: src/ux-sim/sim-world/fleet/child-work-graph.ts }
+  # H-6 fleet batch with a deliverable → work-graph body in a plain folder
+  - { id: FLEET-BATCH-GOAL-DELIVERABLE, module: src/ux-sim/sim-world/fleet/fleet-batch-goal-deliverable.ts }
+  - { id: CHILD-WORK-GRAPH, module: src/ux-sim/sim-world/fleet/child-work-graph.ts }

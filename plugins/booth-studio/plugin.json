@@ -1,0 +1,27 @@
+{
+  "id": "booth-studio",
+  "name": "Booth Studio",
+  "version": "0.1.0",
+  "description": "Real-size exhibition booth studio in Elanous Desktop: put photos and logos on the walls, rotate, resize, export PNG renders.",
+  "license": "UNLICENSED",
+  "activationEvents": ["onDesktopMenu:booth-studio"],
+  "capabilities": [
+    { "kind": "preview:image" },
+    { "kind": "preview:glb" }
+  ],
+  "contributes": {
+    "commands": [
+      { "name": "booth-studio.open", "description": "Open Booth Studio in its own Elanous Desktop window" }
+    ]
+  },
+  "extensions": {
+    "ai.elanous": {
+      "category": "studio",
+      "visibility": "internal",
+      "listingStatus": "draft",
+      "design": "docs/conductor/BOOTH-STUDIO.md",
+      "policy": "graphs/policies/booth-studio.yaml",
+      "desktopModule": "apps/desktop/src/booth-studio/"
+    }
+  }
+}

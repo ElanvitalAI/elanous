@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
+import { parseStageSlotsPolicy } from '../stage-slots/index.js';
 
 export interface ReviewHostCapsPolicy {
   readonly poolCapsFile: string;
@@ -31,6 +32,14 @@ export interface ReviewHostCapsPolicy {
 }
 
 export const REVIEW_HOST_CAPS_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/review-host-caps.yaml');
+export const OFFICIAL_REVIEW_GATE_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/stage-slots.yaml');
+
+/** Official review gate cap range (stages.review.floor..ceiling in graphs/policies/stage-slots.yaml · matches pregate.py 1–8). */
+export function loadOfficialReviewCapRange(file = OFFICIAL_REVIEW_GATE_POLICY_FILE): { readonly min: number; readonly max: number } {
+  const review = parseStageSlotsPolicy(parse(readFileSync(file, 'utf8'))).stages.review;
+  if (!review || !Number.isFinite(review.ceiling)) throw new Error('review-host-caps: stage-slots.yaml stages.review.ceiling is required');
+  return { min: review.floor, max: review.ceiling };
+}
 
 const num = (v: unknown, at: string, min = 0): number => {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error(`review-host-caps: ${at} must be a number ≥ ${min}`);
@@ -38,13 +47,16 @@ const num = (v: unknown, at: string, min = 0): number => {
 };
 const str = (v: unknown, at: string): string => { if (typeof v !== 'string' || !v.trim()) throw new Error(`review-host-caps: ${at} is required`); return v; };
 
-/** Parse the policy document (graphs/policies/review-host-caps.yaml). Throws on a missing or invalid value — no defaults here. */
-export function parseReviewHostCapsPolicy(doc: unknown): ReviewHostCapsPolicy {
+/** Parse the policy document (graphs/policies/review-host-caps.yaml). Clamps bounds to `gateRange` when given. */
+export function parseReviewHostCapsPolicy(doc: unknown, gateRange?: { readonly min: number; readonly max: number }): ReviewHostCapsPolicy {
   const d = (doc ?? {}) as Record<string, unknown>; const b = (d.bounds ?? {}) as Record<string, unknown>;
+  const rawMin = num(b.min_cap, 'bounds.min_cap', 1);
+  const rawMax = num(b.max_cap, 'bounds.max_cap', 1);
   const p: ReviewHostCapsPolicy = {
     poolCapsFile: str(d.pool_caps_file, 'pool_caps_file'), syncTool: str(d.sync_tool, 'sync_tool'), syncTimeoutSec: num(d.sync_timeout_sec, 'sync_timeout_sec', 1),
     routePurpose: str(d.route_purpose, 'route_purpose'),
-    minCap: num(b.min_cap, 'bounds.min_cap', 1), maxCap: num(b.max_cap, 'bounds.max_cap', 1),
+    minCap: gateRange ? Math.max(rawMin, gateRange.min) : rawMin,
+    maxCap: gateRange ? Math.min(rawMax, gateRange.max) : rawMax,
     coresPerSlot: num(b.cores_per_slot, 'bounds.cores_per_slot', 1), ramGiBPerSlot: num(b.ram_gib_per_slot, 'bounds.ram_gib_per_slot', 1),
     step: num(d.step, 'step', 1), hostsPerTickMax: num(d.hosts_per_tick_max, 'hosts_per_tick_max', 1),
     idleLoadPerCpuMax: num(d.idle_load_per_cpu_max, 'idle_load_per_cpu_max'), busyLoadPerCpuMin: num(d.busy_load_per_cpu_min, 'busy_load_per_cpu_min'),
@@ -54,8 +66,8 @@ export function parseReviewHostCapsPolicy(doc: unknown): ReviewHostCapsPolicy {
   return p;
 }
 
-export function loadReviewHostCapsPolicy(file = REVIEW_HOST_CAPS_POLICY_FILE): ReviewHostCapsPolicy {
-  return parseReviewHostCapsPolicy(parse(readFileSync(file, 'utf8')));
+export function loadReviewHostCapsPolicy(file = REVIEW_HOST_CAPS_POLICY_FILE, gateFile = OFFICIAL_REVIEW_GATE_POLICY_FILE): ReviewHostCapsPolicy {
+  return parseReviewHostCapsPolicy(parse(readFileSync(file, 'utf8')), loadOfficialReviewCapRange(gateFile));
 }
 
 /** One routable host as the plan sees it (null = not measured / not known — never guessed). */

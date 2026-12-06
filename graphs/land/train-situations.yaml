@@ -19,6 +19,12 @@
 schema: 1
 supervisor: 'loop:train-manager@1'
 window_checks: 30
+# LAND-TRAIN-BATCH-RESTORE (대표 12-06 11:1x «언제부터 묶음 착지?»): a signal reads only checks the RUNNING code revision measured (every
+# live ledger event carries `rev`), inside this window. 12-06 01:43–02:14Z: unmeasured_rate 0.93–0.97 came from checks of the old copied
+# code (Linux-only slot probe, fixed 10:10 KST) — the knob «fewer, safer cars» kept firing on a defect already gone. The knob itself
+# is per run (base policy copy) → it is restored the first run the signal clears.
+window_min: 120
+signal_revision: running
 situations:
   - id: main-red-spike
     signal: main_red_rate
@@ -50,3 +56,71 @@ situations:
     reason: 'this host fails most of the shards placed on it — move placement off it'
     adjust:
       - { knob: check.avoid_host }
+
+# ── LAND-REFUSAL-PATTERN (B4 꼴 분해 ⊕ B5 대안 · 대표 12-06 09:3x «꺼진 gcp3 를 계속 찾음 · 열차 매니저가 왜 이리 안 똑똑하나 · 엘란으로
+#    변환이 안 되었나» · 09:4x «에이전트 엘란 안에서 해결되게 · R&R·KPI 를 수정» · 09:5x «랜딩은 v2 그래프 · 트레인 매니저는 그 감독자»)
+# S: 12-06 01시 이후 착지 0~1/h 8시간 — 원장 1위 사유가 그대로인데 감독자는 unmeasured-high 로 같은 knob 을 232번 움직였다.
+# C: 위 상황 표는 «비율 → knob» 뿐이다. 사유를 범주로 나누는 표 · 그 범주를 고칠 주인 · 효과 확인이 없었다.
+# Q: 새 기관 없이 감독자 권한(reroute · repair · hitl · train.yaml supervisors)만으로 꼴 → 주인 → 효과 → 위로를 돌리려면?
+# A: 이 블록 — adapt 노드(src/land-graph/train/refusals.ts)가 매 런 이 런 원장 ⊕ 착지 몸 원장의 창 안 사유 코드(구조화 필드 · 정규식 0)를
+#    세어 1위 꼴을 범주로 나누고(모르는 코드 = 그래프 두뇌 한 번 · 답은 원장 train.supervise act learn 으로 기억) 범주 행동을 한다:
+#    repair = 범주 R 에 신호판 한 줄(우편 0) · reroute = 그 호스트를 이번 런 배치에서 뺌(check.avoid_host) ⊕ R 신호 ·
+#    hitl = escalate_after_min 넘게 반 이하로 안 줄면 A 의 up(liaison-map) → 그 위. 위 상황의 knob 이 창 안 no_effect_after 번 움직였는데
+#    신호가 안 내려가면 그 상황은 이번 런에서 빼고 hitl 한 줄(«knob 이 원인이 아니다»).
+# R&R = liaison-map rnr.domains.착지-거절꼴(A TRAIN-MANAGER · 범주 R 은 그 R 안 — 시험이 잰다) · KPI = train-manager agent.yaml
+#    land_refusal_top1_cleared_1h · land_regate_same_identity · land_ready_but_zero_ticks(측정 파일 train-supervision.json).
+refusals:
+  window_min: 60
+  top_n: 5
+  pattern_min_count: 20       # 1위 사유가 이 수 이상이고
+  pattern_min_prs: 3          # 서로 다른 PR 이 이만큼 이상일 때만 꼴(작은 잡음은 행동 0)
+  cleared_ratio: 0.5          # 꼴을 연 때의 수 대비 이 비율 이하 = 해소(효과 확인)
+  escalate_after_min: 60      # 해소 안 되면 이만큼마다 한 단 위(A 의 up → 그 위)
+  no_effect_after: 3          # 같은 상황 knob 이 창 안 이 횟수 움직였는데 신호가 안 내려가면 그 knob 중지 ⊕ hitl
+  identity_repeat_max: 1      # 같은 PR ⊕ head|patch-id ⊕ 사유 코드가 창 안 이 수를 넘게 찍히면 재작업(KPI land_regate_same_identity)
+  count:
+    events: [decision, refused, stall, receipt.unmeasured, receipt.security-repair, review-waiver-repair, train.check, train.shard, train.hold, train.review-blocked, train.conflict]
+    skip_actions: [land, skip]
+    verdicts: [unmeasured, red, timeout]
+    host_token: host-unavailable   # 사유 문장 안 이 낱말 뒤 = 호스트(공백 split · 정규식 아님)
+    # LAND-REFUSAL-TOPN: 적힌 코드만 · 적힌 값만 사유 문장의 key=value 낱말로 다듬는다(위 key 먼저) — tsc-timeout + runner=stale(…) →
+    # tsc-timeout:runner-stale · reason=slots-unmeasured → tsc-timeout:slots-unmeasured · 모르는 값(runner=fresh)은 다듬지 않는다
+    # (#42936 이 TSC_PREFLIGHT 줄에 reason 을 찍는다 · 착지 거절 문장이 그 낱말을 싣는다 · red-receipt tscUnmeasuredCause)
+    refine:
+      tsc-timeout:
+        runner: [stale]
+        reason: [slots-unmeasured, no-free-slot, no-reachable-host]
+  categories:
+    receipt:     # 영수 · pregate · 재게이트
+      r: GATE-DESK
+      act: repair
+      codes: [receipt.unmeasured, receipt.security-repair, receipt-security-repair, focused-unreadable, no-receipt, stale-head, train.hold]
+    judge:       # 판정
+      r: JUDGE-BUTLER
+      act: repair
+      codes: [pregate-red, baseline-failing-focused, gate-red]
+    host:        # 호스트 · 슬롯 (원장 health) — 그 호스트는 배치에서 뺀다
+      r: GUARDIAN
+      act: reroute
+      codes: [host-unavailable, tsc-timeout:no-free-slot, tsc-timeout:no-reachable-host, train.check:unmeasured, train.shard:unmeasured, train.shard:timeout, no-free-slot]
+    review:      # 리뷰
+      r: REVIEW-LOOP
+      act: repair
+      codes: [review-required, review-must-fix, review-waiver-repair, train.review-blocked]
+    code:        # 코드 결함(검사기 · 타입 · 래칫)
+      r: TC
+      act: repair
+      organ: land-repair   # 코드 결함 = 착지 수리 기관의 일(조각 = 그 PR 들 · refusals.ts supervisedUnits · 기관 source 배선 = organs-live 조각)
+      # tsc-timeout 이 reason 없이 오거나 slots-unmeasured · runner-stale 이면 검사기·러너 결함(12-06 실측: 낡은 러너 트리 · 호스트 토큰 없음)
+      codes: [ratchet-preflight, tsc-preflight-red, train.shard:red, train.check:red, tsc-timeout, tsc-timeout:slots-unmeasured, tsc-timeout:runner-stale]
+    land:        # 착지 줄 자체(충돌 · 마무리) — A 자기 몫(핀 · smart-merge)
+      r: TRAIN-MANAGER
+      act: repair
+      organ: land-repair   # 충돌 · 마무리 = 착지 수리 기관(smart-merge 로 못 푼 것)
+      codes: [merge-conflict, stale-base-revert, main-moved-overlap, needs-finisher, train.conflict]
+  cross_check: [FED-AUDITOR]   # 진단 교차(C) — 신호를 같이 듣는다
+  # 호스트 범주 코드가 이 수 이상의 호스트에서 동시에 나면 호스트 탓이 아니라 검사기 탓(12-06 슬롯 프로브 Linux 전용 · macOS 호스트 전부 unmeasured)
+  multi_host: { at_least: 2, category: code }
+  # LAND-REFUSAL-TOPN (12-06 실측: 1위만 처리 → 2위 tsc-timeout 12회/7PR 처방 없음): 상위 이만큼의 꼴을 동시에 — 각자 자기 범주 R 로
+  top_patterns: 3
+  act_prs_max: 12               # 행동 줄에 싣는 PR 수 — 착지 수리 기관(_organs/land-repair)의 조각이 된다

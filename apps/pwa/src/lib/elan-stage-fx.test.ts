@@ -14,13 +14,19 @@ const POLICY: StagePolicy = {
     burstPerSecond: 8, keep: 1000, staggerMs: 100, rippleRings: 3,
     // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — literal pulse sizes of the test
     pulse: { base: 2.5, perLog2: 0.7, minSize: 3, maxSize: 8 },
-    durationsMs: { bloom: 1000, join: 400, pulse: 800, fly: 800, ripple: 900, beam: 2000, divide: 1000, checks: 1500, flash: 500, shelf: 900, autopsy: 700, collapse: 1000 },
+    durationsMs: { bloom: 1000, join: 400, pulse: 800, fly: 800, ripple: 900, beam: 2000, divide: 1000, checks: 1500, flash: 500, shelf: 900, autopsy: 700, collapse: 1000, decision: 1200, shake: 400 },
   },
   feed: { retryMs: 1000 },
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal link numbers (rule 11)
   link: { sideMinWidthPx: 1200, sideWidthPct: 40, flashMs: 500, embedQuery: { embed: 'stage' } },
   colors: { fail: '#e95047', ask: '#e2412f', ok: '#1f9d6a', doctor: '#6b4bd0', down: '#7a8196', captainGlow: '#5b5bd6', fallback: '#3f4a6b' },
   nodeKinds: { kinds: ['llm', 'code', 'decision', 'verify', 'human', 'unit', 'autopsy'], toolKind: {} },
+  // 출처: 내부 문서 `ELAN-STAGE-UX` §8 — the test's own literal grammar (rule 11): every kind on
+  grammar: {
+    kinds: { goal: true, bloom: true, join: true, crown: true, fly: true, pulse: true, flash: true, ripple: true, ask: true, reply: true, checks: true, beam: true, divide: true, autopsy: true, shelf: true, done: true, collapse: true, decision: true, shake: true, handoff: true, question: true, answer: true, reject: true, wait: true, signal: true },
+    petals: { fromScale: 0.5, staggerMs: 10 }, foldBack: { toScale: 0.5 }, shake: { px: 2 }, assignChipsMax: 4, decisionLabelMax: 50, summaryChipsMax: 5,
+    interactions: { timelineMax: 5, wiresMax: 6, labelMax: 50, questionKinds: ['need', 'ask'], answerKinds: ['answer'], waitKinds: ['wait'] },
+  },
 };
 
 /** A 2D context that records the drawing calls (no canvas in bun). */
@@ -72,16 +78,47 @@ describe('Elan stage effects layer', () => {
     }
     let frames = 0;
     while (fx.frame(ctx, layout(RECTS), now, SIZE)) { now += 16; frames += 1; }
-    expect([...emitted].sort()).toEqual(['beam', 'bloom', 'checks', 'collapse', 'crown', 'done', 'fly', 'goal', 'join', 'pulse', 'reply', 'ripple', 'shelf', 'ask'].sort());
+    expect([...emitted].sort()).toEqual(['beam', 'bloom', 'checks', 'collapse', 'crown', 'done', 'fly', 'goal', 'join', 'reply', 'ripple', 'shelf', 'ask', 'decision', 'shake', 'handoff', 'reject', 'signal'].sort());
     const drawn = Object.keys(fx.drawn()).sort();
     // goal has no tile to ring (it belongs to the chat line) — every other kind reaches the canvas
-    expect(drawn).toEqual(['ask', 'beam', 'bloom', 'checks', 'collapse', 'crown', 'done', 'fly', 'join', 'pulse', 'reply', 'ripple', 'shelf']);
+    expect(drawn).toEqual(['ask', 'beam', 'bloom', 'checks', 'collapse', 'crown', 'decision', 'done', 'fly', 'handoff', 'join', 'reject', 'reply', 'ripple', 'shake', 'shelf', 'signal']);
     expect(fx.alive()).toBe(0);
     expect(frames).not.toBe(0);
     // calm: once nothing is alive a frame only clears
     const idle = recorder();
     expect(fx.frame(idle.ctx, layout(RECTS), now + 5000, SIZE)).toBe(false);
     expect(idle.calls).toEqual(['setTransform', 'clearRect']);
+  });
+
+  test('Elan ↔ Elan interactions (§8a): each draws between its two tiles, with its words, and ends when a tile is gone', () => {
+    const fx = createStageFx(POLICY);
+    const kinds = [
+      eff({ id: 11, kind: 'handoff', from: 'elan-design', to: 'elan-promo', color: '#b4387a', label: 'booth-v2.png' }),
+      eff({ id: 12, kind: 'question', from: 'elan-promo', to: 'elan-captain', color: '#0fa3a3', label: 'which booth number?' }),
+      eff({ id: 13, kind: 'answer', from: 'elan-captain', to: 'elan-promo', color: '#1d2751', label: 'C-12' }),
+      eff({ id: 14, kind: 'reject', from: 'elan-captain', to: 'elan-design', red: true, color: '#e95047', label: 'Zone: has led' }),
+      eff({ id: 15, kind: 'wait', from: 'elan-promo', to: 'elan-design', color: '#0fa3a3', label: 'waits' }),
+      eff({ id: 16, kind: 'signal', from: 'elan-captain', ids: ['elan-mice', 'elan-design'], color: '#1d2751', label: 'channel open' }),
+    ];
+    // one at a time, half-way through its own duration (100 ms stagger of the test policy · duration 1 ms → use t from start)
+    const texts: string[] = [];
+    for (const e of kinds) {
+      const one = createStageFx({ ...POLICY, effects: { ...POLICY.effects, durationsMs: { ...POLICY.effects.durationsMs, [e.kind]: 1000 } } });
+      const r = recorder();
+      (r.ctx as unknown as { fillText: (t: string) => void }).fillText = (t: string) => { texts.push(`${e.kind}:${t}`); r.calls.push('fillText'); };
+      one.push([e], 0);
+      expect(one.frame(r.ctx, layout(RECTS), 600, SIZE)).toBe(true);
+      expect(one.drawn()).toEqual({ [e.kind]: 1 });
+    }
+    expect(texts).toEqual([
+      'handoff:booth-v2.png', 'question:? which booth number?', 'answer:↩ C-12', 'reject:✗ Zone: has led', 'signal:◉ channel open',
+    ]);
+    // a tile gone mid-flight ends the effect at once: only the handoff has started (the rest are staggered 100 ms apart) and
+    // its receiver is gone — nothing is drawn and it leaves the queue
+    fx.push(kinds, 0);
+    const gone = recorder();
+    fx.frame(gone.ctx, layout({ 'elan-captain': RECTS['elan-captain']! }), 1, SIZE);
+    expect([fx.drawn(), fx.alive()]).toEqual([{}, 5]);
   });
 
   test('a fresh layer is idle and draws nothing', () => {
@@ -128,6 +165,24 @@ describe('Elan stage effects layer', () => {
     fx2.push([eff({ id: 2, from: 'elan-mice', to: 'elan-captain', count: 4 })], 0);
     fx2.frame(b.ctx, layout(RECTS), 300, SIZE);
     expect(b.calls.filter((c) => c === 'fillText').length).toBe(1);
+  });
+
+  test('assign chips: one per task up to grammar.assignChipsMax; the decision card is a card; shake leaves the canvas to the tile', () => {
+    const fills = (chips: number) => {
+      const fx = createStageFx(POLICY);
+      const r = recorder();
+      fx.push([eff({ id: 1, kind: 'fly', from: 'elan-captain', to: 'elan-design', label: '6 tasks', chips })], 0);
+      fx.frame(r.ctx, layout(RECTS), 400, SIZE);
+      return r.calls.filter((c) => c === 'fill').length;
+    };
+    // drawCard = glow fill + card fill + dot fill (3); every chip past the first adds one fill.
+    expect([fills(1), fills(3), fills(6)]).toEqual([3, 5, 6]);
+    const fx = createStageFx(POLICY);
+    const r = recorder();
+    fx.push([eff({ id: 2, kind: 'decision', to: 'elan-captain', red: true, color: '#e95047', label: 'send-back' }), eff({ id: 3, kind: 'shake', from: 'elan-captain', to: 'elan-design' })], 0);
+    fx.frame(r.ctx, layout(RECTS), 300, SIZE);
+    expect(r.calls.filter((c) => c === 'fillText').length).toBe(1);
+    expect(fx.drawn()).toEqual({ decision: 1, shake: 1 });
   });
 
   test('helpers keep the mock\'s geometry', () => {

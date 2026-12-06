@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOST-MAINT-WINDOW-CADENCE
+    module: src/ux-sim/sim-world/guardian/host-maint-window-cadence.ts

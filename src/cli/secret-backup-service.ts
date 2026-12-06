@@ -178,6 +178,17 @@ function signedBackup(value: unknown): EncryptedMemberBackup {
   if (!backup || typeof backup !== 'object' || Array.isArray(backup)) throw new Error('BACKUP_RESPONSE_INVALID');
   return backup as EncryptedMemberBackup;
 }
+function safeFailureSuffix(status: number, value: unknown): string {
+  const parts: string[] = [];
+  if (Number.isInteger(status) && status > 0) parts.push(String(status));
+  if (value && typeof value === 'object') {
+    const rec = value as { error?: unknown; quota?: { reason?: unknown } };
+    if (typeof rec.error === 'string' && /^[a-z0-9-]+$/.test(rec.error)) parts.push(rec.error);
+    if (typeof rec.quota?.reason === 'string' && /^[a-z0-9-]+$/.test(rec.quota.reason)) parts.push(rec.quota.reason);
+  }
+  return parts.length > 0 ? `:${parts.join(':')}` : '';
+}
+
 async function readCurrent(call: ReturnType<typeof requestContext>, identity: BackupIdentity): Promise<{
   backup: EncryptedMemberBackup; plaintext: Uint8Array;
 } | null> {
@@ -186,7 +197,7 @@ async function readCurrent(call: ReturnType<typeof requestContext>, identity: Ba
     if (identity.generation > 0) throw new Error('BACKUP_RECOVERY_DENIED');
     return null;
   }
-  if (!response.ok) throw new Error('BACKUP_REMOTE_UNAVAILABLE');
+  if (!response.ok) throw new Error(`BACKUP_REMOTE_UNAVAILABLE${safeFailureSuffix(response.status, response.value)}`);
   const backup = signedBackup(response.value);
   const { recovery, sender } = keys(identity);
   const plaintext = await decryptMemberBackup(backup, recovery,
@@ -238,7 +249,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
         'idempotency-key': randomUUID() },
       body: JSON.stringify(envelope),
     });
-    if (!response.ok) throw new Error('BACKUP_UPLOAD_FAILED');
+    if (!response.ok) throw new Error(`BACKUP_UPLOAD_FAILED${safeFailureSuffix(response.status, response.value)}`);
     const result = response.value as { id?: unknown; generation?: unknown; sha256?: unknown };
     if (!result || result.id !== identity.id || result.generation !== generation || result.sha256 !== envelope.sha256)
       throw new Error('BACKUP_RESPONSE_INVALID');
@@ -279,7 +290,7 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
 export async function statusSecretBackup(options: SecretBackupOptions, deps: SecretBackupDeps = {}): Promise<{ remote: string; generation: number | null; localGeneration: number | null }> {
   const identity = existsSync(options.identityFile) ? readIdentity(options.identityFile) : null;
   const response = await requestContext(options, deps)(endpoint);
-  if (!response.ok) throw new Error('BACKUP_REMOTE_UNAVAILABLE');
+  if (!response.ok) throw new Error(`BACKUP_REMOTE_UNAVAILABLE${safeFailureSuffix(response.status, response.value)}`);
   const body = response.value as { backups?: unknown };
   if (!body || !Array.isArray(body.backups)) throw new Error('BACKUP_RESPONSE_INVALID');
   const match = identity && body.backups.find((item: unknown) => item && typeof item === 'object'

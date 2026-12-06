@@ -15,6 +15,19 @@ panes:
   # Children (subagents · child harnesses · missions) an Elanous pane's tile keeps — the newest; older ones drop.
   children_kept: 12
 
+# DESKTOP-FIRST-SCREEN (대표 12-06 15:2x «첫 화면인데 무엇을 해야 할지 모르겠다 · 과거 맥락(브레인)을 보존해서 보여 달라»):
+# the top of the first screen = one «What do you want to do?» line (Enter = a new focus cell) and «Continue where you left
+# off» cards — the recent sessions (chats · agent panes), those waiting for the person first, each with one Resume.
+# Nothing is restored into a grid by itself: only the card the person picks opens. Older / ended ones fold under «Show N older».
+first_screen:
+  # A session counts as recent for this long after its last message / output.
+  recent_hours: 72
+  # At most this many cards per project, and in all (the rest fold under «Show N older»).
+  per_project: 3
+  max_cards: 8
+  # «What do you want to do?» starts with this launcher (picker.launchers id).
+  ask_default: eln
+
 page:
   # The page re-reads the overview this often while it is on screen (never while hidden; focus also re-reads).
   refresh_ms: 5000
@@ -28,12 +41,15 @@ strip:
 # The «New pane» chooser. Elanous is always first and always the first recommendation (대표 12-04 10:15 «엘라누스만으로 구성된
 # 것이 가장 잠재성이 높다»): it routes across the person's subscriptions itself. `provider` = the /v1/usage provider names
 # whose remaining window this launcher spends (several accounts of one provider: the one with the most left).
+# DESKTOP-FIRST-SCREEN: `resume` = the words after the command that continue the CLI's last session in that folder (its
+# context kept — «brain»); empty = the CLI cannot, Resume starts it again. `prompt_arg` = the CLI takes a first prompt as its
+# argument (the «What do you want to do?» line goes there, shell-quoted).
 picker:
   # A subscription window with less than this share left is «low»; the chooser suggests the launcher with the most left.
   low_percent: 15
   launchers:
-    - { id: eln, label: Elanous, command: eln, providers: [] }
-    - { id: claude, label: Claude Code, command: claude, providers: [claude, anthropic] }
-    - { id: codex, label: Codex, command: codex, providers: [codex] }
-    - { id: agy, label: Antigravity, command: agy, providers: [agy, gemini] }
-    - { id: shell, label: Shell, command: '', providers: [] }
+    - { id: eln, label: Elanous, command: eln, providers: [], resume: '', prompt_arg: false }
+    - { id: claude, label: Claude Code, command: claude, providers: [claude, anthropic], resume: '--continue', prompt_arg: true }
+    - { id: codex, label: Codex, command: codex, providers: [codex], resume: 'resume --last', prompt_arg: true }
+    - { id: agy, label: Antigravity, command: agy, providers: [agy, gemini], resume: '', prompt_arg: false }
+    - { id: shell, label: Shell, command: '', providers: [], resume: '', prompt_arg: false }

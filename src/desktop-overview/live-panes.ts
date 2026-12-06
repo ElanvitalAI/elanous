@@ -9,10 +9,21 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { DesktopPaneSource } from '../nexus/api/desktop-overview-route.js';
 import { loadDesktopOverviewPolicy } from '../nexus/api/desktop-overview-route.js';
 import { desktopPaneEventEnv, ensureDesktopPaneEventHost } from './pane-events-host.js';
+import { ENV_DESKTOP_TERMINAL } from '../onboarding/desktop-terminal.js';
 
-/** The environment a desktop pane's shell starts with (the pane-event wire), or null when the host cannot listen. */
-export function desktopPaneSpawnEnv(terminalId: string): Record<string, string> | null {
-  return desktopPaneEventEnv(terminalId, ensureDesktopPaneEventHost(effectiveInstanceRoot(), loadDesktopOverviewPolicy().panes.childrenKept));
+/**
+ * The environment a desktop pane's shell starts with: the desktop marker (DESKTOP-ELN-NO-SETUP — an `eln` here goes straight
+ * to its chat screen) and the pane-event wire when its host can listen.
+ */
+export function desktopPaneSpawnEnv(terminalId: string): Record<string, string> {
+  let events: Record<string, string> | null = null;
+  try { events = desktopPaneEventEnv(terminalId, ensureDesktopPaneEventHost(effectiveInstanceRoot(), loadDesktopOverviewPolicy().panes.childrenKept)); } catch { events = null; }
+  return withDesktopMarker(events);
+}
+
+/** A desktop pane's env: its event wire (when any) plus the desktop marker. Pure. */
+export function withDesktopMarker(events: Record<string, string> | null): Record<string, string> {
+  return { ...(events ?? {}), [ENV_DESKTOP_TERMINAL]: '1' };
 }
 
 export async function listDesktopPanes(): Promise<DesktopPaneSource[]> {

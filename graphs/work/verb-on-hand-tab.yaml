@@ -1,0 +1,24 @@
+# HETERO-M1-VERB-ON-HAND-TAB: invoke a cataloged verb through an els hand tab.
+graph_id: verb-on-hand-tab
+version: 1
+entry_node: hand
+terminal_nodes: [done, rework, needs-human, failed]
+terminal_status: { done: done, rework: done, needs-human: failed, failed: failed }
+nodes:
+  - node_id: hand
+    kind: agent
+    recipe: 'handler:verb-on-hand-tab'
+    max_visits: 1
+    contract:
+      inputs: [verb, workspace, runtime, ask, context, prior]
+      tools: none
+      outputs: [outcome, result, evidence, undo]
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - from: hand
+    on: outcome
+    map: { done: done, rework: rework, needs-human: needs-human, failed: failed }
+    fallback: [{ node: failed, requires: [] }]

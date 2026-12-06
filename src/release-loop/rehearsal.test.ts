@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { resourceFacts } from '../kit/resource-facts/index.js';
 import { listLoops } from '../loops/registry.js';
 import { registerReleaseCommands } from '../cli/release-cli.js';
 import { runGraph } from '../graph-runner/runner.js';
@@ -55,6 +56,8 @@ function harness(now: Date, result: LightRcResult = rc(), dirty = false) {
   };
   const deps: RehearsalDeps = {
     now: () => now, schedules: () => [schedule], hardIntervalHours: 12,
+    resourceFacts: { ...resourceFacts(), hosts: resourceFacts().hosts.map(host =>
+      host.host === 'aws1' || host.host === 'aws2' ? { ...host, paid: true, paidApproved: true } : host) },
     cloudVmAdapter,
     shardPlan: () => ({ shards: 4, testFiles: 30, gatePlanShards: 4, resources: { cpus: 16, freeBytes: 12e9, totalBytes: 24e9 }, unmeasured: null }),
     git: (args) => { gitCalls.push(args.join(' ')); return { rc: 0, stdout: args[0] === 'status' ? dirty ? ' M file.ts\n' : '' : args[0] === 'rev-parse' ? '1234567890abcdef\n' : '' }; },

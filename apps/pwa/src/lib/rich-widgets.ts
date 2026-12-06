@@ -20,6 +20,12 @@ export interface Sheet {
   totals?: string[];
   /** Per column: the totals row's value disagrees with the sum of the rows (number columns only). */
   totalsMismatch: boolean[];
+  /** How many columns the totals row was actually checked on (a number column whose totals cell is a number). 0 with a
+   *  totals row = nothing to check — never shown as «matches». */
+  totalsChecked: number;
+  /** Columns whose totals cell holds a number but whose rows are not all numbers (an edit made one text): not checked,
+   *  and the check line names them — a partial check never reads as a full «matches». */
+  totalsUnchecked: number[];
   /** Per column: the sum of the rows (number columns) — shown as «Sum» when the table has no totals row. */
   sums: Array<number | null>;
   truncated: boolean;
@@ -83,59 +89,167 @@ function columnType(values: string[]): ColumnType {
 function tidy(n: number): number { return Math.round(n * 1e6) / 1e6; }
 
 export function sheetFromText(text: string, source: SheetSource, name = source === 'tsv' ? 'table.tsv' : 'table.csv'): Sheet | null {
-  const all = parseDelimited(text.replace(/^﻿/, ''), source === 'tsv' ? '\t' : ',');
+  const all = parseDelimited(text.replace(/^\uFEFF/, ''), source === 'tsv' ? '\t' : ',');
+  return sheetFromCells(all, name);
+}
+
+/** A grid of cells (first row = header) → a sheet: the CSV/TSV reader and the workbook reader share it. */
+export function sheetFromCells(all: string[][], name: string): Sheet | null {
   if (all.length < 2) return null;
-  const width = Math.min(SHEET_MAX_COLUMNS, Math.max(...all.map((r) => r.length)));
+  const widest = Math.max(...all.map((r) => r.length));
+  const width = Math.min(SHEET_MAX_COLUMNS, widest);
   if (width < 2) return null;
   const pad = (r: string[]) => Array.from({ length: width }, (_, i) => (r[i] ?? '').trim());
   const header = pad(all[0]!);
   let body = all.slice(1).map(pad);
-  const truncated = body.length > SHEET_MAX_ROWS;
-  if (truncated) body = body.slice(0, SHEET_MAX_ROWS);
+  // Cut rows or columns → the sheet says «cut to the first rows/columns» (never a silent part of the table).
+  const truncated = body.length > SHEET_MAX_ROWS || widest > SHEET_MAX_COLUMNS;
+  if (body.length > SHEET_MAX_ROWS) body = body.slice(0, SHEET_MAX_ROWS);
   let totals: string[] | undefined;
   const last = body[body.length - 1];
   if (last && body.length > 1 && last.some((c) => TOTALS_RE.test(c))) { totals = last; body = body.slice(0, -1); }
-  const columns = header.map((h, i) => ({ name: h || `Column ${i + 1}`, type: columnType(body.map((r) => r[i]!)) }));
+  return sheetFromGrid(name, header.map((h, i) => h || `Column ${i + 1}`), body, totals, truncated);
+}
+
+/** Header + body (+ the table's own totals row) → column types, sums, and whether the totals row adds up. Edits rebuild
+ *  through here, so a changed cell re-checks the totals at once. */
+export function sheetFromGrid(name: string, header: string[], body: string[][], totals?: string[], truncated = false): Sheet {
+  const columns = header.map((h, i) => ({ name: h, type: columnType(body.map((r) => r[i] ?? '')) }));
   const sums = columns.map((c, i) => c.type === 'number'
-    ? tidy(body.reduce((acc, r) => acc + (cellNumber(r[i]!) ?? 0), 0))
+    ? tidy(body.reduce((acc, r) => acc + (cellNumber(r[i] ?? '') ?? 0), 0))
     : null);
+  let totalsChecked = 0;
+  const totalsUnchecked = totals
+    ? columns.flatMap((c, i) => (c.type !== 'number' && cellNumber(totals[i] ?? '') !== null ? [i] : []))
+    : [];
   const totalsMismatch = columns.map((c, i) => {
     if (!totals || c.type !== 'number') return false;
-    const said = cellNumber(totals[i]!);
-    return said !== null && Math.abs(said - sums[i]!) > 1e-6 * Math.max(1, Math.abs(said));
+    const raw = (totals[i] ?? '').trim();
+    const said = cellNumber(raw);
+    // A totals cell edited to words in a number column does not add up to anything: flagged, not skipped.
+    if (said === null) return raw !== '';
+    totalsChecked += 1;
+    return Math.abs(said - sums[i]!) > 1e-6 * Math.max(1, Math.abs(said));
   });
-  return { name, columns, rows: body, ...(totals ? { totals } : {}), totalsMismatch, sums, truncated };
+  return { name, columns, rows: body, ...(totals ? { totals } : {}), totalsMismatch, totalsChecked, totalsUnchecked, sums, truncated };
+}
+
+/** One cell changed (row = index into sheet.rows; a row index of -1 is the totals row) → the rebuilt sheet. */
+export function editSheet(sheet: Sheet, row: number, column: number, value: string): Sheet {
+  const header = sheet.columns.map((c) => c.name);
+  const put = (r: string[]) => r.map((c, i) => (i === column ? value.trim() : c));
+  if (row === -1) return sheetFromGrid(sheet.name, header, sheet.rows, sheet.totals ? put(sheet.totals) : undefined, sheet.truncated);
+  const rows = sheet.rows.map((r, i) => (i === row ? put(r) : r));
+  return sheetFromGrid(sheet.name, header, rows, sheet.totals, sheet.truncated);
 }
 
 /** Sort by one column (numbers as numbers, the rest by text); the totals row never moves. */
 export function sortRows(sheet: Sheet, column: number, direction: 'asc' | 'desc'): string[][] {
+  return sortOrder(sheet, sheet.rows.map((_, i) => i), column, direction).map((i) => sheet.rows[i]!);
+}
+
+/** The same sort over row indices — so an edit made in a sorted or filtered view lands on the right row. */
+export function sortOrder(sheet: Sheet, order: number[], column: number, direction: 'asc' | 'desc'): number[] {
   const type = sheet.columns[column]?.type ?? 'text';
   const sign = direction === 'asc' ? 1 : -1;
-  return [...sheet.rows].sort((a, b) => {
+  const cell = (i: number) => sheet.rows[i]?.[column] ?? '';
+  return [...order].sort((ia, ib) => {
     if (type === 'number') {
-      const x = cellNumber(a[column]!); const y = cellNumber(b[column]!);
+      const x = cellNumber(cell(ia)); const y = cellNumber(cell(ib));
       if (x === null && y === null) return 0;
       if (x === null) return 1;
       if (y === null) return -1;
       return (x - y) * sign;
     }
-    return a[column]!.localeCompare(b[column]!, undefined, { numeric: true }) * sign;
+    return cell(ia).localeCompare(cell(ib), undefined, { numeric: true }) * sign;
   });
 }
 
+/** Search the sheet: every word must appear (case ignored) in the chosen column, or anywhere in the row when
+ *  column is null. Returns the row indices kept, in order. */
+export function filterOrder(sheet: Sheet, query: string, column: number | null): number[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const all = sheet.rows.map((_, i) => i);
+  if (words.length === 0) return all;
+  return all.filter((i) => {
+    const r = sheet.rows[i]!;
+    const hay = (column === null ? r.join('\u0000') : (r[column] ?? '')).toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+/** A number column → the chart it reads as: a date column along x makes a line (over time), otherwise each row's
+ *  first text cell labels a bar. One series, so no legend; points with no number are left out (and counted). */
+export interface ChartPoint { label: string; value: number }
+export interface ChartPlan {
+  kind: 'bar' | 'line';
+  valueColumn: number;
+  labelColumn: number | null;
+  points: ChartPoint[];
+  /** Rows left out because the value cell is not a number. */
+  skipped: number;
+  /** More rows than the chart draws — it shows the first CHART_MAX_POINTS. */
+  cut: boolean;
+}
+export const CHART_MAX_BARS = 30;
+export const CHART_MAX_POINTS = 400;
+
+export function chartPlan(sheet: Sheet, rows: string[][], valueColumn: number): ChartPlan | null {
+  if (sheet.columns[valueColumn]?.type !== 'number') return null;
+  const dateColumn = sheet.columns.findIndex((c) => c.type === 'date');
+  const textColumn = sheet.columns.findIndex((c, i) => c.type === 'text' && i !== valueColumn);
+  const kind: ChartPlan['kind'] = dateColumn >= 0 ? 'line' : 'bar';
+  const labelColumn = dateColumn >= 0 ? dateColumn : textColumn >= 0 ? textColumn : null;
+  let points: ChartPoint[] = [];
+  let skipped = 0;
+  rows.forEach((r, i) => {
+    const value = cellNumber(r[valueColumn] ?? '');
+    if (value === null) { skipped += 1; return; }
+    points.push({ label: labelColumn === null ? String(i + 1) : (r[labelColumn] ?? ''), value });
+  });
+  if (kind === 'line') points.sort((a, b) => a.label.localeCompare(b.label));
+  const max = kind === 'line' ? CHART_MAX_POINTS : CHART_MAX_BARS;
+  const cut = points.length > max;
+  if (cut) points = points.slice(0, max);
+  if (points.length === 0) return null;
+  return { kind, valueColumn, labelColumn, points, skipped, cut };
+}
+
+/** Clean axis ticks from the lowest value (or 0) to the highest — 0 / 1,000 / 2,000, never 0 / 1,137 / 2,274. */
+export function niceTicks(min: number, max: number, count = 4): number[] {
+  const lo = Math.min(0, min);
+  const hi = Math.max(0, max);
+  if (hi === lo) return [lo];
+  const raw = (hi - lo) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw)!;
+  const ticks: number[] = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) ticks.push(tidy(v));
+  if (ticks[ticks.length - 1]! < hi) ticks.push(tidy(ticks[ticks.length - 1]! + step));
+  return ticks;
+}
+
+/** Axis numbers: in full under 10,000, compact above (12K · 3.4M). */
+export function compactNumber(n: number): string {
+  const a = Math.abs(n);
+  if (a < 10_000) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const [d, s] = a >= 1e9 ? [1e9, 'B'] : a >= 1e6 ? [1e6, 'M'] : [1e3, 'K'];
+  return `${n < 0 ? '-' : ''}${Number((a / (d as number)).toFixed(1))}${s}`;
+}
+
 /** The whole table as TSV — what «Copy» puts on the clipboard (pastes into Excel/Sheets as cells). */
-export function sheetToTsv(sheet: Sheet, rows: string[][] = sheet.rows): string {
+export function sheetToTsv(sheet: Sheet, rows: string[][] = sheet.rows, withTotals = true): string {
   const line = (r: string[]) => r.map((c) => c.replace(/[\t\n\r]+/g, ' ')).join('\t');
-  return [sheet.columns.map((c) => c.name), ...rows, ...(sheet.totals ? [sheet.totals] : [])].map(line).join('\n');
+  return [sheet.columns.map((c) => c.name), ...rows, ...(sheet.totals && withTotals ? [sheet.totals] : [])].map(line).join('\n');
 }
 
 /** The whole table as CSV — what «Download» saves (Excel opens it). Formula-looking cells stay text (no CSV injection). */
-export function sheetToCsv(sheet: Sheet, rows: string[][] = sheet.rows): string {
+export function sheetToCsv(sheet: Sheet, rows: string[][] = sheet.rows, withTotals = true): string {
   const cell = (c: string) => {
     const safe = /^[=+\-@]/.test(c) && cellNumber(c) === null ? `'${c}` : c;
     return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
-  return '﻿' + [sheet.columns.map((c) => c.name), ...rows, ...(sheet.totals ? [sheet.totals] : [])]
+  return '﻿' + [sheet.columns.map((c) => c.name), ...rows, ...(sheet.totals && withTotals ? [sheet.totals] : [])]
     .map((r) => r.map(cell).join(',')).join('\r\n');
 }
 

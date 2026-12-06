@@ -20,9 +20,11 @@ import { gateSourcePins } from '../../scripts/release-loop/gate-baseline-receipt
 import { preflightGateExecutionIdentity, type GatePodExecutionIdentity } from '../../scripts/release-loop/gate-radius-live.js';
 import { gateShardLedgerBatchComplete, gateShardLedgerPath, readGateShardLedger } from './gate-shard-ledger.js';
 import { gateShardsPath, readGateShards } from './gate-shards.js';
-import { createCommandCloudVmAdapter, type CloudVmAdapter } from './cloud-vm-adapter.js';
+import { createCommandCloudVmAdapter, type CloudVmAdapter, type CloudVmHost } from './cloud-vm-adapter.js';
 import { shadowedCloudVm } from '../res-policy/auto-record.js';
 import { realpathProbeSummary, runRealpathProbe, type RealpathProbeReceipt } from '../../scripts/release-loop/realpath-probe.js';
+import type { ResourceFacts } from '../kit/resource-facts/index.js';
+import { resolveHardMidTargetHost, validateRehearsalPodPoolBinding, type RehearsalHostLookupOptions } from './rehearsal-pod-pool-hosts.js';
 
 export type StepId = 'hard-mid' | 'rc-7h' | 'hard-5h' | 'rc-150m';
 export type RehearsalOutcome = 'ok' | 'regression' | 'unmeasured' | 'error' | 'no-checkout' | 'checkout-dirty' | 'superseded' | 'interrupted';
@@ -135,6 +137,8 @@ export interface RehearsalDeps {
   hardGateSpawn?: typeof spawnHardRehearsalGate;
   /** Injectable control-plane boundary; production uses release.rehearsal.cloudVmCommand. */
   cloudVmAdapter?: CloudVmAdapter;
+  resourceFacts?: ResourceFacts;
+  approvedRehearsalHosts?: readonly string[];
   shardPlan?: typeof planRehearsalShards;
   shardPlanDeps?: RehearsalShardPlanDeps;
   notify?: (text: string) => void | boolean | Promise<void | boolean>;
@@ -352,12 +356,8 @@ function hardGateShardLedgerRecordMismatch(ledgerRoot: string, gateVersion: stri
   return 'HQ shard ledger batch is incomplete';
 }
 
-function validateRehearsalPodPoolOverride(remote: string | undefined, podPool: string): void {
-  if (remote !== 'aws1') throw new Error('hard rehearsal --pod-pool override is reserved for --remote aws1');
-  const members = parsePodPool(podPool);
-  if (members.length !== 1 || members[0]?.sshHost !== 'aws1') {
-    throw new Error('hard rehearsal --pod-pool must isolate exactly one aws1 Pod member');
-  }
+export function validateRehearsalPodPoolOverride(remote: string | undefined, podPool: string, hostLookup: RehearsalHostLookupOptions = {}): void {
+  validateRehearsalPodPoolBinding(remote, podPool, hostLookup);
 }
 
 /** `release.rehearsal.remoteHost` (default msb1) — validated like `--remote`: a bad config value is a loud error, not an ssh target. */
@@ -371,12 +371,12 @@ async function runHardGate(version: string, checkout: string, sha: string, ledge
   remote?: string, graphProbe: NonNullable<RehearsalDeps['hardGateGraphPins']> = gateSourcePins,
   identityProbe: NonNullable<RehearsalDeps['hardGateIdentity']> = preflightGateExecutionIdentity,
   gateSpawn: NonNullable<RehearsalDeps['hardGateSpawn']> = spawnHardRehearsalGate,
-  podPoolOverride?: string): Promise<HardGateResult> {
+  podPoolOverride?: string, hostLookup: RehearsalHostLookupOptions = {}): Promise<HardGateResult> {
   const configuredPool = releaseLoopConfig().gatePodPool;
   if (!configuredPool) throw new Error('hard rehearsal requires release.loop.gatePodPool');
   const targetHost = remote ?? configuredRehearsalRemote();
   const selectedPool = podPoolOverride ?? configuredPool;
-  if (podPoolOverride !== undefined) validateRehearsalPodPoolOverride(targetHost, podPoolOverride);
+  if (podPoolOverride !== undefined) validateRehearsalPodPoolOverride(targetHost, podPoolOverride, hostLookup);
   const members = parsePodPool(selectedPool);
   const gateMember = members.find(member => member.sshHost === targetHost);
   if (!gateMember) {
@@ -395,7 +395,7 @@ async function runHardGate(version: string, checkout: string, sha: string, ledge
   try { expectedIdentity = identityProbe(pool, process.env, sha); if (!expectedIdentity) identityProbeError = 'selected gate execution identity unavailable'; }
   catch (error) { identityProbeError = oneLine(error instanceof Error ? error.message : String(error)); }
   if (podPoolOverride !== undefined && !expectedIdentity) {
-    const reason = identityProbeError ?? 'selected aws1 Pod execution identity unavailable';
+    const reason = identityProbeError ?? `selected ${targetHost} Pod execution identity unavailable`;
     return { outcome: 'unmeasured', commit: sha, executor: 'pod', introduced: [], preexisting: 0,
       error: reason, receiptRecord: { available: false, reason } };
   }
@@ -646,28 +646,31 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
       const { path, stamp } = claimed;
       debug.log('release.rehearsal', 'step-start', { version: plan.version, step: plan.run, outcome: 'running' });
       try {
+        const hostLookup: RehearsalHostLookupOptions = { facts: deps.resourceFacts, approvedHosts: deps.approvedRehearsalHosts };
         const cloudHostStep = plan.run === 'hard-mid' || plan.run === 'rc-7h';
         let cloudVm: CloudVmAdapter | undefined;
-        const ensureCloudVmReady = async (): Promise<void> => {
+        let activeCloudHost: string | undefined;
+        const ensureCloudVmReady = async (host: string): Promise<void> => {
           if (!cloudHostStep || cloudVm) return;
           const configured = deps.cloudVmAdapter;
           const command = configured ? undefined : releaseRehearsalConfig().cloudVmCommand;
           if (!configured && !command) throw new Error('release.rehearsal.cloudVmCommand is not configured; refusing cloud rehearsal without local fallback');
           // GUARDIAN-FINDINGS-VISIBLE: the real command adapter also writes a RES shadow pair per start/stop.
           cloudVm = configured ?? shadowedCloudVm(createCommandCloudVmAdapter(command!), 'release.rehearsal');
-          await cloudVm.start('aws1');
-          const status = await cloudVm.status('aws1');
-          if (status.state !== 'running') throw new Error(`aws1 status is ${status.state}${status.detail ? ` (${status.detail})` : ''}`);
-          debug.log('release.rehearsal', 'cloud-vm-ready', { version: plan.version, step: plan.run, host: 'aws1', state: status.state });
+          activeCloudHost = host;
+          await cloudVm.start(host as CloudVmHost);
+          const status = await cloudVm.status(host as CloudVmHost);
+          if (status.state !== 'running') throw new Error(`${host} status is ${status.state}${status.detail ? ` (${status.detail})` : ''}`);
+          debug.log('release.rehearsal', 'cloud-vm-ready', { version: plan.version, step: plan.run, host, state: status.state });
         };
-        const postponeCloudStep = async (error: unknown): Promise<RehearsalTickResult> => {
+        const postponeCloudStep = async (error: unknown, host: string): Promise<RehearsalTickResult> => {
           const reason = oneLine(error instanceof Error ? error.message : String(error));
           stamp.outcome = 'unmeasured';
-          stamp.summary = `aws1 start/readiness failed; rehearsal postponed without failover: ${reason}`;
+          stamp.summary = `${host} start/readiness failed; rehearsal postponed without failover: ${reason}`;
           stamp.endedAt = clock().toISOString();
           unlinkSync(path);
           written.push(stamp);
-          debug.log('release.rehearsal', 'cloud-vm-postponed', { version: plan.version, step: plan.run, host: 'aws1', reason });
+          debug.log('release.rehearsal', 'cloud-vm-postponed', { version: plan.version, step: plan.run, host, reason });
           try { await notify(stamp.summary); } catch { notificationFailures++; }
           return { ...plan, applied: true, stamps: written, notificationFailures };
         };
@@ -690,23 +693,24 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
               ...(leakDetail ? { detail: leakDetail } : {}) };
             if (leakStatus !== 0) throw new Error(`public export leak-check failed (rc=${leakStatus ?? 'spawn'})${leakDetail ? ` · ${leakDetail}` : ''}`);
             if (plan.run === 'hard-5h' || plan.run === 'hard-mid') {
-              const targetHost = plan.run === 'hard-mid' ? 'aws1' : opts.remote ?? configuredRehearsalRemote();
+              const hardMidResolved = plan.run === 'hard-mid' ? resolveHardMidTargetHost(opts.remote, hostLookup) : undefined;
+              const targetHost = hardMidResolved ? hardMidResolved.host : opts.remote ?? configuredRehearsalRemote();
+              if (opts.podPool !== undefined && !deps.hardGate) validateRehearsalPodPoolOverride(targetHost, opts.podPool, hostLookup);
               stamp.selection = { shards: 12, remote: targetHost };
               const hardGateRunId = stamp.hardGateRunId;
               const hardGateLog = stamp.hardGateLog;
               if (!hardGateRunId || !hardGateLog) throw new Error('hard rehearsal claim has no evidence identity');
-              // Boot aws1 before any probe/clone touches the checkout: the stopped-VM base pull
-              // failure must postpone the step here, not after a wasted probe run.
-              if (plan.run === 'hard-mid') {
-                try { await ensureCloudVmReady(); }
-                catch (error) { return await postponeCloudStep(error); }
+              // Boot the selected cloud host before the probe touches the checkout.
+              if (plan.run === 'hard-mid' && hardMidResolved?.isCloudHost) {
+                try { await ensureCloudVmReady(targetHost); }
+                catch (error) { return await postponeCloudStep(error, targetHost); }
               }
               // RELEASE-REALPATH-PROBE: walk the real cut image prebuild (clone→push probe) before the Pod gate.
               const probe = (deps.realpathProbe ?? runRealpathProbe)({ checkout, commit: stamp.sha, version: plan.version,
                 runId: hardGateRunId, pool: opts.podPool ?? releaseLoopConfig().gatePodPool });
               stamp.realpathProbe = probe;
               const hard = await (deps.hardGate ?? ((version, cwd, sha, ledger, id, host) =>
-                runHardGate(version, cwd, sha, ledger, id, host, deps.hardGateGraphPins, deps.hardGateIdentity, deps.hardGateSpawn, opts.podPool)))
+                runHardGate(version, cwd, sha, ledger, id, host, deps.hardGateGraphPins, deps.hardGateIdentity, deps.hardGateSpawn, opts.podPool, hostLookup)))
                 (plan.version, checkout, stamp.sha, root, hardGateRunId, targetHost, opts.podPool);
               const gateReceiptFailure = hard.receiptRecord?.available === true ? undefined
                 : hard.receiptRecord?.reason?.trim() || 'HQ gate receipt unavailable';
@@ -747,9 +751,11 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
               ...(shardPlan && shardPlan.shards !== LIGHT_RC_DEFAULT_SHARDS ? [`planned shard count ${shardPlan.shards} does not match the full host gate`] : []),
             ];
             const fullFallback = (plan.run === 'rc-150m' || plan.run === 'rc-7h') && fullFallbackReasons.length > 0;
+            const rcTarget = plan.run === 'rc-7h' ? resolveHardMidTargetHost(undefined, hostLookup) : undefined;
+            const rcCloudHost = rcTarget?.host;
             const selection = {
               shards: plan.run === 'rc-7h' || fullFallback ? LIGHT_RC_DEFAULT_SHARDS : opts.shards ?? shardPlan?.shards,
-              remote: plan.run === 'rc-7h' ? 'aws1' : opts.remote,
+              remote: rcCloudHost ?? opts.remote,
               ...(plan.run === 'rc-7h' ? { rehearsalCloudHost: true } : {}),
               ...(fullFallback ? { fullFallback: { reason: [...new Set(fullFallbackReasons)].join('; '),
                 ...(shardPlan ? { plannedShards: shardPlan.shards } : {}) } } : {}),
@@ -768,9 +774,10 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
               return { ...plan, applied: true, stamps: written, notificationFailures };
             }
             const regressionFiles: string[] = [];
-            if (plan.run === 'rc-7h') {
-              try { await ensureCloudVmReady(); }
-              catch (error) { return await postponeCloudStep(error); }
+            if (rcTarget && !rcTarget.isCloudHost) throw new Error('rc-7h requires an approved paid cloud gate host');
+            if (plan.run === 'rc-7h' && rcCloudHost) {
+              try { await ensureCloudVmReady(rcCloudHost); }
+              catch (error) { return await postponeCloudStep(error, rcCloudHost); }
             }
             const result = await (deps.lightRc ?? ((version, cwd, selected, runId) => runLightRc(version, { ledgerRoot: root, head: stamp.sha, ...selected,
               ...(runId ? { graphRunId: runId } : {}), rehearsalTui: true, log: (line) => {
@@ -828,17 +835,17 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
             }
           }
         }
-        if (cloudVm && plan.run === 'rc-7h' && stamp.outcome === 'ok' && stamp.result?.hostReceiptPersisted === true) {
+        if (cloudVm && activeCloudHost && plan.run === 'rc-7h' && stamp.outcome === 'ok' && stamp.result?.hostReceiptPersisted === true) {
           try {
-            await cloudVm.stop('aws1');
-            const status = await cloudVm.status('aws1');
-            debug.log('release.rehearsal', 'cloud-vm-stopped', { version: plan.version, step: plan.run, host: 'aws1', state: status.state });
-            if (status.state !== 'stopped') throw new Error(`aws1 stop was not confirmed (state=${status.state})`);
+            await cloudVm.stop(activeCloudHost as CloudVmHost);
+            const status = await cloudVm.status(activeCloudHost as CloudVmHost);
+            debug.log('release.rehearsal', 'cloud-vm-stopped', { version: plan.version, step: plan.run, host: activeCloudHost, state: status.state });
+            if (status.state !== 'stopped') throw new Error(`${activeCloudHost} stop was not confirmed (state=${status.state})`);
           } catch (error) {
             const reason = oneLine(error instanceof Error ? error.message : String(error));
-            stamp.summary = oneLine(`${stamp.summary ?? 'rc-7h completed'} · aws1 stop failed (measurement retained): ${reason}`);
-            debug.log('release.rehearsal', 'cloud-vm-stop-warning', { version: plan.version, step: plan.run, host: 'aws1', reason });
-            try { await notify(`aws1 stop failed after completed rehearsal measurement; receipt retained: ${reason}`); }
+            stamp.summary = oneLine(`${stamp.summary ?? 'rc-7h completed'} · ${activeCloudHost} stop failed (measurement retained): ${reason}`);
+            debug.log('release.rehearsal', 'cloud-vm-stop-warning', { version: plan.version, step: plan.run, host: activeCloudHost, reason });
+            try { await notify(`${activeCloudHost} stop failed after completed rehearsal measurement; receipt retained: ${reason}`); }
             catch { notificationFailures++; }
           }
         }

@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { listCoordEvents, type CoordEvent } from '../../context-bus/coord-events.js';
 import { DecisionLedger } from '../../decisions/decision-ledger.js';
@@ -103,4 +103,16 @@ export function runSecretExposureScanCli(argv: readonly string[] = process.argv.
 
 if (import.meta.main) {
   runSecretExposureScanCli();
+}
+
+/** GUARDIAN-PULSE-BUDGET: a slow read run at most every `everyMs` — the last good result is kept in `path` (written atomically) and
+ *  served between runs · a failed run (null) serves the last result, or [] when none was ever written. Never throws. */
+export function cachedScan<T>(path: string, nowMs: number, everyMs: number, run: () => T[] | null): T[] {
+  let last: { at: number; rows: T[] } | null = null;
+  try { const j = JSON.parse(readFileSync(path, 'utf8')) as { at?: number; rows?: T[] }; if (typeof j.at === 'number' && Array.isArray(j.rows)) last = { at: j.at, rows: j.rows }; } catch { last = null; }
+  if (last && nowMs - last.at < everyMs) return last.rows;
+  const rows = run();
+  if (rows === null) return last?.rows ?? [];
+  try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(`${path}.tmp`, JSON.stringify({ at: nowMs, rows })); renameSync(`${path}.tmp`, path); } catch { /* served once, read again next pulse */ }
+  return rows;
 }

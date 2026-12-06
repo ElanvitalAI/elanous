@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { loadReviewHostCapsPolicy, reviewCapsOf, type ReviewHostCapsPolicy, type ReviewHostIn } from './index.js';
+import { loadOfficialReviewCapRange, loadReviewHostCapsPolicy, reviewCapsOf, type ReviewHostCapsPolicy, type ReviewHostIn } from './index.js';
 
 const seatState = (): string => (require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')).seatStateRoot();
 export const resolveSeatPath = (p: string, seat = seatState()): string => p.replace('{seatState}', seat);
@@ -45,7 +45,9 @@ export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot()): Review
 }
 
 /** Raise one host's review cap from → to (compare-and-swap on POOL-CAPS · then caps-sync for that host · revert on failure). */
-export function liveSetReviewHostCap(host: string, from: number, to: number, policy: ReviewHostCapsPolicy, deps: { sync?: (host: string) => { rc: number | null; line: string } } = {}): { ok: boolean; line: string } {
+export function liveSetReviewHostCap(host: string, from: number, to: number, policy: ReviewHostCapsPolicy, deps: { sync?: (host: string) => { rc: number | null; line: string }; gateRange?: { readonly min: number; readonly max: number } } = {}): { ok: boolean; line: string } {
+  const gate = deps.gateRange ?? loadOfficialReviewCapRange();
+  if (to < gate.min || to > gate.max) return { ok: false, line: `${host} review cap ${to} outside official gate range ${gate.min}..${gate.max}` };
   const file = resolveSeatPath(policy.poolCapsFile);
   const swap = (want: number, put: number): string | null => {
     const doc = readJson(file) as Record<string, unknown> | null;

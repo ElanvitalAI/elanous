@@ -83,6 +83,10 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # The loss is split in the KPI file's facet: idle-with-work → DSP (assign) · stalled → RUN-DOCTOR · ready cells no idle hand
   # can take → GUARDIAN (supply · never lowers the ratio). 0.8 = 제안값(대표 확정 전) — 5 손 중 1 손 넘게 잃으면 미달.
   working_hands_ratio_min: 0.8
+  # FLEET-YIELD-KPI: capsule runs → PRs over 3 h (12-06 baseline 5/78 = 0.06 · spot capsules 0.33) · PRs queued per 30 min
+  # (대표 12-06 «op_branches_new ≥ 15 / 30분» for 30→50 lands/h)
+  fleet_goals_to_pr_ratio_min: 0.3
+  fleet_prs_30m_min: 15
   blocked_hands_max: 0   # STUCK-HAND-DETECTION (대표 12-01): hands waiting on someone (✋ · work block · blocked screen) — target 0
   blocked_hands_incident_min: 30   # … a hand waiting this long → one incident per awaited owner (blocked-hands:<owner>)
   hand_switch_p50_max_min: 3     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x «작업 완료 뒤 다음 배정이 빠르게 안 된다»): hand-off (PR ready ⊕ green receipt · block) → the same hand's next claim, p50
@@ -151,6 +155,10 @@ kpis:
   - { name: working_hands_ratio, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
   - { name: hand_switch_p50_min, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
   - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
+  # FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게»): the fleet conductor's implement funnel (its report node
+  # writes fleet-yield.json here · top_drops = the classes its autopsy acts on: salvage→repair · split · infra requeue)
+  - { name: fleet_goals_to_pr_ratio, tier: info, at_least: $policies.fleet_goals_to_pr_ratio_min, unit: "비율", from: { file: fleet-yield.json, path: kpi.goals_to_pr_ratio } }
+  - { name: fleet_prs_30m, tier: info, at_least: $policies.fleet_prs_30m_min, unit: "PR", from: { file: fleet-yield.json, path: kpi.prs_short } }
   - { name: assign_to_pr_45m_ratio, tier: info, at_least: $policies.assign_to_pr_45m_ratio_min, unit: "비율", source: pending, note: "배정 → 45분 안 PR 비율 · 측정원 없음(DSP-LESSON-FILTER-DIRECT-ASSIGN 후속)" }
 done_when:
   - "idle_hands_with_ready_cells == 0 for one tick"
@@ -238,11 +246,11 @@ voice:   # tier ③ — one LLM turn only when spoken to (role router · coordin
   model: brain-high-voice
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
-  per_hour_max: 6
+  per_hour_max: 30  # DSP-INBOX-BACKLOG-38: 6 -> 30 — a tick can answer a whole 38-mail backlog (super_turns_factor is 1, not x2)
 memory:
   knowhow: knowhow.md
 budget:
-  llm_turns_per_hour: 6   # the voice · the brain has its own budget (elan.brain.per_hour_max)
+  llm_turns_per_hour: 6   # the voice · the brain has its own budget (elan.brain.per_hour_max) · voice.per_hour_max stays the inbox cap
 levels:
   start: live
   values: [live, L1, shadow, off]

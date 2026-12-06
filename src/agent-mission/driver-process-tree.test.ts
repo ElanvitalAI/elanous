@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawn } from 'node:child_process';
+import { terminateGraceMs } from '../shell-primitive/terminate-tree.js';
 import { terminateMissionProcessTree } from './driver.js';
 
 const table = () => execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' });
@@ -30,24 +31,28 @@ const running = (pid: number) => {
 };
 
 describe('terminateMissionProcessTree', () => {
-  test('snapshots nested descendants, terminates children before parent, and kills only survivors after two seconds', async () => {
+  test('snapshots nested descendants, terminates children before parent, and kills only survivors after the policy grace', async () => {
     const sent: Array<[number, string | number]> = [];
     const alive = new Set([10, 11, 12, 13]);
+    let clock = 0;
     let waited = 0;
-    await terminateMissionProcessTree(10, {
+    const esrch = () => Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    const pids = await terminateMissionProcessTree(10, {
       processTable: () => '10 1\n11 10\n12 11\n13 10\n44 99\n',
       signal: (pid, signal) => {
         sent.push([pid, signal]);
-        if (!alive.has(pid)) throw new Error('ESRCH');
-        if (signal === 'SIGTERM' && pid !== 12) alive.delete(pid);
+        if (!alive.has(pid)) throw esrch();
+        if (signal === 'SIGKILL' || (signal === 'SIGTERM' && pid !== 12)) alive.delete(pid);
       },
-      wait: async (ms) => { waited = ms; expect(sent.map(([pid]) => pid)).toEqual([12, 11, 13, 10]); },
+      now: () => clock,
+      wait: async (ms) => { clock += ms; waited += ms; },
     });
-    expect(waited).toBe(2000);
-    expect(sent).toEqual([
-      [12, 'SIGTERM'], [11, 'SIGTERM'], [13, 'SIGTERM'], [10, 'SIGTERM'],
-      [12, 0], [12, 'SIGKILL'], [11, 0], [13, 0], [10, 0],
-    ]);
+    expect(pids).toEqual([12, 11, 13, 10]);
+    expect(sent.filter(([, s]) => s === 'SIGTERM').map(([pid]) => pid)).toEqual([12, 11, 13, 10]);
+    expect(sent.filter(([, s]) => s === 'SIGKILL').map(([pid]) => pid)).toEqual([12]);
+    expect(sent.some(([pid]) => pid === 44)).toBe(false); // not in the tree: never signalled
+    // The whole wait is the policy grace (graphs/policies/process-terminate.yaml): 12 is gone right after its SIGKILL.
+    expect(waited).toBe(terminateGraceMs('agent-mission'));
   });
 
   test('a real shell with a TERM-resistant child leaves neither the root nor its descendant running', async () => {

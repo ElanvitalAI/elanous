@@ -27,6 +27,14 @@ import type { StageContext } from './stages/context.js';
 import type { StageOutput, StagePrior } from './stages/envelope.js';
 import { runImplementStage, type ImplementStageAsk, type ImplementStageResult } from './stages/implement.js';
 import {
+  runMainSyncStage,
+  runRegateStage,
+  type MainSyncStageAsk,
+  type MainSyncStageResult,
+  type RegateStageAsk,
+  type RegateStageResult,
+} from './stages/main-sync.js';
+import {
   runMergeStage,
   runOpenPrStage,
   type MergeStageAsk,
@@ -10187,6 +10195,24 @@ export async function executeOrchestratorImplementStage(
   prior: StagePrior = {} as StagePrior,
 ): Promise<StageOutput<ImplementStageResult>> {
   return runImplementStage({ ask, context, prior });
+}
+
+/** W3 3c main-sync stage bridge (`SI-STAGE-MAINSYNC-REGATE`). */
+export async function executeOrchestratorMainSyncStage(
+  ask: MainSyncStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<MainSyncStageResult>> {
+  return runMainSyncStage({ ask, context, prior });
+}
+
+/** W3 3c post-sync regate stage bridge (`SI-STAGE-MAINSYNC-REGATE`). */
+export async function executeOrchestratorRegateStage(
+  ask: RegateStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<RegateStageResult>> {
+  return runRegateStage({ ask, context, prior });
 }
 /** W3 3d open-pr stage bridge (`SI-STAGE-OPENPR-MERGE`). */
 export async function executeOrchestratorOpenPrStage(

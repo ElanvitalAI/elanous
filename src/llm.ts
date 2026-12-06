@@ -10780,6 +10780,7 @@ export async function streamLLMWithTools(
         explorationRejectionCount = 0;
         if (synthesisRejectionCount >= 2) {
           hardStopText = buildIgnoredSynthesisNotice('budget');
+          hardStopReason = 'tool-budget-exhausted';
         }
       }
     }
@@ -12459,6 +12460,9 @@ export async function streamLLMWithTools(
             : 'unknown',
         });
       }
+      if (hardStopReason === 'tool-budget-exhausted' && synthesizedText === null && !opts.signal?.aborted) {
+        opts.onToolBudgetExhausted?.();
+      }
       emitTurnComplete(finalText);
       return finalText;
     }
@@ -12646,6 +12650,9 @@ export async function streamLLMWithTools(
         ? 'failed'
         : 'skipped',
   });
+  if (loopTermination === 'budget-exhausted' && synthesizedText === null && !opts.signal?.aborted) {
+    opts.onToolBudgetExhausted?.();
+  }
   emitTurnComplete(finalText);
   return finalText;
 }

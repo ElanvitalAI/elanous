@@ -1,0 +1,34 @@
+graph_id: resource-ledger-compact
+version: 1
+# RESOURCE-LEDGER-COMPACT (12-06 · 132 MB resource ledger read whole inside the one ledger lock by every grant and world write) —
+# the guardian rolls allocations closed long ago into archive segments. Numbers: graphs/policies/resource-ledger-compact.yaml.
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = compact · gate = done/failed.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Resource ledger compaction — closed allocations past retention → archive segment
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every hour: when the live resource ledger is above min_bytes, every row of an allocation closed (release · reclaim) more than
+    retain_closed_alloc_hours ago moves, byte for byte, to {stateRoot}/resource-ledger/archive/events-<time>.jsonl. The read is
+    outside the lock; the lock is held only to copy the rows appended meanwhile and rename. Report = resource-ledger/compact.json.
+  owner: GUARDIAN
+  trigger:
+    cron: '27 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/resource-ledger/compact.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: compact
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: compact, kind: agent, recipe: 'cmd:resource-ledger-compact', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: compact, on: outcome, map: { ok: done, error: failed } }

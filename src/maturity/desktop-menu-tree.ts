@@ -197,13 +197,13 @@ export interface DesktopChatGroup<S> {
 /**
  * Chats, multi-project: one group per project (projects with the newest conversation first, then by name), then «No
  * project». A session that names a project the list does not know goes to «No project». Sessions keep their given order.
- * The «No project» group is left out when it is empty; a project with no conversation yet still shows (it is the project).
+ * The «No project» group is left out when it is empty unless the caller has unassigned terminals; a project with no conversation yet still shows (it is the project).
  */
 export function groupChatsByProject<S extends { projectId?: string; lastTurnAt: string }>(
   tree: DesktopMenuTree,
   sessions: readonly S[],
   projects: readonly DesktopProjectFacts[],
-  context: Pick<DesktopMenuContext, 'advanced'>,
+  context: Pick<DesktopMenuContext, 'advanced'> & { includeNoProject?: boolean },
 ): DesktopChatGroup<S>[] {
   const known = new Map(projects.map((project) => [project.id, project]));
   const byProject = new Map<string, S[]>();
@@ -226,6 +226,6 @@ export function groupChatsByProject<S extends { projectId?: string; lastTurnAt: 
         apps: desktopEntryShown(slot, { ...context, projectDeploysTo: deploysTo }) ? { label: slot.label, route: slot.route } : null,
       };
     });
-  if (loose.length > 0) groups.push({ project: null, label: tree.chats.noProjectLabel, sessions: loose, apps: null });
+  if (loose.length > 0 || context.includeNoProject) groups.push({ project: null, label: tree.chats.noProjectLabel, sessions: loose, apps: null });
   return groups;
 }

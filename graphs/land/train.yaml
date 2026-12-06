@@ -30,6 +30,7 @@ entry_node: intake
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: intake, kind: observe, recipe: 'handler:land-train-intake', max_visits: 1 }
+  - { node_id: verify-receipts, kind: gate, recipe: 'handler:land-train-verify-receipts', max_visits: 1 }
   - { node_id: adapt, kind: agent, recipe: 'handler:land-train-adapt', max_visits: 1 }
   - { node_id: review, kind: judge, recipe: 'handler:land-train-review', max_visits: 1 }
   - node_id: route
@@ -105,7 +106,8 @@ nodes:
   - { node_id: idle, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: intake, on: outcome, map: { ok: adapt, fail: failed } }
+  - { from: intake, on: outcome, map: { ok: verify-receipts, fail: failed } }
+  - { from: verify-receipts, on: outcome, map: { ok: adapt, fail: failed } }
   - { from: adapt, on: outcome, map: { ok: review, fail: failed } }
   - { from: review, on: outcome, map: { ok: route, fail: failed } }
   - { from: route, on: outcome, map: { compose: compose, idle: idle, failed: failed, hitl: failed } }

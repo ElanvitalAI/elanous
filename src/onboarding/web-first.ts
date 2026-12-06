@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { insideDesktopTerminal } from './desktop-terminal.js';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { hostname, networkInterfaces, userInfo } from 'node:os';
@@ -148,6 +149,8 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
   // DEMO-ZEROBASE-FIXES: an eln tab inside els is driven by `els send`, which a line prompt refuses (no paste mode).
   // There the chooser would be a dead end, so terminal setup goes on without asking.
   if (env.ELANOUS_ELS_PANE) { observe('fallback', 'els-pane'); return 'fallback'; }
+  // DESKTOP-ELN-NO-SETUP: inside the desktop app (which already holds the web app) — no chooser, straight on.
+  if (insideDesktopTerminal(env)) { observe('fallback', 'desktop-pane'); return 'fallback'; }
   const ssh = !!(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
   const noDisplay = !!browserUnavailableReason(env, deps.browserPlatform ?? process.platform);
   const isHeadless = (deps.isHeadless ?? (() => isHeadlessEnv(env)))();

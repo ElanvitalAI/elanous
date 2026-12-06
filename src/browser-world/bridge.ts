@@ -11,6 +11,7 @@
 // judge = consent mode per verb (none · once · each · card) + the daemon's own tool refusals · repair/hand-off = needs-input /
 // needs-consent / a pending step card the person answers anywhere; an unavailable daemon says how to start it.
 
+import type { CursorStatus, CursorTarget } from '../browser-shared/browser-agent-cursor.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -150,6 +151,15 @@ export class WorldBridge {
     const card = this.ledger.card(cardId);
     const ctx = card?.ctx ?? { url: '', title: '' };
     if (!res.ok) return this.refuse({ verb: card?.verb ?? 'card', ctx }, res.reason, 'card-closed');
+    if (res.card.manualBrowserAction) {
+      const text = answer === 'approve' ? 'Approved. Complete this action in the browser tab.' : 'Declined. The browser action was canceled.';
+      const receipt = this.ledger.record({
+        surface: this.o.surface, kind: 'decide', action: res.card.verb, url: ctx.url, title: ctx.title,
+        input: ctx.input ?? '', status: answer === 'approve' ? 'ok' : 'declined', result: text, ms: 0, card: cardId,
+      });
+      this.ledger.linkCardReceipt(cardId, receipt.id);
+      return { status: answer === 'approve' ? 'ok' : 'refused', text, receipt };
+    }
     const verb = this.verb(res.card.verb);
     if (!verb) return this.refuse({ verb: res.card.verb, ctx }, `the action «${res.card.verb}» is no longer declared`, 'unknown-verb');
     let out: WorldOutcome;
@@ -164,13 +174,24 @@ export class WorldBridge {
     return out;
   }
 
+  requestBrowserConfirmation(action: 'click' | 'type', selector: string, target: CursorTarget, page: Pick<PageContext, 'url' | 'title'>) {
+    const verb = action === 'click' ? 'click' : 'submit';
+    const card = this.ledger.raiseCard({
+      surface: this.o.surface, verb, manualBrowserAction: true,
+      question: 'Do you want to complete this action in the browser?',
+      detail: `${verb} · ${target.label || selector}`.slice(0, this.o.policy.receipts.inputChars),
+      ...page, ctx: { ...page, input: selector },
+    });
+    return { cardId: card.id, ...stepCardView(card) };
+  }
+
   /** A plain browser action (open · click · type · snapshot · screenshot · navigate · …) → one receipt. */
-  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string }): StepReceipt {
+  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursor?: CursorStatus; card?: string }): StepReceipt {
     const kind = a.action === 'snapshot' || a.action === 'screenshot' || a.action === 'tabs' || a.action === 'state' ? 'read' : 'act';
     return this.ledger.record({
       surface: this.o.surface, kind, action: a.action, url: a.url, title: a.title, input: a.input ?? '',
-      status: a.ok ? 'ok' : a.code === 'refused' || a.code === 'not-shared' || a.code === 'human-space' ? 'refused' : 'failed',
-      result: a.result, ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),
+      status: a.card ? 'waiting' : a.ok ? 'ok' : a.code === 'refused' || a.code === 'not-shared' || a.code === 'human-space' ? 'refused' : 'failed',
+      result: a.result, ...(a.cursor ? { cursor: a.cursor } : {}), ...(a.card ? { card: a.card } : {}), ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),
     });
   }
 

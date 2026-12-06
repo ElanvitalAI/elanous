@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COPILOT-CHECKS-LIGHT-UP": {
+      "expect": "green",
+      "reason": "A real conductor run (G3, one flawed first try) through the bridge: the checklist shows as soon as the checks are agreed with every check not checked yet and no sweep; round 1 lights what passed and keeps the failed check; the last round lights every check; the stage sweeps once per round; the stage's captain checklist and the Work board's Review checklist are the same list at every page, with the checks' own labels.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

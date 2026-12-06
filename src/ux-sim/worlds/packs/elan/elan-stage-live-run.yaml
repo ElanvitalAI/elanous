@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-STAGE-LIVE-RUN
+    module: src/ux-sim/sim-world/elan/elan-stage-live-run.ts

@@ -15,5 +15,5 @@ verbs: {}
 capabilities: []
 tools: []
 judges:
-  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1", envelopes: true }
 examples: []

@@ -57,10 +57,10 @@ export const FEATURE_MATURITY = {
   },
   // Canonical CLI command names only; aliases inherit their command's grade.
   cliRoot: {
-    turn: 'beta', pulse: 'beta', brain: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
+    turn: 'beta', pulse: 'beta', brain: 'beta', grant: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
     where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
     pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
-    research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
+    research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', pipeline: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
     control: 'beta', resources: 'beta', train: 'beta', hooks: 'beta', setup: 'stable', start: 'stable',
     grounding: 'beta', graph: 'beta', def: 'beta', loop: 'stable', land: 'beta', resource: 'beta', card: 'stable', 'launch-head': 'beta',
     a2a: 'beta', plugin: 'stable', make: 'beta', skills: 'beta', connect: 'beta', import: 'beta',
@@ -74,7 +74,7 @@ export const FEATURE_MATURITY = {
     provider: 'stable', 'provider:set': 'beta', 'provider:restore': 'beta',
     'provider:rotate': 'beta', 'provider:use': 'beta', 'status-bar': 'beta', statusline: 'beta',
     schedule: 'beta', guardian: 'beta', review: 'beta', res: 'beta', intake: 'beta', logs: 'stable', retro: 'beta', ad: 'beta', docs: 'beta', secret: 'beta',
-    decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', copilot: 'beta', hosts: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
+    decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', copilot: 'beta', hosts: 'beta', body: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
     env: 'beta', 'agent-mission': 'beta', mission: 'beta', dev: 'beta', keys: 'beta', finance: 'beta',
     config: 'stable', tasks: 'stable', brief: 'beta', 'burst-board': 'beta', 'workers-board': 'beta', demo: 'beta', orchestrate: 'beta', notify: 'beta', away: 'beta', labels: 'beta', msg: 'beta', autopilot: 'beta', announce: 'beta', commitment: 'beta', ask: 'stable', do: 'beta', q: 'beta', 'shell-init': 'beta',
     onboarding: 'beta', login: 'stable', session: 'beta', chat: 'stable', repl: 'stable',

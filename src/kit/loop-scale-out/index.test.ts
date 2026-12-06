@@ -46,6 +46,10 @@ describe('agent.yaml scale: block & loop-scale-out kit', () => {
       perHost: 4,
       shardBy: 'cell+head',
       leaseTtlMin: 2,
+      retryMax: 2,
+      retryBackoffMin: 10,
+      parkMin: 240,
+      elan: { template: 'scale-capsule-task', kinds: ['judge-candidate', 'e4-run'] }, // ELAN-CAPSULE-TASK
     });
   });
 

@@ -8,11 +8,13 @@
 //   rm <host> --reason r                            remove (state removed · row kept · retire=never)
 //   restore <host> --reason r                       back to active
 //   proposals [--host h] [--json]                   proposal / refusal rows (what GUARDIAN reviews)
-//   reconcile [--apply] [--json]                    GUARDIAN: registry ↔ cloud census drift (safe heals applied with --apply)
+//   reconcile [--apply] [--json]                    GUARDIAN: registry ⊕ power ↔ cloud census drift (safe heals · power rows with --apply)
+//   record <host> --state <change> --reason r       HOST-CHANGE-RECORD: one machine change (host-change-cli.ts) · changes · react
 //   topics [--json]                                 the YAML topics with the hosts each selector picks now
 // Writers: host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian). Anyone else's write lands as a proposal (exit 4).
 import type { Command } from 'commander';
 import type { HostOp, HostWrite, HostWritePlan } from './host-registry.js';
+import { registerHostChangeCommands } from './host-change-cli.js';
 
 const collect = (v: string, prev: string[] = []): string[] => [...prev, ...v.split(/[\s,]+/u).filter(Boolean)];
 const writer = (o: { by?: string }): string => o.by ?? process.env.ELANOUS_ACTOR ?? process.env.ELANOUS_TRACK ?? 'OP';
@@ -93,22 +95,12 @@ export function registerHostSubcommands(world: Command): void {
       console.log(rows.length ? rows.map(p => `${p.at} ${p.by} ${p.op} ${p.host} ${p.result} — ${p.why}`).join('\n') : 'no proposals');
     });
 
-  host.command('reconcile').description('GUARDIAN: registry ↔ cloud census (aws · gcp) drift · --apply applies the safe heals as loop:guardian')
-    .option('--apply', 'apply safe heals and record proposals (the reconcile graph passes it)').option('--json')
-    .action(async (o: { apply?: boolean; json?: boolean }) => {
-      const hr = await import('./host-registry.js');
-      const { spawnSync } = await import('node:child_process'); const { elanousCliArgv } = await import('../instance/cli-bin.js');
-      // escalate_to = CROWN: the OP door relays a 대표 review card by Telegram (OPS rule «[OP · 대표 검토 요청]»).
-      const escalate = (body: string): boolean => { const [cmd, ...pre] = elanousCliArgv(); const r = spawnSync(cmd!, [...pre, 'msg', 'post', '--from', 'GUARDIAN', '--to', 'OP', '--kind', 'coord', '--body', body], { encoding: 'utf8', timeout: 30_000 }); return !r.error && r.status === 0; };
-      const rep = await hr.reconcileClouds({ apply: !!o.apply, escalate });
-      if (o.json) { console.log(JSON.stringify(rep)); }
-      else {
-        console.log(`reconcile · measured ${rep.measured.join(',') || '-'} · unavailable ${rep.unavailable.join(',') || '-'} · drift ${rep.drift.length} · applied ${rep.applied.length} · proposed ${rep.proposed.length}`);
-        for (const d of rep.drift) console.log(`  ${d.kind} ${d.host} (${d.provider})${d.safe ? ' [safe]' : ''} — ${d.detail}`);
-      }
-      // Outcome line for the graph node: fail only when nothing was measured or a self-heal failed.
-      process.exitCode = rep.measured.length === 0 || rep.unavailable.length > 0 || rep.escalations.some(e => e.includes('self-heal failed')) || rep.escalationFailures.length > 0 ? 1 : 0;
-    });
+  host.command('reconcile').description('GUARDIAN: registry ⊕ power ↔ cloud census (aws · gcp) drift · --apply applies the safe heals, records power drift and reacts as loop:guardian')
+    .option('--apply', 'apply safe heals and record proposals / power rows (the reconcile graph passes it)').option('--json')
+    .action(async (o: { apply?: boolean; json?: boolean }) => (await import('./host-change-cli.js')).runReconcile(o));
+
+  // HOST-CHANGE-RECORD: record · changes · react (src/resource-ledger/host-change-cli.ts · also `eln guardian vm …`).
+  registerHostChangeCommands(host);
 
   host.command('topics').description('YAML topics (graphs/policies/host-registry.yaml) with the hosts each selector picks now').option('--json')
     .action(async (o: { json?: boolean }) => {

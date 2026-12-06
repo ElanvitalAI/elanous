@@ -18,7 +18,18 @@ export type TileStatus = 'joining' | 'idle' | 'running' | 'needs-you' | 'rework'
 export type StagePhase = 'chat' | 'bloomed' | 'dissolved';
 export type EffectKind =
   | 'goal' | 'bloom' | 'join' | 'crown' | 'fly' | 'pulse' | 'flash' | 'ripple' | 'ask' | 'reply' | 'checks' | 'beam'
-  | 'divide' | 'autopsy' | 'shelf' | 'done' | 'collapse';
+  | 'divide' | 'autopsy' | 'shelf' | 'done' | 'collapse' | 'decision' | 'shake'
+  // Elan ↔ Elan interactions (ELAN-STAGE-UX §8a · 대표 12-06 18:0x «엘란 사이에 인터랙션이 잘 보여야»): each comes only from a line's from/to.
+  | 'handoff' | 'question' | 'answer' | 'reject' | 'wait' | 'signal';
+
+/** Every effect kind, in the order of graphs/policies/elan-stage.yaml `grammar.kinds` (ELAN-STAGE-UX §8 정식화). */
+export const EFFECT_KINDS: readonly EffectKind[] = [
+  'goal', 'bloom', 'join', 'crown', 'fly', 'pulse', 'flash', 'ripple', 'ask', 'reply', 'checks', 'beam', 'divide', 'autopsy', 'shelf',
+  'done', 'collapse', 'decision', 'shake', 'handoff', 'question', 'answer', 'reject', 'wait', 'signal',
+];
+
+/** The interaction kinds (§8a): an Elan ↔ Elan line with from/to → one of these (assign keeps its `fly` card). */
+export const INTERACTION_KINDS: readonly EffectKind[] = ['fly', 'handoff', 'question', 'answer', 'reject', 'wait', 'signal'];
 
 export interface StagePolicy {
   readonly tiles: { membersMax: number; focusKeys: number; lastLineMax: number; tickerMax: number; progress: { start: number; step: number; cap: number } };
@@ -33,6 +44,25 @@ export interface StagePolicy {
   /** The stage ⇄ Work link (graphs/policies/elan-stage.yaml `link`). */
   readonly link: { sideMinWidthPx: number; sideWidthPct: number; flashMs: number; embedQuery: Readonly<Record<string, string>> };
   readonly colors: { fail: string; ask: string; ok: string; doctor: string; down: string; captainGlow: string; fallback: string };
+  /** The visual grammar's switches and its DOM motions (graphs/policies/elan-stage.yaml `grammar` · ELAN-STAGE-UX §8). */
+  readonly grammar: {
+    kinds: Readonly<Record<EffectKind, boolean>>;
+    petals: { fromScale: number; staggerMs: number };
+    foldBack: { toScale: number };
+    shake: { px: number };
+    assignChipsMax: number;
+    decisionLabelMax: number;
+    summaryChipsMax: number;
+    /** Elan ↔ Elan interactions (§8a): which signal.sent `kind`s are a question · an answer · a wait, and the text caps. */
+    interactions: {
+      timelineMax: number;
+      wiresMax: number;
+      labelMax: number;
+      questionKinds: readonly string[];
+      answerKinds: readonly string[];
+      waitKinds: readonly string[];
+    };
+  };
   /** The node kind table of the Work board (graphs/policies/work-canvas.yaml board.kinds · board.toolKind). */
   readonly nodeKinds: { kinds: readonly string[]; toolKind: Readonly<Record<string, string>> };
 }
@@ -68,6 +98,43 @@ export interface StageTile {
   readonly seq: number;
 }
 
+/** One check of the shared checklist (see StageEffect.items). */
+export interface StageCheckItem { readonly id?: string; readonly label: string; readonly ok: boolean | null; readonly detail?: string | null }
+
+/** The identity of a check on every checklist (stage · Work board): its id, else its label. */
+export function checkKey(c: { readonly id?: string | null; readonly label: string }): string {
+  return c.id ?? `label:${c.label}`;
+}
+
+/** Pure: the checks one organ line carries, in the ONE checklist shape — every line kind that speaks of checks folds here, so
+ *  the stage and the Work board read them the same way: `consistency-check` (checks[] · the copilot bridge, the KD replay) ·
+ *  `checks.declared` (ELAN-STAGE-LIVE-RUN mission folder: every check, not checked yet) · `check.result` (one check's result).
+ *  null = the line is not about checks. */
+export function checkItemsOf(line: { readonly type?: unknown; readonly [k: string]: unknown }): StageCheckItem[] | null {
+  const s = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+  const item = (c: Record<string, unknown>, id: unknown, okRaw: unknown): StageCheckItem => {
+    const label = s(c.label) ?? s(id) ?? 'check';
+    const detail = s(c.detail);
+    return { id: checkKey({ id: s(id), label }), label, ok: okRaw === true ? true : okRaw === null ? null : false, ...(detail ? { detail } : {}) };
+  };
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((c): c is Record<string, unknown> => !!c && typeof c === 'object' && !Array.isArray(c)) : []);
+  if (line.type === 'consistency-check') return list(line.checks).map((c) => item(c, c.id, c.ok));
+  if (line.type === 'checks.declared') return list(line.checks).map((c) => item(c, c.id, null));
+  if (line.type === 'check.result') return [item(line as Record<string, unknown>, line.check, line.ok)];
+  return null;
+}
+
+/** Pure: the newest status per check (checkKey) — a later line replaces an earlier one, new checks join at the end. */
+export function mergeChecks(prev: readonly StageCheckItem[], next: readonly StageCheckItem[]): StageCheckItem[] {
+  const key = checkKey;
+  const out = [...prev];
+  for (const c of next) {
+    const i = out.findIndex((p) => key(p) === key(c));
+    if (i >= 0) out[i] = c; else out.push(c);
+  }
+  return out;
+}
+
 export interface StageEffect {
   readonly id: number;
   readonly seq: number;
@@ -80,11 +147,60 @@ export interface StageEffect {
   readonly color?: string;
   readonly size?: number;
   readonly label?: string;
-  readonly items?: readonly { label: string; ok: boolean }[];
+  /** The checks of a `checks` sweep — the ONE checklist contract (COPILOT-ABSORB ③ · #43075): the stage's canvas sweep, the
+   *  captain tile's checklist and the Work board's Review list all read this shape. ok: true = passed (lit) · false = failed ·
+   *  null = not checked yet (a pending check never sweeps; it only shows on the lists). id = the check's own id when the line has one. */
+  readonly items?: readonly StageCheckItem[];
+  /** assign: how many tasks the card carries (one chip each, up to grammar.assignChipsMax). */
+  readonly chips?: number;
   /** Lines folded into this effect (burst). */
   readonly count: number;
   /** The second (event `at`, to the second) the effect started in — bursts fold only within it. */
   readonly second: string;
+}
+
+/**
+ * A standing line between two Elans (§8a) — drawn as a static line until the reducer removes it: a wait (dashed, from the
+ * waiting Elan to the one it waits on · gone when what it waited on is done or handed over) · an open question (a bubble on a
+ * curve) · an answered question (a solid line). Each keeps the seq of the line that made it.
+ */
+export interface StageWire {
+  readonly kind: 'wait' | 'question' | 'answer';
+  readonly from: string;
+  readonly to: string;
+  readonly seq: number;
+  readonly label: string;
+  /** wait: the nodes waited on (the wire goes when none is left) and the waiting nodes. */
+  readonly on?: readonly string[];
+  readonly nodes?: readonly string[];
+}
+
+/** One Elan ↔ Elan interaction for the stage's timeline line (newest last · grammar.interactions.timelineMax). */
+export interface StageInteraction {
+  readonly seq: number;
+  readonly kind: EffectKind;
+  readonly from: string;
+  /** null = to every Elan of the organ (a broadcast signal). */
+  readonly to: string | null;
+  /** What passed, without the names («booth-v2.png handed over») — interactionText() puts the names in front. */
+  readonly what: string;
+}
+
+/** Pure: «Design» for the tile «Design Elan» (an Elan with no name yet: its id without «elan-»). */
+export function shortName(state: Pick<StageState, 'tiles'>, id: string | null): string {
+  if (!id) return 'all';
+  const n = state.tiles[id]?.name ?? id;
+  if (n !== id) return n.endsWith(' Elan') ? n.slice(0, -5) : n;
+  const bare = id.replace(/^elan-/u, '');
+  return bare.charAt(0).toUpperCase() + bare.slice(1);
+}
+
+/** Pure: one timeline line — «Design → Promo: booth-v2.png handed over» · «Promo ⋯ Design: waits for …» · «Captain → all: …». */
+export function interactionText(state: Pick<StageState, 'tiles'>, i: StageInteraction): string {
+  const a = shortName(state, i.from);
+  if (i.to === null) return `${a} → all: ${i.what}`;
+  if (i.to === i.from) return `${a}: ${i.what}`;
+  return `${a} ${i.kind === 'wait' ? '⋯' : '→'} ${shortName(state, i.to)}: ${i.what}`;
 }
 
 export interface StageArtifact { readonly id: string; readonly title: string; readonly kind: string | null; readonly by: string | null; readonly color: string; readonly seq: number }
@@ -113,6 +229,14 @@ export interface StageState {
   readonly lesson: string | null;
   /** A failed check is open: the captain's next handoff to an Elan is the send-back to the maker. */
   readonly sendBack: boolean;
+  /** The labels of the failed checks the open send-back answers (its one-line reason). */
+  readonly failedChecks: readonly string[];
+  /** Standing interaction lines (waits · questions · answers). */
+  readonly wires: readonly StageWire[];
+  /** The last Elan ↔ Elan interactions, newest last. */
+  readonly interactions: readonly StageInteraction[];
+  /** The organ's checklist now (consistency-check lines folded by mergeChecks) — the captain tile shows it (COPILOT-ABSORB ③). */
+  readonly review: readonly StageCheckItem[];
   readonly ticker: readonly { seq: number; type: string; who: string | null; text: string }[];
   readonly burst: { second: string; counts: Readonly<Record<string, number>> };
 }
@@ -122,7 +246,7 @@ export type StageLine = { readonly seq?: number; readonly at?: string; readonly 
 export function initialStage(): StageState {
   return {
     organ: null, gen: 0, phase: 'chat', title: null, goal: null, captain: null, tiles: {}, order: [], depts: {}, nodes: {}, owners: {},
-    effects: [], nextEffect: 1, lastSeq: 0, clock: null, artifacts: [], summary: null, lesson: null, sendBack: false, ticker: [],
+    effects: [], nextEffect: 1, lastSeq: 0, clock: null, artifacts: [], summary: null, lesson: null, sendBack: false, failedChecks: [], wires: [], interactions: [], review: [], ticker: [],
     burst: { second: '', counts: {} },
   };
 }
@@ -190,6 +314,50 @@ export function tileElapsedMs(tile: StageTile, clock: string | null): number | n
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 }
 
+/** A line the page draws without motion (§8a): the standing wires, and — under reduce-motion — the recent interactions too. */
+export interface StaticWire {
+  readonly key: string;
+  readonly kind: EffectKind;
+  readonly from: string;
+  /** null with `ids` = radial lines to those Elans (a signal to the organ). */
+  readonly to: string | null;
+  readonly ids?: readonly string[];
+  readonly label: string;
+  readonly seq: number;
+  readonly dashed: boolean;
+  readonly red: boolean;
+  /** A speech bubble at the curve's middle (an open question). */
+  readonly bubble: boolean;
+}
+
+/**
+ * Pure: the static interaction lines of a stage. Always the standing wires (a wait = dashed · an open question = a bubble on a
+ * curve · an answer = solid); with `recent` (the OS reduce-motion setting) also the last interactions of the timeline as still
+ * lines (a handoff · a red send-back arrow with its reason · radial signal lines · an assign card) instead of motion. A kind
+ * switched off in grammar.kinds draws no line here either.
+ */
+export function stageWires(state: StageState, policy: StagePolicy, opts: { recent: boolean }): StaticWire[] {
+  const on = (k: EffectKind) => policy.grammar.kinds[k] !== false;
+  const out: StaticWire[] = [];
+  const has = (id: string | null) => !!id && !!state.tiles[id];
+  // Every open wire stays in the state; the page shows the newest grammar.interactions.wiresMax of them.
+  for (const w of state.wires.slice(-policy.grammar.interactions.wiresMax)) {
+    if (!on(w.kind) || !has(w.from) || !has(w.to)) continue;
+    out.push({ key: `w${w.seq}:${w.kind}`, kind: w.kind, from: w.from, to: w.to, label: w.label, seq: w.seq, dashed: w.kind !== 'answer', red: false, bubble: w.kind === 'question' });
+  }
+  if (opts.recent) {
+    for (const i of state.interactions) {
+      if (i.kind === 'question' || i.kind === 'answer' || i.kind === 'wait' || !on(i.kind) || !has(i.from)) continue;
+      const label = i.what;
+      if (i.to === null) {
+        const ids = state.order.filter((id) => id !== i.from && state.tiles[id]?.status !== 'down');
+        out.push({ key: `i${i.seq}:${i.kind}`, kind: i.kind, from: i.from, to: null, ids, label, seq: i.seq, dashed: false, red: false, bubble: false });
+      } else if (has(i.to)) out.push({ key: `i${i.seq}:${i.kind}`, kind: i.kind, from: i.from, to: i.to, label, seq: i.seq, dashed: false, red: i.kind === 'reject', bubble: false });
+    }
+  }
+  return out;
+}
+
 /** Pure: fold a whole log (a replay · a page of the store). */
 export function foldStage(lines: readonly StageLine[], policy: StagePolicy, from: StageState = initialStage()): StageState {
   let s = from;
@@ -214,8 +382,11 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
   const owners: Record<string, string> = { ...base.owners };
   const effects: StageEffect[] = [...base.effects];
   let nextEffect = base.nextEffect;
-  let { phase, title, goal, captain, summary, lesson, sendBack } = base;
+  let { phase, title, goal, captain, summary, lesson, sendBack, failedChecks } = base;
+  let wires = [...base.wires];
+  let interactions = base.interactions;
   let artifacts = base.artifacts;
+  let review = base.review ?? [];
   const at = str(line.at);
   const clock = at && (!base.clock || at > base.clock) ? at : base.clock;
   const second = (at ?? '').slice(0, 19);
@@ -225,6 +396,8 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
 
   const colorOf = (id: string | null | undefined): string => (id && tiles[id]?.color) || policy.colors.fallback;
   const effect = (e: Omit<StageEffect, 'id' | 'seq' | 'count' | 'second'>): void => {
+    // A kind switched off in the grammar draws nothing (the tile colours and the ticker still change).
+    if (policy.grammar.kinds[e.kind] === false) return;
     counts[e.kind] = (counts[e.kind] ?? 0) + 1;
     if (counts[e.kind]! > policy.effects.burstPerSecond) {
       for (let i = effects.length - 1; i >= 0; i -= 1) {
@@ -270,6 +443,32 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
     return t;
   };
   const live = (except?: string | null): string[] => order.filter((id) => id !== except && tiles[id]?.status !== 'down');
+  const ix = policy.grammar.interactions;
+  /** One Elan ↔ Elan interaction on the timeline (it is there even when its effect kind is switched off, like the ticker). */
+  const interact = (kind: EffectKind, from: string, to: string | null, what: string): void => {
+    interactions = [...interactions, { seq, kind, from, to, what: cut(what, max) ?? '' }].slice(-ix.timelineMax);
+  };
+  const wire = (w: Omit<StageWire, 'seq'>): void => {
+    // A wait between the same two Elans gathers its nodes (one dashed line, every node still waited on kept).
+    const prev = w.kind === 'wait' ? wires.find((x) => x.kind === 'wait' && x.from === w.from && x.to === w.to) : undefined;
+    const merged = prev ? { ...w, on: [...new Set([...(prev.on ?? []), ...(w.on ?? [])])], nodes: [...new Set([...(prev.nodes ?? []), ...(w.nodes ?? [])])] } : w;
+    wires = [...wires.filter((x) => !(x.kind === w.kind && x.from === w.from && x.to === w.to) && !(w.kind === 'answer' && x.kind === 'question' && x.from === w.from && x.to === w.to)), { ...merged, seq }];
+    // Open questions and waits stay until answered / resolved (the page shows the newest grammar.interactions.wiresMax);
+    // only closed lines (answers) are trimmed here.
+    const answers = wires.filter((x) => x.kind === 'answer');
+    if (answers.length > ix.wiresMax) { const drop = new Set(answers.slice(0, answers.length - ix.wiresMax)); wires = wires.filter((x) => !drop.has(x)); }
+  };
+  /** A node is done (or handed over · or its waiting node started): the waits on it shrink, an empty wait goes. */
+  const unwait = (pred: (w: StageWire) => boolean, node: string | null, side: 'on' | 'nodes'): void => {
+    wires = wires.flatMap((w) => {
+      if (w.kind !== 'wait' || !pred(w)) return [w];
+      if (node === null) return [];
+      const left = (w[side] ?? []).filter((n) => n !== node);
+      if (left.length === (w[side] ?? []).length) return [w];
+      return left.length ? [{ ...w, [side]: left }] : [];
+    });
+  };
+  const itemOf = (l: StageLine): string => cut((str(l.artifact) ?? str(l.text) ?? '').split('/').pop() ?? '', 34) ?? '';
 
   const text = str(line.text) ?? str(line.note) ?? str(line.say);
   let who: string | null = null;
@@ -341,14 +540,16 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       for (const t of tasks) owners[t] = to;
       put(to, { lastLine: cut(`assigned ${tasks.length === 1 ? nodes[tasks[0]!]?.label ?? tasks[0] : `${tasks.length} tasks`}`, max) });
       who = from;
-      effect({ kind: 'fly', from: from ?? undefined, to, color: colorOf(to), label: tasks.length === 1 ? cut(nodes[tasks[0]!]?.label ?? tasks[0]!, 40)! : `${tasks.length} tasks` });
+      const what = tasks.length === 1 ? cut(nodes[tasks[0]!]?.label ?? tasks[0]!, 40)! : `${tasks.length} tasks`;
+      effect({ kind: 'fly', from: from ?? undefined, to, color: colorOf(to), label: what, chips: tasks.length });
+      if (from) interact('fly', from, to, from === to ? `keeps ${what}` : `${what} assigned`);
       break;
     }
     case 'node.started': {
       const id = elanOf(line);
       const node = str(line.node);
       if (!id) break;
-      if (node) owners[node] = id;
+      if (node) { owners[node] = id; unwait((w) => w.from === id, node, 'nodes'); }
       const decl = node ? nodes[node] : undefined;
       const k = kindFor(policy, line, decl);
       const brain = brainOf(line);
@@ -380,6 +581,7 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       const id = elanOf(line);
       if (!id) break;
       put(id, { status: 'done', progress: 1, until: at, lastLine: cut(text, max) ?? tiles[id]!.lastLine });
+      if (str(line.node)) unwait((w) => w.to === id, str(line.node), 'on');
       who = id;
       effect({ kind: 'done', to: id, color: policy.colors.ok });
       break;
@@ -398,9 +600,41 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       if (!from) break;
       who = from;
       if (from && tiles[from]) put(from, { lastLine: cut(text ? `⟶ ${text}` : null, max) ?? tiles[from]!.lastLine });
+      // a person's steer / stop (eln elan steer · stop — ELAN-STAGE-LIVE-RUN) shows on the Elan it reached (its tile is the Elan id
+      // once it started, the slot before)
+      const reached = (line.kind === 'steer' || line.kind === 'stop') ? [str(line.elan), to, str(line.slot)].find((id) => id && tiles[id]) ?? null : null;
+      if (reached && !(from && tiles[from])) put(reached, { lastLine: cut(`${line.kind === 'steer' ? 'Steer' : 'Stop'} from ${str(line.who) ?? from}: ${text ?? ''}`, max) });
       const size = pulseSize(text, policy.effects.pulse);
-      if (to && tiles[to]) effect({ kind: 'pulse', from, to, color: colorOf(from), size });
-      else effect({ kind: 'pulse', from, ids: live(from), color: colorOf(from), size }); // to the organ: every live tile
+      const sk = str(line.kind);
+      const label = cut(text ?? sk ?? '', ix.labelMax) ?? '';
+      if (reached) effect({ kind: 'pulse', from, to: reached, color: colorOf(from), size });
+      else if (to && tiles[to] && to !== from && sk && ix.questionKinds.includes(sk)) {
+        // An Elan asks another: a one-line bubble on a curve between the two; it stays until the answer comes back.
+        effect({ kind: 'question', from, to, color: colorOf(from), label });
+        wire({ kind: 'question', from, to, label });
+        interact('question', from, to, `asks «${label}»`);
+      } else if (to && tiles[to] && to !== from && sk && ix.answerKinds.includes(sk)) {
+        // The answer: the open question between the two becomes a solid line.
+        effect({ kind: 'answer', from, to, color: colorOf(from), label });
+        wire({ kind: 'answer', from: to, to: from, label });
+        interact('answer', from, to, `answers «${label}»`);
+      } else if (to && tiles[to] && to !== from && sk && ix.waitKinds.includes(sk)) {
+        // A dependency: a dashed line from the waiting Elan to the one it waits on, until that is done or handed over.
+        const on = Array.isArray(line.on) ? line.on.filter((n): n is string => typeof n === 'string') : str(line.on) ? [line.on as string] : [];
+        const waiting = Array.isArray(line.nodes) ? line.nodes.filter((n): n is string => typeof n === 'string') : str(line.node) ? [line.node as string] : [];
+        effect({ kind: 'wait', from, to, color: colorOf(from), label });
+        wire({ kind: 'wait', from, to, label, on, nodes: waiting });
+        interact('wait', from, to, `waits for ${on.length ? on.map((n) => nodes[n]?.label ?? n).join(', ') : label}`);
+      } else if (to && tiles[to]) effect({ kind: 'pulse', from, to, color: colorOf(from), size });
+      else if (to !== 'organ') {
+        // No addressee, or one with no tile (a role · a door): nothing honest to draw a line to — the ticker still says it.
+      } else if (tiles[from]) {
+        // To the organ: radial lines from the sender to every live Elan, with the signal's name on a chip.
+        const clause = (text ?? '').split(/\s[—·(]/u)[0]!.trim();
+        const name = cut(sk ? (clause && clause !== sk ? `${sk} · ${clause}` : sk) : clause || 'signal', 32) ?? 'signal';
+        effect({ kind: 'signal', from, ids: live(from), color: colorOf(from), label: name });
+        interact('signal', from, null, name);
+      } else effect({ kind: 'pulse', from, ids: live(from), color: colorOf(from), size }); // to the organ from a sender with no tile (a door · a role)
       break;
     }
     case 'handoff': {
@@ -409,22 +643,39 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       if (!from || !to) break;
       ensure(to, {});
       who = from;
-      const label = cut((str(line.artifact) ?? text ?? '').split('/').pop() ?? '', 34) ?? '';
+      const item = itemOf(line);
+      // What it waited on arrived: the receiver's wait on the sender lets go of the dependency this handoff carries
+      // (`fromNode` — the sender's node); every other dependency keeps the dashed line. A handoff that names no sender node
+      // clears nothing (node.done of the dependency still does).
+      // The receiving node must be one of the wait's waiting nodes (an unrelated delivery of the same item clears nothing).
+      const carried = str(line.fromNode);
+      const into = str(line.node);
+      if (carried && into) unwait((w) => w.from === to && w.to === from && (w.nodes ?? []).includes(into), carried, 'on');
       if (sendBack && from === captain && to !== from) {
-        // The send-back of an open failed check: a red pulse back to the maker, its tile asks for rework.
+        // The send-back of an open failed check: a red return arrow from the reviewer to the maker with its one-line reason,
+        // the maker's tile asks for rework and shakes once.
         sendBack = false;
+        const reason = cut(failedChecks.length ? failedChecks.join(' · ') : text ?? 'sent back', ix.labelMax) ?? 'sent back';
+        failedChecks = [];
         // The send-back names the rework unit (the board queues its card in «To do»): the tile points at it too.
         const rework = str(line.node);
         if (rework) owners[rework] = to;
         put(to, { status: 'rework', lastLine: cut(text ? `✗ ${text}` : null, max), ...(rework ? { node: rework, nodeLabel: nodes[rework]?.label ?? rework } : {}) });
-        effect({ kind: 'pulse', from, to, red: true, color: policy.colors.fail, size: policy.effects.pulse.maxSize });
+        effect({ kind: 'reject', from, to, red: true, color: policy.colors.fail, label: reason });
         effect({ kind: 'ripple', to, red: true, color: policy.colors.fail });
+        // The maker's tile shakes once when the red arrow lands (the rejection bounces back).
+        effect({ kind: 'shake', from, to, red: true, color: policy.colors.fail });
+        interact('reject', from, to, `sent back — ${reason}`);
       } else if (from === to) {
+        // A handoff inside one Elan (step to step): the item turns over its own tile.
         put(to, { lastLine: cut(text ? `↻ ${text}` : null, max) ?? tiles[to]!.lastLine });
-        effect({ kind: 'pulse', from, to, color: colorOf(from), size: policy.effects.pulse.minSize });
+        effect({ kind: 'handoff', from, to, color: colorOf(from), label: item });
+        interact('handoff', from, to, `${item} → its next step`);
       } else {
+        // Between two Elans: the item flies along the line to the receiver, which pulses when it lands.
         put(to, { lastLine: cut(text ? `⇠ ${text}` : null, max) ?? tiles[to]!.lastLine });
-        effect({ kind: 'fly', from, to, color: colorOf(from), label: `⇢ ${label}` });
+        effect({ kind: 'handoff', from, to, color: colorOf(from), label: item });
+        interact('handoff', from, to, `${item} handed over`);
       }
       break;
     }
@@ -456,12 +707,14 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       effect({ kind: 'reply', to: id, color: colorOf(id) });
       break;
     }
-    case 'consistency-check': {
-      const items = (Array.isArray(line.checks) ? line.checks : []).map((c) => obj(c)).filter((c): c is Record<string, unknown> => !!c)
-        .map((c) => ({ label: str(c.label) ?? str(c.id) ?? 'check', ok: c.ok === true }));
+    case 'consistency-check': case 'checks.declared': case 'check.result': {
+      const all = checkItemsOf(line) ?? [];
+      review = mergeChecks(review, all);
+      // A check not run yet (ok: null) only lists; the sweep, the send-back and the captain's line are the checks that ran.
+      const items = all.filter((c) => c.ok !== null);
       if (!items.length) break;
       const failed = items.filter((c) => !c.ok);
-      if (failed.length) sendBack = true;
+      if (failed.length) { sendBack = true; failedChecks = [...failedChecks, ...failed.map((c) => c.label)]; }
       if (captain) put(captain, { lastLine: cut(items.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}`).join(' · '), max) });
       who = captain;
       // One sweep of checks per second: later lines in the same second join the sweep instead of starting a new one.
@@ -484,6 +737,11 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       put(captain, { lastLine: cut(text ? `decision: ${text}` : null, max) });
       who = captain;
       effect({ kind: 'ripple', to: captain, color: colorOf(captain) });
+      // The captain's decision card: red while a failed check is open (its send-back follows), the captain's colour otherwise.
+      effect({
+        kind: 'decision', to: captain, red: sendBack, color: sendBack ? policy.colors.fail : colorOf(captain),
+        label: cut(text ?? str(line.check) ?? 'decision', policy.grammar.decisionLabelMax) ?? undefined,
+      });
       break;
     }
     case 'aggregate': {
@@ -508,6 +766,18 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       effect({ kind: 'divide', from, to: id, color: parent.color });
       break;
     }
+    case 'member.left': {
+      // a slot that never got its Elan (the door refused) leaves the stage; one that worked stays as it ended
+      const id = str(line.member) ?? (obj(line.member) ? str(obj(line.member)!.id) : null);
+      const t = id ? tiles[id] : undefined;
+      if (!id || !t || t.captain) break;
+      if (t.status === 'idle' || t.status === 'joining') {
+        delete tiles[id];
+        order = order.filter((x) => x !== id);
+        for (const [node, owner] of Object.entries(owners)) if (owner === id) delete owners[node];
+      }
+      break;
+    }
     case 'member.down': {
       const id = str(line.member) ?? (obj(line.member) ? str(obj(line.member)!.id) : null);
       if (!id || !tiles[id]) break;
@@ -526,16 +796,23 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
       break;
     }
     case 'shared':
-      if (captain) {
-        put(captain, { lastLine: cut(`shared → ${str(line.target) ?? text ?? ''}`, max) });
-        who = captain;
-        effect({ kind: 'pulse', from: captain, to: captain, color: policy.colors.ok, size: policy.effects.pulse.minSize });
+      if (str(line.from) && tiles[str(line.from)!]) {
+        // Shared out (memory · a link): radial lines from the sharer to every live Elan with the target on a chip.
+        const from = str(line.from)!;
+        const name = cut(`shared · ${(str(line.target) ?? text ?? '').replace(/^https?:\/\//u, '').split('/')[0]}`, 28) ?? 'shared';
+        put(from, { lastLine: cut(`shared → ${str(line.target) ?? text ?? ''}`, max) });
+        who = from;
+        effect({ kind: 'signal', from, ids: live(from), color: policy.colors.ok, label: name });
+        interact('signal', from, null, name);
       }
+      // No sharer on the line: nothing is drawn (no guessed sharer) — the ticker still says it.
       break;
     case 'organ.dissolved':
       phase = 'dissolved';
       summary = str(line.text) ?? str(line.reason) ?? str(line.say);
       sendBack = false;
+      failedChecks = [];
+      wires = [];
       effect({ kind: 'collapse', to: captain ?? undefined, ids: [...order] });
       break;
     case 'memory.saved':
@@ -548,7 +825,7 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
   const ticker = [...base.ticker, { seq, type, who, text: cut(text, max) ?? '' }].slice(-policy.tiles.tickerMax);
   return {
     organ: str(line.organ) ?? base.organ, gen: Math.max(base.gen, gen), phase, title, goal, captain, tiles, order, depts, nodes, owners,
-    effects: effects.slice(-policy.effects.keep), nextEffect, lastSeq: seq, clock, artifacts, summary, lesson, sendBack, ticker,
+    effects: effects.slice(-policy.effects.keep), nextEffect, lastSeq: seq, clock, artifacts, summary, lesson, sendBack, failedChecks, wires, interactions, review, ticker,
     burst: { second, counts },
   };
 }

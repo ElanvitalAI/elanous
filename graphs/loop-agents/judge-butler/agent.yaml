@@ -64,6 +64,14 @@ policies:
   # self_run_floor_sec left, each capped at the room left · the retry mark is written before the run (a killed tick never loops)
   tick_budget_sec: 240
   self_run_floor_sec: 90
+  # JUDGE-COLLECT-BUDGET (대표 12-06 19:1x): the view's collect pass (serial git per cited PR) refreshes the stalest PRs first and,
+  # past collect_budget_sec, carries each remaining PR's last facts (same landed head · younger than collect_carry_max_min).
+  # Source: 12-06 HQ load 120 → ~1.3 s per git call → the uncapped pass ran past the 30-min sub-thread cap (5 kills / 2 h).
+  # A carried fact never signs alone — the sign step re-reads fresh.
+  collect_budget_sec: 120
+  # past this nothing is read: a never-read PR waits a tick (read first next pass) — the pass always ends (Terra #43107 must-fix)
+  collect_hard_budget_sec: 600
+  collect_carry_max_min: 180
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
@@ -77,6 +85,20 @@ policies:
   scale_lease_ttl_min: 2
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): capsule success over the last contract capsule.success_window receipts
   capsule_success_ratio_min: 0.8
+  # SCALE-POISON-PARK (12-06 · success 0.02/0 over 50 · the same 12 failing shards re-leased >1100 times while the rest waited):
+  # a failed capsule's item goes to the back behind a back-off · after retry_max failures of the same item (cell/PR@head) it is
+  # parked for park_min (a new head = a new item) · the success-ratio min above now opens a breaker (one probe capsule per wake).
+  scale_retry_max: 2
+  scale_retry_backoff_min: 10
+  scale_park_min: 240
+  # ELAN-JUDGE-REVIEW (대표 12-06 13:3x «판정국 캡슐은 엘란이긴 한 거죠?»): the resident Elan organs (elan: below · kit/elan-resident/declared)
+  self_check_after_min: 30          # «breach, nothing acted» this long = a self-check breach (> two scale dispatch cycles)
+  brain_per_hour_max: 2             # judge turns per hour — breach only (the body's rules sign; the brain names what is missing)
+  brain_timeout_sec: 90
+  brain_picks_max: 1
+  contract_silence_bus_every_min: 60
+  activation_grace_min: 30          # a deploy this tick process does not run after this long = one repair card
+  elan_kpi_max_age_min: 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
 # OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6 · 대표 12-01 «가속 → 국면 · OP 조율»): the butler ticks with these per phase
 # (kit/op-phase overlays · observed ⊕ capacity rows · YAML only). e4_runs_per_tick is not a knob — with the desk (v4) the butler
 # runs nothing in its tick; the submit cap is the lever. RECOVERY payload: the cause's cells / PRs are not signed (view.recovery).
@@ -95,12 +117,35 @@ phase:
     running:       { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [capsules] }
     executed:      { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [executed] }
     failed:        { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [failed] }
+# ELAN-JUDGE-REVIEW — the butler is a resident Elan (ELAN.md §0k «엘란 구성 기준»). Its tick is a listed body (kind runners · no supervisorTick),
+# so the organs run once after the walk (src/loop-agent/cli.ts → kit/elan-resident/declared runListedElan). Every contract KPI is read from
+# its kpis[].from file · the scale-out dispatch is a graph organ (organs/capsule-scale.json · signed capsules = act · else the decline names
+# the top failure classes of the receipts) — a breach with no signing capsule is a missing-organ row with that cause, never silence.
+elan:
+  self_check: { after_min: $policies.self_check_after_min }
+  brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
+  contract:
+    organs:
+      greens_per_hour: [capsule-scale]
+      judge_queue_median_wait: [capsule-scale]
+      judge_capsule_success_ratio: [capsule-scale]
+    graph_organs:
+      capsule-scale: { graph: judge-butler, file: organs/capsule-scale.json }
+    silence_bus_every_min: $policies.contract_silence_bus_every_min
+    activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 scale:
   queue_age_target_min: $policies.scale_queue_age_target_min
   max_parallel: $policies.scale_max_parallel
   per_host: $policies.scale_per_host
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
+  retry_max: $policies.scale_retry_max
+  retry_backoff_min: $policies.scale_retry_backoff_min
+  park_min: $policies.scale_park_min
+  # ELAN-CAPSULE-TASK (대표 12-06 «캡슐은 엘란이긴 한 거죠?»): each leased capsule of these kinds is a task Elan (_templates/scale-capsule-task ·
+  # startElan through the one assignment door · its own lease · body · memory) · outcome = the door's same-head evidence · signing ·
+  # retry · park · reap stay the executor's (kit/loop-scale-out/elan-runner) · a PR-less E4 cell run stays the plain door. No shadow mode.
+  elan: { template: scale-capsule-task, kinds: [judge-candidate, e4-run] }
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 # kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.

@@ -58,6 +58,78 @@ effects:
     shelf: 1100
     autopsy: 900
     collapse: 1300
+    # conflict-resolved: the captain's decision card over its tile (ELAN-STAGE-UX §8 정식화).
+    decision: 1600
+    # The send-back's maker tile shakes once when the red return arrow lands (it starts at half of durationsMs.reject).
+    shake: 500
+    # Elan ↔ Elan interactions (ELAN-STAGE-UX §8a): the item's flight · the bubble · the answer's line · the red return arrow ·
+    # the dashed wait drawing in · the radial signal lines.
+    handoff: 1100
+    question: 1600
+    answer: 900
+    reject: 1400
+    wait: 900
+    signal: 1200
+
+grammar:
+  # ELAN-STAGE-UX §8 정식화 — the visual grammar of §4, one switch per effect kind. false = the stage reducer emits no effect
+  # of that kind (the tiles still change colour and the ticker still says what happened). Settings «Effects off» and the OS
+  # reduce-motion setting still stop every kind; this table only turns single kinds off or back on.
+  kinds:
+    goal: true
+    bloom: true
+    join: true
+    crown: true
+    fly: true
+    pulse: true
+    flash: true
+    ripple: true
+    ask: true
+    reply: true
+    checks: true
+    beam: true
+    divide: true
+    autopsy: true
+    shelf: true
+    done: true
+    collapse: true
+    decision: true
+    shake: true
+    # Elan ↔ Elan interactions (§8a · 대표 12-06 18:0x «엘란 사이에 인터랙션이 잘 보여야»). Each draws only from a line's from/to.
+    handoff: true
+    question: true
+    answer: true
+    reject: true
+    wait: true
+    signal: true
+  # Bloom: the tiles open from the captain's corner — each starts at this scale, `staggerMs` after the one before
+  # (organ.formed · member.joined; duration = durationsMs.join).
+  petals: { fromScale: 0.7, staggerMs: 70 }
+  # Dissolve: the member tiles fold back into the captain tile at this scale before the stage is a chat again
+  # (organ.dissolved; duration = durationsMs.collapse).
+  foldBack: { toScale: 0.6 }
+  # Send-back: how far the maker's tile shakes (px).
+  shake: { px: 3 }
+  # assign: one chip per task trails the card to the Elan, at most this many; the card's own label («N tasks») keeps the count.
+  assignChipsMax: 6
+  # conflict-resolved: the decision card's text is cut to this many characters.
+  decisionLabelMax: 60
+  # organ.dissolved: the summary in the chat lists the shelf's newest artifacts as chips, at most this many.
+  summaryChipsMax: 8
+  # Elan ↔ Elan interactions (§8a). signal.sent lines whose `kind` is one of these words are a question · an answer · a wait
+  # (from = the asker · the answerer · the waiting Elan; to = the other Elan). Every other signal to an Elan pulses; a signal to
+  # the organ draws radial lines from its sender with the signal's name on a chip.
+  interactions:
+    # The timeline line at the bottom of the stage: the last this many interactions («Design → Promo: booth-v2.png handed over»).
+    timelineMax: 5
+    # Standing lines (waits · open questions · answers) drawn at once (the newest). Open waits and questions stay in the stage
+    # state until resolved however many there are; answered lines beyond this many are dropped.
+    wiresMax: 12
+    # A bubble · a send-back reason · a wait label is cut to this many characters.
+    labelMax: 56
+    questionKinds: [need, ask, question]
+    answerKinds: [answer, reply]
+    waitKinds: [wait]
 
 feed:
   # The chat's read loop (one long-poll at a time): after a failed read (daemon restarting · network gone) it waits this

@@ -4,7 +4,8 @@
 # Sims and the test universe set ELANOUS_SPOT_ACTUATOR to a fake. Every step prints ONE JSON object on its last stdout line.
 #
 #   price     <host> <offer-json>  → {"usd":<spot $/h now>|null}  (aws: describe-spot-price-history · gcp: null = the policy cap stands)
-#   launch    <host> <offer-json>  → {"instanceId","publicIp","zone","type","market"} · exit 4 = no stock / price (try the next offer)
+#   quota     -    <offer-json>  → {pool,available,units} · cloud CPU headroom and cost of one offer
+#   launch    <host> <offer-json>  → {"instanceId","publicIp","zone","type","market"} · exit 4 = no stock / price, exit 6 = quota rejected
 #                                    Instances carry tag/label owner=guardian-spot ⊕ elanous-host=<host> (the ownership mark).
 #                                    The boot script (aws user-data · gcp startup-script) sets the hostname, adds the HQ ⊕ worker-mesh
 #                                    public keys (WORKER-HOST-SSH-MESH-20261204) and joins the tailnet with a fresh identity
@@ -38,8 +39,55 @@ JOIN_REGION=$(j .joinRegion); [[ -n $JOIN_REGION ]] || JOIN_REGION=$region
 join_key_drop() { local b; b=$(j .joinBucket); [[ -n $b ]] || return 0; timeout 60 aws s3 rm "s3://$b/spot-join/$1/" --recursive --only-show-errors --region "$JOIN_REGION" >/dev/null 2>&1 || true; }
 die() { local rc=$1; shift; printf '%s\n' "$*" >&2; jq -nc --arg e "$*" '{error:$e}'; exit "$rc"; }
 gc() { gcloud "$@" --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet 2>&1; }
-# no-stock / price signals of each cloud → exit 4 (the graph tries the next offer, then on-demand within budget)
-NOSTOCK='InsufficientInstanceCapacity|SpotMaxPriceTooLow|MaxSpotInstanceCountExceeded|capacity-not-available|InsufficientCapacity|Unsupported.*spot|ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources|QUOTA_EXCEEDED|stockout|STOCKOUT'
+# Distinguish capacity stockouts from account quota changes during a batch.
+NOSTOCK='InsufficientInstanceCapacity|SpotMaxPriceTooLow|capacity-not-available|InsufficientCapacity|Unsupported.*spot|ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources|stockout|STOCKOUT'
+
+QUOTA='MaxSpotInstanceCountExceeded|VcpuLimitExceeded|InstanceLimitExceeded|QUOTA_EXCEEDED|[Qq]uota .*exceeded'
+launch_error() {
+  join_key_drop "$host"
+  grep -Eq "$QUOTA" <<<"$1" && die 6 "quota: ${1:0:300}"
+  grep -Eq "$NOSTOCK" <<<"$1" && die 4 "no stock: ${1:0:300}"
+  die 1 "launch failed: ${1:0:300}"
+}
+
+# Join and retire can run in parallel. Lock the short SSH config edit, keeping cloud and SSH waits outside.
+ssh_alias() {
+  python3 - "$SSHCFG" "$host" "${1:-}" "$user" "$KEY" <<'PYALIAS'
+import fcntl
+import os
+import pathlib
+import sys
+import tempfile
+
+path, host, ip, user, key = sys.argv[1:]
+config = pathlib.Path(path)
+begin = f"# BEGIN elanous-spot {host}"
+end = f"# END elanous-spot {host}"
+with open(f"{path}.spot.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if not config.exists() and not ip:
+        sys.exit(0)
+    lines = []
+    in_block = False
+    for line in config.read_text().splitlines() if config.exists() else []:
+        if line == begin:
+            in_block = True
+        elif line == end:
+            in_block = False
+        elif not in_block:
+            lines.append(line)
+    if ip:
+        lines[:0] = [
+            begin, f"Host {host} {host}.*", f"  HostName {ip}", f"  User {user}",
+            f"  IdentityFile {key}", "  IdentitiesOnly yes",
+            "  UserKnownHostsFile ~/.ssh/spot-known_hosts",
+            "  StrictHostKeyChecking accept-new", end,
+        ]
+    with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as tmp:
+        tmp.write("\n".join(lines) + "\n")
+    os.replace(tmp.name, config)
+PYALIAS
+}
 
 pubip() {
   case $prov in
@@ -66,8 +114,47 @@ case $step in
           --region-names "$region" --query "SpotPlacementScores[?AvailabilityZoneId=='$zid'].Score | [0]" --output text 2>/dev/null)
     [[ $s =~ ^[0-9]+$ ]] && jq -nc --argjson s "$s" '{score:$s}' || jq -nc '{score:null}' ;;
 
+  quota)
+    case $prov in
+      aws)
+        # AWS EC2 quotas are measured in default vCPUs, shared across standard families in a region.
+        [[ $type =~ ^[acdhimrtz][0-9] ]] || die 2 "unsupported AWS quota family: $type"
+        if [[ $market == spot ]]; then
+          pool=L-34B43A08
+          active=$(timeout 30 aws ec2 describe-spot-instance-requests --region "$region" \
+            --filters Name=state,Values=open,active --query 'SpotInstanceRequests[].LaunchSpecification.InstanceType' --output json) || die 1 "AWS Spot usage unavailable"
+        else
+          pool=L-1216C47A
+          active=$(timeout 30 aws ec2 describe-instances --region "$region" \
+            --filters Name=instance-state-name,Values=pending,running \
+            --query 'Reservations[].Instances[?InstanceLifecycle==null].InstanceType[]' --output json) || die 1 "AWS On-Demand usage unavailable"
+        fi
+        limit=$(timeout 30 aws service-quotas get-service-quota --region "$region" --service-code ec2 --quota-code "$pool" \
+          --query Quota.Value --output json) || die 1 "AWS applied vCPU quota unavailable"
+        active=$(jq -ce 'if type == "array" then map(select(test("^[acdhimrtz][0-9]"))) else error("invalid usage") end' <<<"$active") || die 1 "AWS usage unreadable"
+        kinds=$(jq -r --arg type "$type" '. + [$type] | unique[]' <<<"$active")
+        cpus=$(timeout 30 aws ec2 describe-instance-types --region "$region" --instance-types $kinds \
+          --query 'InstanceTypes[].[InstanceType,VCpuInfo.DefaultVCpus]' --output json) || die 1 "AWS vCPU counts unavailable"
+        jq -en --arg pool "aws/$region/$pool" --arg type "$type" --argjson limit "$limit" --argjson active "$active" --argjson cpus "$cpus" '
+          ($cpus | map({key: .[0], value: .[1]}) | from_entries) as $sizes |
+          {pool: $pool, units: $sizes[$type], available: ([$limit - ([$active[] | $sizes[.] // error("missing vCPU count")] | add // 0), 0] | max)} |
+          select(($limit | type) == "number" and (.units // 0) > 0)' || die 1 "AWS quota unreadable" ;;
+      gcp)
+        family=$(printf "%s" "${type%%-*}" | tr "[:lower:]" "[:upper:]"); units=${type##*-}
+        [[ $units =~ ^[1-9][0-9]*$ ]] || die 2 "unsupported GCP machine type: $type"
+        quotas=$(gc compute regions describe "$region" --format='json(quotas)') || die 1 "GCP regional quota unavailable"
+        jq -e --arg region "$region" --arg family "${family}_CPUS" --arg market "$market" --argjson units "$units" '
+          (.quotas | map(select(.metric == $family or (.metric == "PREEMPTIBLE_CPUS" and .limit > 0 and $market == "spot")))) as $pools |
+          ($pools | map(select(.metric == "PREEMPTIBLE_CPUS")) | first // $pools[0]) |
+          select((.limit | type) == "number" and (.usage | type) == "number") |
+          {pool: ("gcp/" + $region + "/" + .metric), units: $units, available: ([.limit - .usage, 0] | max)}' <<<"$quotas" || die 1 "GCP CPU quota unreadable" ;;
+      *) die 2 "provider $prov does not support quota lookup" ;;
+    esac ;;
+
   launch)
     [[ $host =~ ^spot-[a-z0-9-]{3,40}$ ]] || die 2 "host $host is not a spot-* name"
+    # SPOT-JOIN-HQ-KEY: no HQ key pair here = the worker can never be reached after it joins — refuse before any money is spent
+    [[ -r $KEY && -r $KEY.pub ]] || die 2 "HQ ssh key $KEY (or .pub) missing on $(hostname -s) — fix providers.ssh_key"
     # The boot script joins the tailnet by itself (no inbound ssh from HQ's public IP: security groups admit a fixed home IP only and
     # HQ moves — the tailnet is the federation's only address). The auth key is NEVER in user-data/metadata (Terra #42562 must-fix 1):
     # it goes from eln secret over stdin to one private S3 object (public access blocked · SSE), the boot script fetches it once by a
@@ -87,6 +174,9 @@ case $step in
       printf 'touch "$HD/.ssh/authorized_keys"\n'
       while read -r k; do [[ -n $k ]] && printf 'grep -qxF %q "$HD/.ssh/authorized_keys" || echo %q >> "$HD/.ssh/authorized_keys"\n' "$k" "$k"; done <<<"$keys"
       printf 'chown "$U:$U" "$HD/.ssh/authorized_keys"; chmod 600 "$HD/.ssh/authorized_keys"\n'
+      # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
+      pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
+      [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq %s || true; }\n' "$pk"
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
       printf 'for i in 1 2 3 4 5; do tailscale up --reset --auth-key=file:/root/.ts.key --hostname="$HN" && break; sleep 10; done\nrm -f /root/.ts.key\n'
@@ -100,11 +190,11 @@ case $step in
         image=$(timeout 40 aws ec2 describe-images --region "$region" --owners self --filters "Name=name,Values=$family-*" Name=state,Values=available \
                 --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text 2>/dev/null)
         [[ $image == ami-* ]] || die 1 "no available image of family $family"
-        out=$(timeout 90 aws ec2 run-instances --region "$region" --image-id "$image" --instance-type "$type" --key-name "$(j .keyName)" \
+        out=$(timeout 90 aws ec2 run-instances --region "$region" --client-token "$host" --image-id "$image" --instance-type "$type" --key-name "$(j .keyName)" \
               --subnet-id "$(j .subnet)" --security-group-ids "$(j .securityGroup)" --associate-public-ip-address \
               --metadata-options HttpTokens=required,HttpEndpoint=enabled "${mo[@]}" --tag-specifications "$tags" "$vtags" \
               --user-data "file://$boot" --query 'Instances[0].InstanceId' --output text 2>&1); rc=$?
-        if (( rc != 0 )); then join_key_drop "$host"; grep -Eq "$NOSTOCK" <<<"$out" && die 4 "no stock: ${out:0:300}"; die 1 "launch failed: ${out:0:300}"; fi
+        if (( rc != 0 )); then launch_error "$out"; fi
         iid=$out
         timeout 300 aws ec2 wait instance-running --region "$region" --instance-ids "$iid" 2>/dev/null || die 1 "instance $iid not running in 300 s"
         ip=$(aws ec2 describe-instances --region "$region" --instance-ids "$iid" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text 2>/dev/null)
@@ -115,7 +205,7 @@ case $step in
               --boot-disk-size "$(j .diskGb)GB" --boot-disk-type pd-balanced "${pm[@]}" \
               --labels "owner=$OWNER,elanous-host=$host,market=$market" --metadata-from-file "startup-script=$boot" \
               --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet --format='value(id,networkInterfaces[0].accessConfigs[0].natIP)' 2>&1); rc=$?
-        if (( rc != 0 )); then join_key_drop "$host"; grep -Eq "$NOSTOCK" <<<"$out" && die 4 "no stock: ${out:0:300}"; die 1 "launch failed: ${out:0:300}"; fi
+        if (( rc != 0 )); then launch_error "$out"; fi
         ip=$(tail -1 <<<"$out" | awk '{print $2}')
         jq -nc --arg i "elanous-$host" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m}' ;;
       *) die 2 "provider $prov not supported for spot" ;;
@@ -130,8 +220,7 @@ case $step in
     [[ -n $tip ]] || die 1 "$host never came online on the tailnet (8 min) — boot script / auth key"
     # HQ ssh alias (managed block · removed on terminate) — res-actuator.sh / pregate.py speak `ssh <host>`; the `<host>.*` alias is the
     # tailnet MagicDNS name the static-key lease door dials (SPOT-IMPLEMENT-ROLE · 12-04 live: «ssh rc=255 · host key verification»)
-    tmp=$(mktemp); [[ -f $SSHCFG ]] && awk -v h="$host" '$0=="# BEGIN elanous-spot " h {s=1} !s {print} $0=="# END elanous-spot " h {s=0}' "$SSHCFG" > "$tmp"
-    { printf '# BEGIN elanous-spot %s\nHost %s %s.*\n  HostName %s\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile ~/.ssh/spot-known_hosts\n  StrictHostKeyChecking accept-new\n# END elanous-spot %s\n' "$host" "$host" "$host" "$tip" "$user" "$KEY" "$host"; cat "$tmp"; } > "$SSHCFG.spot.$$" && mv "$SSHCFG.spot.$$" "$SSHCFG"; rm -f "$tmp"; chmod 600 "$SSHCFG"
+    ssh_alias "$tip" || die 1 "could not write SSH alias for $host"
     ok=0; for _ in $(seq 1 18); do ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" true 2>/dev/null && { ok=1; break; }; sleep 10; done
     (( ok )) || die 1 "tailnet ssh $host failed (3 min)"
     scp -q -o BatchMode=yes "$HERE/spot-notice-watch.sh" "$host:.elanous/spot/spot-notice-watch.sh" || die 1 "watcher copy failed"
@@ -145,6 +234,21 @@ case $step in
     # (rail-catchup.py admits a fixed host list; a disposable worker is not on it)
     v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1) || die 1 "eln does not run on $host"
     [[ $v =~ [0-9a-f]{40} ]] || die 1 "eln --version unreadable: ${v:0:120}"
+    # SPOT-CATCHUP-TO-HQ: with a wanted commit, an older eln is moved to it from the worker's source checkout (no release download)
+    want=$(j .wantSha); src=$(j .sourceDir)
+    if [[ -n $want && $v != *"$want"* ]]; then
+      [[ $want =~ ^[0-9a-f]{40}$ && $src =~ ^[A-Za-z0-9._/-]+$ ]] || die 2 "bad catch-up offer"
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && (bun install --frozen-lockfile >/dev/null 2>&1; true) && eln self-update --from ~/$src --dev --skip-pwa-build >/dev/null 2>&1" \
+        || die 1 "catch-up to ${want:0:12} failed on $host"
+      v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
+      [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
+    fi
+    # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails)
+    pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
+    if [[ -n $pk ]]; then
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
+        || die 1 "packages missing on $host: $pk"
+    fi
     jq -nc --arg v "$v" '{eln:$v}' ;;
 
   auth)
@@ -213,8 +317,8 @@ EOS
            fi ;;
       *) die 2 "provider $prov" ;;
     esac
-    if [[ -f $SSHCFG ]]; then tmp=$(mktemp); awk -v h="$host" '$0=="# BEGIN elanous-spot " h {s=1} !s {print} $0=="# END elanous-spot " h {s=0}' "$SSHCFG" > "$tmp" && mv "$tmp" "$SSHCFG" && chmod 600 "$SSHCFG"; fi
     join_key_drop "$host"
+    ssh_alias || die 1 "could not remove SSH alias for $host"
     jq -nc --arg h "$host" '{terminated:$h}' ;;
 
   od-stop)

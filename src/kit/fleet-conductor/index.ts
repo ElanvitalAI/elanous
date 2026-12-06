@@ -18,7 +18,9 @@ import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
 
 export type GoalKind = string;
 export type Route = 'goal' | 'decompose' | 'human';
-export type FailureAction = 'retry' | 'organ' | 'human' | 'next';
+/** `repair` (FLEET-SALVAGE-TO-REPAIR): the failure left an open PR (the class match's first group = its number) — the goal hands its
+ *  work to a repair goal on that PR (the repair kind's id) instead of a person's card · no number in the summary = a person's card. */
+export type FailureAction = 'retry' | 'organ' | 'human' | 'next' | 'repair';
 
 export interface BoardItem {
   readonly id: string;
@@ -78,7 +80,7 @@ export interface FleetConductorPolicy {
   };
   readonly route: { readonly rules: readonly RouteRule[]; readonly default: Route };
   readonly cards: { readonly from: string; readonly to: string };
-  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string };
+  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string; readonly perTick: number; readonly concurrency: number; readonly brainTimeoutSec: number };
   readonly verify: { readonly mustContain: readonly string[] };
   readonly placement: {
     readonly purpose: string;
@@ -88,7 +90,11 @@ export interface FleetConductorPolicy {
       readonly env: string; readonly use: string; readonly provider: string;
       /** SPOT-IMPLEMENT-ROLE: a preemptible host (resource fact `preemptible`) never gets the codex pin — the same llm-accounts route
        *  is asked for `provider` there and the capsule's brain rides `providerEnv` ⊕ `modelEnv` (the key arrives by `eln secret lease`). */
-      readonly preemptible: { readonly provider: string; readonly providerEnv: string; readonly modelEnv: string };
+      readonly preemptible: { readonly provider: string; readonly providerEnv: string; readonly modelEnv: string; readonly fallbackProvider?: string };
+      /** FLEET-CAPSULE-MIX (대표 12-06 «GLM 으로도 구현 많이» ⊕ «비율은 루브릭 하나»): a permanent host's capsule brain is drawn from this
+       *  mix.yaml row (base × pace rubric) per batch, among `payers` — `provider` (codex) pins an account, any other payer rides
+       *  `providerEnv` ⊕ `modelEnv` once the host's brain door says it can think there. Absent = the codex pin only. */
+      readonly mix?: { readonly use: string; readonly payers: readonly string[]; readonly providerEnv: string; readonly modelEnv: string; readonly brainRole: string };
     };
     /** the host's fleet checkout (`~/…` = under the remote $HOME) — made on first launch when missing */
     readonly remoteRepo: string;
@@ -96,12 +102,18 @@ export interface FleetConductorPolicy {
     readonly repoUrl: string;
     /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
     readonly placeBudgetSec: number;
+    readonly hostLoadPerCpuMax: number;
     readonly remoteWork: string;
     readonly sshArgv: readonly string[];
     readonly scpArgv: readonly string[];
     readonly launchTimeoutSec: number;
     readonly readTimeoutSec: number;
     readonly spawnMaxBufferBytes: number;
+    /** FLEET-SPOT-IDLE-LOST-BATCH: a placed batch whose host left the route purpose (a reclaimed spot) and is older than this is lost —
+     *  its goals are placed again without an attempt and its host is never read again */
+    readonly lostAfterMin: number;
+    /** FLEET-BATCH-LIVENESS: harvest ticks in a row a host may not answer before its batch is lost */
+    readonly unreachableTicks: number;
   };
   /** SPOT-SHIP-VIA-HQ: a preemptible host's capsule never pushes or opens a PR — HQ fetches its branch, pushes it, opens the draft PR */
   readonly ship: {
@@ -118,12 +130,15 @@ export interface FleetConductorPolicy {
     readonly titlePrefix: string;
     readonly retryMax: number;
     readonly timeoutSec: number;
+    /** FLEET-SPOT-IDLE-LOST-BATCH: no new ship starts past this many seconds of the harvest node (the rest ship next tick) */
+    readonly budgetSec: number;
   };
-  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction };
+  /** recardPerTick: carded goals the current classes re-route per tick (FLEET-UNCLASSIFIED-RECLASSIFY) */
+  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[] };
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a capsule that died of its host (disk full · git spawn · ssh) is a host failure, not a goal
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
-  readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly hostCooldownMin: number; readonly requeueMax: number };
+  readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly legacyTrySegment: RegExp; readonly hostCooldownMin: number; readonly requeueMax: number };
   readonly pregate: {
     readonly purpose: string;
     readonly script: string;
@@ -146,6 +161,8 @@ export interface FleetConductorPolicy {
   readonly pass: { readonly evidenceLine: string };
   readonly notify: { readonly from: string; readonly to: string };
   readonly lock: { readonly staleMin: number };
+  /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
+  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly spotMissionRelay: boolean; readonly home: string; readonly file: string };
   readonly templates: Readonly<Record<string, string>>;
 }
 
@@ -181,7 +198,7 @@ function eligibleOf(e: Rec): FleetConductorPolicy['board']['eligible'] {
     skipDispositions: strs(e, 'skip_dispositions', 'board.eligible', true), claimFreshMin: num(e, 'claim_fresh_min', 'board.eligible'),
   };
 }
-const ACTIONS: readonly FailureAction[] = ['retry', 'organ', 'human', 'next'];
+const ACTIONS: readonly FailureAction[] = ['retry', 'organ', 'human', 'next', 'repair'];
 
 export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
   const d = rec(doc, 'root');
@@ -223,7 +240,7 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     goalRewrite: (Array.isArray(sh.goal_rewrite) ? sh.goal_rewrite : []).map((x, i) => { const o = rec(x, `ship.goal_rewrite[${i}]`); return { match: re(o.match, `ship.goal_rewrite[${i}].match`), replace: str(o, 'replace', `ship.goal_rewrite[${i}]`) }; }),
     cwd: str(sh, 'cwd', 'ship'), gitSsh: str(sh, 'git_ssh', 'ship'), fetchRefPrefix: str(sh, 'fetch_ref_prefix', 'ship'), remote: str(sh, 'remote', 'ship'),
     base: str(sh, 'base', 'ship'), labels: strs(sh, 'labels', 'ship', true), titlePrefix: str(sh, 'title_prefix', 'ship'),
-    retryMax: num(sh, 'retry_max', 'ship'), timeoutSec: num(sh, 'timeout_sec', 'ship'),
+    retryMax: num(sh, 'retry_max', 'ship'), timeoutSec: num(sh, 'timeout_sec', 'ship'), budgetSec: num(sh, 'budget_sec', 'ship'),
   };
   if (!/^refs\/[A-Za-z0-9._/-]+\/$/.test(ship.fetchRefPrefix)) throw new Error('fleet-conductor policy: ship.fetch_ref_prefix must be refs/…/');
   const a = rec(d.autopsy, 'autopsy');
@@ -259,22 +276,27 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     },
     route: { rules, default: routeDefault },
     cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
-    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write') },
+    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write') },
     verify: { mustContain: strs(v, 'must_contain', 'verify') },
     placement: {
       purpose: str(p, 'purpose', 'placement'), batchGoalsMax: num(p, 'batch_goals_max', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
       account: { env: str(acc, 'env', 'placement.account'), use: str(acc, 'use', 'placement.account'), provider: str(acc, 'provider', 'placement.account'),
         preemptible: ((pe) => ({ provider: str(pe, 'provider', 'placement.account.preemptible'), providerEnv: str(pe, 'provider_env', 'placement.account.preemptible'),
-          modelEnv: str(pe, 'model_env', 'placement.account.preemptible') }))(rec(acc.preemptible, 'placement.account.preemptible')) },
+          modelEnv: str(pe, 'model_env', 'placement.account.preemptible'),
+          ...(pe.fallback_provider !== undefined ? { fallbackProvider: str(pe, 'fallback_provider', 'placement.account.preemptible') } : {}) }))(rec(acc.preemptible, 'placement.account.preemptible')),
+        ...(acc.mix === undefined ? {} : ((m) => ({ mix: { use: str(m, 'use', 'placement.account.mix'), payers: strs(m, 'payers', 'placement.account.mix'),
+          providerEnv: str(m, 'provider_env', 'placement.account.mix'), modelEnv: str(m, 'model_env', 'placement.account.mix'),
+          brainRole: str(m, 'brain_role', 'placement.account.mix') } }))(rec(acc.mix, 'placement.account.mix'))) },
       remoteRepo: str(p, 'remote_repo', 'placement'), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), remoteWork: str(p, 'remote_work', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), hostLoadPerCpuMax: num(p, 'host_load_per_cpu_max', 'placement'), remoteWork: str(p, 'remote_work', 'placement'),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
       launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
-      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'),
+      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'),
     },
     ship,
-    autopsy: { classes, defaultAction },
+    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
+      legacyTrySegment: re(x.legacy_try_segment, 'infra_failure.legacy_try_segment'),
       hostCooldownMin: num(x, 'host_cooldown_min', 'infra_failure'), requeueMax: num(x, 'requeue_max', 'infra_failure', false) }))(rec(d.infra_failure, 'infra_failure')),
     pregate: {
       purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'), perHost: num(g, 'per_host', 'pregate'),
@@ -287,6 +309,21 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     pass: { evidenceLine: str(ps, 'evidence_line', 'pass') },
     notify: { from: str(n, 'from', 'notify'), to: str(n, 'to', 'notify') },
     lock: { staleMin: num(l, 'stale_min', 'lock') },
+    yield: ((y) => {
+      const file = str(y, 'file', 'yield'); const home = str(y, 'home', 'yield');
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/.test(file) || !/^[a-z][a-z0-9-]*$/.test(home)) throw new Error('fleet-conductor policy: yield.home must be an agent id and yield.file a JSON file name');
+      if (typeof y.spot_mission_relay !== 'boolean') throw new Error('fleet-conductor policy: yield.spot_mission_relay must be boolean');
+      const explorationShare = num(y, 'exploration_share', 'yield', true);
+      const flipMargin = num(y, 'flip_margin', 'yield');
+      if (explorationShare >= 0.5 || flipMargin > 1) throw new Error('fleet-conductor policy: invalid exploration share or flip margin');
+      const maxSilentMissions = num(y, 'max_silent_missions', 'yield', true);
+      if (!Number.isSafeInteger(maxSilentMissions)) throw new Error('fleet-conductor policy: max_silent_missions must be an integer');
+      const noReplyMin = num(y, 'no_reply_min', 'yield', true);
+      const missionDeadlineMin = num(y, 'mission_deadline_min', 'yield', true);
+      if (missionDeadlineMin <= noReplyMin) throw new Error('fleet-conductor policy: mission deadline must exceed no-reply threshold');
+      return { windowMin: num(y, 'window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
+        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, spotMissionRelay: y.spot_mission_relay, home, file };
+    })(rec(d.yield, 'yield')),
     templates,
   };
 }
@@ -514,9 +551,52 @@ export function infraFailureOf(text: string, p: FleetConductorPolicy): string | 
   return null;
 }
 
-export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null } {
-  for (const c of p.autopsy.classes) if (c.match.test(summary)) return { cls: c.cls, action: c.action, organ: c.organ };
+export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null; pr?: number } {
+  for (const c of p.autopsy.classes) {
+    const m = c.match.exec(summary);
+    if (!m) continue;
+    if (c.action !== 'repair') return { cls: c.cls, action: c.action, organ: c.organ };
+    // FLEET-SALVAGE-TO-REPAIR: the PR the failure left (first group) — none readable → a person's card under the same class
+    const pr = Number(m[1]);
+    return Number.isInteger(pr) && pr > 0 ? { cls: c.cls, action: 'repair', organ: c.organ, pr } : { cls: c.cls, action: 'human', organ: c.organ };
+  }
   return { cls: 'unclassified', action: p.autopsy.defaultAction, organ: null };
+}
+
+/** FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게»): the implement funnel over the window — capsule runs
+ *  harvested (envelopes) → PRs the conductor queued for pregate (local push ⊕ HQ ship) — and the top failure classes of the goals those
+ *  batches ran. The owner (liaison-map 구현-공급 · DSP) reads `kpi.*` as its KPI; a breach names the top class (the prescription the
+ *  autopsy classes already act on). null ratio = no run in the window (unmeasured, never a false zero). */
+export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: string; batch?: string; envelopes?: number }>;
+  batches: Readonly<Record<string, { goals: readonly string[] }>>; goals: Readonly<Record<string, { cls?: string; pr?: number | null }>>;
+  pregates: ReadonlyArray<{ at?: string }> }, p: FleetConductorPolicy, now: Date) {
+  const since = (min: number): string => new Date(now.getTime() - min * 60_000).toISOString();
+  const w = since(p.yield.windowMin); const s = since(p.yield.shortWindowMin);
+  const harvested = input.events.filter(e => e.kind === 'batch-harvested' && (e.ts ?? '') >= w);
+  const runs = harvested.reduce((n, e) => n + (e.envelopes ?? 0), 0);
+  const prs = input.pregates.filter(x => (x.at ?? '') >= w).length;
+  const prs30 = input.pregates.filter(x => (x.at ?? '') >= s).length;
+  const drops: Record<string, number> = {};
+  for (const e of harvested) for (const id of input.batches[e.batch ?? '']?.goals ?? []) {
+    const g = input.goals[id]; if (!g || g.pr) continue;
+    const k = g.cls ?? 'unclassified'; drops[k] = (drops[k] ?? 0) + 1;
+  }
+  const top = Object.entries(drops).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([cls, n]) => ({ cls, n }));
+  return { at: now.toISOString(), windowMin: p.yield.windowMin, kpi: { goals_to_pr_ratio: runs > 0 ? Math.round((prs / runs) * 1000) / 1000 : null, prs_short: prs30, runs, prs }, top_drops: top };
+}
+
+/** FLEET-SALVAGE-TO-REPAIR (12-06 23:2x 대표 «공급도 무한하게»: 17 salvaged drafts sat carded to a person — the capsule had pushed its
+ *  work to a draft PR when its own gate / review / merge failed, and nobody continued them). The repair goal for that PR: the repair
+ *  kind's id (`LAND-REPAIR-<pr>` · the capsule starts on the PR head), the cell's board/priority/world, and a done-when that carries
+ *  the cell's own done-when · null = the policy has no repair kind. */
+export function salvageRepairOf(g: Pick<Candidate, 'id' | 'version' | 'priority' | 'title' | 'done' | 'world'>, pr: number, cls: string, p: FleetConductorPolicy): Candidate | null {
+  const k = p.board.kinds.find(x => x.repairsPr);
+  if (!k) return null;
+  return {
+    id: `${k.prefix}${pr}`, version: g.version, priority: g.priority, kind: k.kind, world: g.world,
+    title: `${cls} #${pr} of ${g.id} — ${g.title}`.slice(0, 300),
+    done: `#${pr} passes the light pregate at its head and leaves draft · ${g.id} done-when: ${g.done}`.slice(0, 1200),
+  };
 }
 
 // ── pregate (pgq.sh · onpass.sh) ────────────────────────────────────────────────────────────────────────────────────

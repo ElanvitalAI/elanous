@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-EVIDENCE-CMD-MISSING-GATE": {
+      "expect": "green",
+      "greenSince": "JUDGE-EVIDENCE-CMD-MISSING-GATE",
+      "reason": "Missing commands prevent capsule admission and generate one return per recipient. The command-bearing cell executes once with a signed receipt."
+    }
+  }
+}

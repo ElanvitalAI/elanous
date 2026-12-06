@@ -9,11 +9,11 @@
 //    write the body's handoff (full on done · partial on a salvage stop · none on a supervisor stop).
 // 세 얼굴: 관측 = the end line names `work-graph <file>` and `handoff <manifest>` / 판단 근거 = the work graph's terminal_status ⊕
 //          the contract's salvage prefixes / 수복과 인계 = the manifest is the next body's ELANOUS_HANDOFF_IN.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
-  salvageWritesHandoff, verifyHandoffManifest, workGraphFor, writeHandoffManifest, type HeteroBodyContract,
+  salvageWritesHandoff, verifyHandoffManifest, workGraphFor, writeHandoffManifest, type HeteroBodyContract, type HandoffReference,
 } from '../kit/hetero-body/contract.js';
 import type { GraphRunEnd } from './child-harness-graph.js';
 
@@ -42,12 +42,13 @@ export function pickWorkGraph(c: HeteroBodyContract, goal: { completion?: string
 }
 
 /** The graph-run input envelope every work unit reads ({ask, context, prior} — task-hand's graph-run launch shape). */
-export function workGraphInput(goal: string, ctx: { workdir: string; artifacts: string; goalFile: string; handoffIn: string | null }): string {
-  return JSON.stringify({ ask: goal, context: { workdir: ctx.workdir, artifacts: ctx.artifacts, goal_file: ctx.goalFile, ...(ctx.handoffIn ? { handoff_in: ctx.handoffIn } : {}) }, prior: {} });
+export function workGraphInput(goal: string, ctx: { workdir: string; artifacts: string; goalFile: string; handoffIn: string | null; handoffRef?: HandoffReference | null }): string {
+  return JSON.stringify({ ask: goal, context: { workdir: ctx.workdir, artifacts: ctx.artifacts, goal_file: ctx.goalFile, ...(ctx.handoffIn ? { handoff_in: ctx.handoffIn, handoff_ref: ctx.handoffRef ?? undefined } : {}) }, prior: {} });
 }
 
 /** Fill the work-graph runtime argv: `{work_graph}` = the graph file · `{work_input}` = the input envelope (both required). */
 export function fillWorkGraphArgv(argv: readonly string[], graphFile: string, input: string): string[] {
+  if (!argv.some((a) => a.includes('{work_graph}'))) throw new Error('work-graph runtime: the argv has no {work_graph} slot');
   if (!argv.some((a) => a.includes('{work_input}'))) throw new Error('work-graph runtime: the argv has no {work_input} slot');
   return argv.map((a) => a.split('{work_graph}').join(graphFile).split('{work_input}').join(input));
 }
@@ -77,17 +78,21 @@ export function workGraphId(graphFile: string, codeRoot: string): string {
   return graphFile.split('/').at(-1)!.replace(/\.ya?ml$/u, '');
 }
 
-/** Every file the body wrote under its artifacts dir (relative · sorted) — the contract's handoff root itself is never listed. */
-export function bodyArtifactFiles(artifactsDir: string, handoffTop: string): string[] {
+/**
+ * Every file the body wrote under its artifacts dir (relative · sorted) — the contract's handoff root and the policy's excluded
+ * top-level names (state · debug dirs) are never listed. Throws on an unreadable dir or a symbolic link: a handoff that silently
+ * drops a file (or follows a link out of the dir) is no handoff.
+ */
+export function bodyArtifactFiles(artifactsDir: string, handoffTop: string, exclude: readonly string[] = []): string[] {
   const out: string[] = [];
+  const skip = new Set([handoffTop, ...exclude]);
   const walk = (dir: string) => {
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
-    for (const n of names) {
+    for (const n of readdirSync(dir)) {
       const p = join(dir, n);
       const rel = relative(artifactsDir, p);
-      if (rel === handoffTop || rel.startsWith(`${handoffTop}${sep}`)) continue;
-      const st = statSync(p);
+      if (dir === artifactsDir && skip.has(n)) continue;
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) throw new Error(`artifact ${rel} is a symbolic link — refused`);
       if (st.isDirectory()) walk(p); else if (st.isFile()) out.push(rel);
     }
   };
@@ -95,35 +100,79 @@ export function bodyArtifactFiles(artifactsDir: string, handoffTop: string): str
   return out.sort();
 }
 
-export type BodyHandoff = { readonly line: string; readonly manifestPath: string | null };
+export type BodyHandoff = { readonly line: string; readonly manifestPath: string | null; readonly reference: HandoffReference | null };
 
 /**
  * The body's handoff at its end, BEFORE cleanup: done → full manifest · a salvage stop (goal timeout · budget) → partial manifest with
  * the stop reason · a supervisor stop or any other end → none (nothing a next body may trust). Never throws — a refusal is the line.
  */
-export function writeBodyHandoff(c: HeteroBodyContract, input: { artifactsDir: string; node: string; endState: string; stopReason: string | null }): BodyHandoff {
+/**
+ * ELAN-ENVELOPE-PATH-NORMALIZE — the two contracts a document body answers to disagree on one field: elan-artifact@1 lets `path`
+ * be any text (its own example is absolute) while handoff@1 needs a path inside the artifacts dir. 12-06 lecture-prep: the outline
+ * Elan wrote `path: <artifactsDir>/lecture-outline.md`, the handoff refused «invalid target path», the body ended blocked and four
+ * Elans died «no heavier organ left» with the work done. An absolute path that names a file of this artifacts dir (directly, or by
+ * its name after the handback copied the work file in) is rewritten relative before the handoff; anything else is left for the
+ * handoff to refuse. Returns the envelope files it rewrote.
+ */
+export function normalizeEnvelopePaths(artifactsDir: string): string[] {
+  const fixed: string[] = [];
+  if (!existsSync(artifactsDir)) return fixed;
+  for (const name of readdirSync(artifactsDir)) {
+    if (!name.endsWith('.artifact.json')) continue;
+    const file = join(artifactsDir, name);
+    // only a plain file of this dir is ever rewritten (a link could point outside the handoff boundary — left for the handoff to refuse)
+    if (!lstatSync(file).isFile()) continue;
+    let env: Record<string, unknown>;
+    try { env = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>; } catch { continue; }
+    const p = env.path;
+    if (typeof p !== 'string' || !isAbsolute(p)) continue;
+    const rel = relative(artifactsDir, p);
+    const inside = rel && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel) ? rel : null;
+    // by name only when it is the same file (the handback copied the work file in): same bytes, or no other evidence → left as is
+    const copy = join(artifactsDir, basename(p));
+    const byName = existsSync(copy) && existsSync(p) && readFileSync(copy).equals(readFileSync(p)) ? basename(p) : null;
+    const target = inside && existsSync(join(artifactsDir, inside)) ? inside : byName;
+    if (!target) continue;
+    writeFileSync(file, `${JSON.stringify({ ...env, path: target }, null, 2)}\n`);
+    fixed.push(name);
+  }
+  return fixed;
+}
+
+export function writeBodyHandoff(c: HeteroBodyContract, input: { artifactsDir: string; node: string; endState: string; stopReason: string | null;
+  exclude?: readonly string[] }): BodyHandoff {
   const salvage = input.stopReason !== null && salvageWritesHandoff(c, input.stopReason);
-  if (input.stopReason !== null && !salvage) return { line: `handoff none (${input.stopReason.split(':')[0]})`, manifestPath: null };
-  if (input.stopReason === null && input.endState !== 'done') return { line: `handoff none (${input.endState})`, manifestPath: null };
+  if (input.stopReason !== null && !salvage) return { line: `handoff none (${input.stopReason.split(':')[0]})`, manifestPath: null, reference: null };
+  if (input.stopReason === null && input.endState !== 'done') return { line: `handoff none (${input.endState})`, manifestPath: null, reference: null };
   const top = c.handoff.dir.split('/')[0]!;
   try {
-    const files = existsSync(input.artifactsDir) ? bodyArtifactFiles(input.artifactsDir, top) : [];
+    const normalized = normalizeEnvelopePaths(input.artifactsDir);
+    const files = existsSync(input.artifactsDir) ? bodyArtifactFiles(input.artifactsDir, top, input.exclude) : [];
     const r = writeHandoffManifest(c, { artifactsDir: input.artifactsDir, node: input.node, body: CHILD_HARNESS_BODY, sourceDir: input.artifactsDir, files,
       ...(salvage ? { partial: true, reason: input.stopReason } : {}) });
-    if (!r.ok) return { line: `handoff refused: ${r.refusals.join('; ')}`, manifestPath: null };
-    return { line: `handoff ${r.manifest.partial ? 'partial ' : ''}${r.manifestPath} (${r.manifest.files.length} files)`, manifestPath: r.manifestPath };
+    if (!r.ok) return { line: `handoff refused: ${r.refusals.join('; ')}`, manifestPath: null, reference: null };
+    return { line: `handoff ${r.manifest.partial ? 'partial ' : ''}${r.manifestPath} (${r.manifest.files.length} files)${normalized.length ? ` · envelope path made relative: ${normalized.join(', ')}` : ''}`, manifestPath: r.manifestPath,
+      reference: { artifactsDir: input.artifactsDir, manifestPath: r.manifestPath, manifestSha256: r.manifestSha256 } };
   } catch (error) {
-    return { line: `handoff failed: ${error instanceof Error ? error.message : String(error)}`, manifestPath: null };
+    return { line: `handoff failed: ${error instanceof Error ? error.message : String(error)}`, manifestPath: null, reference: null };
   }
+}
+
+/** A «done» body that wrote no handoff is not done: the next body has nothing it may trust (blocked · the handoff line is the reason). */
+export function judgeBodyEnd<E extends { state: string; reply: string; reason: string }>(end: E, h: BodyHandoff): E {
+  const state = end.state === 'done' && h.manifestPath === null ? 'blocked' : end.state;
+  return { ...end, state, reply: end.reply ? `${end.reply}\n${h.line}` : h.line, reason: `${end.reason} · ${h.line}` } as E;
 }
 
 /**
  * The receiving body's first step (ELANOUS_HANDOFF_IN): a manifest whose files all match their sha256 → ready · a partial manifest
  * or any refusal (changed · missing · outside · bad manifest) → the contract's partial outcome (rework: back to the maker), with reasons.
  */
-export function receiveHandoff(c: HeteroBodyContract, manifestPath: string): { outcome: 'ready' | string; reasons: string[]; root: string | null } {
-  const v = verifyHandoffManifest(c, manifestPath);
-  if (!v.ok) return { outcome: c.salvage.partialOutcome, reasons: v.refusals, root: null };
-  if (v.outcome === 'partial') return { outcome: c.salvage.partialOutcome, reasons: [`partial handoff: ${v.manifest.reason ?? 'no reason'}`], root: v.root };
-  return { outcome: 'ready', reasons: [], root: v.root };
+export function receiveHandoff(c: HeteroBodyContract, ref: HandoffReference) {
+  const v = verifyHandoffManifest(c, ref.artifactsDir, ref.manifestPath, ref.manifestSha256);
+  if (!v.ok) return { outcome: c.salvage.partialOutcome, reasons: v.refusals, verified: null };
+  if (v.outcome === 'partial') return { outcome: c.salvage.partialOutcome, reasons: [`partial handoff: ${v.manifest.reason ?? 'no reason'}`], verified: null };
+  // an empty handoff hands nothing over — never «ready»
+  if (v.manifest.files.length === 0) return { outcome: c.salvage.partialOutcome, reasons: ['empty handoff: the maker listed no file'], verified: null };
+  return { outcome: 'ready', reasons: [], verified: v };
 }

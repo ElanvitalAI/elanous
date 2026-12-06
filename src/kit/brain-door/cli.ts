@@ -62,6 +62,9 @@ export function registerBrainCommands(program: Command): void {
       const r = liveBrainDoor().report({ ...(o.host ? { host: o.host } : {}), candidate: { id: route, provider: o.provider, account: o.account ?? null }, result: o.ok ? { ok: true } : { ok: false, error: o.error! }, consumer: o.consumer });
       console.log(o.json ? JSON.stringify(r) : `${route} ${r.class}${r.resetAt ? ` until ${r.resetAt}` : ''}`);
     });
+  // HQ-ACP-RELAY — `eln brain relay serve|status|try|close` (a spot capsule thinks with HQ's session · tools stay on the spot)
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('../../llm/brain-relay/cli.js') as typeof import('../../llm/brain-relay/cli.js')).registerBrainRelayCommands(brain);
   brain.command('probe').description('Probe this host: sign-in of every brain (provider-detect) ⊕ one tiny turn for a signed-in ACP brain with no fresh fact')
     .option('--no-ping', 'sign-in only (no turn)').option('--json')
     .action(async (o: { ping: boolean; json?: boolean }) => {

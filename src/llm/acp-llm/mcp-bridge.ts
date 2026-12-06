@@ -105,7 +105,16 @@ export class AcpLlmMcpBridge {
   private async listen(): Promise<void> {
     if (this.server) return;
     this.starting ??= new Promise<void>((resolve, reject) => {
-      const server = createServer((req, res) => { void this.handle(req, res); });
+      const server = createServer((req, res) => {
+        res.once('error', (err) => {
+          debug.log('llm.acp', 'mcp-bridge-write-error', { message: err instanceof Error ? err.message : String(err) }, { level: 'warn' });
+        });
+        void this.handle(req, res).catch((err) => {
+          debug.log('llm.acp', 'mcp-bridge-error', { message: err instanceof Error ? err.message : String(err) }, { level: 'warn' });
+          if (!res.headersSent && !res.destroyed) { try { res.writeHead(500).end(); } catch { /* closed */ } }
+          else if (!res.destroyed) res.destroy();
+        });
+      });
       // A held tools/call may wait for the caller's tool for minutes.
       server.requestTimeout = 0;
       server.headersTimeout = 0;
@@ -179,19 +188,37 @@ export class AcpLlmMcpBridge {
     let raw = '';
     // The agent may hang up mid-body (its own timeout, process exit): that is its leaving, not our failure — and an
     // unhandled rejection here would surface far from the cause.
-    try { for await (const chunk of req) raw += String(chunk); } catch { if (!res.writableEnded) res.destroy(); return; }
+    try { for await (const chunk of req) raw += String(chunk); } catch (err) {
+      debug.log('llm.acp', 'mcp-bridge-read-error', { message: err instanceof Error ? err.message : String(err) }, { level: 'warn' });
+      if (!res.writableEnded && !res.destroyed) res.destroy();
+      return;
+    }
     let body: unknown;
     try { body = JSON.parse(raw); } catch { this.reply(res, rpcError(null, -32700, 'parse error')); return; }
     const batch = Array.isArray(body);
     const messages = (batch ? body : [body]) as Array<Record<string, unknown>>;
     const answers = (await Promise.all(messages.map((m) => this.dispatch(route, m, res)))).filter((a) => a !== undefined);
-    if (!answers.length) { res.writeHead(202).end(); return; }
+    if (!answers.length) {
+      if (!res.writableEnded && !res.destroyed) {
+        try { res.writeHead(202).end(); } catch (err) {
+          debug.log('llm.acp', 'mcp-bridge-write-error', { message: err instanceof Error ? err.message : String(err) }, { level: 'warn' });
+        }
+      }
+      return;
+    }
     this.reply(res, batch ? answers : answers[0]);
   }
 
   private reply(res: ServerResponse, body: unknown): void {
-    if (res.writableEnded || res.destroyed) return;
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    if (res.writableEnded || res.destroyed) {
+      debug.log('llm.acp', 'mcp-bridge-write-error', { reason: 'response-closed' }, { level: 'warn' });
+      return;
+    }
+    try {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    } catch (err) {
+      debug.log('llm.acp', 'mcp-bridge-write-error', { message: err instanceof Error ? err.message : String(err) }, { level: 'warn' });
+    }
   }
 
   private dispatch(route: RouteState, m: Record<string, unknown>, res: ServerResponse): Promise<unknown> | unknown {
@@ -239,7 +266,14 @@ export class AcpLlmMcpBridge {
         },
       };
       // The agent gave up on the call (its own timeout, cancel, exit): stop holding it.
-      res.once('close', () => { if (!settled) { settled = true; route.openCalls.delete(id); resolve(undefined); } });
+      res.once('close', () => {
+        if (!settled) {
+          settled = true;
+          route.openCalls.delete(id);
+          debug.log('llm.acp', 'mcp-bridge-call-aborted', { callId: id, name }, { level: 'warn' });
+          resolve(undefined);
+        }
+      });
       route.openCalls.set(id, call);
       route.onCall!(call);
     });

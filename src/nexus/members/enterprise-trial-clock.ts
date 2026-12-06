@@ -32,6 +32,15 @@ const READ_ONLY_SAFE_ACTIONS: ReadonlySet<OrgSpaceAction> = new Set([
   'plugin-use',
 ]);
 
+export function effectiveOrgStatus(
+  org: Pick<import('./org-ledger.js').OrgRecord, 'plan' | 'status' | 'trialEndsAt'>,
+  now: number,
+): import('./org-ledger.js').OrgStatus {
+  if (org.status === 'active' && org.plan === 'enterprise-trial'
+      && org.trialEndsAt && Date.parse(org.trialEndsAt) <= now) return 'grace';
+  return org.status;
+}
+
 export interface OrgTrialRecord {
   readonly orgId: string;
   readonly slug: string;

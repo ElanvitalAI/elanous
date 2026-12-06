@@ -54,13 +54,25 @@ export {
 export function runScaleOutDispatchTick(
   executor: ScaleOutExecutor,
   input: {
-    readonly incoming?: readonly ScaleWorkItem[];
+    /** the body's snapshot · null = unreadable this wake (nothing reconciled) · undefined = no source (sim / legacy callers) */
+    readonly incoming?: readonly ScaleWorkItem[] | null;
     readonly hosts: readonly ScaleHostCapacity[];
     readonly budgetGate: GuardianBudgetGate;
     readonly nowMs?: number;
+    /** SCALE-POISON-PARK: drop queued items the snapshot no longer lists (merged · closed · head moved · cell gone) */
+    readonly reconcile?: boolean;
+    /** SCALE-POISON-PARK breaker: max new capsules this tick while open · null/undefined = closed */
+    readonly breakerProbe?: number | null;
+    /** SCALE-HEAD-GATE: items to keep (open PR at the same head) — applied to the persisted queue too · null = no gate */
+    readonly keep?: ((item: ScaleWorkItem) => boolean) | null;
   },
 ): readonly LeasedCapsule[] {
+  // reap first: an expired lease's item re-enters the queue BEFORE the source check, so a withdrawn item is not re-run (terra r1)
+  executor.reapExpired(input.nowMs);
+  if (input.reconcile && input.incoming !== undefined) executor.reconcileQueue(input.incoming, input.nowMs);
+  executor.setBreaker(input.breakerProbe ?? null);
   if (input.incoming?.length) executor.enqueue(input.incoming, input.nowMs);
+  if (input.keep) executor.pruneQueue(input.keep, input.nowMs); // after enqueue: new arrivals and the persisted queue alike
   return executor.dispatchTick({
     hosts: input.hosts,
     budgetGate: input.budgetGate,

@@ -1,3 +1,9 @@
+import { createEnterpriseBucketRoute, isEnterpriseBucketPath } from './enterprise-bucket.js';
+import { SPACE_HOME_PATH, type SpaceHomeSnapshot } from './space-home-contract.js';
+import { createOrgMarketApi, isOrgMarketPath, type OrgMarketApi } from './org-market-api.js';
+import { createOrgMarketStore } from './org-market-store.js';
+import { effectiveOrgStatus } from './enterprise-trial-clock.js';
+import { defaultMembersSqlitePath } from './org-admin-store.js';
 import { MEMBER_ORG_CODE_PATH } from '../api/rest-route-paths.js';
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
@@ -200,6 +206,7 @@ export interface OrgSignupRequestAlert {
 }
 
 export interface MembersApiOptions {
+  readonly enterpriseDbPath?: string;
   readonly store: MemberStore;
   /** ENT-SIGNUP-ORG-STEP: optional CEO alert hook fired when a member requests an enterprise space without a code. */
   readonly onOrgSignupRequest?: (alert: OrgSignupRequestAlert) => void | Promise<void>;
@@ -668,6 +675,29 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       "app auth redirects must be exact allowlisted elanous:// URIs",
     );
   const now = options.now ?? Date.now;
+  const enterpriseNow = () => new Date(now());
+  const authenticateEnterpriseMember = (request: Request) => {
+    const token = sessionFromCookie(request);
+    const member = token ? options.store.memberForSession(token, enterpriseNow().toISOString()) : null;
+    return member && options.store.activeForAuth(member.id) ? { memberId: member.id } : null;
+  };
+  let enterpriseMarket: OrgMarketApi | undefined;
+  const enterpriseBucket = options.enterpriseDbPath ? createEnterpriseBucketRoute({
+    dbPath: options.enterpriseDbPath,
+    memberStore: options.store,
+    now: enterpriseNow,
+    membershipPort: {
+      membershipForMember(memberId, orgKey) {
+        const org = options.store.getOrg(orgKey);
+        if (!org || org.status === 'suspended') return null;
+        const membership = options.store.listOrgsForMember(memberId).find(row => row.orgId === org.id);
+        return membership ? {
+          orgId: org.id, memberId, role: membership.role,
+          status: effectiveOrgStatus(org, now()) === 'grace' ? 'grace' : 'active',
+        } : null;
+      },
+    },
+  }) : undefined;
   const ownerUnlockEnv = options.ownerUnlockEnv ?? process.env;
   const cloudBackupRoute =
     options.cloudBackupRoute ??
@@ -787,6 +817,66 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
     async handle(request, networkKey = "unknown") {
       const url = new URL(request.url);
       const path = url.pathname;
+      if (enterpriseBucket && isEnterpriseBucketPath(path)) {
+        if (request.method === 'OPTIONS') {
+          if (request.headers.get('origin') !== webOrigin) return new Response(null, { status: 403 });
+          return withCors(request, corsPreflight('GET, PUT, DELETE, OPTIONS'), webOrigin);
+        }
+        if (request.method !== 'GET' && request.headers.get('origin') !== webOrigin &&
+            request.headers.get('origin') !== callback.origin && request.headers.has('cookie')) {
+          return json({ error: 'origin-not-allowed' }, 403);
+        }
+        const response = await enterpriseBucket.handle(request);
+        return response && withCors(request, response, webOrigin);
+      }
+      const marketRoute = options.enterpriseDbPath && isOrgMarketPath(path);
+      if (path === SPACE_HOME_PATH || marketRoute) {
+        const respond = (response: Response) => withCors(request, response, webOrigin);
+        if (request.method === 'OPTIONS') {
+          if (request.headers.get('origin') !== webOrigin) return new Response(null, { status: 403 });
+          return respond(corsPreflight('GET, OPTIONS'));
+        }
+        if (request.method !== 'GET') return respond(json({ error: 'method-not-allowed' }, 405));
+        const member = authenticateEnterpriseMember(request);
+        if (!member) return respond(json({ error: 'unauthorized' }, 401));
+        if (marketRoute) {
+          enterpriseMarket ??= createOrgMarketApi({
+            store: createOrgMarketStore({ dbPath: options.enterpriseDbPath!, now: enterpriseNow }),
+            authenticateMember: authenticateEnterpriseMember,
+            publicOrigin: callback.origin,
+          });
+          const response = await enterpriseMarket.handle(request);
+          return response && respond(response);
+        }
+        const snapshot: SpaceHomeSnapshot = {
+          defaultSpaceId: 'personal',
+          spaces: [{
+            id: 'personal',
+            kind: 'personal',
+            slug: 'personal',
+            displayName: 'Personal Space',
+            apps: options.store.appSlotsForMember(member.memberId).map(({ appSlug }) => ({
+              slug: appSlug, name: appSlug, kind: 'web-app', sharedScope: 'private',
+            })),
+          }, ...options.store.listOrgsForMember(member.memberId).flatMap((membership) => {
+            const org = options.store.getOrg(membership.orgId);
+            if (!org) return [];
+            return [{
+              id: org.id,
+              kind: 'org' as const,
+              slug: org.slug,
+              displayName: org.displayName,
+              role: membership.role,
+              plan: org.plan,
+              status: effectiveOrgStatus(org, now()),
+              trialEndsAt: org.trialEndsAt,
+              storage: enterpriseBucket?.storageForOrg(org.id) ?? null,
+              apps: [],
+            }];
+          })],
+        };
+        return respond(json(snapshot, 200));
+      }
       if (
         !path.startsWith("/v1/members") &&
         !path.startsWith("/v1/member/keys") &&
@@ -3154,6 +3244,7 @@ export function createConfiguredMembersApi(
     /** Isolated entrypoint tests supply a store and provider; production creates both. */
     store?: MemberStore;
     google?: GoogleSignin;
+    enterpriseDbPath?: string;
   } = {},
 ): MembersApi | null {
   const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim();
@@ -3206,6 +3297,7 @@ export function createConfiguredMembersApi(
     .map((value) => value.trim())
     .filter(Boolean);
   return createMembersApi({
+    enterpriseDbPath: options.enterpriseDbPath ?? (options.store ? undefined : defaultMembersSqlitePath()),
     ...(options.pinPublicHandle
       ? { pinPublicHandle: options.pinPublicHandle }
       : {}),

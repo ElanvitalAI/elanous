@@ -13,7 +13,7 @@
 //      3. env ELANOUS_SEAT                          — an explicit seat for the process
 //      4. seat-registry.json target = this els pane  — `els:<ws>/<tab>/<ELANOUS_ELS_PANE>` → the row's address
 //      5. env COORD_ID                              — the legacy herdr seat name
-//    A worker child pane (ELANOUS_ELS_PARENT_PANE) is never a seat. Env sources (2–5) count only at nest depth 0: a child an
+//    A worker child pane (ELANOUS_ELS_PARENT_PANE) is never a seat, nor is a passive duplicate TUI (ELANOUS_SEAT_PASSIVE). Env sources (2–5) count only at nest depth 0: a child an
 //    eln process spawned (ELANOUS_NEST_DEPTH ≥ 1) inherits its parent's env, and two TUIs on one seat would split its mail.
 //    Judging ANOTHER process by its working folder (seat control · update-all) passes `env: {}` — only the folder speaks.
 // 관측: callers log `source` (which fact named the seat) · 판단 근거: the order above · 수복과 인계: an unnamed eln tab is reported
@@ -71,6 +71,9 @@ export function seatOfElsPane(pane: string, rows: readonly { readonly address: s
 export function resolveSeatIdentity(input: SeatIdentityInput): SeatIdentity | null {
   const env = input.env ?? process.env;
   if (clean(env.ELANOUS_ELS_PARENT_PANE)) return null; // a worker child shares its parent's folder but is not that seat
+  // SEAT-TUI-SINGLETON-PASSIVE — a TUI that found its seat already driven (seat-drive-lease.ts) marks its own env: it and
+  // its children are «not a seat» (no seat mail, loops, steward). Judging another process passes `env: {}` — unaffected.
+  if (clean(env.ELANOUS_SEAT_PASSIVE)) return null;
   const folder = seatOfFolder(input.cwd);
   if (folder) return { seat: folder, source: 'cwd:seats' };
   const depth = clean(env.ELANOUS_NEST_DEPTH);

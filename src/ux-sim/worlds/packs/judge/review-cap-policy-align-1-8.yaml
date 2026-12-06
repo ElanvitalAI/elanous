@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-CAP-POLICY-ALIGN-1-8
+    module: src/ux-sim/sim-world/judge/review-cap-policy-align-1-8.ts

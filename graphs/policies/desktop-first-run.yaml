@@ -55,9 +55,24 @@ desktop_first_run:
     again_args: [onboarding, sign-in, --events, --again]
     # A person signing in in the pane (Claude/ChatGPT pages) — the sign-in's own login timeout is 15 min.
     timeout_ms: 1200000
+  # DESKTOP-MEMBER-RESTORE (대표 12-06 13:4x·13:5x): «Sign in to Elanous to restore your keys and settings?» — asked once, first.
+  # The member sign-in page opens in the app's built-in browser (never the system browser); the member session it leaves in
+  # the pane's cookie jar is handed to `eln secret backup session save` on stdin (0600) — then status / restore / push.
+  member:
+    sign_in_url: https://api.elanous.ai/v1/members
+    session_cookie_url: https://api.elanous.ai
+    session_cookie: __Host-elanous_member_session
+    # Cookie poll while the person signs in with Google in the pane; a timeout skips (asked again next launch).
+    poll_ms: 1000
+    timeout_ms: 600000
+    # One `eln secret backup …` call (the CLI's own request ceiling is 15 s).
+    cli_timeout_ms: 60000
   # Typical seconds per step, for the «about N min left» line (mac/linux measured 12-03 on a clean macOS HOME on mbp;
   # kit = the whole Windows WSL kit without the restart).
   eta_sec:
+    account: 20
+    restore: 15
+    backup: 10
     install: 30
     kit: 1200
     keys: 5

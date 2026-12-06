@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CAP-POLICY-ALIGN-1-8": {
+      "expect": "green",
+      "greenSince": "REVIEW-CAP-POLICY-ALIGN-1-8",
+      "reason": "review-host-caps.yaml max_cap is aligned to 8 and shares the official review gate 1-8 range; an 18-core/128GiB host resolves to bound 8, stays at 8 across 24h GUARDIAN pulses, and passes pregate."
+    }
+  }
+}

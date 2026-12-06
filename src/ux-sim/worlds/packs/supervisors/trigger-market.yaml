@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRIG-MARKET-SLOPE-RELATE, module: src/ux-sim/sim-world/supervisors/trigger-market.ts }

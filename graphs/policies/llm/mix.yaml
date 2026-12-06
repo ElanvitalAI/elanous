@@ -124,3 +124,32 @@ mix:
   loop-voice-base:
     subscription:    { luna-openrouter: 60, glm-plan: 40 }
     no-subscription: { luna-openrouter: 60, glm-plan: 40 }
+
+# HQ-ACP-RELAY (대표 12-06 13:0x·13:1x «HQ 경유 ACP 가 스팟을 넓히는 핵심 · claude·codex·agy·grok 모두») — a spot capsule thinks with a
+# session HQ holds under its own login; its tools run on the spot host. 🔗 내부 문서 `WORKER-UNIFY` §20 · one reader:
+# src/llm/brain-relay/policy.ts. A backend = a catalog route (no model id here) ⊕ the payer it burns ⊕ how many relayed turns at once
+# (the spot share — HQ's own seats never pass through the relay). A payer at its cap (pace factor 0 above) is refused → the capsule
+# falls back to `fallback_provider` (the existing spot brain). Order = the capsule's brain first, then the next on refusal.
+hq_relay:
+  order: [claude, codex, agy, grok]
+  backends:
+    claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2)
+    codex:  { route: terra, payer: openai-codex, max_sessions: 2 }         # HQ codex subscription · HQ account rotation as today
+    agy:    { route: relay.agy, payer: agy, max_sessions: 1 }              # agy acp (v1 ⊕ v1→v2 shim)
+    grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
+  queue_wait_sec: 60
+  turn_timeout_sec: 900
+  tool_result_wait_sec: 300
+  cooldown_sec: 300
+  per_capsule_max: 1
+  listen_port: 7841
+  max_request_mb: 8                # the whole conversation travels with each relayed turn
+  fallback_provider: openrouter
+
+# HETERO-BODY-PROBE-WHY · body fallback (대표 12-06 13:2x «워커 통합 + 연합 하니스는 codex 구독을 먼저 쓰면 안정적»). Read by
+# src/graph-runner/body-handler.ts (handler:body): when the asked body cannot run (probe_reasons in graphs/contracts/hetero-body.yaml),
+# the next body = the highest weight × its payer's live pace factor (adjust × phases · at_cap 0), then copilot fit. Bodies not listed
+# weigh 0 (still tried, by fit). Not a mixed use (no draw · no phase columns) — only this row is read; the mix rules above are untouched.
+body_fallback:
+  weights: { codex: 50, claude-acp: 20, claude: 15, agy: 15 }
+  payers: { codex: openai-codex, claude-acp: claude, claude: claude, agy: agy }

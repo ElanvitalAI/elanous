@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/ONE-KILL-IGNORES-TERM": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-KILL (WORKER-UNIFY §2-3)",
+      "reason": "a real /bin/sh child trapping SIGTERM is SIGKILLed only after the grace (escalated:true · terminated:true) (seeds 1-2 · terminateTree and the agent-mission adapter alternate by seed)."
+    },
+    "worker/ONE-KILL-GRANDCHILD": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-KILL (WORKER-UNIFY §2-3)",
+      "reason": "a grandchild that traps TERM under a non-group parent is reached by the ps snapshot (terminateTree descendants · agent-mission terminateMissionProcessTree adapter) and both are gone (seeds 1-2 · terminateTree and the agent-mission adapter alternate by seed)."
+    },
+    "worker/ONE-KILL-ALREADY-DEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-KILL (WORKER-UNIFY §2-3)",
+      "reason": "an already-dead pid and dead group are clean successes without escalation; pid 1 is never signalled (seeds 1-2 · terminateTree and the agent-mission adapter alternate by seed)."
+    },
+    "worker/ONE-KILL-WINDOWS": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-KILL (WORKER-UNIFY §2-3)",
+      "reason": "win32 branch through seams: one taskkill /PID /T /F while the parent anchors the tree (no soft pass that lets children re-parent); taskkill missing → child.kill on the root (SIGTERM→SIGKILL, or SIGKILL when asked); a failing taskkill is reported (seeds 1-2 · terminateTree and the agent-mission adapter alternate by seed)."
+    },
+    "worker/ONE-KILL-POLICY": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-KILL (WORKER-UNIFY §2-3)",
+      "reason": "grace comes from graphs/policies/process-terminate.yaml (grace_ms · sites override · bad values fall back to literals) (seeds 1-2 · terminateTree and the agent-mission adapter alternate by seed)."
+    }
+  }
+}

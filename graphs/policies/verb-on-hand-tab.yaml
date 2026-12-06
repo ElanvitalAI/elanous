@@ -1,0 +1,7 @@
+version: 1
+# Keep approval and stalled tabs available for a person to inspect.
+screen_stall_seconds: 120
+# A hand can take several minutes to run the selected unit.
+observation_timeout_ms: 600000
+# Sample PTY state and the child ledger without busy-waiting.
+poll_interval_ms: 1000

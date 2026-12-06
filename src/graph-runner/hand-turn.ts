@@ -4,7 +4,7 @@ import type { InProcessHandler, InProcessHandlerContext } from './in-process-reg
 export interface HandTurnTerminal {
   status: 'completed' | 'interrupted' | 'cancelled' | 'failed';
   disposition: 'reusable' | 'broken';
-  failure?: { class: 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy'; resetAt?: string };
+  failure?: { class: 'gatekeeper' | 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy'; resetAt?: string };
 }
 export type HandTurnExecutor = (context: InProcessHandlerContext) => Promise<HandTurnTerminal>;
 
@@ -16,7 +16,7 @@ export function createHandTurnHandler(execute: HandTurnExecutor): InProcessHandl
     catch { return { ok: false, outcome: 'invalid', error: 'hand-turn-execution-unknown' }; }
     if (!terminal || !['completed', 'interrupted', 'cancelled', 'failed'].includes(terminal.status)
       || !['reusable', 'broken'].includes(terminal.disposition)
-      || (terminal.status === 'failed' && (!terminal.failure || !['usage_limit', 'auth', 'protocol', 'crash', 'timeout', 'policy'].includes(terminal.failure.class)))
+      || (terminal.status === 'failed' && (!terminal.failure || !['gatekeeper', 'usage_limit', 'auth', 'protocol', 'crash', 'timeout', 'policy'].includes(terminal.failure.class)))
       || (terminal.status !== 'failed' && terminal.failure)
       || (terminal.failure?.class === 'usage_limit' && (!terminal.failure.resetAt || !Number.isFinite(Date.parse(terminal.failure.resetAt))))) {
       return { ok: false, outcome: 'invalid', error: 'invalid-hand-terminal' };

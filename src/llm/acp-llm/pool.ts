@@ -339,6 +339,10 @@ export class AcpLlmPool {
       this.drop(worker, 'start-failed');
       throw classifyAcpLlmError(this.profile, error, 'handshake', { timeoutMs: this.policy.startProbeMs });
     }
+    // The client's view of initialize wins over the raw frame: a v1 peer is seen through the v2 shim
+    // (steering supported, fork not), the same as a v2 peer (ACP-V1-PEER-V2-SHIM).
+    const viewed = (worker.agent as { initializeResult?: Record<string, unknown> | null }).initializeResult;
+    if (viewed) this.initialize = viewed;
     // Disposed during the handshake: dispose already reaped this worker; stop the process that came up after it.
     if (this.disposed) {
       if (this.workers.includes(worker)) this.drop(worker, 'dispose');

@@ -1,3 +1,4 @@
+import type { PopupTerminalRequest } from './popup-terminal.js';
 // els federation (stage 2 + 5) — `els ls` and `els read` over this host's els server and the registered remote
 // hosts, and the remote tab words (`do` · `new` · `close` · `attach`) when the address names another host. The local
 // part is a request to the local owner (Unix socket); the remote part is HTTP on each host's window (`els serve
@@ -51,7 +52,7 @@ export function relayRoute(relayJson: NonNullable<FederationDeps['postJson']>): 
  *  host's own `ws/tab/pane` or pane id. */
 export interface RemoteTabRoute {
   readonly kind: HostRouteKind;
-  readonly newPane: (host: FederatedHost, payload: { ws: string; cwd: string; command: readonly string[]; title?: string; from: string; cols?: number; rows?: number }) => Promise<{ status: number; body: unknown }>;
+  readonly newPane: (host: FederatedHost, payload: { ws: string; cwd: string; command: readonly string[]; title?: string; uniqueSeat?: string; from: string; cols?: number; rows?: number; showPopup?: boolean }) => Promise<{ status: number; body: unknown }>;
   readonly closePane: (host: FederatedHost, payload: { address: string; from: string }) => Promise<{ status: number; body: unknown }>;
 }
 
@@ -68,7 +69,7 @@ export function hostRoute(host: FederatedHost): HostRouteKind {
   return host.route ?? 'ssh';
 }
 
-interface RemotePane { ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
+interface RemotePane { inputHolder?: string; ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
   /** ELS-TAB-STATE-BADGE: decided once at the origin server; absent when that server is older (state then reads as before). */
   badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number;
   /** SEAT-STATE-ENUM: the origin server's status codes, validated. */
@@ -90,6 +91,7 @@ function remotePanes(body: unknown, hostName: string): RemotePane[] | undefined 
     if (!reparsed || reparsed.ws !== parts.ws || reparsed.tab !== parts.tab || reparsed.pane !== parts.pane) return undefined;
     rows.push({ ws: parts.ws, tab: parts.tab, pane: parts.pane,
       title: String(pane.title ?? ''), cwd: String(pane.cwd ?? ''), state: String(pane.state ?? ''), build: pane.build,
+      ...(typeof pane.inputHolder === 'string' ? { inputHolder: pane.inputHolder } : {}),
       ...(typeof pane.model === 'string' ? { model: pane.model } : {}),
       ...(pane.size && typeof pane.size === 'object' && Number.isInteger((pane.size as { cols?: unknown }).cols) && Number.isInteger((pane.size as { rows?: unknown }).rows)
         ? { size: { cols: (pane.size as { cols: number }).cols, rows: (pane.size as { rows: number }).rows } } : {}),
@@ -256,22 +258,27 @@ export function createFederation(deps: FederationDeps) {
       if (read.exitCode !== 0) {
         return { exitCode: 0, message: JSON.stringify({ pane: ref, state: 'unknown', reason: `unknown-remote: ${read.message.slice(0, 160)}`, inputEmpty: 'unknown', lastOutputAgoSec: null, tool: null, remote: address.host }) };
       }
-      return { exitCode: 0, message: JSON.stringify({ ...paneStatus({ pane: ref, alive: true, exited: false, screen: read.message, lastOutputAt: undefined, now: Date.now() }), remote: address.host }) };
+      return { exitCode: 0, message: JSON.stringify({ ...paneStatus({ pane: ref, alive: read.screenState !== 'unavailable' && read.screenState !== 'exited', exited: read.screenState === 'exited', screen: read.message, lastOutputAt: undefined, now: Date.now() }), remote: address.host }) };
     },
 
-    async read(ref: string): Promise<ElsResult> {
+    async read(ref: string, ansi = false): Promise<ElsResult> {
+      const colour = ansi ? { ansi: true } : {};
       const address = parseAddress(ref);
       // A bare pane ref (id, title, pty id) is the stage-1 local read.
-      if (!address) return deps.askLocal({ op: 'read', pane: ref });
+      if (!address) return deps.askLocal({ op: 'read', pane: ref, ...colour });
       if (address.host === '' || address.host === deps.localHost) {
-        return deps.askLocal({ op: 'read', pane: address.pane, at: { ws: address.ws, tab: address.tab } });
+        return deps.askLocal({ op: 'read', pane: address.pane, at: { ws: address.ws, tab: address.tab }, ...colour });
       }
       const host = hosts.find((row) => row.name === address.host);
       if (!host) return { exitCode: 1, message: `els read: host ${address.host} is not registered in els/hosts.json` };
       try {
-        const answer = await deps.fetchJson(host, `/els/read?address=${encodeURIComponent(`${address.ws}/${address.tab}/${address.pane}`)}`);
-        const body = answer.body && typeof answer.body === 'object' ? answer.body as { screen?: unknown; error?: unknown } : {};
-        if (answer.status === 200 && typeof body.screen === 'string') return { exitCode: 0, message: body.screen };
+        const answer = await deps.fetchJson(host, `/els/read?address=${encodeURIComponent(`${address.ws}/${address.tab}/${address.pane}`)}${ansi ? '&ansi=1' : ''}`);
+        const body = answer.body && typeof answer.body === 'object' ? answer.body as { screen?: unknown; frame?: unknown; screenState?: unknown; error?: unknown } : {};
+        if (answer.status === 200 && typeof body.screen === 'string') {
+          const { screenState } = body;
+          return { exitCode: 0, message: ansi && typeof body.frame === 'string' ? body.frame : body.screen,
+            ...(screenState === 'running' || screenState === 'exited' || screenState === 'unavailable' ? { screenState } : {}) };
+        }
         if (answer.status === 404) return { exitCode: 1, message: `els read: unknown pane ${ref}` };
         return { exitCode: 1, message: `els read: ${address.host} ? ${typeof body.error === 'string' ? body.error : `http ${answer.status}`}` };
       } catch (error) {
@@ -316,6 +323,22 @@ export function createFederation(deps: FederationDeps) {
       return remote;
     },
 
+    async popup(request: Extract<PopupTerminalRequest, { action: 'send' | 'keys' | 'read' | 'close' }>, askLocal = deps.askLocal): Promise<ElsResult> {
+      const remote = remoteRef(request.pane);
+      if (!remote) return askLocal(request);
+      if (!deps.postJson || hostRoute(remote.host) !== 'ssh')
+        return { exitCode: 1, message: `Popup terminals are unavailable on ${remote.host.name}.` };
+      try {
+        const answer = await deps.postJson(remote.host, '/els/popup-terminal', { ...request, pane: remote.pane });
+        const body = answer.body as { exitCode?: unknown; message?: unknown; error?: unknown } | null;
+        if ((body?.exitCode === 0 || body?.exitCode === 1 || body?.exitCode === 2) && typeof body.message === 'string')
+          return { exitCode: body.exitCode, message: body.message };
+        return { exitCode: 1, message: typeof body?.error === 'string' ? body.error : `Popup terminal request failed on ${remote.host.name}.` };
+      } catch (error) {
+        return { exitCode: 1, message: `Popup terminal request failed on ${remote.host.name}: ${reason(error)}` };
+      }
+    },
+
     /** `els new --host <host>[/ws]`: a registered remote host (the workspace after the slash). Undefined = not a
      *  registered remote host. */
     newTarget(word: string): { host: FederatedHost; ws?: string } | undefined {
@@ -332,12 +355,14 @@ export function createFederation(deps: FederationDeps) {
     /** `els new` (stage 5): no target → this host's owner; a remote host → POST /els/new there — the receiving
      *  owner decides (its allow list, its audit) and owns the pane. The defaults (workspace, cwd, shell) are the
      *  caller's. */
-    async new(target: { host: FederatedHost; ws?: string } | undefined, input: { ws: string; cwd: string; command: readonly string[]; title?: string; size?: { cols: number; rows: number } }, from: string): Promise<ElsResult> {
-      if (!target) return deps.askLocal({ op: 'new', ws: input.ws, cwd: input.cwd, command: input.command, ...(input.title ? { title: input.title } : {}) });
+    async new(target: { host: FederatedHost; ws?: string } | undefined, input: { ws: string; cwd: string; command: readonly string[]; title?: string; uniqueSeat?: string; size?: { cols: number; rows: number }; showPopup?: boolean }, from: string): Promise<ElsResult> {
+      const unique = input.uniqueSeat === undefined ? {} : { uniqueSeat: input.uniqueSeat };
+      if (!target) return deps.askLocal({ op: 'new', ws: input.ws, cwd: input.cwd, command: input.command, ...unique, ...(input.title ? { title: input.title } : {}), ...(input.showPopup ? { showPopup: true } : {}) });
       const route = routeFor(target.host);
       if (!route) return { exitCode: 1, message: `els new: ${target.host.name} route ${hostRoute(target.host)} is not available in this build` };
       try {
-        const answer = await route.newPane(target.host, { ws: target.ws ?? input.ws, cwd: input.cwd, command: input.command,
+        const answer = await route.newPane(target.host, { ws: input.showPopup ? input.ws : target.ws ?? input.ws, cwd: input.cwd, command: input.command,
+          ...unique, ...(input.showPopup ? { showPopup: true } : {}),
           ...(input.title ? { title: input.title } : {}), ...(input.size ? { cols: input.size.cols, rows: input.size.rows } : {}), from: `${deps.localHost}/${from}` });
         const body = answer.body && typeof answer.body === 'object' ? answer.body as { message?: unknown; error?: unknown } : {};
         if (answer.status === 200) {
@@ -346,7 +371,7 @@ export function createFederation(deps: FederationDeps) {
           if (typeof body.message === 'string') return { exitCode: 0, message: body.message };
           const created = answer.body as Record<string, unknown>;
           const local = typeof created.address === 'string' ? parseAddress(created.address) : undefined;
-          if (typeof created.address === 'string') mirrorOpened(target.host, created.address, input.command);
+          if (!input.showPopup && created.existing !== true && typeof created.address === 'string') mirrorOpened(target.host, created.address, input.command);
           return { exitCode: 0, message: JSON.stringify(local && local.host === ''
             ? { ...created, address: formatAddress({ host: target.host.name, ws: local.ws, tab: local.tab, pane: local.pane }), host: target.host.name }
             : answer.body) };

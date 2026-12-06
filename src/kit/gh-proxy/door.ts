@@ -27,6 +27,8 @@ import {
 } from '../gh-governor/index.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
 import { localGhAnswer, snapshotFileOpenPrs, type LocalAnswerDeps } from './local-answer.js';
+import { snapshotViewPrs } from './view-prs.js';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 
 /** First lines of the shim carry this word: the door (and the shim itself) skip any gh that is a shim when looking for the real one. */
 export const GH_SHIM_MARKER = 'eln-gh-shim';
@@ -225,9 +227,11 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
     const c = classifyGhCall(args);
     if (c.kind === 'meta') { spawned = true; return (await runChild(real, args, childEnv, 'inherit', io)).status; }
     const gov = o.governor === undefined ? liveGhGovernorDeps() : o.governor;
-    // GH-QUOTA-BURN-1204: git / the shared snapshot first — an exact local answer never reaches GitHub (and never waits on a hold).
+    // GH-QUOTA-BURN-1204 · GH-PRVIEW-LOCAL-1206: git / the shared snapshot first — an exact local answer never reaches GitHub (and never waits on a hold).
     const localDeps = o.local !== undefined ? o.local : o.governor === undefined && gov
-      ? { openPrs: snapshotFileOpenPrs(gov.stateRoot, gov.now(), gov.policy.snapshot.staleMaxSec * 1000) } : null;
+      ? { openPrs: snapshotFileOpenPrs(gov.stateRoot, gov.now(), gov.policy.snapshot.staleMaxSec * 1000),
+          // GH-PRVIEW-LOCAL-1206: `pr view <N> --json …` (960 of 1,334 GraphQL/h on 12-06) from the shared snapshot ⊕ git head
+          viewPrs: snapshotViewPrs(gov, (a, opts) => runGhCliWithResult(a, opts)) } : null;
     const local = localDeps ? localGhAnswer(args, o.cwd ?? process.cwd(), localDeps) : null;
     if (local) {
       io.out(local.stdout);

@@ -14,7 +14,14 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const BURST_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
+/** BURST-POOL-FROM-REGISTRY (12-06: res-burst-lease failed 8 runs in a row — the ready pool kept starting gcp1, a host the registry
+ *  no longer holds, from an office literal list; each run started a paid VM, waited for an ssh that never came and stopped it):
+ *  the burst pool = the GUARDIAN host registry's active hosts with role burst (kit/resource-facts · graphs/policies/host-registry.yaml).
+ *  Unreadable registry → [] (no burst run is ever started on a guess). */
+export function burstPoolHosts(read: () => ReadonlyArray<{ host: string; roles: readonly string[]; state?: string }> = () =>
+  (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resourceFacts().hosts): string[] {
+  try { return read().filter(f => f.roles.includes('burst') && (f.state ?? 'active') === 'active').map(f => f.host); } catch { return []; }
+}
 export const READY_MAX_AGE_DAYS = 7;
 /** A lease past ttl is stopped no later than ttl + this, even with an inflight pregate (fallback). */
 export const DRAIN_GRACE_MIN = 15;
@@ -311,7 +318,7 @@ export function markReady(root: string, host: string, state: ReadyRow['state'], 
 export function writeBoard(root: string, now: Date): void {
   const ready = loadReady(root); const leases = loadLeases(root);
   const lines = [`# RES burst pool (graph-written ${now.toISOString()})`, '', '| host | ready | verified | lease |', '|---|---|---|---|'];
-  for (const host of BURST_HOSTS) {
+  for (const host of burstPoolHosts()) {
     const r = ready[host]; const l = liveLease(leases, host, now);
     const fresh = r && r.state === 'ready' && now.getTime() - Date.parse(r.verifiedAt) <= READY_MAX_AGE_DAYS * 86_400_000;
     lines.push(`| ${host} | ${r ? (fresh ? 'ready' : r.state === 'ready' ? 'stale' : r.state) : 'never'} | ${r?.verifiedAt ?? '—'} | ${l ? `${l.id} ${l.state}${l.endsAt ? ` →${l.endsAt}` : ''}` : '—'} |`);

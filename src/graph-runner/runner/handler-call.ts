@@ -6,9 +6,11 @@ import { parse as parseYaml } from 'yaml';
 import type { GraphNodeSpec } from '../../self-implement/graph-yaml.js';
 import { capabilityNameFromRecipe, isCapabilityRecipe } from '../capabilities.js';
 import type { GraphManifestDeclaration } from '../graph-manifest-loader.js';
+import { parseMainThreadRecipe } from '../main-thread.js';
 import { parsePromptOutputSpec, type PromptOutputSpec } from '../prompt-output.js';
 
-export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number };
+/** MAIN-THREAD-BUDGET: `main_thread` = the node's main-thread budget — past budget_ms the command becomes a sub-thread (main-thread.ts). */
+export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number; main_thread?: { budget_ms: number; sub_timeout_ms: number } };
 /** GRAPH-LLM-JSON-OUTPUT — `output` declares the reply JSON (prompt-output.ts); without it the reply is stored as text. */
 export type PromptRecipe = { prompt: string; output?: PromptOutputSpec };
 export type Recipe = CommandRecipe | PromptRecipe | ({ approval: string } & Partial<CommandRecipe>);
@@ -37,7 +39,8 @@ export function roleCommand(recipe: string, recipes: Record<string, Recipe>, cat
   // An entry that carries an approval only runs through `approval:` — never as a bare command.
   return entry && 'command' in entry && !('approval' in entry) && typeof entry.command === 'string' ? { command: entry.command,
     ...(entry.dry_run_command ? { dry_run_command: entry.dry_run_command } : {}),
-    ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}) } : undefined;
+    ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}),
+    ...('main_thread' in entry && entry.main_thread ? { main_thread: entry.main_thread } : {}) } : undefined;
 }
 
 export function resolveNodeRecipe(
@@ -86,7 +89,8 @@ export function resolveNodeRecipe(
     const entry = recipes[id];
     return entry && 'command' in entry && !('approval' in entry) && typeof entry.command === 'string' ? { command: { command: entry.command,
       ...(entry.dry_run_command ? { dry_run_command: entry.dry_run_command } : {}),
-      ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}) } } : {};
+      ...(entry.timeout_ms !== undefined ? { timeout_ms: entry.timeout_ms } : {}),
+      ...(entry.main_thread ? { main_thread: entry.main_thread } : {}) } } : {};
   }
   if (node.recipe.startsWith('approval:')) {
     const id = node.recipe.slice(9);
@@ -146,9 +150,11 @@ export function recipesFor(path: string, recipeSource: string): Record<string, R
         (item.dry_run_command !== undefined && (typeof item.dry_run_command !== 'string' || !item.dry_run_command.trim()))) {
         throw new Error(`invalid recipe: ${id}`);
       }
+      const mainThread = parseMainThreadRecipe(item.main_thread, id);
       recipes[id] = { command: item.command,
         ...(item.dry_run_command === undefined ? {} : { dry_run_command: item.dry_run_command as string }),
-        ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };
+        ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }),
+        ...(mainThread ? { main_thread: mainThread } : {}) };
     }
   }
   return recipes;

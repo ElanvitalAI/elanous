@@ -449,6 +449,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     rawDir: pregateDir,
     steps,
     rawSha256,
+    // This runner does not scan security candidates. Always require review of its receipt.
+    security: { status: 'REVIEW_REQUIRED', candidates: [], scanned: false },
     ...(failure ? { failure } : {}),
     by: job.by,
     jobKey: job.key,

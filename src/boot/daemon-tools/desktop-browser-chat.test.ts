@@ -30,7 +30,7 @@ function useHome(withBridge: boolean): string {
 
 const EIGHT = [
   'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
-  'desktop_browser_click', 'desktop_browser_type', 'desktop_browser_evaluate', 'desktop_browser_pick',
+  'desktop_browser_click', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
 ];
 
 const names = (kind: 'chat' | 'webterm') => toolSurface(kind).specs.map((spec) => spec.name);

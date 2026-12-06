@@ -13,7 +13,7 @@ import type { ElementDef } from './element.js';
 import { frameRows } from '../overlay-compose.js';
 
 /** The reserved workspace that holds popup terminal panes (hidden from the side list, tabs and tiles). */
-export const POPUP_WS = 'els-popup';
+export { POPUP_WS } from '../popup-workspace.js';
 const PANE_ID = /^p[0-9a-z]{4,40}$/;
 
 export interface TermProps {

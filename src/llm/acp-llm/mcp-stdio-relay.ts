@@ -7,7 +7,9 @@
 const url = process.argv[2] ?? '';
 const token = process.env.ELANOUS_ACP_LLM_MCP_TOKEN ?? '';
 
-function write(frame: unknown): void { process.stdout.write(`${JSON.stringify(frame)}\n`); }
+function write(frame: unknown): void {
+  try { process.stdout.write(`${JSON.stringify(frame)}\n`); } catch { process.exit(1); }
+}
 
 async function forward(line: string): Promise<void> {
   let id: unknown = null;
@@ -21,13 +23,17 @@ async function forward(line: string): Promise<void> {
     if (res.status === 202) return;
     const text = await res.text();
     if (!res.ok) { if (id !== null) write({ jsonrpc: '2.0', id, error: { code: -32603, message: `bridge answered ${res.status}` } }); return; }
-    if (text.trim()) process.stdout.write(`${text.trim()}\n`);
+    if (text.trim()) {
+      try { process.stdout.write(`${text.trim()}\n`); } catch { process.exit(1); }
+    }
   } catch (error) {
     if (id !== null) write({ jsonrpc: '2.0', id, error: { code: -32603, message: `bridge unreachable: ${(error as Error).message}` } });
   }
 }
 
 let buffer = '';
+process.stdin.on('error', () => process.exit(1));
+process.stdout.on('error', () => process.exit(1));
 process.stdin.on('data', (chunk: Buffer) => {
   buffer += chunk.toString('utf8');
   let index = buffer.indexOf('\n');

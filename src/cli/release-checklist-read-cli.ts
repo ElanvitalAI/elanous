@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceCommand, checklistEvidenceRunLine, evidenceCommandOf, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, summarizeChecklist, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
+import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceCommand, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, summarizeChecklist, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
 import { collectStaleMergedChecklistProposals, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { userConfigPath } from '../user-config.js';
 import { hqLocalHostName } from '../hq/hq.js';
@@ -494,7 +494,7 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
       '본부 호스트에서 다시 실행한다 — 시험은 본부가 넥서스 호스트 원장의 등록 시험 호스트로 보낸다');
   const item = deps.readItem(version, id);
   if (!item) throw new CliUserError(`없는 칸: ${id}`);
-  const command = evidenceCommandOf(item); // the title's command, else the test files its done-when names (SUPERVISORS-EXECUTE-NOT-PROPOSE)
+  const command = evidenceCommandOf(item) ?? evidenceCommandCandidateOf(item); // match the planner; preserve the original refusal if no candidate is allowed
   if (!command) throw new CliUserError(`칸 ${id} 제목에 «완료 경계 증거 명령: <명령>» 이 없고 완료 조건도 시험 파일을 적지 않았다 — 실행·기록·근거 0`, 'release checklist list --json 으로 제목·완료 조건을 확인한다');
   const parsed = parseEvidenceRunCommand(command);
   if ('refused' in parsed) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${parsed.refused}: ${command}`, '제목의 «완료 경계 증거 명령: bun test <저장소 안 상대 경로…>» 로 고친다');

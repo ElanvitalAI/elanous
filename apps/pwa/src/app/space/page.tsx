@@ -77,7 +77,7 @@ export default function SpaceHomePage() {
     setLoadState('loading');
     const load = async () => {
       try {
-        const raw = await client.fetchJson<unknown>('/v1/space/home');
+        const raw = await client.fetchJson<unknown>('/v1/space/home', { credentials: 'include' });
         const normalized = normalizeSpaceHomeSnapshot(raw);
         if (!active) return;
         if (normalized && normalized.spaces.length > 0) {

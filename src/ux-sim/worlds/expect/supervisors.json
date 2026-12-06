@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/AGY-HQ-HOME": {"expect":"green", "greenSince":"AGY-HQ-HOME", "reason":"Vendor install reaches human OAuth, then verified ACP supply reopens review"},
     "supervisors/SUP-WORKER-STALL-RESTART": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"stalled worker enters run-doctor restart door"},
     "supervisors/SUP-WORKER-ORPHAN-STOP": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"orphan worker enters macrophage stop door"},
     "supervisors/SUP-WORKER-APPROVAL-CARD": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"four-day approval enters admin card door"},

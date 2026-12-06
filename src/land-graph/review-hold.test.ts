@@ -1,6 +1,7 @@
 // LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0) — literal scenes of the 12-05 incident. Policy below is a literal (independent of the
 // shipped YAML); one scene only proves the shipped YAML parses with the same rules.
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -234,13 +235,20 @@ describe('live readers', () => {
       const reviewDir = join(root, 'review-results');
       mkdirSync(reviewDir);
       const file = join(reviewDir, `pr-${pr.number}-${H1.slice(0, 12)}.json`);
-      const fail = { reviewed: true, verdict: 'fail', headCommit: H1, model: 'gpt-6.1-terra' };
+      // #43067/#43103: only a security-4 FAIL blocks (a legacy file without securityFindings = 0 findings → admits),
+      // so the FAIL a waiver has to cover — and a newer one reopens — carries a security finding.
+      const fail = { reviewed: true, verdict: 'fail', headCommit: H1, model: 'gpt-6.1-terra',
+        securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }] };
       const old = new Date('2026-12-05T03:00:00Z');
       const newer = new Date('2026-12-05T05:00:00Z');
       const waivedAt = new Date('2026-12-05T04:00:00Z');
       writeFileSync(file, JSON.stringify(fail));
       utimesSync(file, old, old);
-      writeFileSync(join(root, 'receipt.json'), JSON.stringify({ security: { status: 'REVIEW_REQUIRED', candidates: [{}] } }));
+      // A verified receipt (#42888: the admission reads security only from a receipt bound to its SUMMARY digest).
+      const receiptBytes = JSON.stringify({ pr: pr.number, head: H1, host: 'test', status: 'GREEN', security: { status: 'REVIEW_REQUIRED', candidates: [{}] } });
+      writeFileSync(join(root, 'receipt.json'), receiptBytes);
+      writeFileSync(join(root, 'SUMMARY.json'), JSON.stringify({ pr: pr.number, head: H1, host: 'test', status: 'GREEN',
+        receipt: join(root, 'receipt.json'), receiptSha256: createHash('sha256').update(receiptBytes).digest('hex') }));
       writeReviewWaiver(root, policy, {
         pr: pr.number, head: H1, by: 'DELEGATION:crown-1205-1143-over-strict', reason: 'Overly strict finding', via: 'policy',
       }, waivedAt);
@@ -313,5 +321,89 @@ describe('waiver signer identity (eln land graph waive-review)', () => {
     expect(proxy.PROXY_ALLOWED_OPS).toContain('land-waive-review');
     const r = proxy.resolveProxyActor({ claimed: 'CLAUDE-OP', op: 'land-waive-review', target: '#42831', stateRoot: mkdtempSync(join(tmpdir(), 'rh-proxy-')), lookup: () => undefined, notify: () => {} });
     expect(r.kind).toBe('refused');
+  });
+});
+
+// REVIEW-FAIL-SECURITY-ONLY (대표 standing «Terra 지적은 보안4 실결함만 구속») — literal 12-06 scenes: #43056 Terra FAIL · must 2 ·
+// securityFindings [] (stage-ledger/review.jsonl 07:18:24Z) held the land entry. Policy = the literal above ⊕ the one new key.
+describe('a FAIL blocks only on security-4 findings (fail_blocks_security_only)', () => {
+  const SEC_ONLY = { ...POLICY, failBlocksSecurityOnly: true };
+  const H = 'ce0f07eb66097a5dc5be3fc0f5ede887db1ab1ec';
+  const at = '2026-12-06T07:18:24.178Z';
+  test('#43056: Terra FAIL with 0 security-4 findings → admitted, non-blocking, must → FU', () => {
+    const a = reviewAdmission(base({ pr: 43056, head: H, reviews: [{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at, security: 0, must: 2 }] }), SEC_ONLY);
+    expect(a.admit).toBe(true);
+    expect(a.why).toContain('non-blocking · must 2 → FU');
+  });
+  test('a FAIL with ≥1 security-4 finding still blocks', () => {
+    const a = reviewAdmission(base({ head: H, reviews: [{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at, security: 1, must: 1 }] }), SEC_ONLY);
+    expect(a.admit === false && a.cls).toBe('review-fail');
+  });
+  test('a FAIL whose finding count is unknown still blocks (fail closed)', () => {
+    const a = reviewAdmission(base({ head: H, reviews: [{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at }] }), SEC_ONLY);
+    expect(a.admit === false && a.cls).toBe('review-fail');
+  });
+  test('no review on a REVIEW_REQUIRED receipt still blocks · the flag off keeps the 12-05 rule', () => {
+    expect(reviewAdmission(base({ head: H }), SEC_ONLY).admit).toBe(false);
+    const off = reviewAdmission(base({ head: H, reviews: [{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at, security: 0, must: 2 }] }), POLICY);
+    expect(off.admit === false && off.cls).toBe('review-fail');
+  });
+  test('a security FAIL then a non-security FAIL on the same head → still blocked (no reviewer shopping)', () => {
+    const a = reviewAdmission(base({ head: H, reviews: [
+      { head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: '2026-12-06T07:00:00Z', security: 1, must: 1 },
+      { head: H, verdict: 'fail', reviewer: 'acp:claude', at, security: 0, must: 3 },
+    ] }), SEC_ONLY);
+    expect(a.admit === false && a.cls).toBe('review-fail');
+  });
+  test('the shipped YAML turns it on', () => {
+    expect(loadReviewHoldPolicy().failBlocksSecurityOnly).toBe(true);
+  });
+  test('the ledger reader carries the security-4 count and must count', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-sec-only-'));
+    try {
+      mkdirSync(join(root, 'stage-ledger'), { recursive: true });
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${JSON.stringify({ phase: 'result', at, meta: { pr: 43056, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a', 'b'], securityFindings: [], failed: false } })}\n`);
+      const rows = createReviewIndex(root, () => true)(43056);
+      expect(rows).toEqual([{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at, security: 0, must: 2 }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+// TRAIN-REVIEW-HOLD-LEGACY-SECURITY (12-06 P0 · landings 2/h) — literal scenes: native Terra reviews of #43076 · #43090 wrote only
+// the legacy projection `review-results/pr-N-<head12>.json` (no stage-ledger row) and the writer omits an empty `securityFindings`.
+// The admission index read the absent key as «unknown» → FAIL blocks (fail closed) → train.parked 35/h while the land graph's own
+// reader (readTerraReview) read the same file as 0 findings. #43080 had a ledger row (securityFindings []) AND the legacy file: the
+// legacy «unknown» FAIL still held it. One reader now (legacyReviewSecurity).
+describe('legacy review files: the security axis has one reader (absent key = 0)', () => {
+  const SEC_ONLY = { ...POLICY, failBlocksSecurityOnly: true };
+  const H = '6b08d264c6634cf3b2ad3c2e2b4cfdf8a1a2b3c4';
+  const scene = (file: Record<string, unknown>, ledger?: Record<string, unknown>) => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-legacy-sec-'));
+    mkdirSync(join(root, 'review-results'), { recursive: true });
+    writeFileSync(join(root, 'review-results', `pr-43076-${H.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, invalid: false, verdict: 'fail', headCommit: H, model: 'gpt-6.1-terra', mustFix: ['clampDims resets to the default'], ...file }));
+    if (ledger) {
+      mkdirSync(join(root, 'stage-ledger'), { recursive: true });
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), JSON.stringify({ phase: 'result', at: '2026-12-06T08:41:25.251Z', meta: { pr: 43076, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a'], failed: false, ...ledger } }) + '\n');
+    }
+    try { return reviewAdmission(base({ pr: 43076, head: H, reviews: createReviewIndex(root, () => true)(43076) }), SEC_ONLY); } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  test('#43076: native Terra FAIL, legacy file only, no securityFindings key → admitted (non-blocking · must → FU) — boards a car', () => {
+    const a = scene({});
+    expect(a.admit).toBe(true);
+    expect(a.why).toContain('non-blocking · must 1 → FU');
+  });
+  test('#43080: ledger row securityFindings [] ⊕ the legacy file of the same head → admitted (the legacy row no longer reads «unknown»)', () => {
+    expect(scene({}, { securityFindings: [] }).admit).toBe(true);
+  });
+  test('a legacy FAIL with a security-4 finding still blocks (parked) — structured, class line, or an undisposed category', () => {
+    for (const f of [{ securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }] }, { securityClass: 'unauth-remote' }, { findings: [{ category: 'auth', title: 'no check' }] }]) {
+      const a = scene(f);
+      expect(a.admit === false && a.cls).toBe('review-fail');
+    }
+  });
+  test('a parked head unparks on the next admission without a head change (same files · the read alone flips)', () => {
+    // the train parks with a backoff and the unpark re-reads this admission (queue.ts) — the same head, the same files, now admitted
+    expect(scene({}).admit).toBe(true);
+    expect(scene({}).admit).toBe(scene({ securityFindings: [] }).admit);
   });
 });

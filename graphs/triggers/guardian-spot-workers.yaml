@@ -12,11 +12,11 @@ loop:
   managed_by: trigger-registry
   description: >-
     Every window the guardian reads the spot fleet ledger, the guardian-vm-autoscale pressure (and whether the on-demand start pool is
-    exhausted), the month VM spend and the load of each ready spot worker; guards launch (sustained pressure · fleet cap · cooldown ·
+    exhausted), the month VM spend and the load of each ready spot worker; guards launch (sustained pressure · fleet cap · failed launch backoff ·
     budget) and retire (idle · max life · drained · stuck); asks Jev one closed question (launch · retire · keep) only when a guard
-    allowed something; launches through the spot actuator trying offers in order (live spot price · spike · budget · no stock → next ·
-    spot out → on-demand within budget); joins the worker to the tailnet and the worker mesh with its preemption watcher; and admits it
-    only after the onboarding door's sanitize ⊕ one real task PASS. Every number lives in graphs/policies/guardian-spot-workers.yaml.
+    allowed something; reserves a demand-sized batch within budget and cloud vCPU quota, then launches it in parallel (live price · no stock → next ·
+    spot out → on-demand within budget); joins each worker to the tailnet and the worker mesh with its preemption watcher; and admits it
+    only after the onboarding door's sanitize ⊕ one real task PASS. The ledger and guardian KPI expose the scale-up inspector. Policy lives in graphs/policies/guardian-spot-workers.yaml.
     Live by default — safety = guards ⊕ budget ⊕ the owner mark ⊕ a one-line revert PR (no shadow).
   owner: GUARDIAN
   trigger:

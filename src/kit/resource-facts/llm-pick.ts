@@ -55,6 +55,8 @@ export interface PickCandidate {
 export interface PickResult {
   readonly use: PickUse; readonly roleUse: string; readonly phase: SubscriptionPhase; readonly host: string | null;
   readonly provider: string | null; readonly account: string | null; readonly home: string | null; readonly homes: readonly string[];
+  /** FLEET-CAPSULE-MIX: the runtime provider that runs `model` (`glm`) when the payer (`provider`, `zai`) differs · absent = `provider`. */
+  readonly runtimeProvider?: string | null;
   readonly model: string | null; readonly alias: string | null; readonly verdict: PickVerdict; readonly why: string;
   readonly usedPercent: number | null; readonly capPercent: number | null; readonly signalAge: number | null; readonly signalState: HomeSignal['state'] | 'none';
   readonly pace: { readonly pace: number | null; readonly state: string } | null;
@@ -116,20 +118,23 @@ export function pickLlm(input: PickInput): PickResult {
   const llmUse = llmUseOf(use);
   const want = input.provider ? packProvider(input.provider) : null;
   const candidates: PickCandidate[] = [];
-  const steps = input.order.filter(s => !want || packProvider(s.provider) === want);
+  // FLEET-CAPSULE-MIX: a step is asked for by its payer (hands.yaml models.<id>.accounts — `zai` pays for `glm`) or its runtime provider
+  const payerOf = (s: ResolvedModel): string => packProvider(s.payer ?? s.provider);
+  const steps = input.order.filter(s => !want || payerOf(s) === want || packProvider(s.provider) === want);
   const base = { use, roleUse, phase: input.phase, host: isLocal(input.host) ? null : input.host };
   const refused = (why: string): PickResult => ({ ...base, provider: want, account: input.account, home: null, homes: [], model: steps[0]?.model ?? null, alias: steps[0]?.alias ?? null,
     verdict: 'refused', why, usedPercent: null, capPercent: null, signalAge: null, signalState: 'none', pace: null, candidates });
   if (!steps.length) return refused(`no step${want ? ` on ${want}` : ''} for use ${roleUse} in phase ${input.phase} (llm/roles.yaml)`);
   const seen = new Set<string>();
   for (const step of steps) {
-    const p = packProvider(step.provider);
+    const p = payerOf(step);
+    const runtime = step.payer && packProvider(step.provider) !== p ? { runtimeProvider: step.provider } : {};
     const accountsOf = d.accounts.filter(a => a.provider === p);
     if (!accountsOf.length) {
       // A route with no account table (ACP channels · a CLI with its own login): the roles order is the whole answer.
       if (input.account) { candidates.push({ provider: p, account: null, model: step.model, verdict: 'refused', why: `account ${input.account} pinned — ${p} has no accounts`, usedPercent: null, signalAge: null, signalState: 'none' }); continue; }
       candidates.push({ provider: p, account: null, model: step.model, verdict: 'subscription', why: `${step.alias} — ${p} has no account table (its own login)`, usedPercent: null, signalAge: null, signalState: 'none' });
-      return { ...base, provider: p, account: null, home: null, homes: [], model: step.model, alias: step.alias, verdict: 'subscription', why: candidates.at(-1)!.why,
+      return { ...base, provider: p, account: null, home: null, homes: [], ...runtime, model: step.model, alias: step.alias, verdict: 'subscription', why: candidates.at(-1)!.why,
         usedPercent: null, capPercent: null, signalAge: null, signalState: 'none', pace: null, candidates };
     }
     // AUTHORING-PAYS-CREDITS: a use that pays by credits only on this provider follows its own rule (never a subscription window).
@@ -160,7 +165,7 @@ export function pickLlm(input: PickInput): PickResult {
       candidates.push({ provider: p, account: name, model: step.model, verdict, why, usedPercent: j.usedPercent, signalAge: j.signalAge, signalState: j.signalState });
       if (verdict === 'refused') continue;
       const pace = input.pace[key];
-      return { ...base, provider: p, account: name, home, homes: homes.homes, model: step.model, alias: step.alias, verdict, why,
+      return { ...base, provider: p, account: name, home, homes: homes.homes, ...runtime, model: step.model, alias: step.alias, verdict, why,
         usedPercent: j.usedPercent, capPercent: a?.capPercent ?? null, signalAge: j.signalAge, signalState: j.signalState,
         pace: pace ? { pace: pace.pace, state: pace.state } : null, candidates };
     }

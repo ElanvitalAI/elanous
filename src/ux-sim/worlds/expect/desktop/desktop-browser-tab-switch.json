@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-TAB-SWITCH": {
+      "expect": "green",
+      "reason": "Switching the right panel from Files back to Browser puts the shown page back in the same pass (10 switches in a row, after a window resize, split → tabs), and while the browser is popped out the panel's tabs never pull it back; docking back shows the page at once.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

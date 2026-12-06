@@ -3,6 +3,8 @@
 //   live      the stage bloomed for this organ        → Work opens on it (desktop: the right panel's Work tab opens)
 //   focus     an Elan was pointed at (tile or card)   → the other side highlights that Elan's tile / cards
 //   artifact  the stage's shelf fly landed an artifact → Work's shelf highlights the same artifact (organ ⊕ ref)
+//   dissolved the organ dissolved                   → Work's Artifacts shelf is emphasised once (desktop: the side panel's
+//             Work tab marks «Artifacts ready» until the person opens it · DESKTOP-SIDE-PANEL-WORK)
 // Channels, no bridge and no Node in either page:
 //   browser   the stage embeds Work in an iframe (?embed=stage): window.postMessage both ways, same origin only
 //   desktop   both pages are separate views: a console line `elanous-stage-link <json>` (right-panel.ts reads it) and the
@@ -15,7 +17,8 @@ import stagePack from '../../../../graphs/policies/elan-stage.yaml';
 export type StageLink =
   | { readonly kind: 'live'; readonly organ: string }
   | { readonly kind: 'focus'; readonly organ: string; readonly elan: string; readonly node: string | null; readonly from: 'stage' | 'work' }
-  | { readonly kind: 'artifact'; readonly organ: string; readonly ref: string };
+  | { readonly kind: 'artifact'; readonly organ: string; readonly ref: string }
+  | { readonly kind: 'dissolved'; readonly organ: string };
 
 export const STAGE_LINK_LINE = 'elanous-stage-link ';
 export const STAGE_LINK_EVENT = 'elanous:stage-link';
@@ -34,6 +37,7 @@ export function parseStageLink(value: unknown): StageLink | null {
     return { kind: 'focus', organ: v.organ, elan: v.elan, node: word(v.node) ? v.node : null, from: v.from };
   }
   if (v.kind === 'artifact' && word(v.ref)) return { kind: 'artifact', organ: v.organ, ref: v.ref };
+  if (v.kind === 'dissolved') return { kind: 'dissolved', organ: v.organ };
   return null;
 }
 

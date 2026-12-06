@@ -131,7 +131,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tail = ['cards', 'pregate', 'pass'];
     const checks = [
       { ok: eq(r.paths[0], ['read', 'done']) && r.events.includes('lock-takeover:other'), reason: 'a held conductor lock did not make the second run busy' },
-      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'place', 'harvest', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → place' },
+      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'execution', 'place', 'harvest', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → execution → place' },
       { ok: eq(r.launches.map(x => x.ids), [[A, B, C], [A, B, C], [B]]), reason: 'goals were launched for cells other than the small ones' },
       { ok: eq(r.launches.map(x => x.host), ['hand-a', 'hand-b', 'hand-b']), reason: 'the refused batch was not placed again on the next host' },
       { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },

@@ -1,0 +1,20 @@
+# ONE-KILL (WORKER-UNIFY §2-3 · KILL-TREE-ONE §6-4/§7) — how long a child gets between SIGTERM and SIGKILL.
+#
+# S: Five killers each had their own numbers — file-engine 2s · shell-primitive SHELL_KILL_GRACE_MS · plugin shell-hook
+#    200ms · MCP dispose 5s · agent-mission PTY tree 2s — and three of them signalled only the root.
+# C: A child that ignores SIGTERM, or a grandchild that outlives its parent, survived some of them and not others.
+# A: One routine (src/shell-primitive/terminate-tree.ts terminateTree): SIGTERM the tree → wait grace → SIGKILL the
+#    survivors → confirm gone. The numbers live here; the literals in TypeScript are the fallback only.
+version: 1
+
+# Default grace before SIGKILL (ms).
+grace_ms: 2000
+# After SIGKILL, how long to wait for the existence probe to confirm the tree is gone (ms).
+kill_wait_ms: 1000
+
+# A caller site that needs its own grace (terminateTree({ site }) · terminateGraceMs(site)).
+sites:
+  # A plugin hook runs inline in a tool call — a hook that overstays its timeout must not hold the turn.
+  plugin-hook: 200
+  # An MCP stdio server gets time to flush its own state on shutdown (McpClientOptions.shutdownGraceMs overrides).
+  mcp-dispose: 5000

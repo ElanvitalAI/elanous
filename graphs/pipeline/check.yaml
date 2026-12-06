@@ -1,0 +1,30 @@
+# PIPELINE-CHECK (대표 12-06 15:0x «구현·리뷰·랜딩 파이프라인 점검을 eln OP 도 스스로 · 랜딩 시간당 30») — the pipeline check graph.
+# Fired by graphs/triggers/pipeline-check.yaml (every run.every_min) and by `eln pipeline check`.
+#
+#   probe (every stage in parallel: supply · implement · gate · review · land · rail · health — git · files · ssh, no GitHub API)
+#     → verify ─unknown (a fail-closed stage unreadable)→ record (no action · «unknown»)
+#         └ok→ judge (policy checks → per-stage severity → the bottleneck and its R&R owner)
+#              → record (one ledger row ⊕ last.json ⊕ the table eln OP reads) → done
+#
+# PR 1 of 2 (코어 · 대표 «측정 표 + 병목 판정이 코어»): measure and judge. The act layer — route (decision rule) · classify (LLM decision,
+# heuristic fallback) · dispatch (supply → the fleet conductor's queue) · prescribe (one bundled mail to the owner) — lands next.
+# Node kinds: observe (probe) · gate (verify) · agent = in-process code (judge · record). Handlers = src/kit/pipeline-check/run.ts ·
+# numbers = graphs/policies/pipeline-check.yaml.
+graph_id: pipeline-check
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+entry_node: probe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: probe, kind: observe, recipe: 'handler:pipeline-check-probe', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:pipeline-check-verify', max_visits: 1 }
+  - { node_id: judge, kind: agent, recipe: 'handler:pipeline-check-judge', max_visits: 1 }
+  - { node_id: record, kind: agent, recipe: 'handler:pipeline-check-record', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: probe, on: outcome, map: { ok: verify, fail: failed } }
+  - { from: verify, on: outcome, map: { ok: judge, unknown: record, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: record, fail: failed } }
+  - { from: record, on: outcome, map: { ok: done, fail: failed } }

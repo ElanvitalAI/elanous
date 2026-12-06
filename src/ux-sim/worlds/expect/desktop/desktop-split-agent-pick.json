@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SPLIT-AGENT-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-06 DESKTOP-SPLIT-AGENT-PICK (this PR)",
+      "reason": "one tab splits into four panes with four bodies, a fifth is refused, closing the middle keeps the rest, the layout comes back after a restart per project; the picker greys a not-installed agent with its install line, marks a signed-out one, and the Overview chooser uses the same keys with Enter = Elanous"
+    }
+  }
+}

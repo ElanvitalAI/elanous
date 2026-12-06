@@ -42,7 +42,7 @@ export function ShareCaptureButton() {
       data-share-capture-ui
       onClick={() => { void capture(); }}
       disabled={busy}
-      aria-label="공유용 캡처"
+      aria-label="Share capture"
       title="공유용 캡처 (beta) — 주소·토큰을 가린 사진을 데몬에 저장"
       className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
     >

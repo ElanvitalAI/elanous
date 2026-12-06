@@ -50,10 +50,10 @@ async function mount(list: typeof cards = cards, titleRequestFails = false) {
 
 test('이름 변경 saves through the stored-session API and updates the visible title', async () => {
   const { calls } = await mount();
-  await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
+  await act(async () => tree!.root.findAllByProps({ 'aria-label': 'Chat options' })[0]!.props.onClick());
   await act(async () => tree!.root.findAllByProps({ role: 'menuitem' })
     .find((item) => item.children.join('').includes('Rename'))!.props.onClick());
-  const input = tree!.root.findByProps({ 'aria-label': '대화 이름' });
+  const input = tree!.root.findByProps({ 'aria-label': 'Chat name' });
   await act(async () => input.props.onChange({ target: { value: '내 새 이름' } }));
   await act(async () => tree!.root.findAllByType('button').find((button) => button.children.join('') === 'Save')!.props.onClick());
   expect(calls.some(({ path, init }) => path === '/v1/sessions/store/current' && init?.method === 'PATCH'
@@ -107,11 +107,11 @@ test('one «새 대화» (no duplicate in the empty list) switches to a fresh id
 
 test('a conversation menu shows its full id with a copy button (정보)', async () => {
   await mount();
-  const menus = tree!.root.findAllByProps({ 'aria-label': '대화 관리' });
+  const menus = tree!.root.findAllByProps({ 'aria-label': 'Chat options' });
   await act(async () => menus[0]!.props.onClick());
   const menu = tree!.root.findByProps({ role: 'menu' });
   expect(JSON.stringify(menu.findAllByType('span').map((span) => span.children.join('')))).toContain('current');
-  expect(menu.findAllByProps({ 'aria-label': '대화 ID 복사' })).toHaveLength(1);
+  expect(menu.findAllByProps({ 'aria-label': 'Copy chat ID' })).toHaveLength(1);
 });
 
 test('삭제 asks first, deletes through the session store, and an open conversation continues in a new one', async () => {
@@ -134,7 +134,7 @@ test('삭제 asks first, deletes through the session store, and an open conversa
     const daemon = { client: client as never, config: { baseUrl: '', token: '', provider: '' }, sessionId: 'current', setSessionId: (id: string) => selected.push(id), setConfig: () => {} };
     await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatConversationList /></DaemonContext.Provider>); });
     await act(async () => { await getSessionsService(client as never).forceRefresh(); });
-    await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
+    await act(async () => tree!.root.findAllByProps({ 'aria-label': 'Chat options' })[0]!.props.onClick());
     await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
     expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
     const confirm = () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!;
@@ -182,7 +182,7 @@ test('a delete that answers after the user switched conversations keeps the swit
     await act(async () => { tree = create(<Host />); });
     await act(async () => { await getSessionsService(client as never).forceRefresh(); });
     // Delete the open conversation «current» …
-    await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
+    await act(async () => tree!.root.findAllByProps({ 'aria-label': 'Chat options' })[0]!.props.onClick());
     await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
     await act(async () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!.props.onClick());
     // … switch to «old» while the delete is in flight, then the answer arrives.
@@ -221,7 +221,7 @@ function withDocument<T>(run: (doc: EventTarget) => Promise<T>): Promise<T> {
   });
 }
 
-const openMenu = () => act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
+const openMenu = () => act(async () => tree!.root.findAllByProps({ 'aria-label': 'Chat options' })[0]!.props.onClick());
 const menuCount = () => tree!.root.findAllByProps({ role: 'menu' }).length;
 const keydown = (key: string) => Object.assign(new Event('keydown'), { key });
 

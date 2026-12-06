@@ -25,12 +25,16 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   const rep: ReconcileReport = await reconcileClouds({ apply: true, ...deps });
   mkdirSync(dir(root), { recursive: true });
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
-  appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length })}\n`);
+  appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,
+    power: rep.power ? { drift: rep.power.drift.map(d => `${d.origin}:${d.host}:${d.observed}`), recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failed: rep.power.reactions.filter(x => x.result === 'failed').map(x => `${x.host}:${x.change}`) } : null })}\n`);
   writeOrgans(root, rep);
   const failedHeal = rep.applied.some(a => a.result === 'refused' || a.result === 'proposed');
-  const ok = rep.measured.length > 0 && rep.unavailable.length === 0 && !failedHeal && rep.escalationFailures.length === 0;
+  // HOST-CHANGE-RECORD: a reaction GUARDIAN could not apply (registry write refused · meter append failed) fails the run like a heal.
+  const failedReactions = (rep.power?.reactions ?? []).filter(x => x.result === 'failed');
+  const ok = rep.measured.length > 0 && rep.unavailable.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
   return { outcome: ok ? 'ok' : 'fail', measured: rep.measured, drift: rep.drift.length, applied: rep.applied.length, proposed: rep.proposed.length,
-    failedHeals: rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed').map(a => `${a.kind}:${a.host}`), escalationFailures: rep.escalationFailures.length };
+    failedHeals: rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed').map(a => `${a.kind}:${a.host}`), escalationFailures: rep.escalationFailures.length,
+    power: rep.power ? { drift: rep.power.drift.length, recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failedReactions: failedReactions.map(x => `${x.host}:${x.change}`) } : null };
 }
 
 /** The KPI file and the two organ files the pulse's contract reads (an organ that did not move its KPI says why). */
@@ -63,6 +67,8 @@ export function verifyStep(root: string, sinceMs: number): Record<string, unknow
     const failedHeals = rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed');
     if (failedHeals.length) return { outcome: 'fail', why: `self-heal not applied: ${failedHeals.map(a => `${a.kind}:${a.host} (${a.why})`).join(' · ')}` };
     if ((rep.escalationFailures ?? []).length) return { outcome: 'fail', why: `${rep.escalationFailures.length} escalation(s) not delivered` };
+    const failedReactions = (rep.power?.reactions ?? []).filter(x => x.result === 'failed');
+    if (failedReactions.length) return { outcome: 'fail', why: `GUARDIAN reaction not applied: ${failedReactions.map(x => `${x.host} ${x.change} (${x.action})`).join(' · ').slice(0, 300)}` };
     return { outcome: 'ok', measured: rep.measured, drift: rep.drift.length };
   } catch (e) { return { outcome: 'fail', why: `no report (${(e as Error).message.slice(0, 120)})` }; }
 }

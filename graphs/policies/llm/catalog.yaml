@@ -295,3 +295,5 @@ defaults:
   chain.grok: grok
   chain.or-luna: or-luna
   chain.or-glm: or-glm
+  # HQ-ACP-RELAY 백엔드 경로(graphs/policies/llm/mix.yaml hq_relay.backends.*.route · src/llm/brain-relay/policy.ts).
+  relay.agy: agy-claude-sonnet

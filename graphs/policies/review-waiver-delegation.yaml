@@ -31,7 +31,8 @@ delegations:
     scope:
       # Residual review findings may be functional must-fix items (the over-strict class) — a security-4 finding never is.
       functional_must_fix: true
-      # The PR may touch a security-4 path (that is why the review was asked) as long as the review found no security-4 defect.
+      # The PR may touch a security-4 path (that is why the review was asked) as long as the review found no security-4 defect —
+      # and every check of `security4_rule` below holds.
       security4_path_contact: true
 
 require:
@@ -51,6 +52,14 @@ require:
   # GitHub logins whose rationale comment counts (the OP / owner accounts that post from the seats) — anyone can comment on a PR,
   # so a marker comment from any other login never enables an auto-waiver.
   rationale_authors: [joosung80]
+  # REVIEW-WAIVER-OWN-TICK ③ (대표 12-06 «손이 댓글을 안 달면 영원히 막힘»): after the grace, a FAIL whose only gap is the missing
+  # rationale gets an AI-drafted rationale comment carrying `marker` (never counted as a human rationale) · after_min later, still
+  # no human rationale and the same FAIL → that draft is the rationale of the delegation waiver. Security findings never take
+  # this path (they escalate to the card first).
+  auto_rationale:
+    enabled: true
+    after_min: 30
+    marker: '[review-waiver:auto-rationale]'
 
 # 대표 15:52 «리뷰 웨이버는 이유도 넣어야»: OP classifies each residual (non-security) finding in the rationale comment — one line per
 # finding, in the review's order, carrying one tag `[<class id>]`, e.g.
@@ -61,6 +70,58 @@ require:
 # 대표 16:36 «이유는 AI 자동 생성도» · 16:37 «기본이 자동생성 · custom 하게 이유를 넣을 수 있게»: the AI reason node
 # (graphs/land/review-waiver-reason.yaml). brain = a loop-voice grade or route (graphs/policies/llm/uses.yaml · brain-base = luna ·
 # never GLM for review/authoring) · timeout_ms = hard cap per draft (a late or failed draft = the template reason) · reason_chars cap.
+# DELEGATION-SEC4-EDGE (대표 12-06 15:4x «면제하려면 이 한 줄을 실행해 달라 — 언제까지 제가 터미널에서 타이핑해야 하나요?»).
+# S: #42967 · #42981 touched a security-4 path (remote-exec), Terra found 0 security findings, the residual must-fixes were edge
+#    (Windows grace · lstart seconds · TUI IPC reply channel) — and 대표 still typed `eln land waive-review …` by hand.
+# C: the standing delegation already covers a security-4 path contact; a path that *may* hide a security defect deserves more
+#    than one reviewer's word, and some paths (who may sign · where secrets live · this waiver machinery) are never self-waived.
+# Q: how does the delegation waive the edge FAIL of a security-4 PR without 대표's terminal, and stay strict where it must?
+# A: a PR whose files hit a security-4 path (graphs/policies/security4-paths.yaml) is auto-waived only when, besides `require`:
+#    ① the FAIL's review row has securityFindings == 0 (the structured field · already a `require` fact) ⊕ ② every residual finding
+#    carries a disposition `[<class id>]` in the rationale comment ⊕ ③ an independent LLM node (graphs/land/review-waiver-sec4-check
+#    .yaml) of a model family different from the reviewer's classifies every finding edge (never security) with a reason — no
+#    answer · malformed · a same-family / forbidden-family answer · any `security` = doubt ⊕ ④ the pregate receipt (a `require` fact)
+#    ⊕ ⑤ no file in `always_crown` (classes or paths). Any check failing while the rest of `require` holds → the existing 대표 decision
+#    card (Telegram YES / NO · one tap · crown-signed for exactly that head) — never «type this command».
+# 세 얼굴: 관측 = audit row `auto-waived` with `sec4` evidence (model · per-finding class · reasons) ⊕ one OP notice per waiver ⊕
+#          the card · 판단 근거 = this section ⊕ the review ledger ⊕ the check graph's answer · 수복과 인계 = waiver → the train boards ·
+#          card → 대표 one tap.
+security4_rule:
+  enabled: true
+  # security-4 classes (security4-paths.yaml `cls`) a waiver never covers: who may land / sign, and where secrets live.
+  always_crown_classes: [auth, secret]
+  # Paths (JavaScript regex sources · case-insensitive) a waiver never covers: the waiver machinery and its own policies.
+  always_crown_paths:
+    - '^src/land-graph/(review-waiver|review-hold)[^/]*\.ts$'
+    - '^graphs/policies/(review-waiver-delegation|land-review-hold|security4-paths)\.yaml$'
+    - '^graphs/land/review-waiver[^/]*\.yaml$'
+  # ② the rationale comment must classify every residual finding (`[<class id>]`, one line per finding, in review order).
+  require_dispositions: true
+  # ③ the independent check. Reviewer family = the first `reviewer_families` entry whose regex matches the review row's reviewer id;
+  #    the check runs on `brain_by_reviewer_family[<family>]` (a loop-voice grade or route id · role-llm agentVoiceLlm) and its answer
+  #    counts only when the answering model's family (same regexes over «provider/model») is neither the reviewer's nor forbidden.
+  check:
+    timeout_ms: 90000
+    reason_chars: 200
+    reviewer_families:
+      codex: '(^|[/:_-])(gpt|terra|sol|luna|codex|openai)'
+      claude: '(^|[/:_-])(claude|opus|sonnet|haiku)'
+      gemini: '(^|[/:_-])(gemini|agy)'
+      grok: '(^|[/:_-])grok'
+      glm: '(^|[/:_-])(glm|z-ai|zai)'
+    # Never GLM for review / judgement (대표 11-01).
+    forbidden_families: [glm]
+    brain_by_reviewer_family:
+      codex: claude-acp
+      claude: terra-default
+      gemini: claude-acp
+      grok: claude-acp
+    # A reviewer id no family matches: the check cannot prove independence → doubt → card.
+    # One verdict per (PR · head · FAIL) is kept this long (a doubt is asked again after it, an edge stays until the FAIL changes).
+    cache_min: 120
+  # ⑥ one OP notice per sec4 auto-waiver (mail · kind event) — the daily digest to 대표 lists it as well.
+  notice_to: OP
+
 ai:
   brain: brain-base
   timeout_ms: 45000
@@ -110,3 +171,28 @@ digest:
   hour_kst: 9
   kind: op-report
   send_when_empty: false
+
+run:
+  # REVIEW-WAIVER-COLLECT-PREFILTER (12-06): a run at least this long is named in the land tick line (every waiver of the tick waits).
+  slow_after_sec: 120
+  # The run lock is broken by age only after this long (file-lock's 30 s default let a second tick break a live run's lock and run
+  # the same waivers twice); a dead holder is still broken at once.
+  lock_stale_min: 90
+  # REVIEW-WAIVER-OWN-TICK (대표 12-06): the waiver's own trigger (graphs/triggers/review-waiver.yaml · its max_wait_min mirrors this ·
+  # contract test) — no longer once per land tick (~35 min on 12-06).
+  tick_every_min: 5
+  # No completed run for this long → one channel line on loop:train-manager (KPI review_waiver_decision_age_min · the absent
+  # trigger graphs/triggers/review-waiver-stale-absent.yaml within_min mirrors this · contract test).
+  stale_alarm_min: 30
+  # While the own tick is stale, the land tick runs the waiver inline (the device never stops when its trigger is missing).
+  land_tick_fallback: true
+  # REVIEW-WAIVER-BUDGET (12-06 02:36Z: the first own-tick run hit the 15-min recipe timeout — 57 FAIL PRs × 3–12 s admission each,
+  # waive never finished, no tick row): collect ⊕ judge stop starting new PRs after budget_sec (waive gets as much again) · the
+  # deferred PRs go first next run · a measured admission is reused while head ⊕ reviews ⊕ waivers are unchanged, up to
+  # admission_cache_min.
+  budget_sec: 120
+  admission_cache_min: 30
+  # DELEGATION-SEC4-EDGE (12-06 06:33Z own tick: «measured 0 · deferred measure 89 · collect 82 s» — listing 292 open PRs spent the
+  # whole collect half before one admission was measured, so #42967 / #42981 were never judged and 대표 typed the waiver): the measure
+  # window (budget_sec / 2) starts when measuring starts (listing is not measuring) · at least this many admissions every run.
+  measure_min_per_run: 3

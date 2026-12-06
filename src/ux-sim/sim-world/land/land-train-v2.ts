@@ -17,6 +17,8 @@ import { runLandTrain, type CheckResult, type PoolHost, type ReviewResult, type 
 import { parseLandTrainPolicy, type Car, type ShardKind } from '../../../land-graph/train/plan.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
+// LAND-TRAIN-BATCH-RESTORE: the sim clock starts at 0 — history events carry that time so the supervisor's window keeps them
+const SIM_T0 = new Date(0).toISOString();
 const repoRoot = join(import.meta.dir, '../../../..');
 const policy = () => parseLandTrainPolicy(readFileSync(join(repoRoot, 'graphs/policies/land-train.yaml'), 'utf8'));
 const situations = () => parseTrainSituations(readFileSync(join(repoRoot, 'graphs/land/train-situations.yaml'), 'utf8'));
@@ -183,7 +185,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'after main-red in the run ledger the train manager halves the train size and logs why',
     async run(ctx) {
       // 10 recent checks, 3 of them main-red (0.3 ≥ 0.15) → train.max_cars 8 → 4
-      const history = [...Array.from({ length: 10 }, () => ({ event: 'train.check', verdict: 'red' })), ...Array.from({ length: 3 }, () => ({ event: 'train.main-red' }))];
+      // timed on the sim clock (t = 0): the supervisor's window (train-situations window_min) reads only events it can place in time
+      const history = [...Array.from({ length: 10 }, () => ({ event: 'train.check', verdict: 'red' })), ...Array.from({ length: 3 }, () => ({ event: 'train.main-red' }))].map((e) => ({ at: SIM_T0, ...e }));
       const queue = Array.from({ length: 8 }, (_, i) => car(1400 + i, [`src/as-${i}/a.ts`]));
       const { res, ledger } = await run(ctx, queue, { history });
       const firstTrain = res.trains[0]?.cars.length;
@@ -203,7 +206,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-a', verdict: 'red' })),
         ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-b', verdict: 'green' })),
         ...Array.from({ length: 5 }, () => ({ event: 'train.check', verdict: 'green' })), { event: 'train.flaky' }, { event: 'train.flaky' },
-      ];
+      ].map((e) => ({ at: SIM_T0, ...e }));
       const queue = [car(1501, ['src/ah/a.ts']), car(1502, ['src/ah/b.ts'])];
       const { res, ledger } = await run(ctx, queue, { history, brokenHosts: new Set(['wk-a']) });
       const hosts = [...new Set(ledger.filter((e) => e.event === 'train.shard').map((e) => e.host))];

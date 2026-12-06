@@ -40,6 +40,16 @@ export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid
   return [...new Set([...facts.filter(f => !f.paid).map(f => f.host), ...facts.filter(f => f.hq).map(f => f.host)])];
 }
 
+/** GUARDIAN-PULSE-BUDGET (12-06 13:2x · the pulse timed out 6× in a row): pure — the hosts a per-host ssh sweep (reap ps ⊕ registry ·
+ *  hand-disk) may touch this pulse. A host this pulse's probe found unreachable (tailnet offline · ssh refused · probe timeout) is
+ *  skipped: 13 retired spot rows answered nothing and cost ConnectTimeout × 3 sweeps each (218 s of a 600 s budget). A host the
+ *  probe did not cover keeps its turn (the probe set is narrower than the sanitize set — HQ · local). The next pulse re-probes. */
+export function reachableForSweep(hosts: readonly string[], probes: ReadonlyArray<{ readonly host: string; readonly reachable: boolean }> | null): { hosts: string[]; skipped: string[] } {
+  if (!probes) return { hosts: [...hosts], skipped: [] };
+  const down = new Set(probes.filter(p => !p.reachable).map(p => p.host));
+  return { hosts: hosts.filter(h => !down.has(h)), skipped: hosts.filter(h => down.has(h)) };
+}
+
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
 /** Pure: is this host routable for the purpose, and why not. */

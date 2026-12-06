@@ -196,11 +196,15 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
         || (cur.status === 'done' && cur.result?.rc !== 0 && nowMs - ended >= minutes(kind.retryAfterMin))
         // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a requester's NEW infra retry (params.infra_retry moved) of a failed run goes now — the
         // runner failed (no measurement), so the retry window meant for a real red does not apply; the requester bounds the count
-        || (cur.status === 'done' && cur.result?.rc !== 0 && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry);
+        || (cur.status === 'done' && cur.result?.rc !== 0 && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry)
+        // RECEIPT-SOURCE-REGATE: a requester's NEW regate token re-runs a finished job once even when it passed — its output was
+        // refused downstream (a receipt written before its source digest existed). The requester bounds the count (one token per reason).
+        || (cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate);
       if (!again) return { job: cur, reused: true, requeued: false };
-      // an infra retry is a new run the requester must collect (collect marks per attempt) — it counts as one
+      // an infra retry / a regate is a new run the requester must collect (collect marks per attempt) — it counts as one
       const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
-      const attempt = cur.status === 'done' && !infraRetry ? cur.attempt : cur.attempt + 1;
+      const regate = cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate;
+      const attempt = cur.status === 'done' && !infraRetry && !regate ? cur.attempt : cur.attempt + 1;
       const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now };
       store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status });
       return { job: next, reused: false, requeued: true };

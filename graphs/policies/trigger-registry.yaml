@@ -19,7 +19,8 @@ defaults:
 # going after its timeout is stopped (its exact process group, start time re-checked) and the window records an exception
 # card to the trigger owner. Source: 12-01 20:4x the land graph ran 9 min+ inside the tick and froze every other trigger.
 run_timeout:
-  # Any trigger not listed below (= the default goal_deadline_min 20 × 60).
+  # Floor for any trigger not listed below (= the default goal_deadline_min 20 × 60). An unlisted graph that declares a longer
+  # failure.goal_deadline_min gets that deadline × 60 instead (TRIGGER-RUN-CAP-DEADLINE) — per_graph entries stay authoritative.
   default_sec: 1200
   per_graph:
     # land-graph goal_deadline_min 45 — matches goal_deadline_min (45 min = 2700 s; TRIGGER-TIMEOUT-KILL-REACH: 1800 s tripped mid-pass at 31–46 min while tick was still finishing).
@@ -31,3 +32,10 @@ run_timeout:
   # A launch whose graph file is missing right now (a rail swap of the install) is deferred, not failed: the window is retried
   # this many seconds later without spending an attempt.
   defer_sec: 30
+# Post-install verification on macOS. Inspect jobs configured for the installing user and system-wide jobs.
+install_verification:
+  launchd_home_directories: [Library/LaunchAgents]
+  launchd_system_directories: [/Library/LaunchAgents, /Library/LaunchDaemons]
+  # Also check these services when their command points outside the install layout.
+  launchd_current_required_suffixes: [land-train-serve]
+  launchd_probe_timeout_ms: 10000

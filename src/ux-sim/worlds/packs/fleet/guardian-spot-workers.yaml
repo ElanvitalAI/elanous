@@ -2,6 +2,14 @@ schema: 1
 world: fleet
 # GUARDIAN-SPOT-WORKERS — spot launch · onboard · preemption drain · stock/price fallback · budget · mass preemption (real graphs · fake cloud)
 scenarios:
+  - id: SPOT-DEMAND-PROPORTIONAL
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-DEMAND-BUDGET-ROOM
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-DEMAND-QUOTA-BACKOFF
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
+  - id: SPOT-DEMAND-RUNAWAY
+    module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
   - id: SPOT-LAUNCH-ONBOARD-TAKES-WORK
     module: src/ux-sim/sim-world/fleet/guardian-spot-workers.ts
   - id: SPOT-PREEMPT-DRAIN-CHECKPOINT

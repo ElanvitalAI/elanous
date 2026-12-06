@@ -1,0 +1,13 @@
+# Shared work → done-when judge.
+graph_id: elan-lab-sheet-maker
+version: 1
+entry_node: work
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: work, kind: agent, recipe: 'handler:elan-work', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: work, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

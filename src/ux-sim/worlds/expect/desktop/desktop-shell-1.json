@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SHELL-1": {
+      "expect": "red",
+      "reason": "The PTY resizes to 30x6 after input from a larger viewer despite an attached 20x4 viewer. Reproducible build, Electron window grid, daemon window and export recovery, process and toggle invariants, and S-scale window remain unmeasured.",
+      "redReason": "two viewers do not retain the smaller terminal size"
+    }
+  }
+}

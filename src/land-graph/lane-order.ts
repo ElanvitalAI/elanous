@@ -9,10 +9,98 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { byWait, churnVictims, isPriority, landOrder, readySinceMap, unblocksOf, type LedgerRow, type PrInfo } from './land-graph.js';
+import landStewardPolicy from '../../graphs/loop-agents/land-steward/policies.yaml';
+import type { LedgerRow, PrInfo, RefusalClass } from './land-graph.js';
+import { declaredAfter } from './declared-order.js';
 import { loadIncidentPolicy as loadIncidentPolicyAt, type IncidentPolicy } from './refusal-incident.js';
 import type { OverlapMap } from '../kit/feature-overlap/index.js';
 import { topologicalLandOrder, type OverlapOpsPolicy } from '../kit/feature-overlap/claim-ops.js';
+
+/** Refusal classes that mean «another PR on the same files moved main under this one» (hot-file churn). */
+export const CHURN_REFUSALS: RefusalClass[] = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
+/** ④ The hot-file-churn signal counts only what smart-merge could NOT merge: a churn refusal no refresh took (no finisher ·
+ *  cross-repo), a refusal handed to smart-merge whose refresh never ran on that head (no `smart-merge` row for the PR·head in
+ *  `rows` — finisher slots full / deduped: it stays churn until a refresh outcome exists), or a semantic-conflict refresh. */
+// REPAIR-LANE ① (12-01 08:40: «churn 40 in 2 h» = 28 rows of the same 4 PRs re-recorded each tick): a churn event counts ONCE
+// per (PR · head · class/result) — the first such row in `rows` · `persist` rows (a re-reported book outcome) never count.
+const churnKey = (r: Pick<LedgerRow, 'event' | 'cls' | 'result' | 'pr' | 'head'>) => `${r.pr}@${r.head}:${r.event === 'smart-merge' ? `sm:${r.result}` : r.cls}`;
+export const isChurnRow = (r: Pick<LedgerRow, 'event' | 'cls' | 'autoMerge' | 'result' | 'synthetic' | 'pr' | 'head' | 'persist'>,
+  rows: readonly Pick<LedgerRow, 'event' | 'pr' | 'head' | 'cls' | 'result' | 'synthetic' | 'autoMerge' | 'persist'>[] = []): boolean => !r.synthetic && !r.persist && (
+  (r.event === 'refused' && !!r.cls && CHURN_REFUSALS.includes(r.cls) && (!r.autoMerge || !rows.some(x => x.event === 'smart-merge' && x.pr === r.pr && x.head === r.head)))
+  || (r.event === 'smart-merge' && r.result === 'semantic-conflict'))
+  && (() => { const k = churnKey(r); const first = rows.find(x => !x.synthetic && !x.persist && x.event === r.event && churnKey(x) === k); return !first || first === r; })();
+const churnWindowMs = landStewardPolicy.lane_order.churn_window_ms;
+
+/**
+ * Land order (THROUGHPUT-CONTROLLER · hot-file lanes · 11-26: #40285 refused 5× in one evening): a PR refused for churn
+ * on an OLDER head in the last 2 h has since merged main — it is the freshest PR in its lane. It lands first, before a
+ * lane-mate makes it stale again. The others go by wait time (LAND-ORDER-NO-PR-NUMBER 대표 12-01 14:2x «PR 번호 순 = 잘못된
+ * 규칙»): a head ready to land the longest first · then the PR other PRs wait on · then the input order (the PR number is
+ * never a key). The same-files overlap guard still lands one PR per file per tick.
+ */
+export function landOrder(prs: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number): PrInfo[] {
+  const refreshed = churnVictims(prs, rows, nowMs);
+  const since = readySinceMap(prs, rows); const unblocks = unblocksOf(prs);
+  return [...prs].sort((a, b) => (refreshed.get(b.number) ?? 0) - (refreshed.get(a.number) ?? 0)
+    || byWait(since.get(a.number), since.get(b.number)) || (unblocks.get(b.number) ?? 0) - (unblocks.get(a.number) ?? 0));
+}
+
+/** «Waiting to land» signals of a head: a land decision, or a wait the land line imposed on a landable head (slots full · same
+ *  files landed this tick · a land or finisher already in flight). */
+const READY_WAIT = /^slots \d+ full$|^same files landed this tick$|^land in flight$|^finisher in flight|^tick budget spent/u;
+const isReadyRow = (r: LedgerRow) => r.event === 'decision' && (r.action === 'land' || (r.action === 'wait' && READY_WAIT.test(r.why ?? '')));
+/** LAND-ORDER-NO-PR-NUMBER: PR → when its CURRENT head first became ready to land (ledger) · absent = not ready yet (createdAt is never it). */
+export function readySinceMap(prs: readonly PrInfo[], rows: readonly LedgerRow[]): Map<number, number> {
+  const heads = new Map(prs.map(p => [p.number, p.head] as const)); const out = new Map<number, number>();
+  for (const r of rows) {
+    if (heads.get(r.pr) !== r.head || !isReadyRow(r)) continue;
+    const t = Date.parse(r.at);
+    if (Number.isFinite(t) && (!out.has(r.pr) || t < out.get(r.pr)!)) out.set(r.pr, t);
+  }
+  return out;
+}
+/** Ready first, then the oldest ready-since first (0 = tie). */
+export const byWait = (a: number | undefined, b: number | undefined): number => (a === undefined ? (b === undefined ? 0 : 1) : b === undefined ? -1 : a - b);
+/** PR → open PRs that wait on it (a body «after: #N» line · a PR stacked on its branch). */
+export function unblocksOf(prs: readonly PrInfo[]): Map<number, number> {
+  const out = new Map<number, number>();
+  const byRef = new Map(prs.filter(p => p.headRef && !p.crossRepo).map(p => [p.headRef!, p.number] as const));
+  for (const p of prs) {
+    if (p.state !== 'OPEN') continue;
+    const waitsOn = new Set(declaredAfter(p.body ?? ''));
+    const parent = p.base !== 'main' ? byRef.get(p.base) : undefined;
+    if (parent !== undefined) waitsOn.add(parent);
+    for (const n of waitsOn) if (n !== p.number) out.set(n, (out.get(n) ?? 0) + 1);
+  }
+  return out;
+}
+/** LAND-ORDER-NO-PR-NUMBER ③: the tick report's «order basis» line — the first `top` PRs of this tick's order and each key value. */
+export function orderBasis(ordered: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number, priority: RegExp | null = null, top = 3): string {
+  const since = readySinceMap(ordered, rows); const unblocks = unblocksOf(ordered); const churn = churnVictims(ordered, rows, nowMs);
+  const items = ordered.filter(p => p.state === 'OPEN' && !p.draft).slice(0, top).map(p => {
+    const s = since.get(p.number);
+    const p0 = priority ? (isPriority(p, priority) ? 1 : 0) : '-';
+    return `#${p.number} p0=${p0} ready=${s === undefined ? 0 : 1} wait=${s === undefined ? '-' : `${Math.max(0, Math.round((nowMs - s) / 60_000))}m`} unblocks=${unblocks.get(p.number) ?? 0} churn=${churn.get(p.number) ?? 0}`;
+  });
+  return items.length ? `order basis: ${items.join(' · ')}` : 'order basis: no open PR';
+}
+/** A priority PR (roster P0 · crown directive): its title or a label matches the pack's priority pattern. */
+export const isPriority = (p: PrInfo, re: RegExp): boolean => re.test(p.title) || (p.labels ?? []).some(l => re.test(l));
+/** PR → churn refusals in the window, for PRs refused for churn on an OLDER head and not on the current one (fresh in their lane). */
+export function churnVictims(prs: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number): Map<number, number> {
+  const victims = new Map<number, number>();
+  for (const r of rows) {
+    if (r.event !== 'refused' || !r.cls || !CHURN_REFUSALS.includes(r.cls) || nowMs - Date.parse(r.at) > churnWindowMs) continue;
+    victims.set(r.pr, (victims.get(r.pr) ?? 0) + 1);
+  }
+  const out = new Map<number, number>();
+  for (const p of prs) {
+    if (!victims.has(p.number)) continue;
+    if (rows.some(r => r.event === 'refused' && r.pr === p.number && r.head === p.head && r.cls && CHURN_REFUSALS.includes(r.cls))) continue;
+    out.set(p.number, victims.get(p.number)!);
+  }
+  return out;
+}
 
 export type OrderKey = 'churn' | 'priority' | 'ready' | 'wait' | 'unblocks' | 'age';
 const ORDER_KEYS: readonly OrderKey[] = ['churn', 'priority', 'ready', 'wait', 'unblocks', 'age'];

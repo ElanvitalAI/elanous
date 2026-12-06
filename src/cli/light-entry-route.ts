@@ -98,7 +98,7 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
     || (command.length === 1 && args.length === 2 && (args[1] === '--help' || args[1] === '-h')))) return 'tasks';
   if (command[0] === 'pr' && command[1] === 'land') return 'pr-land';
   if (command[0] === 'pty' && ['list', 'snapshot', 'text', 'state'].includes(command[1] ?? '')) return 'pty';
-  if (command[0] === 'side' && ['serve', 'ls', 'new', 'read', 'send'].includes(command[1] ?? '')) return 'side';
+  if (command[0] === 'side' && ['serve', 'ls', 'new', 'read', 'send', 'where', 'side'].includes(command[1] ?? '')) return 'side';
   if (command[0] === 'logs' && isSupportedLogsShape(args)) return 'logs';
   // CLI-LAZY-IMPORT — every `work …` subcommand is a dynamic-import action on its own registrar (src/cli/work-cli.ts).
   // Bare `work` / `work --help` too: its help lists only the work group. Positional options: a flag after `work`

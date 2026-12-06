@@ -55,8 +55,14 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
   mkdirSync(butlerHome(stateRoot), { recursive: true });
   const lock = acquireTickLock(butlerHome(stateRoot));
   if (lock.held) return { summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
+  // JUDGE-COLLECT-BUDGET: the view's collect pass reads its budget from agent.yaml policies (read before the view is built)
+  const { cardsDir: earlyCardsDir } = await import('../../judge-butler/cards.js');
+  const { lintAgentDir: earlyLint } = await import('./agent-yaml.js');
+  const early = (() => { try { const d = earlyCardsDir(); return earlyLint(d, { triggersDir: join(d, '..', '..', 'triggers') }).compiled?.policies ?? {}; } catch { return {}; } })() as Record<string, number>;
+  const collect = typeof early.collect_budget_sec === 'number' && typeof early.collect_hard_budget_sec === 'number' && typeof early.collect_carry_max_min === 'number'
+    ? { budgetSec: early.collect_budget_sec, hardBudgetSec: early.collect_hard_budget_sec, carryMaxMin: early.collect_carry_max_min } : undefined;
   let ctx: ReturnType<typeof liveContext>;
-  try { ctx = liveContext(); } catch (e) { lock.release(); beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
+  try { ctx = liveContext(new Date(), collect ? { collect } : {}); } catch (e) { lock.release(); beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   try {
     const cards = loadCards();
     const llm = configuredVoiceLlm();
@@ -191,14 +197,15 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const { sweepMainCellLinks } = await import('../../land-graph/main-cell-link.js');
   const { liveSweepDeps } = await import('../../land-steward/cell-link-live.js');
   const d = { ...defaultLandDeps(), stateRoot };
-  // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31): the review-waiver graph runs first, so a waiver it writes (standing delegation ·
-  // or a 대표 YES on the Telegram card) admits the PR in this same tick. Fail-open: a broken step never stops landing.
+  // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31) → REVIEW-WAIVER-OWN-TICK (대표 12-06 10:5x): the waiver runs on its own short trigger
+  // (graphs/triggers/review-waiver.yaml); this tick only reads its last result (a waiver it wrote is already in the ledger the
+  // admission reads). While the own tick is stale the waiver runs inline here (policy run.land_tick_fallback). Fail-open.
   let waiverLine = '';
   if (!d.dry) {
     try {
       const { liveReviewWaiverPorts } = await import('../../cli/land-graph-cli.js');
-      const { runReviewWaiver, reviewWaiverLine } = await import('../../land-graph/review-waiver.js');
-      waiverLine = reviewWaiverLine(await runReviewWaiver(liveReviewWaiverPorts(d)));
+      const { landTickWaiverLine } = await import('../../land-graph/review-waiver-tick.js');
+      waiverLine = await landTickWaiverLine(d.stateRoot, d.now(), () => liveReviewWaiverPorts(d));
     } catch (e) { waiverLine = `review-waiver: error ${String(e instanceof Error ? e.message : e).slice(0, 160)}`; }
   }
   const cellSweep = () => sweepMainCellLinks(liveSweepDeps(d.stateRoot, d.dry ? { dry: true } : {}));

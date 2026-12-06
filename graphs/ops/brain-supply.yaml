@@ -11,14 +11,23 @@ supervisors:
 loop:
   title: Brain supply probe (15 min)
   root: 수호자
-  owner: OP
+  owner: GUARDIAN
   description: >-
     probe-local (sign-in ⊕ stale ping on this host) → probe-hosts (each world host the guardian probes, over host-exec) → survey (the
     brain door per host × brain-door.yaml role). A role with no brain on some host raises one GUARDIAN incident; an unreachable host
     is the pulse's to judge (host-availability), never this graph's failure.
+  managed_by: trigger-registry
   trigger:
     cron: '3,18,33,48 * * * *'
     events: [manual]
+  # BODY-SIGNIN-PROBE: the register door refuses a trigger without a checkable done-when — the survey writes this file every run
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/brain-supply.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
 version: 1
 entry_node: probe-local
 terminal_nodes: [done, failed]

@@ -292,7 +292,7 @@ export function remoteUniverseScript(i: LauncherInput): string {
     'cd "$TREE" || exit 1',
     `say "run kind=${s.kind} head=$HEAD_SHA base=$BASE patch=\${PHASH:-none} config=${s.configDirId} state=$STATE"`,
     ...(i.child === 'agent'
-      ? ['bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 || say "config sync-test failed — the child boots with an empty config"']
+      ? ['bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 && say "credential-mirror synced state=$STATE" || say "credential-mirror failed state=$STATE — the child boots with an empty config"']
       : []),
     `${run}`,
     'RC=$?',

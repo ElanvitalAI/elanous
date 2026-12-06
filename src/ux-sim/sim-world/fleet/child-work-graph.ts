@@ -15,15 +15,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
-import { resolveCurrentElanWorkdir } from '../../../worker/workdir-contract.js';
-import { loadHeteroBodyContract } from '../../../kit/hetero-body/contract.js';
+import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
+import { loadHeteroBodyContract, type HandoffReference } from '../../../kit/hetero-body/contract.js';
 import { receiveHandoff } from '../../../worker/child-work-graph.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Mode = 'done' | 'hang';
-interface Trial { argv: string[]; gitCalls: number; end: { state: string; reason: string; reply: string } | null; handoff: string | null; spawnError: string | null }
+interface Trial { argv: string[]; gitCalls: number; end: { state: string; reason: string; reply: string } | null; handoff: HandoffReference | null; spawnError: string | null }
 
-async function trial(name: string, params: Record<string, unknown>, mode: Mode, stop?: string): Promise<Trial> {
+async function trial(name: string, params: Record<string, unknown>, mode: Mode, stop?: string, invalidTarget?: boolean): Promise<Trial> {
   const dir = mkdtempSync(join(tmpdir(), `child-work-graph-${name}-`));
   const plain = join(dir, 'plain'); mkdirSync(plain);
   let argv: string[] = []; let gitCalls = 0;
@@ -39,7 +39,7 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
       child.kill = () => { setTimeout(() => child.emit('close', null), 1); return true; };
       if (mode === 'done') setTimeout(() => {
         writeFileSync(join(out, 'report.brief.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'report.brief', kind: 'doc', title: 'brief',
-          path: 'report.brief.md', producedBy: { elan: 'sim', template: 'sim', role: 'writer' }, version: 1, facts: { headline_value: 3 } }));
+          path: invalidTarget ? 'missing.md' : 'report.brief.md', producedBy: { elan: 'sim', template: 'sim', role: 'writer' }, version: 1, facts: { headline_value: 3 } }));
         child.stdout.emit('data', Buffer.from(`${JSON.stringify({ runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] })}\n`));
         child.emit('close', 0);
       }, 2);
@@ -49,7 +49,10 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
   };
   const driver = createChildHarnessFleetDriver(host, { afterDone: null });
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
-  const workdir = resolveCurrentElanWorkdir({ run: `sim-work-graph-${name}-${process.pid}-${Date.now()}`, repo: plain });
+  const stateRoot = join(dir, 'state');
+  const workdir = resolveElanWorkdirContract({
+    ...currentElanWorkdirFacts({ run: name, repo: plain, universe: 'test' }), stateRoot, configDir: stateRoot,
+  }, loadElanWorkdirPolicy());
   try {
     let ref: string;
     try { ref = (await driver.spawn({ goal: 'Write a one-page brief', owner: 'sim', params: { repo: plain, workdir, ...params } }, policy, () => {})).ref; }
@@ -57,7 +60,7 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
     if (stop) { await new Promise((r) => setTimeout(r, 5)); await driver.stop!(ref, stop); }
     await driver.cleanup!(ref, policy);
     const end = driver.end(ref);
-    const handoff = /handoff (?:partial )?(\S+handoff\.json)/u.exec(end?.reply ?? '')?.[1] ?? null;
+    const handoff = driver.handoff(ref);
     return { argv, gitCalls, end: end ? { state: end.state, reason: end.reason, reply: end.reply } : null, handoff, spawnError: null };
   } finally {
     // the run dir is kept only while the scene reads it — the caller copies what it needs before this returns
@@ -71,7 +74,7 @@ export async function childWorkGraph(): Promise<{ ok: boolean; reason?: string; 
   const graphArg = t.argv[t.argv.indexOf('run') + 1] ?? '';
   const input = (() => { try { return JSON.parse(t.argv[t.argv.indexOf('--input') + 1] ?? '') as { ask?: string; context?: { workdir?: string } }; } catch { return null; } })();
   const received = t.handoff ? receiveHandoff(c, t.handoff) : null;
-  const observed = { argv: t.argv.slice(0, 4), graphArg, ask: input?.ask?.slice(0, 40) ?? null, end: t.end, handoff: t.handoff, received, gitCalls: t.gitCalls, spawnError: t.spawnError };
+  const observed = { argv: t.argv.slice(0, 4), graphArg, ask: input?.ask?.slice(0, 40) ?? null, end: t.end, handoff: t.handoff, received: received?.outcome, gitCalls: t.gitCalls, spawnError: t.spawnError };
   if (t.spawnError) return { ok: false, reason: `spawn refused: ${t.spawnError}`, observed };
   if (!t.argv.includes('graph') || !graphArg.endsWith('graphs/work/run-research.yaml')) return { ok: false, reason: `not the work graph runtime (fallback run-research): ${t.argv.join(' ').slice(0, 160)}`, observed };
   if (!input?.ask?.includes('one-page brief') || !input.context?.workdir) return { ok: false, reason: 'the graph-run input envelope lacks ask/context', observed };
@@ -81,11 +84,20 @@ export async function childWorkGraph(): Promise<{ ok: boolean; reason?: string; 
   return { ok: true, observed };
 }
 
+export async function childWorkGraphPublicationRefusal(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
+  const t = await trial('publish-refused', { deliverable: 'document' }, 'done', undefined, true);
+  const observed = { end: t.end, handoff: t.handoff };
+  if (t.end?.state !== 'blocked' || t.handoff || !t.end.reason.includes('missing its target file')) {
+    return { ok: false, reason: 'fleet completion did not surface the publication refusal', observed };
+  }
+  return { ok: true, observed };
+}
+
 export async function handoffHashMismatch(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
   const c = loadHeteroBodyContract();
   const t = await trial('hash', { deliverable: 'document' }, 'done');
   if (!t.handoff) return { ok: false, reason: `no handoff to tamper: ${t.end?.reason}`, observed: { end: t.end } };
-  appendFileSync(join(t.handoff, '..', 'files', 'report.brief.md'), 'edited after handover\n');
+  appendFileSync(join(t.handoff.manifestPath, '..', 'files', 'report.brief.md'), 'edited after handover\n');
   const r = receiveHandoff(c, t.handoff);
   const observed = { received: r };
   if (r.outcome !== c.salvage.partialOutcome || !r.reasons.some((x) => x.includes('report.brief.md') && x.includes('changed'))) return { ok: false, reason: `a changed file was not sent back: ${JSON.stringify(r)}`, observed };
@@ -100,7 +112,7 @@ export async function timeoutPartialHandoff(): Promise<{ ok: boolean; reason?: s
   const unknown = await trial('unknown', { deliverable: 'hologram' }, 'done');
   const code = await trial('code', { deliverable: 'document', completion: 'code-pr' }, 'done');
   const observed = { timeout: { end: timeout.end, handoff: timeout.handoff, received: tr }, supervisor: { end: sup.end, handoff: sup.handoff },
-    unknown: unknown.spawnError, code: code.spawnError, existsAfter: timeout.handoff ? existsSync(timeout.handoff) : false };
+    unknown: unknown.spawnError, code: code.spawnError, existsAfter: timeout.handoff ? existsSync(timeout.handoff.manifestPath) : false };
   if (!timeout.handoff || tr?.outcome !== c.salvage.partialOutcome || !tr.reasons.some((x) => x.includes('goal timeout'))) return { ok: false, reason: `goal timeout left no partial handoff: ${timeout.end?.reason}`, observed };
   if (sup.handoff || !sup.end?.reply.includes('handoff none')) return { ok: false, reason: `a supervisor stop wrote a handoff: ${sup.end?.reply}`, observed };
   if (!unknown.spawnError?.includes('hologram')) return { ok: false, reason: `an unknown deliverable was not refused: ${unknown.spawnError}`, observed };

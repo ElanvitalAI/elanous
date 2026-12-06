@@ -25,6 +25,11 @@ slots:
   mem_gb:
     tsc: 9                    # one full `tsc --noEmit` of this repo (7–9 GB measured 12-03 · NODE_OPTIONS 12 GB ceiling)
     isolation: 3              # one ci-isolation-hardcode-gate run on the merge result
+  # LAND-TSC-EMPTY-HOST (12-06): every reachable host measured full → re-probe every poll_sec for up to wait_sec before
+  # no-free-slot (was: fail in 1–2 s with host= · ~5 refusals/h). A probe that answers but cannot be read stays fail-closed (#42713)
+  # and ends reason=slots-unmeasured at once (no wait) — a probe/runner defect, not a busy host.
+  wait_sec: 120
+  poll_sec: 15
 
 # Which host runs a check — and, since HOST-CAPACITY-ORDER (대표 12-04 07:13), the order of every heavy route (hosts.pregate ·
 # hosts.tsc · full-gate · test-run · review · burst): src/kit/resource-facts/capacity.ts over the guardian's facts

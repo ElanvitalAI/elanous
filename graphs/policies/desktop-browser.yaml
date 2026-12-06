@@ -65,6 +65,28 @@ spaces:
   handoff_frame_color: "#2f6feb"
   # After the agent's open / click / type, the page is checked for a sign-in, CAPTCHA or 2FA wall after this pause.
   settle_ms: 400
+  cursor:
+    color: "#f2c744"
+    member_colors:
+      UX: "#7dd3fc"
+      TC: "#c4b5fd"
+    # ELANOUS-BROWSER-AGENT-CURSOR · per-Elan colour: an Elan or member without a colour above takes the next free one here
+    # (first come, first served in this app run), so two Elans driving at once never share a colour.
+    member_palette: ["#86efac", "#fda4af", "#fdba74", "#a5b4fc", "#5eead4", "#f0abfc", "#bef264", "#fcd34d"]
+    # After a step's receipt is written the marker goes this much later (a paused stop marker stays for the decision).
+    clear_after_receipt_ms: 400
+    # Stop cards decided before their step registered a marker are remembered this many at most (newest kept).
+    decided_cards_kept: 32
+    bubble_length: 56
+    max_bubble_width: 45vw
+    dwell_ms: 1200
+    preview_ms: 160
+    marker_size_px: 20
+    paused_radius_px: 4
+    bubble_padding_px: 4
+    font_size_px: 12
+    outline_px: 1
+    layer: 2147483647
 handoff:
   # A frame or page whose URL contains one of these is a CAPTCHA → the agent stops and hands the tab to the person.
   captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
@@ -208,3 +230,72 @@ otp_autofill:
   consent_wait_ms: 60000
   # System Settings › Privacy & Security › Full Disk Access.
   settings_url: x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles
+# ELANOUS-BROWSER-POPOUT (0.4.6 · 대표 12-06 12:0x «팝아웃 독립 브라우저 · 단축키로도») — the built-in browser in its own window.
+# The same page views move into the window (same partition → still signed in, the agent keeps driving the same tab);
+# «Dock back» or closing the window returns them to the right panel.
+popout:
+  # Last size/position (and whether it was popped out) live in ~/.elanous/desktop/<this>.
+  state_file: browser-popout.json
+  # First pop-out size; a remembered size is used afterwards.
+  default_width_px: 1100
+  default_height_px: 780
+  # The window never gets smaller than this (a remembered size below it is raised).
+  min_width_px: 480
+  min_height_px: 360
+  # A remembered position counts as visible when at least this much of the window (both ways) lies on one display's
+  # work area; otherwise the window opens centred on the primary display (an unplugged monitor never hides it).
+  visible_min_px: 80
+# ELANOUS-BROWSER-CHROME (0.4.6 · 대표 12-06 «거의 브라우저에 준하는 형태로») — tabs, find, zoom, downloads list, history.
+# Keys (⌘T/W/L/R/F/N · ⌘[ ] · ⌘+/-/0 · ⌃Tab) work only while the browser has the keys (browser-keymap.ts) — never the terminal's.
+chrome:
+  # The tab strip row under the toolbar (shown with 2+ tabs, in the pop-out window, or while finding).
+  tab_strip_height_px: 30
+  # The person's tabs (the agent keeps its own one).
+  max_tabs: 24
+  # Zoom: Chromium zoom levels (0 = 100 %, each step ≈ ×1.2), remembered per site in ~/.elanous/desktop/<zoom_file>.
+  zoom_step: 0.5
+  zoom_min: -3
+  zoom_max: 5
+  zoom_file: browser-zoom.json
+  # Visited pages of the person's tabs (newest first, at most history_max) in ~/.elanous/desktop/<history_file>.
+  history_file: browser-history.json
+  history_max: 500
+  # Rows shown in the ⋯ menu's History and Downloads lists.
+  menu_rows: 15
+# ELANOUS-BROWSER-EXTENSIONS (0.4.7 · 대표 12-06 20:4x «엘라누스 브라우저에 크롬 확장을 설치할 수 있게») — Chrome extensions in the
+# built-in browser. The Elanous extension (apps/browser-extension) loads in every profile; the person adds others from a folder,
+# a .crx file, or the Chrome Web Store page they are on (toolbar 🧩). Electron runs unpacked MV3 extensions per session
+# (session.extensions.loadExtension) with a subset of the chrome.* APIs — the table below says which permissions run, which
+# Elanous does natively instead (bridged), and which do not work. Measured table = 내부 문서 `ELANOUS-BROWSER` §12.
+extensions:
+  # The person's extensions of a profile: ~/.elanous/desktop/<this with {profile}> · unpacked copies under <store_dir>.
+  list_file: browser-extensions-{profile}.json
+  store_dir: browser-extensions
+  permissions:
+    storage: supported
+    scripting: supported
+    webRequest: supported
+    tabs: supported
+    activeTab: supported
+    management: supported
+    i18n: supported
+    # Elanous does these itself: the agent drives tabs through its own debugger bridge (desktop_browser_*), and a side panel
+    # opens as one of the person's tabs.
+    debugger: bridged
+    sidePanel: bridged
+    tabGroups: unsupported
+    contextMenus: unsupported
+    notifications: unsupported
+    cookies: unsupported
+    downloads: unsupported
+    identity: unsupported
+    nativeMessaging: unsupported
+  bridge_notes:
+    debugger: Elanous drives this browser's tabs itself — the extension's own debugger calls do not run here
+    sidePanel: its panel opens as one of your tabs
+  store_hosts: [chromewebstore.google.com, chrome.google.com]
+  store_crx_url: "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={version}&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
+  # The Chrome version the store is asked for (Electron 45 ≈ Chromium 142).
+  chrome_version: "142.0.0.0"
+  # A downloaded / chosen .crx bigger than this is refused.
+  max_bytes: 52428800

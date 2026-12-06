@@ -10,6 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { activeCooldown, ghGovernorPolicyPath, governGhRun, observeGhCall, classifyGhCall, parseGhGovernorPolicy, type GovernorDeps, type RawGhRun } from '../../../kit/gh-governor/index.js';
 import { currentRateWindow, rateGate } from '../../../kit/gh-governor/rate-window.js';
 import { localGhAnswer, snapshotFileOpenPrs } from '../../../kit/gh-proxy/local-answer.js';
+import { snapshotViewPrs } from '../../../kit/gh-proxy/view-prs.js';
+import { appendLedger } from '../../../kit/gh-governor/index.js';
+import type { SnapshotRun } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { gitLocalPatch, readOpenPrs, type SharedOpenPr } from '../../../pr-tool/census.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 import { GH_GOV_DEVICE, type GhGovDevice } from './gh-governor-scenes.js';
@@ -107,6 +110,62 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
         if (afterHit.status !== 75 || afterHit.refused !== 'cooldown' || gqlAfterHit.status !== 0 || cooldown !== null) return fail('primary-hit', JSON.stringify([afterHit.status, gqlAfterHit.status, cooldown]));
         if (!paceRead.hold || !paceRead.what.includes('spent 3000/5000 ahead of the hour\'s pace (1833 allowed now') || paceWrite.hold) return fail('pace', JSON.stringify([paceRead, paceWrite]));
         return github.join('|') === 'pr view|api labels|pr view' ? { ok: true } : fail('github-calls', JSON.stringify(github));
+      } finally { d.disposeAll(); }
+    },
+  },
+  {
+    id: 'SM-GH-PR-VIEW-SNAPSHOT',
+    title: 'GH-PRVIEW-LOCAL-1206: gh pr view --json from the shared snapshot (0 GitHub) · head from git ls-remote · stale → one refresh for every reader · actor budget spent (governor REFUSES the read) → a land/pregate still gets head·branch from the stale snapshot ⊕ git',
+    devices: [GH_GOV_DEVICE],
+    run: async (ctx) => {
+      const d = ctx.device<GhGovDevice>(GH_GOV_DEVICE);
+      try {
+        const root = d.tmp(); const state = join(root, 'state'); mkdirSync(join(state, 'gh-governor'), { recursive: true });
+        const w = world(root);
+        const policy = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(REPO), 'utf8'));
+        let now = T0 + (ctx.seed % 5) * 1000;
+        const row = (head: string) => ({ number: 7, headRefOid: head, headRefName: 'feature', baseRefName: 'main', isDraft: true, state: 'OPEN', title: 'feat: widget', body: 'b', author: { login: 'acme' }, createdAt: '2026-12-03T20:00:00Z', labels: [], files: [{ path: 'src/feature.ts' }] });
+        const snapFile = join(state, 'gh-governor', 'open-prs-acme_widget.json');
+        const writeSnap = (fetchedAt: number, head: string) => writeFileSync(snapFile, JSON.stringify({ v: 1, slug: 'acme/widget', fetchedAt, prs: [row(head)] }));
+        const lists: string[] = []; let refuse = false;
+        const run = (args: string[]): SnapshotRun => {
+          lists.push(args.slice(0, 2).join(' '));
+          if (refuse) return { ok: false, exitCode: 75, stdout: '', stderr: '[gh-governor] REFUSED pr list · actor budget 400/400', refused: 'budget' };
+          return { ok: true, exitCode: 0, stdout: JSON.stringify([row(w.head)]), stderr: '' };
+        };
+        const gov = { stateRoot: state, now: () => now, policy };
+        const view = (...a: string[]) => localGhAnswer(['pr', 'view', '7', ...a], w.clone, { viewPrs: snapshotViewPrs(gov, run) });
+        // ① fresh snapshot (10 s old) → answered, no GitHub call; the head is GitHub's ref via git even when the row is older
+        writeSnap(now - 10_000, '0'.repeat(40));
+        const fresh = view('--json', 'state,isDraft,headRefOid,baseRefName,title,body', '-R', 'acme/widget');
+        const jq = view('--json', 'baseRefName', '--jq', '.baseRefName');
+        const baseOid = view('--json', 'baseRefOid,headRefOid');
+        const files = view('--json', 'files');               // not a snapshot field → GitHub
+        const other = localGhAnswer(['pr', 'view', '8', '--json', 'state'], w.clone, { viewPrs: snapshotViewPrs(gov, run) }); // not open → GitHub
+        const listsAfterFresh = lists.length;
+        // ② stale (ttl + 1 s) → ONE refresh, then the next reader inside ttl reads the file
+        now += (policy.snapshot.ttlSec + 1) * 1000;
+        const refreshed = view('--json', 'state');
+        const again = view('--json', 'title');
+        const listsAfterRefresh = lists.length;
+        // ③ ttl passed again and the governor refuses the refresh (actor cap spent — the YAML's number, 400 on 12-06 12:26): stable fields still answer, volatile ones go to GitHub
+        now += (policy.snapshot.ttlSec + 1) * 1000; refuse = true;
+        for (let i = 0; i < policy.budget.graphqlPerActorPerHour; i++) appendLedger({ stateRoot: state, now: () => now - 60_000 }, { s: 'OP', a: 'pane:sim', k: 'graphql', w: 0, l: 'pr view', o: 'ok' });
+        const refused = governGhRun({ stateRoot: state, now: () => now, seat: 'OP', actor: 'pane:sim', policy }, ['pr', 'view', '7', '--json', 'headRefOid'], () => ({ status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }));
+        const stableHead = view('--json', 'headRefName,headRefOid', '-R', 'acme/widget');
+        const staleState = view('--json', 'state');
+        const parse = (a: ReturnType<typeof view>) => a ? JSON.parse(a.stdout.toString()) : null;
+        ctx.recorder.event('smart-merge:gh-pr-view-snapshot', { lists, fresh: fresh?.label ?? null, stable: stableHead?.label ?? null, refused: refused.refused ?? null });
+        if (parse(fresh)?.headRefOid !== w.head || parse(fresh)?.state !== 'OPEN' || parse(fresh)?.isDraft !== true || fresh?.label !== 'local pr view') return fail('fresh', fresh?.stdout.toString() ?? 'null');
+        if (Object.keys(parse(fresh)).join(',') !== 'baseRefName,body,headRefOid,isDraft,state,title') return fail('fields-sorted', fresh!.stdout.toString());
+        if (jq?.stdout.toString() !== 'main\n') return fail('jq', JSON.stringify(jq?.stdout.toString()));
+        if (parse(baseOid)?.baseRefOid !== w.base || parse(baseOid)?.headRefOid !== w.head) return fail('base-oid', baseOid?.stdout.toString() ?? 'null');
+        if (files !== null || other !== null) return fail('not-local', JSON.stringify([files?.label, other?.label]));
+        if (listsAfterFresh !== 0) return fail('fresh-no-github', JSON.stringify(lists));
+        if (parse(refreshed)?.state !== 'OPEN' || parse(again)?.title !== 'feat: widget' || listsAfterRefresh !== 1) return fail('refresh-once', JSON.stringify({ lists, refreshed: refreshed?.label }));
+        if (refused.status !== 75 || refused.refused !== 'budget') return fail('governor-refuses', refused.stderr.toString());
+        if (parse(stableHead)?.headRefOid !== w.head || parse(stableHead)?.headRefName !== 'feature' || stableHead?.label !== 'local pr view stale') return fail('stale-stable', stableHead?.stdout.toString() ?? 'null');
+        return staleState === null ? { ok: true } : fail('stale-volatile', staleState.stdout.toString());
       } finally { d.disposeAll(); }
     },
   },

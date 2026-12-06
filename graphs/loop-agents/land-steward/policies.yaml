@@ -16,6 +16,7 @@
 #                    the slots they hold in the base order but take them in the pinned sequence (others are untouched).
 lane_order:
   mode: train
+  churn_window_ms: 7200000 # Two hours of refusals inform refreshed-head ordering.
   train:
     keys: [priority, ready, wait, unblocks, churn]
     priority: '\u{1F451}|\bP0\b|crown'

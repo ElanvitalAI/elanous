@@ -5,7 +5,7 @@
 //   - `logAgentTurnUsage` live hook meters directly into the ledger
 //   - unattributed share ≤ 5%
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logAgentTurnUsage } from '../../llm.js';
@@ -170,5 +170,19 @@ describe('LLM-SPEND-METERING — per-call identity, purpose, tokens, and cost me
     expect(inferSpendPurpose({ site: 'loop-voice' }).kind).toBe('voice');
     expect(inferSpendPurpose({ site: 'pregate' }).kind).toBe('gate');
     expect(resolveSpendIdentity({ env: {}, cwd: '/tmp', roleHint: 'guardian' })).toMatchObject({ kind: 'loop-agent', id: 'guardian' });
+  });
+
+  test('SPEND-METER-APPEND-ONLY: a fresh id appends without reading the ledger · a caller id is still de-duplicated', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spend-append-only-'));
+    dirs.push(dir);
+    const path = join(dir, 'events.jsonl');
+    // a ledger the meter could not parse: a read inside the lock would throw (→ recorded:false) — the append path never reads it
+    writeFileSync(path, '{not json\n');
+    const fresh = meterLlmCallSpend({ provider: 'codex', model: 'gpt-6-luna', inputTokens: 10, outputTokens: 5 }, { path });
+    expect(fresh.recorded).toBe(true);
+    const clean = join(dir, 'clean.jsonl');
+    const first = meterLlmCallSpend({ id: 'al-seat-turn-retry-000001', provider: 'codex', inputTokens: 1, outputTokens: 1 }, { path: clean });
+    const again = meterLlmCallSpend({ id: 'al-seat-turn-retry-000001', provider: 'codex', inputTokens: 1, outputTokens: 1 }, { path: clean });
+    expect([first.recorded, again.recorded]).toEqual([true, false]);
   });
 });

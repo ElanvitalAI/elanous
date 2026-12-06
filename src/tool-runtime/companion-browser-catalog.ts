@@ -9,6 +9,7 @@ export const COMPANION_BROWSER_TOOL_NAMES = [
   'companion_browser_screenshot',
   'companion_browser_click',
   'companion_browser_type',
+  'companion_browser_scroll',
   'companion_browser_navigate',
   'companion_browser_fill_credential',
 ] as const;

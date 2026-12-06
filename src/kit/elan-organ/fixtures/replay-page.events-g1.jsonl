@@ -1,0 +1,9 @@
+{"v":1,"seq":1,"at":"2026-12-07T00:20:00Z","organ":"booth","gen":1,"type":"organ.formed","runId":"run-1","depts":{"design":{"label":"Design","color":"#aa3377"}},"nodes":[{"id":"u1","label":"Build booth","dept":"design"}]}
+{"v":1,"seq":2,"at":"2026-12-07T00:20:01Z","organ":"booth","gen":1,"type":"member.joined","member":{"id":"captain","name":"Captain","role":"captain"}}
+{"v":1,"seq":3,"at":"2026-12-07T00:20:02Z","organ":"booth","gen":1,"type":"member.joined","member":{"id":"worker","name":"Designer","role":"dept","dept":"design"}}
+{"v":1,"seq":4,"at":"2026-12-07T00:20:03Z","organ":"booth","gen":1,"type":"assign","from":"captain","to":"worker","tasks":["u1"]}
+{"v":1,"seq":5,"at":"2026-12-07T00:20:04Z","organ":"booth","gen":1,"type":"node.started","node":"u1","elan":"worker","dept":"design","brain":{"route":"terra","model":"model-a","family":"codex"}}
+{"v":1,"seq":6,"at":"2026-12-07T00:20:05Z","organ":"booth","gen":1,"type":"signal.sent","from":"captain","to":"worker","kind":"review-refused","text":"Revise"}
+{"v":1,"seq":7,"at":"2026-12-07T00:20:06Z","organ":"booth","gen":1,"type":"future.event"}
+{"v":1,"seq":8,"at":"2026-12-07T00:20:07Z","organ":"booth","gen":1,"type":"node.done","node":"u1","elan":"worker","pr":42}
+{"v":1,"seq":9,"at":"2026-12-07T00:20:08Z","organ":"booth","gen":1,"type":"human.replied","answer":"approved","decisionId":"decision-1"}

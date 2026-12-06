@@ -52,6 +52,27 @@ describe('server door: close-tab', () => {
     expect(resolveTabCloseScope(listed, registry.entries(), 't3')).toMatchObject({ opTab: true });
   });
 
+  test('SEAT-TUI-SINGLETON-PASSIVE — a pane seated OP closes a duplicate OP seat tab with --yes (12-06 tfe364aa2)', () => {
+    const CLAUDE_OP: ServerRole = { kind: 'hand', seat: 'OP', workspaces: ['OP'], pane: 'p0c1be299' };
+    const registry = new PaneRegistry();
+    const listed = { workspaces: [{ id: 'w', name: 'OP' }], tabs: [{ id: 'tfe364aa2', workspaceId: 'w', label: 'elanous' }, { id: 't-mixed', workspaceId: 'w', label: 'mixed' }],
+      panes: [{ pane: 'p4c374258', tab: 'tfe364aa2', seat: 'OP' }, { pane: 'p-a', tab: 't-mixed', seat: 'OP' }, { pane: 'p-b', tab: 't-mixed', seat: 'TC' }] };
+    const dup = resolveTabCloseScope(listed, registry.entries(), 'tfe364aa2')!;
+    expect(dup).toMatchObject({ opTab: true, opSeatOnly: true, ownerSeats: [null] });
+    expect(authorizeRequest(CLAUDE_OP, { op: 'close-tab', tab: 'tfe364aa2', confirmed: true }, 'OP', undefined, dup)).toEqual({ allow: true });
+    // without --yes the OP-tab rule still asks a person
+    expect(authorizeRequest(CLAUDE_OP, { op: 'close-tab', tab: 'tfe364aa2' }, 'OP', undefined, dup).allow).toBe(false);
+    // a tab that also holds another seat's pane keeps the guard
+    const mixed = resolveTabCloseScope(listed, registry.entries(), 't-mixed')!;
+    expect(mixed.opSeatOnly).toBe(false);
+    expect(authorizeRequest(CLAUDE_OP, { op: 'close-tab', tab: 't-mixed', confirmed: true }, 'OP', undefined, mixed)).toEqual(
+      { allow: false, reason: 'els: close-tab denied — tab contains another or unverified seat owner' });
+    // a non-OP hand gets nothing new
+    const TC_HAND: ServerRole = { kind: 'hand', seat: 'TC', workspaces: ['OP'], pane: 'p-tc' };
+    expect(authorizeRequest(TC_HAND, { op: 'close-tab', tab: 'tfe364aa2', confirmed: true }, 'OP', undefined, dup)).toEqual(
+      { allow: false, reason: 'els: close-tab denied — tab contains another or unverified seat owner' });
+  });
+
   test('els.close audit line: caller · tab label · pane count · confirmed', () => {
     const line = closeTabAuditLine(OP_PANE, JUD_TAB, false);
     expect(JSON.parse(JSON.stringify({ ...line, ts: 'T' })) as unknown).toEqual({ ts: 'T', event: 'els.close', principal: 'els-pane:p-op(OP)', workspace: 'W', tab: 't-jud',

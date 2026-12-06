@@ -14,6 +14,7 @@ import { StatusDot } from '@/components/home/StatusDot';
 import { debugLog } from '@/lib/debug';
 import { writeSharePrefill } from '@/lib/share-prefill';
 import { HitlCard } from '@/components/hitl/HitlCard';
+import { CheckList } from '@/components/work/CheckList';
 import { DesktopArtifactActions, useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
 import { stageApi } from '@/lib/elan-stage-client';
 import { cardsOfElan, onStageLink, postStageLink, shelfIdOfRef } from '@/lib/stage-link';
@@ -201,6 +202,8 @@ export default function WorkPage() {
   const desktop = useIsDesktopEmbed();
   const [flashMs, setFlashMs] = useState<number | null>(null);
   const [lit, setLit] = useState<{ elan: string | null; ref: string | null }>({ elan: null, ref: null });
+  // DESKTOP-SIDE-PANEL-WORK — the organ dissolved: the Artifacts shelf is emphasised once (for the link's flash time).
+  const [shelfLit, setShelfLit] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const organRef = useRef<string | null>(null);
   organRef.current = organ;
@@ -224,6 +227,7 @@ export default function WorkPage() {
       return;
     }
     if (link.organ !== organRef.current || (link.kind === 'focus' && link.from === 'work')) return;
+    if (link.kind === 'dissolved') { setShelfLit(true); return; }
     setLit(link.kind === 'focus' ? { elan: link.elan, ref: null } : { elan: null, ref: link.ref });
   }), []);
   useEffect(() => {
@@ -231,6 +235,11 @@ export default function WorkPage() {
     const t = setTimeout(() => setLit({ elan: null, ref: null }), flashMs);
     return () => clearTimeout(t);
   }, [lit, flashMs]);
+  useEffect(() => {
+    if (!shelfLit || flashMs === null) return;
+    const t = setTimeout(() => setShelfLit(false), flashMs);
+    return () => clearTimeout(t);
+  }, [shelfLit, flashMs]);
 
   const refresh = useCallback(async (id: string) => {
     const [b, s] = await Promise.all([workApi.board(client, id), workApi.artifacts(client, { organ: id })]);
@@ -358,6 +367,8 @@ export default function WorkPage() {
                     {col.label}<span className={`rounded px-1.5 tabular-nums ${col.id === 'needs' && col.total > 0 ? 'bg-amber-500 text-black' : 'bg-card'}`}>{col.total}</span>
                   </h2>
                   <div className="space-y-2 px-2 pb-2 @min-[1080px]:min-h-0 @min-[1080px]:flex-1 @min-[1080px]:overflow-y-auto">
+                    {/* COPILOT-ABSORB ③ — the Review column leads with the organ's checks (the shared CheckList · same items as the stage). */}
+                    {col.id === 'review' && board && <CheckList items={board.checks} surface="work" />}
                     {col.cards.map((c, ri) => (
                       <div key={c.id} className="space-y-1.5">
                         <Card card={c} focused={focus?.[0] === ci && focus?.[1] === ri} linked={litCards.has(c.id)} onOpen={() => { setOpenCard(c.id); setPreview(null); pointAt(c); }} />
@@ -368,7 +379,7 @@ export default function WorkPage() {
                         )}
                       </div>
                     ))}
-                    {col.cards.length === 0 && <p className="px-1 py-2 text-xs text-muted-foreground/70">Nothing here</p>}
+                    {col.cards.length === 0 && !(col.id === 'review' && board?.checks.length) && <p className="px-1 py-2 text-xs text-muted-foreground/70">Nothing here</p>}
                   </div>
                 </section>
               ))}
@@ -385,7 +396,7 @@ export default function WorkPage() {
           : card && board ? <CardDetail card={card} board={board} artifacts={artifacts} onClose={() => setOpenCard(null)} onArtifact={setPreview} /> : null}
       </div>
 
-      <footer aria-label="Artifacts" data-elanous-work-shelf className="border-t border-border bg-card">
+      <footer aria-label="Artifacts" data-elanous-work-shelf data-linked={shelfLit ? '' : undefined} className={`border-t border-border bg-card ${shelfLit ? 'ring-2 ring-inset ring-primary' : ''}`}>
         <div className="flex items-center gap-2 px-4 pt-2 text-xs">
           <h2 className="font-semibold">Artifacts</h2>
           <span className="tabular-nums text-muted-foreground">{artifacts.length}</span>

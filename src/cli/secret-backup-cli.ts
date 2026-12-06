@@ -12,6 +12,20 @@ export interface SecretBackupCliDeps extends SecretBackupDeps {
 
 type CliOptions = { url?: string; sessionFile: string; identityFile: string; overwrite?: boolean };
 
+function safeBackupFailure(error: unknown): { code: string; retry: string } {
+  const message = error instanceof Error ? error.message : '';
+  const code = /^(BACKUP_[A-Z0-9_]+(?::\d{3}(?::[a-z0-9-]+)*)?|ELANOUS_[A-Z0-9_]+)$/.test(message)
+    ? message
+    : 'unexpected-error';
+  let retry = 'keep-identity-and-retry';
+  if (code.includes(':401:') || code === 'BACKUP_SESSION_INVALID') retry = 'relogin-and-retry';
+  else if (code.includes('backup-plan-required') || code.includes('backup-quota-exceeded')) retry = 'upgrade-or-provision-plan-then-retry';
+  else if (code === 'BACKUP_EMPTY') retry = 'store-secret-then-retry';
+  else if (code === 'BACKUP_IMPORT_CONFLICT') retry = 'rerun-with-overwrite-or-review-conflicts';
+  else if (code === 'BACKUP_RECOVERY_DENIED') retry = 'verify-member-session-and-recovery-identity';
+  return { code, retry };
+}
+
 /** Registered under the existing `secret` command in secret-cli.ts. */
 export function registerSecretBackupCommands(secret: Command, deps: SecretBackupCliDeps = {}): Command {
   const io = deps.output ?? console;
@@ -36,7 +50,11 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
         const result = await pushSecretBackup(context(value), deps);
         io.log(`backup\t${result.id}\tgeneration=${result.generation}`);
         exit(0);
-      } catch { io.error('secret backup push failed'); exit(1); }
+      } catch (error) {
+        const { code, retry } = safeBackupFailure(error);
+        io.error(`secret backup push failed · reason=${code} · retry=${retry}`);
+        exit(1);
+      }
     });
   options(backup.command('restore').description('Restore after member authentication and local recovery-key verification.'))
     .option('--overwrite', 'explicitly allow replacement of existing supported static secrets')
@@ -46,7 +64,11 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
         const result = await restoreSecretBackup({ ...context(value), overwrite: value.overwrite === true }, deps);
         io.log(`restored\t${result.count}\tgeneration=${result.generation}`);
         exit(0);
-      } catch { io.error('secret backup restore failed'); exit(1); }
+      } catch (error) {
+        const { code, retry } = safeBackupFailure(error);
+        io.error(`secret backup restore failed · reason=${code} · retry=${retry}`);
+        exit(1);
+      }
     });
   options(backup.command('status').description('Show member-scoped backup presence without secret values.'))
     .action(async (value: CliOptions) => {
@@ -54,7 +76,11 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
         const result = await statusSecretBackup(context(value), deps);
         io.log(`backup\t${result.remote}\tremote=${result.generation ?? 'none'}\tlocal=${result.localGeneration ?? 'none'}`);
         exit(0);
-      } catch { io.error('secret backup status failed'); exit(1); }
+      } catch (error) {
+        const { code, retry } = safeBackupFailure(error);
+        io.error(`secret backup status failed · reason=${code} · retry=${retry}`);
+        exit(1);
+      }
     });
   return backup;
 }

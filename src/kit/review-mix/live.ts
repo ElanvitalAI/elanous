@@ -12,10 +12,14 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { agyBinCandidatePaths } from '../../acp/agy-bin-policy.js';
 import { accountHome, fuelSampleFromEvent, loadClaudeHandsPolicy, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
-import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, reviewFailureStreaks, type ClaudeAccountState, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type Reviewer } from './index.js';
+import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, reviewFailureStreaks, type ClaudeAccountState, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
 
 export const claudeFuelPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel.json');
+/** REVIEW-LOOP-TICK-FAST: when each account was last PROBED (success or not) — a probe that saw no rate_limit_event used to leave
+ *  no trace, so every decision (one per waiting PR, every tick, every door) spawned `claude -p` again with its 90 s timeout. */
+export const claudeProbePath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel-probes.json');
 
 /** A home holds a login: `<home>/.credentials.json`, or a `.claude.json` with an oauthAccount (the default home's sits beside it). */
 export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedir()): boolean {
@@ -28,6 +32,28 @@ export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedi
 
 function readFuel(path: string): Record<string, FuelSample> {
   try { const d = JSON.parse(readFileSync(path, 'utf8')) as unknown; return d && typeof d === 'object' && !Array.isArray(d) ? d as Record<string, FuelSample> : {}; } catch { return {}; }
+}
+function readProbes(path: string): Record<string, number> {
+  try {
+    const d = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return {};
+    return Object.fromEntries(Object.entries(d as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === 'number'));
+  } catch { return {}; }
+}
+/** Claim this account's probe under a lock (re-read inside it): true = this process probes now · false = another process claimed it
+ *  inside the window. A lock failure claims nothing (no probe this decision — the stale sample stands; the next decision retries). */
+function claimProbe(path: string, account: string, now: number, maxAgeMs: number): boolean {
+  try {
+    const { acquireLockSync } = require('../../storage/file-lock.js') as typeof import('../../storage/file-lock.js');
+    mkdirSync(dirname(path), { recursive: true });
+    const release = acquireLockSync(`${path}.lock`);
+    try {
+      const cur = readProbes(path); const at = cur[account];
+      if (typeof at === 'number' && now >= at && now - at < maxAgeMs) return false;
+      cur[account] = now; writeFuel(path, cur as unknown as Record<string, FuelSample>);
+      return true;
+    } finally { release(); }
+  } catch { return false; }
 }
 function writeFuel(path: string, d: Record<string, FuelSample>): void {
   try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify(d)}\n`); renameSync(tmp, path); } catch { /* fail-open: the next decision re-probes */ }
@@ -72,20 +98,25 @@ function liveReviewFailing(stateRoot: string, policy: ReviewMixPolicy, now = Dat
     const read = fileReviewLedgerStore(stateRoot).read();
     if (!read.ok) return {};
     const results = read.rows.flatMap((r) => {
-      const row = r as unknown as { phase?: string; at?: string; meta?: { reviewer?: unknown; failed?: unknown; overload?: unknown } };
+      const row = r as unknown as { phase?: string; at?: string; meta?: { reviewer?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
       if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
       const at = Date.parse(row.at ?? '');
-      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true }] : [];
+      // REVIEW-REFUSAL-NOT-REVIEWER: `refused` rows ⊕ rows written before it whose reason already names a refusal class
+      const refused = typeof row.meta.refused === 'string' || (typeof row.meta.failureReason === 'string' && REFUSAL_REASON_RE.test(row.meta.failureReason));
+      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true, refused }] : [];
     });
     return reviewFailureStreaks(results, policy.failureStreak, now);
   } catch { return {}; }
 }
 
+/** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */
+const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid)\b/u;
+
 export const geminiBlockPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'gemini-block.json');
 
 /** agy present (binary ⊕ its login home) — the same probe the provider detector uses for agy (src/llm/provider-detect.ts). */
 export function agyInstalled(userHome = homedir()): boolean {
-  const bin = ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', join(userHome, '.local', 'bin', 'agy')].some((p) => existsSync(p));
+  const bin = agyBinCandidatePaths(userHome).some((p) => existsSync(p));
   return bin && existsSync(join(userHome, '.gemini', 'antigravity-cli'));
 }
 
@@ -135,12 +166,19 @@ export function liveClaudeAccounts(deps: LiveSignalDeps, policy: ReviewMixPolicy
   const path = claudeFuelPath(deps.stateRoot);
   const cache = readFuel(path);
   let dirty = false;
+  const probePath = claudeProbePath(deps.stateRoot);
+  const probes = readProbes(probePath);
   const out = reviewAccounts(hands).map((account) => {
     const isDefault = account === 'default';
     const home = accountHome(account, hands);
     const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
     let sample = cache[account] ?? null;
-    if (loggedIn && (!sample || now - sample.at > policy.claudePool.probeMaxAgeMin * 60_000)) {
+    const maxAgeMs = policy.claudePool.probeMaxAgeMin * 60_000;
+    // one probe per account per probe_max_age_min, whatever it returned (a failed probe is not retried on the next PR)
+    const probedAt = probes[account];
+    const probedRecently = typeof probedAt === 'number' && now >= probedAt && now - probedAt < maxAgeMs;
+    if (loggedIn && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, account, now, maxAgeMs)) {
+      // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       if (fresh) { sample = fresh; cache[account] = fresh; dirty = true; }
     }
@@ -150,15 +188,36 @@ export function liveClaudeAccounts(deps: LiveSignalDeps, policy: ReviewMixPolicy
   return out;
 }
 
-/** The ONE live review decision every caller uses. */
-export function liveReviewDecision(pr: number, deps: LiveSignalDeps & { readonly authorFamilies?: readonly string[] }): ReviewDecision {
-  const now = deps.now ?? Date.now();
+/** REVIEW-LOOP-TICK-FAST (12-07 01:0x P0 · REVIEW-LOOP ticks 6–16 min on a loaded HQ): the signals below do not depend on the PR,
+ *  but every decision (one per waiting PR per tick · the land train's per-car check) re-read them — the review ledger under its lock
+ *  (failure streaks), the guardian ledger (codex level), the Claude pool (a `claude -p` probe). One reading serves every decision of
+ *  the same process for SIGNALS_TTL_MS (the resource-facts cache window — the same «facts are this fresh» bound) · injected deps
+ *  (sims · tests) never read the memo. */
+export const SIGNALS_TTL_MS = 30_000; // 출처: #43181 the resource-facts FACTS_TTL_MS window (kit/resource-facts/facts.ts)
+type Signals = { readonly policy: ReviewMixPolicy; readonly hands: ClaudeHandsPolicy; readonly signals: ReviewSignals };
+let signalsMemo: { key: string; at: number; v: Signals } | null = null;
+export function resetReviewSignalsMemo(): void { signalsMemo = null; }
+
+function liveSignals(deps: LiveSignalDeps, now: number): Signals {
+  const injected = deps.now !== undefined || deps.policy !== undefined || deps.hands !== undefined || deps.probe !== undefined || deps.loggedIn !== undefined
+    || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined;
+  const key = deps.stateRoot;
+  const wall = Date.now();
+  if (!injected && signalsMemo && signalsMemo.key === key && wall >= signalsMemo.at && wall - signalsMemo.at < SIGNALS_TTL_MS) return signalsMemo.v;
   const policy = deps.policy ?? loadReviewMixPolicy();
   const hands = deps.hands ?? loadClaudeHandsPolicy();
   const accounts = liveClaudeAccounts(deps, policy, hands, now);
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
-  return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}),
-    signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
-      geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
-      failing: (deps.failing ?? (() => liveReviewFailing(deps.stateRoot, policy, now)))() } });
+  const v: Signals = { policy, hands, signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
+    geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
+    failing: (deps.failing ?? (() => liveReviewFailing(deps.stateRoot, policy, now)))() } };
+  if (!injected) signalsMemo = { key, at: Date.now(), v }; // the window starts when the reading is done (a slow probe never expires it at once)
+  return v;
+}
+
+/** The ONE live review decision every caller uses. */
+export function liveReviewDecision(pr: number, deps: LiveSignalDeps & { readonly authorFamilies?: readonly string[] }): ReviewDecision {
+  const now = deps.now ?? Date.now();
+  const { policy, hands, signals } = liveSignals(deps, now);
+  return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}), signals });
 }

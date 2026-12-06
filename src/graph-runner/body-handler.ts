@@ -13,13 +13,15 @@
 //    Output past the policy's inline line → written to a file and the receipt names its path (the #42575 rule: never truncated).
 // 세 얼굴: 관측 = the receipt (part · body · door · ok · artifacts · handoff · runId ⊕ tried) / 판단 근거 = the contract ⊕ the body rows /
 //          수복과 인계 = a refused handoff names its file · an unavailable body hands the node to the next body by fit.
-import { createHash } from 'node:crypto';
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, normalize } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
-  doorFor, loadHeteroBodyContract, verifyHandoffManifest, writeHandoffManifest, type HeteroBodyContract, type HeteroDoor,
+  doorFor, fallbackEnvelopes, handoffPaths, loadHeteroBodyContract, parseHandoffReference, probeReasonOf, type HandoffReference, verifyHandoffManifest, writeHandoffManifest, type HeteroBodyContract, type HeteroDoor,
 } from '../kit/hetero-body/contract.js';
+import { parseArtifactEnvelope } from '../kit/elan-organ/artifact.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
 
 /** One body row of graphs/policies/copilot-goal.yaml bodies (the one body list). */
@@ -42,6 +44,7 @@ export interface BodyDoorRequest {
   readonly env: Readonly<Record<string, string>>;
   /** The verified incoming handoff@1 manifest (null = none). */
   readonly handoffIn: string | null;
+  readonly handoffRef: HandoffReference | null;
   readonly timeoutMs: number;
   readonly runId: string;
   readonly node: string;
@@ -52,7 +55,9 @@ export interface BodyDoorResult {
   readonly ended: 'ok' | 'error' | 'timeout' | 'unavailable' | 'rate-limit';
   readonly text: string;
   /** A door that hands over by itself (the child harness writes its own handoff@1 at its end). */
-  readonly handoff?: string | null;
+  readonly handoff?: HandoffReference | null;
+  /** The BODY's own sign-in failed (set by the door only from the body's own start/protocol error — never from the work's text). */
+  readonly signedOut?: boolean;
 }
 export type BodyDoor = (req: BodyDoorRequest) => Promise<BodyDoorResult>;
 
@@ -63,13 +68,25 @@ export interface BodyHandlerDeps {
   readonly doors?: Partial<Record<HeteroDoor, BodyDoor>>;
   /** Is a body's bin installed — default: PATH lookup. */
   readonly installed?: (bin: string) => boolean;
+  /** The fallback weight of each body now (mix.yaml body_fallback × the payer's pace factor) — default: the live mix · null = fit only. */
+  readonly fallbackWeights?: () => Readonly<Record<string, number>> | null;
 }
 
 const obj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
-const RATE_LIMIT = /\brate[ -]?limit|\b429\b|usage limit|quota exceeded/iu;
-// a body whose sign-in is missing or expired cannot run here (12-06 gcp3 live: codex 401 · claude-acp «session has expired») → next body
-const SIGNED_OUT = /\b401 Unauthorized|Authentication required|session has expired|auth login|not logged in/iu;
+// HETERO-BODY-PROBE-WHY: the reason phrases live in the contract (probe_reasons) — rate-limit · not-logged-in · not-installed ·
+// handshake-mismatch · env-missing. A body whose sign-in / bin / protocol / env is missing cannot run here (12-06 gcp3: codex 401 ·
+// msb1: claude «session has expired» · agy «Authentication required») → next body. The phrase alone is not the body's signal (a target
+// service the work called answers «Authentication required» too): the door sets `signedOut` only when the body failed BEFORE any work
+// ran (mission: no tool turn · acp: a protocol error, not the agent's reply).
+let shipped: HeteroBodyContract | null = null;
+const shippedContract = (): HeteroBodyContract => (shipped ??= loadHeteroBodyContract());
+
+/** Did the body fail at its own start (sign-in · bin · handshake · env)? Only a body that ran no work turn can say so (its text is then
+ *  the body CLI's, not the task's). */
+export function bodySignedOut(r: { ended: string; text: string; workTurns: number }, c: HeteroBodyContract = shippedContract()): boolean {
+  return r.ended === 'error' && r.workTurns === 0 && probeReasonOf(c, r.text)?.startFailure === true;
+}
 
 /** Read the body rows ⊕ the handler knobs from graphs/policies/copilot-goal.yaml (every row, the new ones too). */
 export function parseBodyHandlerPolicy(text: string): BodyHandlerPolicy {
@@ -94,13 +111,64 @@ export function loadBodyHandlerPolicy(): BodyHandlerPolicy {
   return parseBodyHandlerPolicy(readFileSync(path, 'utf8'));
 }
 
+/** The files the top-level envelopes of a folder name (unreadable / malformed envelopes name nothing). */
+function coveredTargets(dir: string): Set<string> {
+  const out = new Set<string>();
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((n) => n.endsWith('.artifact.json')); } catch { return out; }
+  for (const n of names) {
+    // no-follow ⊕ regular file only (review r1 must): a symlinked envelope, a FIFO or a device never gets read here — it names nothing
+    let fd: number | null = null;
+    try {
+      fd = openSync(join(dir, n), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      if (!fstatSync(fd).isFile()) continue;
+      const e = parseArtifactEnvelope(readFileSync(fd, 'utf8'));
+      if ('envelope' in e) out.add(normalize(e.envelope.path));
+    } catch { /* names nothing */ } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
+  }
+  return out;
+}
+
 const onPath = (bin: string): boolean => (process.env.PATH ?? '').split(delimiter).filter(Boolean)
   .some((d) => { try { accessSync(join(d, bin), fsConstants.X_OK); return true; } catch { return false; } });
 
-/** The body order after `first`: the remaining bodies with a door, best copilot fit for `kind` first (list order breaks ties). */
-export function nextBodies(policy: BodyHandlerPolicy, c: HeteroBodyContract, kind: string, first: string): string[] {
+/** The body order after `first`: the remaining bodies with a door — the higher fallback weight first (mix.yaml body_fallback × pace ·
+ *  대표 12-06 13:2x «codex 구독을 먼저 쓰면 안정적»), then the best copilot fit for `kind` (list order breaks ties). No weights = fit only. */
+export function nextBodies(policy: BodyHandlerPolicy, c: HeteroBodyContract, kind: string, first: string, weights: Readonly<Record<string, number>> | null = null): string[] {
   const rest = Object.keys(policy.bodies).filter((b) => b !== first && c.doors[b] !== undefined);
-  return [first, ...rest.sort((a, b) => (policy.bodies[b]!.fit[kind] ?? 0) - (policy.bodies[a]!.fit[kind] ?? 0))];
+  const w = (b: string) => weights?.[b] ?? 0;
+  return [first, ...rest.sort((a, b) => (w(b) - w(a)) || ((policy.bodies[b]!.fit[kind] ?? 0) - (policy.bodies[a]!.fit[kind] ?? 0)))];
+}
+
+/** mix.yaml body_fallback (weight per body ⊕ its payer) × the payer's live pace factor (at_cap 0 · hot ½ …) — null = no row (fit only). */
+export function parseBodyFallback(raw: unknown, factors: Readonly<Record<string, number>>): Record<string, number> | null {
+  const row = obj(raw) && obj(raw.body_fallback) ? raw.body_fallback : null;
+  if (!row || !obj(row.weights)) return null;
+  const payers = obj(row.payers) ? row.payers : {};
+  const out: Record<string, number> = {};
+  for (const [b, v] of Object.entries(row.weights)) {
+    if (typeof v !== 'number' || v < 0) continue;
+    const p = typeof payers[b] === 'string' ? payers[b] as string : null;
+    out[b] = v * (p ? factors[p] ?? 1 : 1);
+  }
+  return out;
+}
+
+/** The shipped mix.yaml body_fallback row × the given payer factors ({} = base weights) — null = no row / unreadable (fit order). */
+export function mixBodyFallback(factors: Readonly<Record<string, number>>): Record<string, number> | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+    return parseBodyFallback(parseYaml(readFileSync(mix.llmMixPath(), 'utf8')), factors);
+  } catch { return null; } // never a block
+}
+
+export function liveFallbackWeights(): Record<string, number> | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+    return mixBodyFallback(mix.livePacing()?.factors ?? {});
+  } catch { return null; }
 }
 
 type Snap = Map<string, string>;
@@ -143,7 +211,18 @@ export function bodyNodeInput(ctx: Pick<InProcessHandlerContext, 'input' | 'node
   if (!body) return { refused: 'body node: input.body is required' };
   if (!goal) return { refused: 'body node: input.ask (or goal) is required' };
   if (!workdir || !isAbsolute(workdir) || !existsSync(workdir) || !statSync(workdir).isDirectory()) return { refused: `body node: context.workdir must be an absolute folder (${workdir ?? 'none'})` };
-  return { body, goal, workdir, artifactsDir: str(cx.artifacts) ?? join(workdir, 'artifacts'), handoffIn: str(i.handoff_in) ?? str(cx.handoff_in), kind: str(i.kind) ?? 'doc' };
+  const handoffIn = str(i.handoff_in) ?? str(cx.handoff_in);
+  return { body, goal, workdir, artifactsDir: str(cx.artifacts) ?? join(workdir, 'artifacts'), handoffIn, kind: str(i.kind) ?? 'doc' };
+}
+
+/** The receipt's reason for a try that did not end ok: the door's first non-empty line (a reply often starts with a blank line),
+ *  at most 300 characters including the «…» that marks a cut. */
+export function tryReason(text: string, c?: HeteroBodyContract): string {
+  const first = text.split('\n').map((l) => l.trim()).find(Boolean) ?? '(the door gave no text)';
+  // HETERO-BODY-PROBE-WHY: the class (contract probe_reasons, read over the whole text) heads the line — «not-logged-in: …»
+  const cls = c ? probeReasonOf(c, text)?.class ?? null : null;
+  const line = cls ? `${cls}: ${first}` : first;
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
 }
 
 export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler {
@@ -154,32 +233,81 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
     const first = doorFor(c, input.body);
     if ('refused' in first) return { ok: false, outcome: 'failed', error: first.refused, evidence: { handler: 'body', body: input.body } };
     // what the node receives is checked BEFORE any body runs (a changed file never reaches a body)
+    let incoming: { ref: HandoffReference; verified: Extract<ReturnType<typeof verifyHandoffManifest>, { ok: true }> } | null = null;
     if (input.handoffIn) {
-      const v = verifyHandoffManifest(c, input.handoffIn);
+      // Use the runner's prior outputs for this run as the publication record.
+      const receipt = Object.values(ctx.outputs).find((output) => obj(output) && obj(output.result)
+        && output.result.runId === ctx.runId && output.result.handoff === input.handoffIn);
+      const ref = obj(receipt) && obj(receipt.result) ? parseHandoffReference(receipt.result.handoff_ref) : null;
+      if (!ref || ref.manifestPath !== input.handoffIn) {
+        return { ok: false, outcome: 'failed', error: 'incoming handoff has no publication record in this run',
+          evidence: { handler: 'body', handoff_in: input.handoffIn } };
+      }
+      const v = verifyHandoffManifest(c, ref.artifactsDir, ref.manifestPath, ref.manifestSha256);
       if (!v.ok) return { ok: false, outcome: 'failed', error: v.refusals.join('; '), evidence: { handler: 'body', body: input.body, handoff_in: input.handoffIn, refusals: v.refusals } };
       if (v.outcome === 'partial') return { ok: true, outcome: c.salvage.partialOutcome,
         result: { part: ctx.nodeId, body: input.body, door: first.door, ok: false, artifacts: [], handoff: null, runId: ctx.runId },
         evidence: { handler: 'body', handoff_in: input.handoffIn, reason: `partial handoff: ${v.manifest.reason ?? 'no reason'}` } };
+      incoming = { ref, verified: v };
     }
     const policy = (deps.policy ?? loadBodyHandlerPolicy)();
     const installed = deps.installed ?? onPath;
     const doors = { ...liveDoors, ...deps.doors };
-    const env = { ...(input.handoffIn ? { [c.handoff.envIn]: input.handoffIn } : {}), [c.handoff.envOut]: input.artifactsDir };
     mkdirSync(input.artifactsDir, { recursive: true });
-    const tried: { body: string; ended: string }[] = [];
-    for (const body of nextBodies(policy, c, input.kind, input.body)) {
+    // HETERO-BODY-TRIED-REASON: every try names why it ended (12-06 msb1: claude/agy «unavailable» with no reason in the receipt)
+    const tried: { body: string; ended: string; why?: string }[] = [];
+    // the fallback order is read only when the asked body cannot run (the live pace read is not free)
+    const weights = deps.fallbackWeights ?? liveFallbackWeights;
+    const order = function* (): Generator<string> { yield input.body; yield* nextBodies(policy, c, input.kind, input.body, weights()).slice(1); };
+    for (const body of order()) {
       const door = c.doors[body]!;
       const row = policy.bodies[body];
-      if (!row) { tried.push({ body, ended: 'unavailable' }); continue; }
-      if (row.bin && !installed(row.bin)) { tried.push({ body, ended: 'unavailable' }); continue; }
-      const before = snapshot(input.workdir, policy.ignore, input.artifactsDir);
-      const r = await doors[door]({ body, door, goal: input.goal, workdir: input.workdir, artifactsDir: input.artifactsDir, env, handoffIn: input.handoffIn,
-        timeoutMs: policy.timeoutMs, runId: ctx.runId, node: ctx.nodeId, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-      const ended = r.ended !== 'error' ? r.ended : RATE_LIMIT.test(r.text) ? 'rate-limit' : SIGNED_OUT.test(r.text) ? 'unavailable' : r.ended;
-      tried.push({ body, ended });
+      if (!row) { tried.push({ body, ended: 'unavailable', why: 'no row in copilot-goal.yaml bodies' }); continue; }
+      if (row.bin && !installed(row.bin)) { tried.push({ body, ended: 'unavailable', why: tryReason(`${row.bin} is not on PATH`, c) }); continue; }
+      // the body's output folder is part of its work (ELANOUS_ELAN_ARTIFACTS) — only the handoff tree itself is never re-collected
+      const handoffTree = join(input.artifactsDir, c.handoff.dir.split('/')[0]!);
+      const before = snapshot(input.workdir, policy.ignore, handoffTree);
+      const snapshotDir = incoming ? mkdtempSync(join(tmpdir(), 'body-handoff-')) : null;
+      let r: BodyDoorResult;
+      try {
+        let handoffRef: HandoffReference | null = null;
+        if (incoming && snapshotDir) {
+          const { verified } = incoming;
+          const paths = handoffPaths(c, snapshotDir, verified.manifest.node);
+          mkdirSync(paths.files, { recursive: true });
+          for (const file of verified.manifest.files) {
+            const dest = join(paths.files, file.path);
+            mkdirSync(dirname(dest), { recursive: true });
+            writeFileSync(dest, verified.readFile(file.path)!);
+          }
+          writeFileSync(paths.manifest, verified.readManifest());
+          handoffRef = { artifactsDir: snapshotDir, manifestPath: paths.manifest, manifestSha256: incoming.ref.manifestSha256 };
+        }
+        const handoffIn = handoffRef?.manifestPath ?? null;
+        const env = { ...(handoffIn ? { [c.handoff.envIn]: handoffIn } : {}), [c.handoff.envOut]: input.artifactsDir };
+        r = await doors[door]({ body, door, goal: input.goal, workdir: input.workdir, artifactsDir: input.artifactsDir, env, handoffIn, handoffRef,
+          timeoutMs: policy.timeoutMs, runId: ctx.runId, node: ctx.nodeId, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+      } finally {
+        if (snapshotDir) rmSync(snapshotDir, { recursive: true, force: true });
+      }
+      const ended = r.ended !== 'error' ? r.ended : probeReasonOf(c, r.text)?.class === 'rate-limit' ? 'rate-limit' : r.signedOut === true ? 'unavailable' : r.ended;
+      tried.push(ended === 'ok' ? { body, ended } : { body, ended, why: tryReason(r.text, c) });
       if (ended === 'unavailable' || ended === 'rate-limit') continue;
-      const after = snapshot(input.workdir, policy.ignore, input.artifactsDir);
-      const artifacts = [...after].filter(([f, h]) => before.get(f) !== h).map(([f]) => f).sort();
+      const after = snapshot(input.workdir, policy.ignore, handoffTree);
+      let artifacts = [...after].filter(([f, h]) => before.get(f) !== h).map(([f]) => f).sort();
+      // HETERO-ENVELOPE-FALLBACK: the output contract outranks the goal's wording — a maker that wrote its deliverable but no envelope
+      // (12-06 HQ agy: «Write only that file» taken literally) gets one per deliverable from the harness, marked envelope_by — a maker
+      // that received a handoff and made new files too · a reader that only passes the handoff on wrote nothing (artifacts empty)
+      const envelopesBy: string[] = [];
+      if (ended === 'ok' && !r.handoff && artifacts.length && !artifacts.some((f) => !f.includes('/') && f.endsWith('.artifact.json'))) {
+        // a deliverable an envelope already in the folder names (an earlier visit wrote it) is covered — no second envelope
+        const covered = coveredTargets(input.workdir);
+        for (const e of fallbackEnvelopes(c, artifacts.filter((f) => !covered.has(f)), { body, node: ctx.nodeId }, (name) => existsSync(join(input.workdir, name)))) {
+          writeFileSync(join(input.workdir, e.file), `${JSON.stringify(e.envelope, null, 2)}\n`);
+          envelopesBy.push(e.file);
+        }
+        artifacts = [...artifacts, ...envelopesBy].sort();
+      }
       // output past the inline line is never truncated: it is written to a file and the receipt names that path
       const big = Buffer.byteLength(r.text) > policy.outputInlineMaxBytes;
       const outputPath = big ? join(input.artifactsDir, `${ctx.nodeId}.${body}.out.txt`) : null;
@@ -187,14 +315,33 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       let handoff = r.handoff ?? null;
       const handoffLines: string[] = [];
       if (ended === 'ok' && !handoff && artifacts.length) {
-        const h = writeHandoffManifest(c, { artifactsDir: input.artifactsDir, node: ctx.nodeId, body, sourceDir: input.workdir, files: artifacts });
-        if (h.ok) handoff = h.manifestPath; else handoffLines.push(...h.refusals);
+        // a handoff is immutable once published: each visit of this node (a rework loop) publishes under its own id, earlier ones stay
+        const visit = `${ctx.nodeId}-${randomUUID().slice(0, 8)}`;
+        const h = writeHandoffManifest(c, { artifactsDir: input.artifactsDir, node: visit, body, sourceDir: input.workdir, files: artifacts });
+        if (h.ok) handoff = { artifactsDir: input.artifactsDir, manifestPath: h.manifestPath, manifestSha256: h.manifestSha256 }; else handoffLines.push(...h.refusals);
+      }
+      // a body that «succeeded» but wrote nothing: a reader (verify · review) passes the verified handoff it received on unchanged ·
+      // a maker with nothing to hand over leaves the next node nothing it may trust — a failure, never a silent done with no handoff
+      if (ended === 'ok' && !handoff && handoffLines.length === 0) {
+        if (!incoming) handoffLines.push('empty result: the body wrote no file to hand over');
+        else {
+          // the reader re-publishes the bytes it VERIFIED before its turn (held in memory) under its own visit id — what the next node
+          // receives never depends on the source staying untouched while this body ran
+          const held = mkdtempSync(join(tmpdir(), 'body-reader-'));
+          try {
+            const files = incoming.verified.manifest.files.map((f) => f.path);
+            for (const f of files) { mkdirSync(dirname(join(held, f)), { recursive: true }); writeFileSync(join(held, f), incoming.verified.readFile(f)!); }
+            const h = writeHandoffManifest(c, { artifactsDir: input.artifactsDir, node: `${ctx.nodeId}-${randomUUID().slice(0, 8)}`, body, sourceDir: held, files,
+              ...(incoming.verified.manifest.partial ? { partial: true, reason: incoming.verified.manifest.reason } : {}) });
+            if (h.ok) handoff = { artifactsDir: input.artifactsDir, manifestPath: h.manifestPath, manifestSha256: h.manifestSha256 }; else handoffLines.push(...h.refusals);
+          } finally { rmSync(held, { recursive: true, force: true }); }
+        }
       }
       const ok = ended === 'ok' && handoffLines.length === 0;
       return { ok: true, outcome: ok ? 'done' : 'failed',
-        result: { part: ctx.nodeId, body, door, ok, artifacts, handoff, runId: ctx.runId,
+        result: { part: ctx.nodeId, body, door, ok, artifacts, handoff: handoff?.manifestPath ?? null, handoff_ref: handoff, runId: ctx.runId,
           ...(outputPath ? { output_path: outputPath } : { text: r.text }) },
-        evidence: { handler: 'body', tried, ...(handoffLines.length ? { refusals: handoffLines } : {}), ...(input.handoffIn ? { handoff_in: input.handoffIn } : {}) } };
+        evidence: { handler: 'body', tried, ...(envelopesBy.length ? { envelopes_by_handler: envelopesBy } : {}), ...(handoffLines.length ? { refusals: handoffLines } : {}), ...(input.handoffIn ? { handoff_in: input.handoffIn } : {}) } };
     }
     return { ok: false, outcome: 'failed', error: `no body could run the node: ${tried.map((t) => `${t.body} ${t.ended}`).join(' · ')}`, evidence: { handler: 'body', tried } };
   };
@@ -204,7 +351,13 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
 
 const handoffBrief = (req: BodyDoorRequest): string => {
   const inn = Object.entries(req.env).map(([k, v]) => `${k}=${v}`).join(' ');
-  return `${req.goal}\n\nWork in this folder: ${req.workdir}. Inputs from the previous step and your output folder: ${inn}`;
+  // HETERO-ENVELOPE-FALLBACK: the output contract comes FIRST and says it holds even when the task asks for one file only
+  return `Output contract (always applies, even when the task below says to write only one file): for each deliverable you write in the work folder, also write a top-level <id>.artifact.json envelope next to it. Use apiVersion "elanous/elan-artifact@1", id "<department>.<name>" (lowercase), kind (doc, sheet, image, 3d, video, page, audio or package), title, path relative to the work folder, producedBy with elan/template/role, version 1 and facts ({} if empty).
+
+Task:
+${req.goal}
+
+Work in this folder: ${req.workdir}. Inputs from the previous step and your output folder: ${inn}`;
 };
 
 async function copilotPorts() {
@@ -217,9 +370,11 @@ async function copilotPorts() {
 const copilotDoor: BodyDoor = async (req) => {
   const ports = await copilotPorts();
   const r = await ports.runPart({ part: { id: req.node, title: req.node, kind: 'doc', goal: req.goal } as never, body: req.body as never,
-    via: req.door === 'native' ? 'native' : 'structured', workdir: req.workdir, brief: handoffBrief(req), attempt: 1, session: null,
+    via: req.door === 'native' ? 'native' : 'structured', workdir: req.workdir, brief: handoffBrief(req), env: req.env, attempt: 1, session: null,
     timeoutMs: req.timeoutMs, ...(req.signal ? { signal: req.signal } : {}) }, () => {});
-  return { ended: r.ended === 'asks' ? 'error' : r.ended, text: r.text };
+  const ended = r.ended === 'asks' ? 'error' : r.ended;
+  // a mission body (codex · claude · agy) that ran no tool turn failed at its own start — its sign-in, never the target's answer
+  return { ended, text: r.text, signedOut: req.door === 'mission' && bodySignedOut({ ended, text: r.text, workTurns: r.turns }) };
 };
 
 /** acp (claude-acp) = the ACP implementer (Claude subscription adapter) in the node's folder. */
@@ -230,7 +385,9 @@ const acpDoor: BodyDoor = async (req) => {
     return { ended: 'ok', text: r.text };
   } catch (e) {
     const m = e instanceof Error ? e.message : String(e);
-    return { ended: /ENOENT|not found|spawn/iu.test(m) ? 'unavailable' : 'error', text: m };
+    // a thrown ACP error is the adapter's own (handshake · protocol) — the agent's task output arrives as its reply, never here
+    // its start-failure class (contract probe_reasons: not-installed · not-logged-in · handshake-mismatch · env-missing) → next body
+    return { ended: 'error', text: m, signedOut: bodySignedOut({ ended: 'error', text: m, workTurns: 0 }) };
   }
 };
 
@@ -245,12 +402,11 @@ const fleetDoor: BodyDoor = async (req) => {
   let ref: string;
   try {
     ref = (await driver.spawn({ goal: req.goal, owner: `graph:${req.runId}`, params: { repo: req.workdir, workdir, deliverable: 'document',
-      ...(req.handoffIn ? { handoffIn: req.handoffIn } : {}) } }, policy, () => {})).ref;
+      ...(req.handoffIn ? { handoffIn: req.handoffIn, handoffRef: req.handoffRef } : {}) } }, policy, () => {})).ref;
   } catch (e) { return { ended: 'error', text: e instanceof Error ? e.message : String(e) }; }
   await driver.cleanup!(ref, policy);
   const end = driver.end(ref);
-  const handoff = /handoff (?:partial )?(\S+handoff\.json)/u.exec(end?.reply ?? '')?.[1] ?? null;
-  return { ended: end?.state === 'done' ? 'ok' : 'error', text: end?.reply ?? 'no end', handoff };
+  return { ended: end?.state === 'done' ? 'ok' : 'error', text: end?.reply ?? 'no end', handoff: driver.handoff(ref) };
 };
 
 export const liveDoors: Record<HeteroDoor, BodyDoor> = { mission: copilotDoor, native: copilotDoor, acp: acpDoor, 'fleet-child-harness': fleetDoor };

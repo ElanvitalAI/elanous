@@ -41,3 +41,43 @@ export async function handleHostRegistryPost(req: Request): Promise<Response> {
     ...(addTags ? { addTags } : {}), ...(removeTags ? { removeTags } : {}), ...(body.kind === 'vm' || body.kind === 'host' ? { kind: body.kind } : {}) });
   return jsonResponse({ result: plan.result, why: plan.why, after: plan.after }, plan.result === 'refused' ? 422 : 200);
 }
+
+// HOST-CHANGE-RECORD (대표 12-06 18:1x «외부에서도 머신 변경사항을 기록하게끔»):
+//   POST /v1/world/hosts/change   machine token (the heartbeat door's credential) — { change: { host, change, reason, source?, observedAt?, key? } }
+// The same door as `eln world host record` on the HQ (src/resource-ledger/host-change.ts recordHostChange): the HQ ledger is the only
+// one; the writer is `machine:<token machine>`, the source says who made the change. GUARDIAN reacts in the same request (one ledger lock).
+export interface HostChangePostDeps {
+  /** record ⊕ GUARDIAN's reaction in one ledger lock (default: host-change.ts recordAndReact on the live ledger) */
+  readonly run?: typeof import('../../resource-ledger/host-change.js').recordAndReact;
+  readonly wake?: (row: { host: string; change: string; key: string }) => void;
+}
+export async function handleHostChangePost(req: Request, machine: string, deps: HostChangePostDeps = {}): Promise<Response> {
+  let body: Record<string, unknown>;
+  try { body = await req.json() as Record<string, unknown>; } catch { return jsonResponse({ error: 'invalid-json' }, 400); }
+  const c = body && typeof body === 'object' && body.change && typeof body.change === 'object' && !Array.isArray(body.change) ? body.change as Record<string, unknown> : null;
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined);
+  if (!c || !str(c.host) || !str(c.change) || !str(c.reason)) return jsonResponse({ error: 'invalid-body', need: '{ change: { host, change, reason, source?, observedAt?, key? } }' }, 400);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const hc = require('../../resource-ledger/host-change.js') as typeof import('../../resource-ledger/host-change.js');
+  if (!hc.isHostChange(c.change)) return jsonResponse({ result: 'refused', why: `unknown change «${String(c.change)}» (allowed: ${hc.HOST_CHANGES.join(' · ')})` }, 422);
+  let plan: import('../../resource-ledger/host-change.js').HostChangePlan;
+  let reactions: import('../../resource-ledger/host-change.js').Reaction[] = [];
+  try {
+    const done = (deps.run ?? hc.recordAndReact)([{ host: str(c.host)!, change: c.change, reason: str(c.reason)!, by: `machine:${machine}`,
+      source: str(c.source) ?? `machine:${machine}`, ...(str(c.observedAt) ? { observedAt: str(c.observedAt) } : {}), ...(str(c.key) ? { key: str(c.key) } : {}) }]);
+    plan = done.plans[0]!; reactions = done.reactions;
+  } catch { return jsonResponse({ error: 'host-change-unavailable' }, 503); }
+  if (plan.result === 'refused') return jsonResponse({ result: plan.result, why: plan.why }, 422);
+  if (plan.result === 'recorded') {
+    try {
+      (deps.wake ?? ((row) => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const te = require('../../loops/trigger-events.js') as typeof import('../../loops/trigger-events.js');
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+        te.appendTriggerEvent(te.triggerEventLedgerPath(effectiveInstanceRoot()), hc.loadChangePolicy().wakeTopic, row);
+      }))({ host: plan.event!.host, change: plan.event!.change, key: plan.event!.key });
+    } catch { /* the inline reaction already ran */ }
+  }
+  return jsonResponse({ result: plan.result, why: plan.why, reactions: reactions.map(r => ({ host: r.host, change: r.change, result: r.result, cognition: r.cognition, action: r.action })) }, plan.result === 'recorded' ? 201 : 200);
+}

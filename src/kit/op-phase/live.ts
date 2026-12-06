@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -281,7 +281,7 @@ export function resourcePlanRow(stateRoot: string, now: Date): ResourcePlanRow {
   }
   // COS-CALIBRATE-AUTO-ADOPT: every other sim knob's cap (op-phase.yaml sim_knobs max) rides the same signature
   const simCaps: Record<string, Record<string, Record<string, number>>> = {};
-  for (const ph of Object.keys(policy.phases)) for (const k of policy.simKnobs) if (!policy.resource.actors.includes(k.owner)) ((simCaps[ph] ??= {})[k.owner] ??= {})[k.knob] = k.max;
+  for (const ph of Object.keys(policy.phases)) for (const k of policy.simKnobs) if (!isResourceKnob(policy, k.owner, k.knob)) ((simCaps[ph] ??= {})[k.owner] ??= {})[k.knob] = k.max;
   // PIPELINE-RNR-ONE-STREAM: each pipeline stage's capacity knob max (graphs/contracts/pipeline.yaml · not a resource actor's) rides the same
   // signature — COS raises a saturated stage only up to a signed cap (resource actors' knobs stay the plans above)
   try {

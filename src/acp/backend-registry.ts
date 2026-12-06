@@ -58,6 +58,11 @@ export interface AcpBackendSpec {
   protocolVersions?: readonly number[];
   /** The bin is a JS file from an npm package: run it on the runtime elanous runs on (no separate Node). */
   runOnHostRuntime?: boolean;
+  /** ACP-V1-PEER-V2-SHIM — effort levels a v1 peer encodes as model-id suffixes, lowest first. */
+  effortSuffixes?: readonly string[];
+  /** ACP-V1-PEER-V2-SHIM — the vendor CLI's own sign-in check (same bin): exit 0 = signed in;
+   *  output matching `signedOutPattern` (case-insensitive) = signed out; anything else = unknown. */
+  authStatus?: { args: readonly string[]; signedOutPattern: string; recheckMs?: number };
 }
 
 export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {

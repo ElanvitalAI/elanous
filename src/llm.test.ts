@@ -563,9 +563,10 @@ async function runGpt6ToolCall(
     /** true 를 돌려주면 그 dispatch 가 실패(throw)한다. */
     failDispatch?: (name: string, args: Record<string, unknown>) => boolean;
   } = {},
-): Promise<{ result: string; toolResults: string[]; dispatches: number }> {
+): Promise<{ result: string; toolResults: string[]; dispatches: number; toolBudgetExhaustions: number }> {
   let turn = 0;
   let dispatches = 0;
+  let toolBudgetExhaustions = 0;
   const toolResults: string[] = [];
   const provider: LLMProvider = {
     name: 'gpt6-guard-test-provider',
@@ -612,11 +613,12 @@ async function runGpt6ToolCall(
         tools: [...new Set([call.name, ...(options.sequence ?? []).map((c) => c.name)])]
           .map((name) => ({ name, description: 'test tool', parameters: { type: 'object', properties: {} } })),
         maxTurns: options.maxTurns ?? 3,
+        onToolBudgetExhausted: () => { toolBudgetExhaustions++; },
         researchTurn: options.researchTurn,
         slowToolTickMs: 60_000,
       },
     );
-    return { result, toolResults, dispatches };
+    return { result, toolResults, dispatches, toolBudgetExhaustions };
   } finally {
     if (options.flags !== undefined) _setGpt6CodexGuardFlagsForTest(undefined);
   }
@@ -726,6 +728,23 @@ test('GPT-6 max-turn synthesis retains existing budget boundary', async () => {
   expect(enabled.dispatches).toBe(8);
   expect(enabled.toolResults.some((result) => result.includes('tool-loop budget exhausted'))).toBe(true);
   expect(getGpt6CodexGuardStats()['max-turns']).toEqual({ wouldBlock: 2, blocked: 2 });
+});
+
+test('the tool router signals a spent allowance once and leaves ordinary completion alone', async () => {
+  const call = { name: 'Bash', args: { command: 'printf one' } };
+  const capped = await runGpt6ToolCall(call, {
+    maxTurns: 10, callsPerStream: 10, flags: { 'max-turns': true, 'force-synthesis': false },
+  });
+  expect(capped.result).toContain('[SYNTHESIS IGNORED]');
+  expect(capped.toolBudgetExhaustions).toBe(1);
+
+  const lastTurn = await runGpt6ToolCall(call, { maxTurns: 1, flags: { 'force-synthesis': false } });
+  expect(lastTurn.result).toContain('[NO FINAL SYNTHESIS]');
+  expect(lastTurn.toolBudgetExhaustions).toBe(1);
+
+  const normal = await runGpt6ToolCall(call);
+  expect(normal.result).toContain('done');
+  expect(normal.toolBudgetExhaustions).toBe(0);
 });
 
 test('legacy Codex anchor Read blocking remains active independently of GPT-6 flags', async () => {

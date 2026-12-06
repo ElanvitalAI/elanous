@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-ADOPT-CUT-REVERIFY": {
+      "expect": "green",
+      "reason": "adopt-hand-cut revalidates release-cut package.json diff (ignoring package name/version) and hard-stops cut with NO-GO + changed lines on any dependency change.",
+      "greenSince": "2026-12-06 RELEASE-ADOPT-CUT-REVERIFY"
+    }
+  }
+}

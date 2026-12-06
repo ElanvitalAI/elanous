@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { brainOf, foldStage, initialStage, pulseSize, reduceStage, tileElapsedMs, visibleTiles, type StageLine, type StagePolicy } from './elan-stage';
+import { brainOf, foldStage, initialStage, interactionText, pulseSize, reduceStage, stageWires, tileElapsedMs, visibleTiles, type StageLine, type StagePolicy } from './elan-stage';
 import { parseElanStagePolicy } from './elan-stage-policy';
 import { workCanvasPolicy } from './work-policy';
 
@@ -20,13 +20,19 @@ const POLICY: StagePolicy = {
     burstPerSecond: 8, keep: 500, staggerMs: 100, rippleRings: 3,
     // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — literal pulse sizes of the test
     pulse: { base: 2.5, perLog2: 0.7, minSize: 3, maxSize: 8 },
-    durationsMs: { bloom: 1, join: 1, pulse: 1, fly: 1, ripple: 1, beam: 1, divide: 1, checks: 1, flash: 1, shelf: 1, autopsy: 1, collapse: 1 },
+    durationsMs: { bloom: 1, join: 1, pulse: 1, fly: 1, ripple: 1, beam: 1, divide: 1, checks: 1, flash: 1, shelf: 1, autopsy: 1, collapse: 1, decision: 1, shake: 1, handoff: 1, question: 1, answer: 1, reject: 1, wait: 1, signal: 1 },
   },
   feed: { retryMs: 1000 },
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal link numbers (rule 11)
   link: { sideMinWidthPx: 1200, sideWidthPct: 40, flashMs: 500, embedQuery: { embed: 'stage' } },
   colors: { fail: '#ff0000', ask: '#ee0000', ok: '#00ff00', doctor: '#6600ff', down: '#777777', captainGlow: '#0000ff', fallback: '#333333' },
   nodeKinds: { kinds: ['llm', 'code', 'decision', 'verify', 'human', 'unit', 'autopsy'], toolKind: { 'llm+tool': 'llm', judge: 'verify', 'llm-decision': 'decision' } },
+  // 출처: 내부 문서 `ELAN-STAGE-UX` §8 — the test's own literal grammar (rule 11): every kind on
+  grammar: {
+    kinds: { goal: true, bloom: true, join: true, crown: true, fly: true, pulse: true, flash: true, ripple: true, ask: true, reply: true, checks: true, beam: true, divide: true, autopsy: true, shelf: true, done: true, collapse: true, decision: true, shake: true, handoff: true, question: true, answer: true, reject: true, wait: true, signal: true },
+    petals: { fromScale: 0.5, staggerMs: 10 }, foldBack: { toScale: 0.5 }, shake: { px: 2 }, assignChipsMax: 4, decisionLabelMax: 50, summaryChipsMax: 5,
+    interactions: { timelineMax: 5, wiresMax: 6, labelMax: 50, questionKinds: ['need', 'ask'], answerKinds: ['answer'], waitKinds: ['wait'] },
+  },
 };
 
 const REAL4: StageLine[] = readFileSync(join(import.meta.dir, '..', '..', 'test', 'fixtures', 'organ-events', 'kd-real4.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as StageLine);
@@ -47,16 +53,19 @@ describe('Elan stage reducer · KD real4 replay', () => {
     expect(s.effects.map((e) => e.kind)).toEqual(['goal', 'bloom']);
   });
 
-  test('a signal to the organ pulses every other live tile; member.joined lights a tile; assign flies a task card', () => {
+  test('a signal to the organ draws radial lines to every other live tile with its name; member.joined lights a tile; assign flies a task card', () => {
     const s3 = upTo(3);
-    const pulse = s3.effects[s3.effects.length - 1]!;
-    expect(pulse).toMatchObject({ kind: 'pulse', from: 'elan-captain', ids: ['elan-mice', 'elan-design', 'elan-admin', 'elan-promo'], color: '#1d2751' });
+    const signal = s3.effects[s3.effects.length - 1]!;
+    expect(signal).toMatchObject({ kind: 'signal', from: 'elan-captain', ids: ['elan-mice', 'elan-design', 'elan-admin', 'elan-promo'], color: '#1d2751', label: 'channel open: organ.kd-event-pr…' });
+    expect(s3.interactions).toEqual([{ seq: 3, kind: 'signal', from: 'elan-captain', to: null, what: 'channel open: organ.kd-event-pr…' }]);
+    expect(interactionText(s3, s3.interactions[0]!)).toBe('Captain → all: channel open: organ.kd-event-pr…');
     const s8 = upTo(8);
     expect(s8.tiles['elan-mice']!.name).toBe('MICE Elan');
     expect(s8.tiles['elan-mice']!.status).toBe('idle');
     expect(s8.tiles['elan-captain']!.status).toBe('running');
     const fly = s8.effects[s8.effects.length - 1]!;
     expect(fly).toMatchObject({ kind: 'fly', from: 'elan-captain', to: 'elan-mice', label: '3 tasks', color: '#5b5bd6' });
+    expect(interactionText(s8, s8.interactions[s8.interactions.length - 1]!)).toBe('Captain → MICE: 3 tasks assigned');
     expect(s8.owners['proposal-draft']).toBe('elan-mice');
   });
 
@@ -82,12 +91,72 @@ describe('Elan stage reducer · KD real4 replay', () => {
     expect(upTo(124).tiles['elan-captain']!.nodeKindDerived).toBe(true);
   });
 
-  test('a handoff to oneself turns in place; one to another Elan flies a card', () => {
+  test('a handoff to oneself turns the item over its tile; one to another Elan flies the item along the line (§8a)', () => {
     const s25 = upTo(25);
-    // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — a turn in place is the smallest pulse (minSize 3 of the test policy)
-    expect(s25.effects[s25.effects.length - 1]).toMatchObject({ kind: 'pulse', from: 'elan-mice', to: 'elan-mice', size: 3 });
+    expect(s25.effects[s25.effects.length - 1]).toMatchObject({ kind: 'handoff', from: 'elan-mice', to: 'elan-mice', label: 'requirements.json' });
     const s59 = upTo(59);
-    expect(s59.effects[s59.effects.length - 1]).toMatchObject({ kind: 'fly', from: 'elan-design', to: 'elan-promo', label: '⇢ booth-v2.png', color: '#b4387a' });
+    expect(s59.effects[s59.effects.length - 1]).toMatchObject({ kind: 'handoff', from: 'elan-design', to: 'elan-promo', label: 'booth-v2.png', color: '#b4387a' });
+    expect(s59.interactions.slice(-2).map((i) => interactionText(s59, i))).toEqual(['Design: booth-v2.png → its next step', 'Design → Promo: booth-v2.png handed over']);
+  });
+
+  test('Elan ↔ Elan question · answer · wait come from signal.sent kinds (§8a) and stand as wires', () => {
+    const base = upTo(20);
+    const t = '2026-12-03T16:00:00.000Z';
+    const l = (seq: number, f: Record<string, unknown>): StageLine => ({ seq, at: t, organ: 'kd-event-prep', gen: 2, type: 'signal.sent', ...f });
+    const q = reduceStage(base, l(900, { from: 'elan-promo', to: 'elan-captain', kind: 'need', text: 'which booth number?' }), POLICY);
+    expect(q.effects[q.effects.length - 1]).toMatchObject({ kind: 'question', from: 'elan-promo', to: 'elan-captain', label: 'which booth number?' });
+    expect(q.wires).toEqual([{ kind: 'question', from: 'elan-promo', to: 'elan-captain', label: 'which booth number?', seq: 900 }]);
+    const a = reduceStage(q, l(901, { from: 'elan-captain', to: 'elan-promo', kind: 'answer', text: 'C-12' }), POLICY);
+    expect(a.effects[a.effects.length - 1]).toMatchObject({ kind: 'answer', from: 'elan-captain', to: 'elan-promo' });
+    expect(a.wires).toEqual([{ kind: 'answer', from: 'elan-promo', to: 'elan-captain', label: 'C-12', seq: 901 }]);
+    const w = reduceStage(a, l(902, { from: 'elan-promo', to: 'elan-design', kind: 'wait', node: 'promo-video', on: ['booth-image-edit'], text: 'promo-video waits on booth-image-edit' }), POLICY);
+    expect(w.wires.map((x) => [x.kind, x.from, x.to])).toEqual([['answer', 'elan-promo', 'elan-captain'], ['wait', 'elan-promo', 'elan-design']]);
+    expect(w.interactions.map((i) => interactionText(w, i)).slice(-3)).toEqual([
+      'Promo → Captain: asks «which booth number?»', 'Captain → Promo: answers «C-12»', 'Promo ⋯ Design: waits for 전시부스 이미지 부분 수정 (디자인사업본부)',
+    ]);
+    // A handoff that names no sender node (or another one) clears nothing; the one carrying the waited-on node removes the line.
+    const none = foldStage([
+      { seq: 903, at: t, organ: 'kd-event-prep', gen: 2, type: 'handoff', from: 'elan-design', to: 'elan-promo', artifact: 'design/x.png', node: 'promo-video' },
+      { seq: 904, at: t, organ: 'kd-event-prep', gen: 2, type: 'handoff', from: 'elan-design', to: 'elan-promo', artifact: 'design/y.png', node: 'promo-video', fromNode: 'booth-image' },
+    ], POLICY, w);
+    expect(none.wires.map((x) => x.kind)).toEqual(['answer', 'wait']);
+    // the right dependency into a node that is not waiting on it: nothing clears either
+    const elsewhere = reduceStage(none, { seq: 906, at: t, organ: 'kd-event-prep', gen: 2, type: 'handoff', from: 'elan-design', to: 'elan-promo', node: 'cover-note', fromNode: 'booth-image-edit' }, POLICY);
+    expect(elsewhere.wires.map((x) => x.kind)).toEqual(['answer', 'wait']);
+    const h = reduceStage(elsewhere, { seq: 907, at: t, organ: 'kd-event-prep', gen: 2, type: 'handoff', from: 'elan-design', to: 'elan-promo', artifact: 'design/booth-v2.png', node: 'promo-video', fromNode: 'booth-image-edit' }, POLICY);
+    expect(h.wires.map((x) => x.kind)).toEqual(['answer']);
+    // Static lines: the standing wires always; the recent interactions only when asked (reduce-motion).
+    expect(stageWires(w, POLICY, { recent: false }).map((x) => [x.kind, x.dashed, x.bubble])).toEqual([['answer', false, false], ['wait', true, false]]);
+    expect(stageWires(q, POLICY, { recent: false }).map((x) => [x.kind, x.dashed, x.bubble])).toEqual([['question', true, true]]);
+    const off: StagePolicy = { ...POLICY, grammar: { ...POLICY.grammar, kinds: { ...POLICY.grammar.kinds, wait: false } } };
+    expect(stageWires(w, off, { recent: false }).map((x) => x.kind)).toEqual(['answer']);
+  });
+
+  test('§8a edges: two waits between one pair — one node handed over keeps the other; open wires past wiresMax stay in the state; a signal to a role draws nothing', () => {
+    const base = upTo(20);
+    const t = '2026-12-03T16:00:00.000Z';
+    const l = (seq: number, f: Record<string, unknown>): StageLine => ({ seq, at: t, organ: 'kd-event-prep', gen: 2, type: 'signal.sent', ...f });
+    const two = foldStage([
+      l(900, { from: 'elan-admin', to: 'elan-mice', kind: 'wait', node: 'budget-plan', on: ['rfp-crosscheck'] }),
+      l(901, { from: 'elan-admin', to: 'elan-mice', kind: 'wait', node: 'workbook-write', on: ['proposal-draft'] }),
+    ], POLICY, base);
+    expect(two.wires.map((w) => [w.kind, w.nodes, w.on])).toEqual([['wait', ['budget-plan', 'workbook-write'], ['rfp-crosscheck', 'proposal-draft']]]);
+    const one = reduceStage(two, { seq: 902, at: t, organ: 'kd-event-prep', gen: 2, type: 'handoff', from: 'elan-mice', to: 'elan-admin', node: 'budget-plan', fromNode: 'rfp-crosscheck' }, POLICY);
+    expect(one.wires.map((w) => [w.kind, w.on])).toEqual([['wait', ['proposal-draft']]]);
+    // 7 open questions (wiresMax 6 in this policy): all stay in the state, the page draws the newest 6
+    const pairs = [['elan-promo', 'elan-captain'], ['elan-mice', 'elan-design'], ['elan-promo', 'elan-admin'], ['elan-mice', 'elan-captain'], ['elan-promo', 'elan-design'], ['elan-mice', 'elan-admin'], ['elan-admin', 'elan-captain']];
+    const asks = foldStage(pairs.map(([from, to], i) => l(910 + i, { from, to, kind: 'ask', text: `q${i}` })), POLICY, base);
+    expect(asks.wires.length).toBe(7);
+    expect(stageWires(asks, POLICY, { recent: false }).map((w) => w.label)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);
+    // to a role name (no tile, not the organ): no effect, no timeline entry — the ticker still has it
+    const role = reduceStage(base, l(920, { from: 'elan-captain', to: 'doctor', kind: 'reap', text: 'slot down' }), POLICY);
+    expect([role.effects.length - base.effects.length, role.interactions.length - base.interactions.length, role.ticker[role.ticker.length - 1]!.seq]).toEqual([0, 0, 920]);
+    // no addressee at all: the same (only an explicit `to: organ` draws radial lines)
+    const bare = reduceStage(base, l(921, { from: 'elan-captain', text: 'no addressee' }), POLICY);
+    expect(bare.effects.length - base.effects.length).toBe(0);
+    // a shared line with no sharer draws nothing (no guessed sharer)
+    const anon = reduceStage(base, { seq: 922, at: t, organ: 'kd-event-prep', gen: 2, type: 'shared', target: 'https://example.invalid/p' }, POLICY);
+    expect(anon.effects.length - base.effects.length).toBe(0);
   });
 
   test('an ask holds a «?» on the asking tile until the person replies', () => {
@@ -114,10 +183,31 @@ describe('Elan stage reducer · KD real4 replay', () => {
     const back = upTo(123);
     expect(back.sendBack).toBe(false);
     expect(back.tiles['elan-design']!.status).toBe('rework');
-    expect(back.effects.slice(-2).map((e) => [e.kind, e.from ?? null, e.to, e.red ?? false])).toEqual([
-      ['pulse', 'elan-captain', 'elan-design', true],
+    expect(back.effects.slice(-3).map((e) => [e.kind, e.from ?? null, e.to, e.red ?? false])).toEqual([
+      ['reject', 'elan-captain', 'elan-design', true],
       ['ripple', null, 'elan-design', true],
+      ['shake', 'elan-captain', 'elan-design', true],
     ]);
+    // conflict-resolved (seq 122) put the captain's decision card up, red because the failed check was still open.
+    const decision = upTo(122).effects.filter((e) => e.kind === 'decision');
+    expect(decision.map((e) => [e.seq, e.to, e.red, e.label])).toEqual([
+      [122, 'elan-captain', true, 'send-back — RFP p.3이 요구한 존이 패키지에서 빠져 있어 클라이언트가 보기…'],
+    ]);
+  });
+
+  test('assign cards carry one chip per task (ELAN-STAGE-UX §8)', () => {
+    const s = upTo(20);
+    expect(s.effects.filter((e) => e.kind === 'fly' && e.from === 'elan-captain' && e.chips !== undefined).map((e) => [e.to, e.chips])).toEqual([
+      ['elan-mice', 3], ['elan-design', 6], ['elan-admin', 2], ['elan-promo', 1], ['elan-captain', 5],
+    ]);
+  });
+
+  test('a kind switched off in the grammar draws nothing; the tile still changes', () => {
+    const off: StagePolicy = { ...POLICY, grammar: { ...POLICY.grammar, kinds: { ...POLICY.grammar.kinds, decision: false, shake: false } } };
+    const s = foldStage(REAL4.filter((l) => (l.seq as number) <= 123), off);
+    expect(s.effects.some((e) => e.kind === 'decision' || e.kind === 'shake')).toBe(false);
+    expect(s.tiles['elan-design']!.status).toBe('rework');
+    expect(s.effects.slice(-2).map((e) => e.kind)).toEqual(['reject', 'ripple']);
   });
 
   test('aggregate converges beams from the four member tiles on the captain', () => {

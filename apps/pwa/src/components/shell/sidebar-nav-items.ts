@@ -132,7 +132,7 @@ export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
   { group: 'work', href: '/board', label: 'My board', hint: 'Progress and briefings for your own apps', icon: LayoutGrid },
   { group: 'make', href: '/term', label: 'Terminal', hint: 'Terminal + agent dock', icon: TerminalSquare },
   { group: 'make', href: '/editor', label: 'Graphs', hint: 'Write and edit graphs — work nodes · run-step nodes', icon: GitBranch },
-  { group: 'make', href: '/apps', label: 'Apps', hint: 'App studio — simulation and live status', icon: LayoutGrid },
+  { group: 'make', href: '/apps', label: 'Apps', hint: 'Find and run apps', icon: LayoutGrid },
   { group: 'make', href: '/design-check', label: 'Design direction', hint: 'Pick a design direction for an app', icon: Palette },
   { group: 'files', href: '/vault', label: 'Obsidian notes', hint: 'Vault — Obsidian notes (browse · edit · search · graph)', icon: BookOpen },
   { group: 'files', href: '/voice-notes', label: 'Voice notes', hint: 'Recordings by date · folders · export', icon: BookOpen },

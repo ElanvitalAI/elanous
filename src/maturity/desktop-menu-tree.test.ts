@@ -13,8 +13,8 @@ import {
 const tree = parseDesktopMenuTree(policy);
 const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
 
-test('a normal user sees only Overview, Chats, Copilot, Terminal and Settings on the rail; advanced brings every other route back', () => {
-  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/chat', '/copilot', '/term', '/settings']);
+test('a normal user sees only Overview, Chats, Copilot, Terminal, Apps and Settings on the rail; advanced brings every other route back', () => {
+  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/chat', '/copilot', '/term', '/apps', '/settings']);
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: true }))).toEqual(RAIL_ROUTES);
   expect(desktopRailShown(tree, '/chat/', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/chat?view=x', { advanced: false })).toBe(true);

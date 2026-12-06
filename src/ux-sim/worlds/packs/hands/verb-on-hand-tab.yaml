@@ -1,0 +1,11 @@
+schema: 1
+world: hands
+scenarios:
+  - id: VERB-ON-HAND-TAB-L1
+    module: src/ux-sim/sim-world/hands/verb-on-hand-tab.ts
+  - id: VERB-ON-HAND-TAB-TAB-EXITED
+    module: src/ux-sim/sim-world/hands/verb-on-hand-tab.ts
+  - id: VERB-ON-HAND-TAB-APPROVAL-PENDING
+    module: src/ux-sim/sim-world/hands/verb-on-hand-tab.ts
+  - id: VERB-ON-HAND-TAB-SCREEN-STALLED
+    module: src/ux-sim/sim-world/hands/verb-on-hand-tab.ts

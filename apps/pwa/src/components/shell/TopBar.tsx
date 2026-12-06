@@ -141,7 +141,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
       <div className={sheetMode ? 'flex flex-wrap items-center gap-2' : 'ml-auto flex items-center gap-1'}>
         {onCompactView && narrowViewport && (
           <button type="button" onClick={onCompactView} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
-            간소하게 보기
+            Compact view
           </button>
         )}
         {/* 📷 SC1 공유용 캡처(beta) — 가린 화면을 데몬에 저장 */}
@@ -150,7 +150,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
         {chromeShown('topbar.voice') && <Link
           href="/"
           aria-label="voice"
-          title="voice (HTTPS Tailscale Serve 필요)"
+          title="Voice (needs HTTPS Tailscale Serve)"
           className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => debugLog('pwa.topbar.voice-link')}
         >
@@ -171,7 +171,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
             )}
           >
             <SettingsIcon className="h-4 w-4" />
-            {sheetMode && <span className="ml-1">설정</span>}
+            {sheetMode && <span className="ml-1">Settings</span>}
           </button>
           {settingsOpen && (
             <div className={sheetMode ? 'w-full rounded-md border border-border bg-popover p-2' : 'absolute right-0 top-full z-50 mt-1 min-w-[240px] rounded-md border border-border bg-popover p-2 shadow-md'}>
@@ -211,7 +211,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
                       'flex w-full items-center justify-between rounded-sm px-2 py-1 text-xs hover:bg-accent',
                       wakeLockOn && 'bg-accent text-accent-foreground',
                     )}
-                    title={wakeLockOn ? '화면 깨움 해제' : '화면 깨움 유지'}
+                    title={wakeLockOn ? 'Let the screen sleep' : 'Keep the screen awake'}
                   >
                     <span className="flex items-center gap-1.5">
                       <Sun className={cn('h-3.5 w-3.5', wakeLockOn && 'text-amber-500')} aria-hidden />

@@ -499,12 +499,54 @@ export function configuredHunkOverlapMode(raw: Record<string, unknown> | undefin
 export const defaultCensusParallelRunner: PrToolParallelCommand = (calls, concurrency) =>
   spawnParallelCommands(calls, { concurrency, env: ghAutomationEnv(process.env) });
 
-export function defaultPrCreateGuard(input: { cwd: string; base: string | undefined; seat: Seat | null; body: string }, run: CmdRunner): GuardVerdict {
+/** CAPSULE-PR-GUARD-SHALLOW: config `prTool.shallowDeepen` — commits one `git fetch --deepen` adds when a shallow capsule has no merge base (default 200 = four 50-commit capsule depths). */
+export function configuredShallowDeepen(raw: Record<string, unknown> | undefined = getUserConfig().raw): number {
+  const value = (raw?.prTool as { shallowDeepen?: unknown } | undefined)?.shallowDeepen;
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 200;
+}
+
+/** The line of a git failure that names the cause: the first `fatal:`/`error:` line, else the first non-`warning:`/`hint:` line, else the first line. */
+export function gitFailureCause(result: CmdResult): string | undefined {
+  const lines = (result.err || result.out || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const line = lines.find(l => /^(fatal|error):/i.test(l)) ?? lines.find(l => !/^(warning|hint):/i.test(l)) ?? lines[0];
+  // a git error line can carry a remote URL with credentials — the refusal and its log line get the redacted text only
+  return line === undefined ? undefined : redactSecretText(line);
+}
+
+export function defaultPrCreateGuard(input: { cwd: string; base: string | undefined; seat: Seat | null; body: string; shallowDeepen?: number }, run: CmdRunner): GuardVerdict {
   if (!input.base) return guardNewPr({ files: null, seat: input.seat }, { status: 'unknown', reason: '비교 base 없음' });
-  const diff = run('git', ['-C', input.cwd, 'diff', '--name-only', '-z', `${input.base}...HEAD`]);
-  const files = diff.ok ? diff.out.split('\0').filter(Boolean) : null;
-  const patch = run('git', ['-C', input.cwd, 'diff', '--unified=0', `${input.base}...HEAD`]);
-  if (!patch.ok) return guardNewPr({ files: null, seat: input.seat }, { status: 'unknown', reason: `후보 수정 줄 조회 실패: ${patch.err || patch.out}` });
+  const git = (...args: string[]) => run('git', ['-C', input.cwd, ...args]);
+  const hasRef = (ref: string) => git('rev-parse', '--verify', '--quiet', ref).ok;
+  // CAPSULE-PR-GUARD-SHALLOW: compare against the remote-tracking base when one exists (a capsule's local `main` is stale or absent).
+  let base = input.base;
+  if (!base.includes('/') && hasRef(`refs/remotes/origin/${base}`)) base = `origin/${base}`;
+  const diffArgs = ['diff', '--name-only', '-z', `${base}...HEAD`];
+  let diff = git(...diffArgs);
+  let fetchFailure: CmdResult | undefined;
+  // A shallow capsule whose base moved past its cut has «no merge base»: deepen ONCE (base ⊕ the head's remote branch), then measure again.
+  if (!diff.ok && /no merge base/i.test(diff.err || diff.out) && git('rev-parse', '--is-shallow-repository').out.trim() === 'true') {
+    const remoteRef = base.replace(/^refs\/remotes\//, '');
+    const slash = remoteRef.indexOf('/');
+    // `<remote>/<branch>` is remote-tracking the way git resolves it: no local `refs/heads/<name>` (git prefers it) and a
+    // `refs/remotes/<name>` ref — a local `feature/foo` beside a remote called `feature` stays a local branch (origin feature/foo)
+    const tracking = slash > 0 && !base.startsWith('refs/heads/') && (base !== remoteRef || !hasRef(`refs/heads/${remoteRef}`)) && hasRef(`refs/remotes/${remoteRef}`);
+    const remote = tracking && slash > 0 ? remoteRef.slice(0, slash) : 'origin';
+    const branch = tracking && slash > 0 ? remoteRef.slice(slash + 1) : remoteRef.replace(/^refs\/heads\//, '');
+    const upstream = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}');
+    let headBranch = upstream.ok && upstream.out.trim().startsWith(`${remote}/`) ? upstream.out.trim().slice(remote.length + 1) : '';
+    if (!headBranch || headBranch === branch) {
+      const name = git('symbolic-ref', '--quiet', '--short', 'HEAD').out.trim();
+      if (name && hasRef(`refs/remotes/${remote}/${name}`)) headBranch = name;
+    }
+    const fetch = git('fetch', `--deepen=${input.shallowDeepen ?? configuredShallowDeepen()}`, remote, branch, ...(headBranch && headBranch !== branch ? [headBranch] : []));
+    if (!fetch.ok) fetchFailure = fetch;
+    diff = git(...diffArgs);
+  }
+  // Still unmeasured → the refusal carries the real cause (code stays candidate-unknown; the capsule salvage path keeps the commits).
+  if (!diff.ok) return guardNewPr({ files: null, seat: input.seat, candidateDetail: (fetchFailure && gitFailureCause(fetchFailure)) || gitFailureCause(diff) }, { status: 'unknown', reason: '후보 변경 파일 조회 실패' });
+  const files = diff.out.split('\0').filter(Boolean);
+  const patch = git('diff', '--unified=0', `${base}...HEAD`);
+  if (!patch.ok) return guardNewPr({ files: null, seat: input.seat, candidateDetail: gitFailureCause(patch) }, { status: 'unknown', reason: `후보 수정 줄 조회 실패: ${patch.err || patch.out}` });
   const boundRaw = process.env.ELANOUS_TASK_BOUND_PR;
   const boundPrNumber = boundRaw && /^[1-9]\d*$/.test(boundRaw) ? Number(boundRaw) : undefined;
   const censusStarted = Date.now();

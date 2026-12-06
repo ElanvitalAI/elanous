@@ -59,24 +59,24 @@ For the git form, the URL must end in `.git` and `<commit>` must be the full 40-
 
 ### A loop-agent plugin from a source checkout
 
-Some plugins package a loop agent rather than a collection of skills. For example, the `supervisor-auditor` plugin in the elanous source checkout points to its agent definition instead of duplicating it:
+Some plugins package a loop agent rather than a collection of skills. The manifest points at the agent definition instead of duplicating it:
 
 ```yaml
 apiVersion: elanous.dev/plugin/v2
-loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+loopAgent: ../../graphs/loop-agents/<agent>/agent.yaml
 trust: builtin
 capabilities: [proc:elanous]
 ```
 
-From the checkout root, review the manifest and the agent definition before installing:
+This checkout does not include `plugins/supervisor-auditor/plugin.yaml`. Review the manifest and the agent definition that are actually in your checkout, then install or remove by those names:
 
 ```bash
-elanous plugin add plugins/supervisor-auditor
+elanous plugin add <path-or-name>
 elanous plugin list
-elanous plugin remove supervisor-auditor
+elanous plugin remove <name>
 ```
 
-Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These paths refer to a source checkout, not a marketplace package. See [Build a loop agent](build-a-loop-agent.md) for agent definitions.
+Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These commands refer to a source checkout or an installed name, not a marketplace package by themselves. See [Build a loop agent](build-a-loop-agent.md) for agent definitions.
 
 ### Install in the web app
 

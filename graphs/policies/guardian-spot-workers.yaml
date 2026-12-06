@@ -48,7 +48,11 @@ demand:
     # hosts (all holding batches · one stuck ~4 h) and the conductor's capacity ask (#42763 · kpi-capacity/spot-ask.json) added no
     # implement host. impl is ON: a spot worker takes fleet capsules once its image passed one real capsule (onboard.hand below) —
     # its brain is OpenRouter via an `eln secret lease` (fleet-conductor placement.account.preemptible), never a copied codex login.
-    - { stage: impl, on: true }
+    # SPOT-IMPL-CEILING-DEMAND (대표 12-06 13:0x «수호자가 필요 시 바로 스팟 VM 을 가동 · 로스터 150»): the impl slot count sits at its
+    # ceiling (16) with ~31 goals per slot waiting (stage-slots 12-06 03:20Z) — the ceiling is the hand pool's seat count, and spot
+    # `hand` workers take fleet capsules beside it, so «ceiling» is a block more hosts relieve. blocked = the stage-slots reasons
+    # that count as demand (default [host-room]).
+    - { stage: impl, on: true, blocked: [host-room, ceiling] }
     - { stage: review, on: false }   # review needs LLM leases on the host — same gate as impl
 
 # The 30-min status (대표 06:41 «30분마다 보고»): spot count · spot $/h vs on-demand $/h · month pace vs budget · landed/h now vs the
@@ -115,13 +119,17 @@ stepdown:
 fleet:
   min_workers: 2                     # the floor when no phase is known — the phase (above) sets it: hq_on_cloud 2 · hq_local 0
   floor_daily_cap_usd: 12            # 대표 06:38 «≤ $12/day» — the floor launches only offers keeping (live spot ⊕ it) × 24 h under this
-  max_workers: 6                     # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
-  launch_cooldown_min: 20            # one launch per window and none within this after the last one
+  # 대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행» — 6 → 12; budget pace (below) stays the cap, idle 30 min still retires.
+  max_workers: 12                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
   idle:
     load_per_cpu_max: 0.10
     idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired
   max_life_h: 12                     # retired at the first idle window after this, busy or not never mid-lease
   join_timeout_min: 30               # launching/joining/onboarding longer than this → retire (failed)
+
+scale_up:
+  step_max: 7                       # 12-07 demand jump from 5 to 12 in one tick within budget and quota
+  failure_backoff_min: 20           # failed launch, join or verification only
 
 # Mass preemption: notices from this many DIFFERENT pools (type @ zone) within window_min → the cloud is taking spot back region-wide.
 # Spot launches stop for hold_min; the on-demand fallback (below) still adds capacity within budget. One pool reclaimed at once is
@@ -133,7 +141,8 @@ mass_preemption:
 
 # Price / stock: offers are tried in order. A spot offer whose live price (aws spot price history) is above max_hourly_usd, or above
 # spike_ratio × the on-demand rate of the same type (OP/cloud-rates.tsv), is skipped as a spike. A cloud answer of «no capacity /
-# stockout / quota» (spot-actuator exit 4) moves to the next offer in the same run. All spot offers out → on-demand offers (budget).
+# stockout» (spot-actuator exit 4) moves to the next offer in the same tick. CPU quota limits reservations across zones. A cloud
+# quota rejection (exit 6) stops further waves and starts failure backoff. All spot offers out → on-demand offers within caps.
 price:
   spike_ratio: 0.8
   # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
@@ -147,6 +156,11 @@ budget:
   monthly_krw: 3000000
   krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
   horizon_h: 4
+  # BURST-UNTIL (대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행»): while a burst window is open the month
+  # pace counts the live run rate only to its end (the burst is scaled in after it), so the same budget admits ~3× the workers now.
+  # The window is a runtime fact OP writes — {RES graph-state}/spot-workers/<burst_file> {"until": ISO, "by": …, "why": …} — never a
+  # date here. No file / past its time = month end.
+  burst_file: burst.json
 
 # Offers, in preference order. Machine classes close to the permanent workers (gcp4 c2d-standard-32 · aws2 r7i.4xlarge / the earlier
 # r8g.4xlarge) scaled to a half-size worker; images = the worker golden images with eln installed (aws golden-aws-* · RES golden-daily;
@@ -195,7 +209,13 @@ replace_offers:
 # Provider plumbing shared by every offer of a provider (no per-host literal in code). ssh_key = the HQ key the workers already
 # trust (HQ ~/.ssh/config Host aws2 · gcp4 IdentityFile) — a spot worker gets its public half at join.
 providers:
-  ssh_key: ~/.ssh/res-gcp-transfer-1112
+  # SPOT-JOIN-HQ-KEY (12-06): the cloud HQ's res-gcp-transfer-1112 key does not exist on the local HQ (mshq) — every join since the
+  # 12-05 HQ return died «tailnet ssh failed (3 min)» (18 launches · 0 joins). The local HQ trusts workers with its own id_ed25519
+  # (~/.ssh/config Host aws2 · aws3). The actuator now refuses a launch whose key file is missing (no paid VM that can never join).
+  ssh_key: ~/.ssh/id_ed25519
+  # SPOT-APT-PACKAGES (12-06: the golden-aws-1130 image has no rg — 23 «.rules» disproof commands failed at once on a spot pregate
+  # (#42637 · #42648 · #42653)). The boot script installs these before the tailnet join; onboarding's smoke runs after them.
+  apt_packages: [ripgrep]
   repo_subdir: repo.git        # the worker checkout under the HQ root segment (golden image) — auth · smoke · tasks run there
   # the tailnet join key's one-time drop (Terra #42562 must-fix 1): a private bucket (public access blocked · SSE) — the key object lives
   # from launch to join (deleted then, on a failed launch and at terminate); the instance gets only a 15-min presigned URL
@@ -220,6 +240,11 @@ mesh_peers:
 # (event «handHeld» says why). The row also carries `preemptible: true` — the resource fact the fleet conductor's brain pin reads.
 onboard:
   smoke_tests: [src/res-graphs/vm-autoscale.test.ts]
+  # SPOT-CATCHUP-TO-HQ (12-06): the newest golden-aws image is golden-aws-1130 (golden-daily stopped with the cloud HQ) — its eln
+  # 0.4.1-dev ca0edd9 has no `fleet batch --goals-file`, so the first spot capsules died at once. Catch-up now moves the worker's
+  # eln to the HQ's installed commit: in this checkout (the golden image's install source) fetch ⊕ detach at the commit ⊕ bun
+  # install ⊕ `eln self-update --from <it> --dev --skip-pwa-build` (12-06 live ≈ 4 min per worker), then the commit must match.
+  catchup_source_dir: source/elanous-ready
   register_roles: [gate, test, hand]
   hand:
     role: hand

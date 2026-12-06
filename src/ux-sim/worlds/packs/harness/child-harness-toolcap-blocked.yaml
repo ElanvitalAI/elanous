@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: CHILD-HARNESS-TOOLCAP-BLOCKED
+    module: src/ux-sim/sim-world/harness/child-harness-toolcap-blocked.ts

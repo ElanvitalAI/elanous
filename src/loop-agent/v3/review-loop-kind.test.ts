@@ -15,7 +15,7 @@ import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triageP
 import { emptyReviewLoopState, readReviewLoopState, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 
-const policies = { overload_streak_max: 2, overload_cool_min: 30, no_result_min: 15, retry_max: 1, review_waiting_max: 0 };
+const policies = { overload_streak_max: 2, overload_cool_min: 30, no_result_min: 15, retry_max: 1, review_waiting_max: 0, train_request_max_age_min: 720 };
 const now = new Date('2027-01-04T01:00:00Z');
 const headOf = (pr: number, gen = 'ab') => `${pr.toString(16).padStart(8, '0')}${gen.repeat(16)}`;
 const k = (pr: number, head: string) => `${pr}@${head.slice(0, 12)}`;
@@ -105,6 +105,14 @@ test('a tick persists a refused review and its reason in the case ledger', async
   expect(w.started).toEqual([]);
 });
 
+test('five waiting PRs with no free slot stay visible with a rejection reason', async () => {
+  const waits = [51111, 51112, 51113, 51114, 51115].map(pr => ({ pr, head: headOf(pr) }));
+  const w = world(waits, { freeSlots: 0 });
+  const { obs, planned } = await w.tick();
+  expect(planned).toEqual([]);
+  expect(w.started).toEqual([]);
+  expect(obs.subjects.map(s => s.summary)).toEqual(waits.map(wait => `#${wait.pr} @${wait.head.slice(0, 12)} 미발사: 빈 슬롯 0`));
+});
 test('five waiting PRs dispatch in one tick with twelve free slots', async () => {
   const waits = [51101, 51102, 51103, 51104, 51105].map(pr => ({ pr, head: headOf(pr) }));
   const w = world(waits, { freeSlots: 12 });

@@ -99,6 +99,7 @@ export function createShellView(deps: RightViewDeps): RightView {
   };
   return {
     id: 'shell',
+    pane: () => pane,
     title: 'Shell',
     render: (box, focused) => {
       const want = { cols: Math.max(1, box.w), rows: Math.max(1, box.h - 1) };

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE } from './spot-workers';
+import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, paceHours, readBurstUntil } from './spot-workers';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 
 const dirs: string[] = [];
@@ -17,7 +17,7 @@ const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.off
 
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([6, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([12, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
   expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
 });
@@ -82,6 +82,23 @@ test('terminate: a failed describe-instances is an error, never «terminated» (
   expect([t.status, t.stderr.trim(), 'terminated' in JSON.parse(t.stdout.trim())]).toEqual([1, 'describe-instances failed for spot-aws-x — not reporting terminated', false]);
 });
 
+test('quota: standard AWS spot usage counts pending requests across zones and uses default vCPUs', () => {
+  const home = tmp();
+  const bin = join(home, '.local', 'bin');
+  spawnSync('mkdir', ['-p', bin]);
+  writeFileSync(join(bin, 'aws'), `#!/bin/bash
+case "$1 $2" in
+  "ec2 describe-spot-instance-requests") echo '["r8g.2xlarge","r8g.2xlarge","m7g.xlarge","g6.xlarge"]' ;;
+  "service-quotas get-service-quota") echo '48' ;;
+  "ec2 describe-instance-types") echo '[["r8g.2xlarge",8],["m7g.xlarge",4]]' ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+  const offer = JSON.stringify({ provider: 'aws', market: 'spot', region: 'ap-northeast-2', type: 'r8g.2xlarge' });
+  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'quota', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  expect([result.status, JSON.parse(result.stdout)]).toEqual([0, { pool: 'aws/ap-northeast-2/L-34B43A08', available: 28, units: 8 }]);
+});
+
 test('launch: the tailnet key never enters the boot script — only a presigned URL (Terra #42562 must-fix 1)', () => {
   const src = readFileSync('scripts/res/spot-actuator.sh', 'utf8');
   const boot = src.slice(src.indexOf('    {\n      printf \'#!/bin/bash'), src.indexOf('} > "$boot"'));
@@ -139,7 +156,7 @@ test('the floor rides its own daily cap ($12): a third floor slot would not fit,
   // (0.26 + 0.26 + the cheapest cap 0.35) × 24 = 20.88 > 12
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 } }) as never, p, NOW).map(c => c.deny)).toEqual(['floor cap: $20.88/day > $12/day']);
   const p2 = r8gOnly(loadSpotPolicy());
-  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, runRateUsd: 8.12 }) as never, p2, NOW)).toEqual([]);
+  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, runRateUsd: 8.12 }) as never, p2, NOW).map(c => [c.action, c.allowed, c.deny])).toEqual([['launch', false, 'runaway: budget pace $3456 > $2143']]);
 });
 
 test('budget pace: above the floor a launch is denied at month end over budget, and a breach shrinks the newest worker', () => {
@@ -151,12 +168,26 @@ test('budget pace: above the floor a launch is denied at month end over budget, 
   expect([d.extra, d.why]).toEqual([3, 'test 12/slot × cap 7 · gate 3분 → +3']);
   // pace = 0 + 0 + (4 + 0.426 + 0.35) × 400 = 1910.4 ≤ 2142.86 → allowed
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 4 }) as never, p, NOW).map(c => [c.action, c.allowed, c.deny ?? null])).toEqual([['launch', true, null]]);
-  // 5 $/h on-demand: (5 + 0.426 + 0.35) × 400 = 2310.4 > 2142.86 → denied (no shrink: two = the floor)
-  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 5 }) as never, p, NOW).map(c => c.deny)).toEqual(['budget pace: $2310 > $2143 at month end (월 3000000원)']);
+  // 5 $/h on-demand: (5 + 0.426) × 400 = 2170.4 > 2142.86 before any new launch.
+  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 5 }) as never, p, NOW).map(c => c.deny)).toEqual(['runaway: budget pace $2170 > $2143']);
   const three = { ...emptyFleet(), workers: [...two.workers, worker('spot-c', 'ready', '2026-12-15T00:20:00Z')] };
   expect(guardSpot(three, facts({ load: { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 }, runRateUsd: 6 }) as never, p, NOW)[0]).toEqual(
     { action: 'retire', host: 'spot-c', allowed: true, why: 'budget pace $2656 > $2143 (월 3000000원) — shrink' });
   expect(paceUsd(facts({ runRateUsd: null }) as never, three)).toBeNull();
+});
+
+test('SPOT-IMPL-CEILING-DEMAND: a stage at its ceiling counts only where the policy lists «ceiling» (impl) — never for land/test', () => {
+  const p = loadSpotPolicy();
+  expect(p.demand.stages.find(s => s.stage === 'impl')!.blocked).toEqual(['host-room', 'ceiling']);
+  expect(p.demand.stages.find(s => s.stage === 'test')!.blocked).toEqual(['host-room']);
+  // the live shape of 12-06 03:20Z: impl 31.25/slot at ceiling 16 → demand (sim scene «pressure → scale-out»)
+  const live = { stages: { impl: { cap: 16, blocked: 'ceiling', kpi: { waitPerSlot: 31.25 } }, land: { cap: 5, blocked: 'ceiling', kpi: { waitPerSlot: 9 } } } };
+  const d = demandExtra(live, p, 1.5)!;
+  expect(d.extra).toBe(8);   // (31.25 − 2) × 16 × 1.5 ÷ (3 × 30) = 7.8 → 8 · land «ceiling» adds nothing
+  expect(d.why).toBe('impl 31.25/slot × cap 16 · gate 1.5분 → +8');
+  // idle (no wait) → no demand (sim scene «idle → scale-in» rides the guard's idle rule)
+  expect(demandExtra({ stages: { impl: { cap: 16, blocked: 'ceiling', kpi: { waitPerSlot: 0 } } } }, p, 1.5)).toEqual({ extra: 0, why: 'no stage waiting on host room' });
+  expect(() => parseSpotPolicy(readFileSync(spotPolicyPath(), 'utf8').replace('blocked: [host-room, ceiling]', 'blocked: []'))).toThrow(/blocked must be a non-empty list/);
 });
 
 test('gate time couples the pool: a faster gate wants fewer workers for the same queue', () => {
@@ -260,4 +291,99 @@ test('mass hold = different pools reclaimed together; one pool reclaimed at once
   expect(massHold(samePool, p, now)).toBeNull();
   const twoPools = { ...samePool, workers: [w('s1', 'r8g.2xlarge', 'ap-northeast-2c'), w('s2', 'm7g.2xlarge', 'ap-northeast-2a')] };
   expect(massHold(twoPools, p, now)).toBe('mass preemption (2 pools in 30분) — spot held to 2026-12-04T00:55:00.000Z');
+});
+
+test('SPOT-JOIN-HQ-KEY: the actuator refuses a launch before any cloud call when the HQ key pair is missing', () => {
+  const home = mkdtempSync(join(tmpdir(), 'spot-key-'));
+  try {
+    // the actuator pins PATH to $HOME/.bun/bin first — fake clouds there record every call
+    const bin = join(home, '.bun', 'bin');
+    spawnSync('mkdir', ['-p', bin]);
+    for (const c of ['aws', 'gcloud', 'eln']) { writeFileSync(join(bin, c), `#!/bin/bash\necho "${c} $*" >> "${home}/calls.log"\n`); spawnSync('chmod', ['+x', join(bin, c)]); }
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const offer = (key: string) => JSON.stringify({ provider: 'aws', market: 'spot', region: 'ap-northeast-2', zone: 'ap-northeast-2a', type: 'm7g.2xlarge', imageFamily: 'golden-aws', sshKey: key, joinBucket: 'b' });
+    const r = spawnSync('bash', [act, 'launch', 'spot-aws-test-k3y', offer(join(home, 'no-such-key'))], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain('missing');
+    expect(() => readFileSync(join(home, 'calls.log'), 'utf8')).toThrow();   // no cloud / secret call was made
+    // with a key pair present the launch goes past the guard (it reaches the secret door — the fake eln answers nothing)
+    writeFileSync(join(home, 'k'), 'x'); writeFileSync(join(home, 'k.pub'), 'ssh-ed25519 AAAA test');
+    const r2 = spawnSync('bash', [act, 'launch', 'spot-aws-test-k3y', offer(join(home, 'k'))], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(r2.stdout).not.toContain('missing on');
+    expect(readFileSync(join(home, 'calls.log'), 'utf8')).toContain('eln secret env');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commit · no HQ commit = check only', () => {
+  const p = loadSpotPolicy();
+  const sha = '91b5660089593eec2a6b5974ac8925f20f34b71c';
+  expect(catchupArg(p, sha)).toEqual({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep'] });
+  expect(catchupArg(p, null)).toEqual({ aptPackages: ['ripgrep'] });
+  expect(catchupArg(p, 'not-a-sha')).toEqual({ aptPackages: ['ripgrep'] });
+  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ aptPackages: ['ripgrep'] });
+  // the actuator: a worker already at the commit passes without touching the checkout; an older one runs the update, then must match
+  const home = mkdtempSync(join(tmpdir(), 'spot-cu-'));
+  try {
+    const bin = join(home, '.bun', 'bin'); spawnSync('mkdir', ['-p', bin]);
+    const state = join(home, 'ver');
+    writeFileSync(state, '0.4.1-dev.0 261130_0742 ca0edd9d644ec5faea0991c0c54837edd2dfc2bb');
+    // fake ssh: «eln --version» answers the state file; the update command flips it to the wanted commit and logs itself
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; else echo "$cmd" >> "${home}/ssh.log"; echo "0.4.6-dev.0 x ${sha}" > "${state}"; fi\n`);
+    spawnSync('chmod', ['+x', join(bin, 'ssh')]);
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const r = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(sha);
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain(`git checkout -q --detach ${sha}`);
+    rmSync(join(home, 'ssh.log'));
+    const again = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(again.status).toBe(0);
+    expect(() => readFileSync(join(home, 'ssh.log'), 'utf8')).toThrow();   // already there → no update
+    const bad = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: 'f'.repeat(40), sourceDir: 'x; rm -rf ~' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(bad.status).toBe(2);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('BURST-UNTIL: the pace horizon ends at the burst window (a runtime fact file), then falls back to month end', () => {
+  const p = loadSpotPolicy();
+  expect(p.budget.burstFile).toBe('burst.json');
+  const root = mkdtempSync(join(tmpdir(), 'spot-burst-'));
+  try {
+    expect(readBurstUntil(root, p)).toBeNull();
+    spawnSync('mkdir', ['-p', join(root, 'spot-workers')]);
+    writeFileSync(join(root, 'spot-workers', 'burst.json'), JSON.stringify({ until: '2026-12-15T00:00:00+09:00', by: 'OP', why: 'CEO 12-06 13:3x' }));
+    const until = readBurstUntil(root, p);
+    expect(until).toBe('2026-12-14T15:00:00.000Z');
+    const now = new Date('2026-12-06T04:00:00.000Z');
+    expect(paceHours(now, until)).toBe(203);                       // 12-06 13:00 → 12-15 00:00 KST
+    expect(paceHours(now, null)).toBe(hoursLeftInMonth(now));
+    expect(paceHours(new Date('2026-12-20T00:00:00.000Z'), until)).toBe(hoursLeftInMonth(new Date('2026-12-20T00:00:00.000Z')));
+    // budget scene: 8 spot ($0.2/h) ⊕ aws2 ($1.28/h) on $384 spent — refused on the month pace, admitted inside the burst window
+    const spent = 373 + 11; const rate = 0.357 + 1.28 + 8 * 0.2;
+    expect(spent + rate * hoursLeftInMonth(now)).toBeGreaterThan(2143);
+    expect(spent + rate * paceHours(now, until)).toBeLessThan(2143);
+    writeFileSync(join(root, 'spot-workers', 'burst.json'), '{"until":"soon"}');
+    expect(readBurstUntil(root, p)).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('SPOT-STEPDOWN-NOOP-GOAL (12-06: 72/83 «goal not met» once the plan ended): every step-down tick writes stepdown-tick.json — the graph goal — and never touches stepdown.json on a no-op', async () => {
+  const { runSpotNode, STEPDOWN_TICK_FILE } = await import('./spot-workers');
+  const trig = readFileSync('graphs/triggers/guardian-spot-stepdown.yaml', 'utf8');
+  expect(trig).toContain(`path: '{seatState}/RES/graph-state/spot-workers/${STEPDOWN_TICK_FILE}'`);
+  const root = tmp(); spawnSync('mkdir', ['-p', join(root, 'spot-workers')]);
+  const tick = () => JSON.parse(readFileSync(join(root, 'spot-workers', STEPDOWN_TICK_FILE), 'utf8'));
+  // HQ home: the plan ended → none, but the tick is written
+  writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ phase: 'hq_local' })));
+  expect((await runSpotNode('stepdown', { root, now: NOW, policy: loadSpotPolicy() } as never)).outcome).toBe('none');
+  expect(tick()).toEqual({ at: NOW.toISOString(), outcome: 'none', why: 'HQ home — the plan ended (phase hq_local)', step: null });
+  expect(spawnSync('test', ['-e', join(root, 'spot-workers', 'stepdown.json')]).status).toBe(1);   // the plan in force is not invented
+  // no plan at all → none, tick written
+  const later = new Date(NOW.getTime() + 15 * 60_000);
+  expect((await runSpotNode('stepdown', { root, now: later, policy: { ...loadSpotPolicy(), stepdown: null } } as never)).outcome).toBe('none');
+  expect(tick()).toMatchObject({ at: later.toISOString(), outcome: 'none', why: 'no stepdown plan' });
+  // plan running (HQ on cloud) → ok, tick carries the step
+  writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ phase: 'hq_on_cloud' })));
+  expect((await runSpotNode('stepdown', { root, now: later, policy: loadSpotPolicy() } as never)).outcome).toBe('ok');
+  expect(tick()).toMatchObject({ outcome: 'ok', step: 0 });
 });

@@ -28,12 +28,14 @@ const POLICY: AcpPoolPolicy = { ...defaultPoolPolicy(16 * GB), startProbeMs: 3_0
 const pools: AcpLlmPool[] = [];
 afterEach(async () => { await Promise.all(pools.splice(0).map((p) => p.dispose())); });
 
-function setup(backend: AcpLlmBackendId, opts: { claude?: boolean; state?: string; serverSuffix?: string; policy?: Partial<AcpPoolPolicy>; readRssMb?: (pid: number) => Promise<number | null> } = {}) {
+function setup(backend: AcpLlmBackendId, opts: { claude?: boolean; state?: string; serverSuffix?: string; rejectMcp?: boolean; mcpFail?: 'http-read' | 'http-write' | 'stdio-read' | 'stdio-write'; policy?: Partial<AcpPoolPolicy>; readRssMb?: (pid: number) => Promise<number | null> } = {}) {
   const profile = { ...ACP_LLM_BACKENDS[backend], spec: async () => FAKE };
   const env: Record<string, string> = {};
   if (opts.claude) env.FAKE_ACP_LLM_FLAVOR = 'claude';
   if (opts.state) env.FAKE_ACP_LLM_STATE = opts.state;
   if (opts.serverSuffix) env.FAKE_ACP_LLM_SERVER_SUFFIX = opts.serverSuffix;
+  if (opts.rejectMcp) env.FAKE_ACP_LLM_REJECT_MCP = '1';
+  if (opts.mcpFail) env.FAKE_ACP_LLM_MCP_FAIL = opts.mcpFail;
   const pool = new AcpLlmPool(profile, { policy: { ...POLICY, ...opts.policy }, env, readRssMb: opts.readRssMb ?? (async () => 100) });
   pools.push(pool);
   const metrics: AcpCallMetrics[] = [];
@@ -109,7 +111,8 @@ describe('A12 native tools over MCP — two round trips, then the answer', () =>
     expect(textOf(rounds.at(-1)!)).toBe('Seoul: rain 12C · 18:30');
     expect(metrics.map((m) => [m.tools, m.session, m.permissionAsked, m.agentToolCalls])).toEqual([['http', 'fresh', 0, 0], ['http', 'parked', 0, 0], ['http', 'parked', 0, 0]]);
     expect(buildSessionMeta(ACP_LLM_BACKENDS.claude, 'S', 'elanous')).toEqual({
-      systemPrompt: 'S', disableBuiltInTools: true,
+      systemPrompt: 'S\n\nTool names: every tool named in these instructions is served by the MCP server "elanous" — call it by its full name (RunShell → mcp__elanous__RunShell); a bare name is not available.',
+      disableBuiltInTools: true,
       claudeCode: { options: { strictMcpConfig: true, mcpServers: {}, persistSession: true, allowedTools: ['mcp__elanous'] } },
     });
   }, 20_000);
@@ -131,6 +134,41 @@ describe('A12 native tools over MCP — two round trips, then the answer', () =>
     const http = { getCapabilities: () => ({ mcp: { http: true, sse: true } }) } as unknown as PoolAgent;
     expect(pickMcpTransport(ACP_LLM_BACKENDS.claude, http)).toBe('http');
   });
+
+  test('injected session/new mcpServers non-support on claude or agy falls back to JSON emulation with tool results', async () => {
+    for (const [backend, opts, model] of [
+      ['claude', { claude: true, rejectMcp: true }, 'claude:claude-sonnet-5-5'],
+      ['agy', { rejectMcp: true }, 'agy:gemini-4-neon-high'],
+    ] as const) {
+      const { provider, metrics } = setup(backend, opts);
+      const messages: LLMMessage[] = [user('MARK:tool weather in Seoul?')];
+      const round1 = await collect(provider.streamChat!(messages, { model, tools: TOOLS }));
+      const calls = callsOf(round1);
+      expect(calls.map((c) => [c.name, c.args])).toEqual([['get_weather', { city: 'Seoul' }]]);
+      messages.push({ role: 'assistant', content: calls.map((c) => ({ type: 'tool_use' as const, id: c.id, name: c.name, input: c.args })) });
+      messages.push({ role: 'user', content: [{ type: 'tool_result' as const, tool_use_id: calls[0]!.id, content: 'sunny 21C' }] });
+      const round2 = await collect(provider.streamChat!(messages, { model, tools: TOOLS }));
+      expect(textOf(round2)).toBe('Seoul is sunny, 21C.');
+      expect(metrics.map((m) => [m.tools, m.emulatedToolCalls, m.nativeToolCalls])).toEqual([
+        ['emulated', 1, 0],
+        ['emulated', 0, 0],
+      ]);
+    }
+  }, 20_000);
+
+  test('injected read/write failures on http and stdio transports produce observable call/result failures', async () => {
+    for (const [backend, opts, model] of [
+      ['claude', { claude: true, mcpFail: 'http-read' as const }, 'claude:claude-sonnet-5-5'],
+      ['claude', { claude: true, mcpFail: 'http-write' as const }, 'claude:claude-sonnet-5-5'],
+      ['agy', { mcpFail: 'stdio-read' as const }, 'agy:gemini-4-neon-high'],
+      ['agy', { mcpFail: 'stdio-write' as const }, 'agy:gemini-4-neon-high'],
+    ] as const) {
+      const { provider, pool } = setup(backend, opts);
+      await expect(toolLoop(provider, model, { get_weather: 'sunny 21C', get_time: '09:00' })).rejects.toThrow();
+      expect(pool.stats().busy).toBe(0);
+      expect(acpLlmMcpBridge().stats().openCalls).toBe(0);
+    }
+  }, 20_000);
 });
 
 describe('A13 media parts — every turn\'s images, audio and video as ACP blocks', () => {
@@ -222,10 +260,10 @@ describe('A15 steering and goal (claude extensions, used when advertised)', () =
     expect(caps.continuation).toEqual(['same-session', 'resume', 'load', 'fork', 'transcript']);
   }, 15_000);
 
-  test('agy advertises no steering: the tool loop keeps its own interrupt', async () => {
+  test('agy (v1) steers through the v2 shim: the tool loop hands interrupts to the session (ACP-V1-PEER-V2-SHIM)', async () => {
     const { provider } = setup('agy');
     await collect(provider.streamChat!([user('hi')], {}));
-    expect(provider.steersInPlace!()).toBe(false);
+    expect(provider.steersInPlace!()).toBe(true);
   }, 15_000);
 
   test('a goal set between turns is on the session the next turn continues', async () => {

@@ -19,3 +19,8 @@ test('parseGoalsText skips blank lines and comments in plain text', () => {
     { goal: 'third goal' },
   ]);
 });
+
+test('parseGoalsText keeps the fleet-wide past failures the conductor counted (FLEET-DECOMPOSE-FLEET-FAILURES) · a non-count is dropped', () => {
+  const input = JSON.stringify([{ id: 'A', goal: 'a', cell: 'A', pastFailures: 3 }, { id: 'B', goal: 'b', pastFailures: 'x' }, { id: 'C', goal: 'c', pastFailures: 0 }]);
+  expect(parseGoalsText(input)).toEqual([{ id: 'A', goal: 'a', cellId: 'A', pastFailures: 3 }, { id: 'B', goal: 'b' }, { id: 'C', goal: 'c' }]);
+});

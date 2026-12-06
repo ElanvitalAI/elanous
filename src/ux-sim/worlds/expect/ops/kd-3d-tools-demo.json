@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KD-3D-TOOLS-DEMO": {
+      "expect": "green",
+      "greenSince": "2026-12-06 KD-3D-TOOLS-DEMO",
+      "reason": "KD-3D-TOOLS-DEMO: single-prop 5-tool comparison, Blender headless inspect/place/3-angle render, GLB-read prepared fallback, and render-write fail-closed."
+    }
+  }
+}

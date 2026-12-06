@@ -5,11 +5,12 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { LogStore } from '../mss/logging/log-store.js';
 import { createMissionOutStore, createProcessAgentRunner, missionChildEnv, registerMissionOutCommand, renderMissionAgentInstructions, runMissionOutWorker, waitForMissionAnswer } from './mission-out.js';
 import { createMissionLineStore } from './mission-line.js';
+import { headlessCorrectionLedgerPath } from './headless-correction.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -597,3 +598,295 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
   expect((failed.replies as Array<{ done: boolean }>).some((event) => event.done)).toBe(false);
 
 }, 60_000);
+
+test('agy handshake timeout -> codex completes same mission with two tried rows and one body.swapped', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'same mission', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: Array<{ agent: string; prompt: string; cwd: string; missionId: string }> = [];
+  await runMissionOutWorker(root, record.missionId, async (r, prompt) => {
+    calls.push({ agent: r.agent, prompt, cwd: r.cwd, missionId: r.missionId });
+    if (r.agent === 'agy') return { code: 1, stderr: 'agy acp timeout-at-handshake: ACP handshake timeout', failureClass: 'timeout-at-handshake', turns: 0 };
+    writeFileSync(r.outputPath, 'done');
+    return { code: 0 };
+  });
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'agy', class: 'timeout-at-handshake' }, { body: 'codex', class: 'completed' }] });
+  expect(calls.map(c => c.agent)).toEqual(['agy', 'codex']);
+  expect(calls[1]).toMatchObject({ prompt: calls[0]!.prompt, cwd: root, missionId: record.missionId });
+  const rows = readFileSync(join(root, 'agent-missions', `${record.missionId}.worker-events.jsonl`), 'utf8');
+  expect(rows.split('\n').filter(line => line.includes('body.swapped'))).toHaveLength(1);
+});
+
+test('a failure after a turn never swaps bodies', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: string[] = [];
+  await runMissionOutWorker(root, record.missionId, async r => {
+    calls.push(r.agent);
+    return { code: 1, stderr: 'login failed', turns: 1 };
+  });
+  expect(calls).toEqual(['agy']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', tried: [{ body: 'agy', class: 'failed' }] });
+  const events = readFileSync(join(root, 'agent-missions', `${record.missionId}.worker-events.jsonl`), 'utf8');
+  expect(events).not.toContain('body.swapped');
+});
+
+test('an unrelated runner exception is not a spawn failure', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'codex', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  let calls = 0;
+  await runMissionOutWorker(root, record.missionId, async () => { calls++; throw new Error('ENOENT saving state'); });
+  expect(calls).toBe(1);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('ENOENT saving state') });
+});
+
+test('worker retries a verified subprocess spawn failure on the next body', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'codex', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { pid: 1234, stderr: new PassThrough(), stdin: { end: () => undefined } });
+    if (commands.length === 1) queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+    else queueMicrotask(() => { writeFileSync(record.outputPath, 'done'); child.emit('close', 0); });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn));
+  expect(commands).toEqual(['codex', 'claude']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'codex', class: 'unavailable' }, { body: 'claude', class: 'completed' }] });
+});
+
+test('exhausted start failures retain the last reason and attempt every body only once', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: string[] = [];
+  await runMissionOutWorker(root, record.missionId, async r => {
+    calls.push(r.agent);
+    return { code: 1, stderr: `${r.agent} unavailable`, turns: 0 };
+  });
+  expect(calls).toEqual(['agy', 'codex', 'claude']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('claude unavailable'), tried: [
+    { body: 'agy', class: 'unavailable' }, { body: 'codex', class: 'unavailable' }, { body: 'claude', class: 'unavailable' },
+  ] });
+});
+
+test('codex turn.started prevents body swap on subsequent authentication failure', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'codex', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      if (command !== 'codex') {
+        writeFileSync(record.outputPath, 'unexpected fallback');
+        child.emit('close', 0);
+        return;
+      }
+      child.stdout.write('{"type":"turn.started"}\n');
+      child.stderr.write('authentication failed');
+      child.emit('close', 1);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn));
+  expect(commands).toEqual(['codex']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', tried: [{ body: 'codex' }] });
+});
+
+for (const [initial, winner] of [['agy', 'codex'], ['codex', 'claude']] as const) {
+  test(`${initial} to ${winner} swap sends exactly one authorized winner final to NEXUS`, async () => {
+    const root = makeRoot();
+    const store = createMissionOutStore(root);
+    const record = store.create({ agent: initial, prompt: 'finish work', cwd: root, outputPath: join(root, 'result.tmp'), targetOutputPath: join(root, 'result.md') });
+    const previousUrl = process.env.ELANOUS_NEXUS_URL;
+    process.env.ELANOUS_NEXUS_URL = 'http://nexus.test';
+    const attempts: Array<{ agent: string; token?: string; attemptId?: string }> = [];
+    const sent: Array<{ agent: string; attemptId: string; lineId: string }> = [];
+    const device = createFakeFetchDevice([{ url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
+      const input = JSON.parse(request.body!) as import('./mission-line.js').MissionLineInput;
+      const token = request.headers.authorization?.replace(/^Bearer /, '') ?? '';
+      createMissionLineStore(root).authorize(input, token);
+      sent.push(input);
+      const reply = await store.reply(record.missionId, input.text, true, { lineId: input.lineId, attemptId: input.attemptId, agent: input.agent, lineType: 'final', source: input.source });
+      return Response.json(reply);
+    } }]);
+    try {
+      await runMissionOutWorker(root, record.missionId, async (attempt, _prompt, line) => {
+        attempts.push({ agent: attempt.agent, token: line?.token, attemptId: line?.attemptId });
+        if (attempt.agent === initial) return { code: 1, stderr: 'hand unavailable', turns: 0 };
+        writeFileSync(attempt.outputPath, 'winner answer');
+        return { code: 0 };
+      }, { bodyOrder: first => first === 'agy' ? ['agy', 'codex', 'claude'] : ['codex', 'claude', 'agy'] });
+      expect(attempts.map(a => a.agent)).toEqual([initial, winner]);
+      expect(attempts[1]?.token).toBeTruthy();
+      if (initial === 'codex') {
+        expect(attempts[0]?.token).toBeTruthy();
+        expect(attempts[0]?.token).not.toBe(attempts[1]?.token);
+        expect(attempts[0]?.attemptId).not.toBe(attempts[1]?.attemptId);
+      }
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ agent: winner, attemptId: attempts[1]?.attemptId });
+      expect(store.read(record.missionId)?.status).toBe('completed');
+      expect(store.replies(record.missionId).filter(row => row.done)).toMatchObject([{ agent: winner, attemptId: attempts[1]?.attemptId, lineId: sent[0]?.lineId }]);
+    } finally {
+      if (previousUrl === undefined) delete process.env.ELANOUS_NEXUS_URL; else process.env.ELANOUS_NEXUS_URL = previousUrl;
+      device.restore();
+    }
+  });
+}
+
+for (const winnerWrites of [false, true]) {
+  test(`startup fallback ${winnerWrites ? 'sends only winner output' : 'rejects stale failed output'}`, async () => {
+    const root = makeRoot();
+    const store = createMissionOutStore(root);
+    const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+    const previousUrl = process.env.ELANOUS_NEXUS_URL;
+    process.env.ELANOUS_NEXUS_URL = 'http://nexus.test';
+    const sent: string[] = [];
+    const calls: string[] = [];
+    const device = createFakeFetchDevice([{ url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
+      const input = JSON.parse(request.body!) as import('./mission-line.js').MissionLineInput;
+      createMissionLineStore(root).authorize(input, request.headers.authorization?.replace(/^Bearer /, '') ?? '');
+      sent.push(input.text);
+      return Response.json(await store.reply(record.missionId, input.text, true, { lineId: input.lineId, attemptId: input.attemptId, agent: input.agent }));
+    } }]);
+    try {
+      await runMissionOutWorker(root, record.missionId, async attempt => {
+        calls.push(attempt.agent);
+        if (attempt.agent === 'agy') {
+          writeFileSync(attempt.outputPath, 'failed body output');
+          return { code: 1, failureClass: 'timeout-at-handshake', stderr: 'ACP handshake timeout', turns: 0 };
+        }
+        if (winnerWrites) writeFileSync(attempt.outputPath, 'winner output');
+        return { code: 0 };
+      });
+      expect(calls).toEqual(['agy', 'codex']);
+      expect(store.read(record.missionId)?.status).toBe(winnerWrites ? 'completed' : 'failed');
+      expect(sent).toEqual(winnerWrites ? ['winner output'] : []);
+      expect(store.replies(record.missionId).filter(row => row.done).map(row => row.text)).toEqual(winnerWrites ? ['winner output'] : []);
+      expect(existsSync(record.targetOutputPath)).toBe(winnerWrites);
+      if (winnerWrites) expect(readFileSync(record.targetOutputPath, 'utf8')).toBe('winner output');
+    } finally {
+      if (previousUrl === undefined) delete process.env.ELANOUS_NEXUS_URL; else process.env.ELANOUS_NEXUS_URL = previousUrl;
+      device.restore();
+    }
+  });
+}
+
+test('startup fallback stops if failed output cannot be removed', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: string[] = [];
+  await runMissionOutWorker(root, record.missionId, async attempt => {
+    calls.push(attempt.agent);
+    mkdirSync(attempt.outputPath);
+    return { code: 1, failureClass: 'timeout-at-handshake', stderr: 'ACP handshake timeout', turns: 0 };
+  });
+  expect(calls).toEqual(['agy']);
+  expect(store.read(record.missionId)?.status).toBe('failed');
+  expect(store.replies(record.missionId).filter(row => row.done)).toHaveLength(0);
+  expect(existsSync(record.targetOutputPath)).toBe(false);
+});
+
+test('unrecognized stdout frames before a failure keep turns unknown and never swap', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      child.stdout.write('{"type":"system","subtype":"init"}\n{"type":"user","message":"tool result"}\n');
+      child.stderr.write('authentication failed');
+      child.emit('close', 1);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'codex', 'agy'] });
+  expect(commands).toEqual(['claude']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', tried: [{ body: 'claude', class: 'failed' }] });
+});
+
+test('exhausted start failures skip headless correction reruns — each body runs once', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: string[] = [];
+  // a pending parent correction would otherwise rerun the last body
+  const ledger = headlessCorrectionLedgerPath(root, record.missionId);
+  mkdirSync(dirname(ledger), { recursive: true });
+  writeFileSync(ledger, `${JSON.stringify({ type: 'mission.correction', lineId: 'c1', missionId: record.missionId, text: 'try again', scope: 'all', stop: false, priority: 'normal', actor: 'human', createdAt: new Date().toISOString() })}\n`);
+  await runMissionOutWorker(root, record.missionId, async attempt => { calls.push(attempt.agent); return { code: 1, stderr: 'ACP handshake timeout', turns: 0 }; },
+    { bodyOrder: first => [first, 'codex'] });
+  expect(calls).toEqual(['agy', 'codex']);
+  const result = store.read(record.missionId)!;
+  expect(result.status).toBe('failed');
+  expect(result.error).toContain('human intervention required');
+});
+
+test('a claude result frame alone is not proof of no turn — no swap', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      child.stdout.write('{"type":"system","subtype":"init"}\n{"type":"result","subtype":"error_during_execution","is_error":true}\n');
+      child.stderr.write('authentication failed');
+      child.emit('close', 1);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'codex', 'agy'] });
+  expect(commands).toEqual(['claude']);
+  expect(store.read(record.missionId)?.status).toBe('failed');
+});
+
+test('an unrecognized system subtype is not proof of no turn — no swap', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      child.stdout.write('{"type":"system","subtype":"init"}\n{"type":"system","subtype":"compact_boundary"}\n');
+      child.stderr.write('authentication failed');
+      child.emit('close', 1);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'codex', 'agy'] });
+  expect(commands).toEqual(['claude']);
+});
+
+test('only system/init before an auth failure is a proven start failure — swaps', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      if (command === 'claude') { child.stdout.write('{"type":"system","subtype":"init"}\n'); child.stderr.write('not logged in'); child.emit('close', 1); return; }
+      writeFileSync(record.outputPath, 'done');
+      child.emit('close', 0);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'codex', 'agy'] });
+  expect(commands).toEqual(['claude', 'codex']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'claude', class: 'auth' }, { body: 'codex', class: 'completed' }] });
+});

@@ -42,6 +42,7 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
   const leases: string[] = [];
   let batchReply: string | null = null;
   const w = spotWorld(universe, {
+    quotaAvailable: () => 8, // one cloud slot per tick so the second host starts after the first earns proof
     lease: async (host, ids) => { leases.push(`${host}:${ids.join(',')}`); return { ok: true, detail: 'sim lease' }; },
     readBatch: (_host, batch) => (batch === 'fc-drill-1' ? batchOut([{ id: 'DRILL-CELL', state: 'done', summary: 'CHILD_RESULT DRILL-CELL pr=777 head=aaaaaaaaaaaa expect=green evidence=eln sim run fleet/DRILL-CELL --cell DRILL-CELL ok' }]) : batchReply),
   });

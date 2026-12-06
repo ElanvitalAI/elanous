@@ -1,0 +1,509 @@
+// DESKTOP-CELL-LAYOUT-POLICY (대표 12-06 12:5x · 내부 문서 `DESKTOP-SHELL-REDESIGN` §4e ①) — «everything is a cell».
+// Chat, terminals, the browser and the files are cells of one layout: sidebar + one focus cell + a status strip of the
+// other cells (⚠ needs-you cells on top) · ⌘⇧G grid · the browser takes the focus slot (dual focus on wide windows, the
+// driving agent pinned beside it) · an empty or popped-out browser makes no cell · narrow windows fold cell by cell.
+// Pure rules — no React, no window, no Node: the PWA and the sim scenes call them. Every number comes from
+// graphs/policies/desktop-layout.yaml (parsed here; a malformed file throws, naming the field).
+//
+// Three faces — observation: `cellLayoutLogLine` is the one `[desktop] cells …` line the page logs per layout change ·
+// grounds: every cell left out of the layout carries why (`absent[].why`), every folded cell is marked `mode: 'row'` ·
+// repair: a stored layout that does not read back falls back field by field (never a blank centre).
+
+// `app` = an app run from the Apps screen (DESKTOP-APPS-FIND-RUN · DESKTOP-SHELL-REDESIGN §5h) — one app, one cell.
+export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app';
+const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app'];
+export type CollapseRank = 'attention' | CellKind;
+
+export interface DesktopCellLayoutPolicy {
+  readonly cells: { readonly kinds: readonly CellKind[]; readonly defaultCells: readonly CellKind[]; readonly maxCells: number; readonly storageKey: string };
+  readonly sidebar: { readonly widthPx: number; readonly hideBelowWindowPx: number };
+  readonly focus: { readonly ratio: number; readonly minRatio: number; readonly maxRatio: number; readonly minPx: number };
+  readonly strip: { readonly minPx: number; readonly maxPx: number; readonly miniHeightPx: number; readonly previewLines: number; readonly rowHeightPx: number };
+  readonly dualFocus: { readonly minWindowPx: number; readonly centerRatio: number; readonly driverRatio: number; readonly minDriverRatio: number; readonly maxDriverRatio: number };
+  readonly grid: { readonly columns: readonly { readonly minWindowPx: number; readonly columns: number }[]; readonly maxRows: number };
+  readonly collapsePriority: readonly CollapseRank[];
+}
+
+const fail = (field: string, why: string): never => {
+  throw new Error(`desktop-layout policy: ${field} ${why}`);
+};
+const record = (value: unknown, field: string): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : fail(field, 'must be a mapping');
+const positive = (value: unknown, field: string): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fail(field, 'must be a positive whole number');
+const whole = (value: unknown, field: string): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fail(field, 'must be a whole number ≥ 0');
+const share = (value: unknown, field: string): number =>
+  typeof value === 'number' && value > 0 && value < 1 ? value : fail(field, 'must be between 0 and 1');
+const kind = (value: unknown, field: string): CellKind =>
+  KINDS.includes(value as CellKind) ? value as CellKind : fail(field, `must be one of ${KINDS.join(' · ')}`);
+
+/** The policy as the bundler hands it over, already parsed (the PWA parses webpack's text first). */
+export function parseDesktopCellLayout(raw: unknown): DesktopCellLayoutPolicy {
+  const doc = record(raw, 'document');
+  if (doc.version !== 1) fail('version', 'must be 1');
+  const cells = record(doc.cells, 'cells');
+  if (!Array.isArray(cells.kinds) || cells.kinds.length === 0) fail('cells.kinds', 'must be a non-empty list');
+  const kinds = (cells.kinds as unknown[]).map((k, i) => kind(k, `cells.kinds[${i}]`));
+  if (!Array.isArray(cells.default_cells) || cells.default_cells.length === 0) fail('cells.default_cells', 'must be a non-empty list');
+  const defaultCells = (cells.default_cells as unknown[]).map((k, i) => kind(k, `cells.default_cells[${i}]`));
+  const maxCells = positive(cells.max_cells, 'cells.max_cells');
+  if (defaultCells.length > maxCells) fail('cells.default_cells', 'must not exceed cells.max_cells');
+  if (typeof cells.storage_key !== 'string' || !cells.storage_key.trim()) fail('cells.storage_key', 'must be a name');
+  const sidebar = record(doc.sidebar, 'sidebar');
+  const focus = record(doc.focus, 'focus');
+  const strip = record(doc.strip, 'strip');
+  const dual = record(doc.dual_focus, 'dual_focus');
+  const grid = record(doc.grid, 'grid');
+  const out: DesktopCellLayoutPolicy = {
+    cells: { kinds, defaultCells, maxCells, storageKey: (cells.storage_key as string).trim() },
+    sidebar: { widthPx: positive(sidebar.width_px, 'sidebar.width_px'), hideBelowWindowPx: whole(sidebar.hide_below_window_px, 'sidebar.hide_below_window_px') },
+    focus: {
+      ratio: share(focus.ratio, 'focus.ratio'),
+      minRatio: share(focus.min_ratio, 'focus.min_ratio'),
+      maxRatio: share(focus.max_ratio, 'focus.max_ratio'),
+      minPx: positive(focus.min_px, 'focus.min_px'),
+    },
+    strip: {
+      minPx: positive(strip.min_px, 'strip.min_px'),
+      maxPx: positive(strip.max_px, 'strip.max_px'),
+      miniHeightPx: positive(strip.mini_height_px, 'strip.mini_height_px'),
+      previewLines: positive(strip.preview_lines, 'strip.preview_lines'),
+      rowHeightPx: positive(strip.row_height_px, 'strip.row_height_px'),
+    },
+    dualFocus: {
+      minWindowPx: positive(dual.min_window_px, 'dual_focus.min_window_px'),
+      centerRatio: share(dual.center_ratio, 'dual_focus.center_ratio'),
+      driverRatio: share(dual.driver_ratio, 'dual_focus.driver_ratio'),
+      minDriverRatio: share(dual.min_driver_ratio, 'dual_focus.min_driver_ratio'),
+      maxDriverRatio: share(dual.max_driver_ratio, 'dual_focus.max_driver_ratio'),
+    },
+    grid: { columns: [], maxRows: positive(grid.max_rows, 'grid.max_rows') },
+    collapsePriority: [],
+  };
+  if (!(out.focus.minRatio <= out.focus.ratio && out.focus.ratio <= out.focus.maxRatio)) fail('focus.ratio', 'must sit between focus.min_ratio and focus.max_ratio');
+  if (out.strip.minPx > out.strip.maxPx) fail('strip.min_px', 'must not exceed strip.max_px');
+  if (out.strip.rowHeightPx >= out.strip.miniHeightPx) fail('strip.row_height_px', 'must be less than strip.mini_height_px');
+  const d = out.dualFocus;
+  if (!(d.minDriverRatio <= d.driverRatio && d.driverRatio <= d.maxDriverRatio)) fail('dual_focus.driver_ratio', 'must sit between min_driver_ratio and max_driver_ratio');
+  if (!Array.isArray(grid.columns) || grid.columns.length === 0) fail('grid.columns', 'must be a non-empty list');
+  const columns = (grid.columns as unknown[]).map((row, i) => {
+    const r = record(row, `grid.columns[${i}]`);
+    return { minWindowPx: whole(r.min_window_px, `grid.columns[${i}].min_window_px`), columns: positive(r.columns, `grid.columns[${i}].columns`) };
+  });
+  for (let i = 1; i < columns.length; i++) if (columns[i]!.minWindowPx >= columns[i - 1]!.minWindowPx) fail('grid.columns', 'must go from the widest window down');
+  if (columns.at(-1)!.minWindowPx !== 0) fail('grid.columns', 'must end with a min_window_px: 0 row (the catch-all)');
+  if (!Array.isArray(doc.collapse_priority)) fail('collapse_priority', 'must be a list');
+  const ranks = (doc.collapse_priority as unknown[]).map((r, i) => (r === 'attention' ? 'attention' : kind(r, `collapse_priority[${i}]`)) as CollapseRank);
+  for (const want of ['attention', ...kinds] as CollapseRank[]) if (!ranks.includes(want)) fail('collapse_priority', `must name «${want}»`);
+  if (new Set(ranks).size !== ranks.length) fail('collapse_priority', 'repeats a name');
+  return { ...out, grid: { columns, maxRows: out.grid.maxRows }, collapsePriority: ranks };
+}
+
+// ── the state of one project's cells ────────────────────────────────────────────────────────────────────────────────
+
+export interface CellSpec {
+  readonly id: string;
+  readonly kind: CellKind;
+  /** ⚠ — the cell waits for the person (a trust prompt, a setup question, an approval). */
+  readonly attention?: boolean;
+  /** A browser with no page yet: no cell (§4e ④). */
+  readonly empty?: boolean;
+  /** The browser popped out into its own window (⇧⌘O): out of this window's layout. */
+  readonly poppedOut?: boolean;
+  /** Terminal cells: the daemon PTY (a `split-…` id) and what runs in it (null = the picker shows, no PTY yet). */
+  readonly terminalId?: string;
+  readonly launcher?: string | null;
+  /** App cells: which app, its name, where it runs (an https address · checked when read back) and the devices allowed. */
+  readonly app?: { readonly id: string; readonly name: string; readonly entry: string; readonly allow: readonly string[] };
+}
+
+export interface CellState {
+  readonly cells: readonly CellSpec[];
+  readonly focus: string | null;
+  /** Dual focus: the cell on the browser's left (the one that asked for it, or the agent driving it). */
+  readonly companion: string | null;
+  /** Cells that lost the focus most recently, newest first: they head the strip (after the ⚠ cells). */
+  readonly stripTop: readonly string[];
+  readonly view: 'focus' | 'grid';
+  /** Dragged shares (remembered per project); null = the policy's. */
+  readonly sizes: { readonly focusRatio: number | null; readonly driverRatio: number | null };
+  /** An agent drives the browser: who, which browser, and the focus to go back to when it stops. */
+  readonly driving: { readonly agent: string; readonly browser: string; readonly before: { readonly focus: string | null; readonly companion: string | null } } | null;
+}
+
+export function defaultCellState(policy: DesktopCellLayoutPolicy, mintId: (kind: CellKind) => string): CellState {
+  const cells = policy.cells.defaultCells.map((k) => ({ id: mintId(k), kind: k }));
+  return { cells, focus: cells[0]?.id ?? null, companion: null, stripTop: [], view: 'focus', sizes: { focusRatio: null, driverRatio: null }, driving: null };
+}
+
+const present = (cell: CellSpec): boolean => !(cell.kind === 'browser' && (cell.empty || cell.poppedOut));
+const has = (state: CellState, id: string | null): id is string => !!id && state.cells.some((c) => c.id === id && present(c));
+const pushTop = (top: readonly string[], id: string | null, except: readonly (string | null)[]): string[] =>
+  id && !except.includes(id) ? [id, ...top.filter((x) => x !== id)] : [...top];
+const isWide = (cell: CellSpec | undefined): boolean => cell?.kind === 'browser' || cell?.kind === 'files';
+
+/**
+ * Focus a cell. The browser (or files) pairs with the cell that had the focus — the dual-focus left.
+ * While an agent drives the browser, the pin holds: the browser keeps the focus with the agent beside it. Picking another
+ * cell during the drive is kept as where the focus goes when the drive ends (`endDriving`), not applied now.
+ */
+export function focusCell(state: CellState, id: string): CellState {
+  if (!has(state, id) || state.focus === id) return state;
+  if (state.driving && has(state, state.driving.browser)) {
+    if (id === state.driving.browser || id === state.driving.agent) return state;
+    return { ...state, driving: { ...state.driving, before: { focus: id, companion: null } } };
+  }
+  const target = state.cells.find((c) => c.id === id);
+  const prev = state.cells.find((c) => c.id === state.focus);
+  const companion = state.driving && id === state.driving.browser && has(state, state.driving.agent)
+    ? state.driving.agent
+    : isWide(target) ? (prev && !isWide(prev) ? prev.id : state.companion) : null;
+  return { ...state, focus: id, companion: has(state, companion) && companion !== id ? companion : null, stripTop: pushTop(state.stripTop, state.focus, [id, companion]).filter((x) => x !== id) };
+}
+
+/** Add a cell (at the limit nothing changes). It takes the focus; a browser with no page yet waits outside the layout. */
+export function openCell(state: CellState, cell: CellSpec, policy: DesktopCellLayoutPolicy): CellState {
+  if (state.cells.some((c) => c.id === cell.id)) return present(cell) ? focusCell(state, cell.id) : state;
+  if (state.cells.length >= policy.cells.maxCells) return state;
+  const next = { ...state, cells: [...state.cells, cell] };
+  return present(cell) ? focusCell(next, cell.id) : next;
+}
+
+/** Update a cell in place (attention, a page loaded, popped out / docked back) and keep the focus valid. */
+export function updateCell(state: CellState, id: string, patch: Partial<Omit<CellSpec, 'id' | 'kind'>>): CellState {
+  const before = state.cells.find((c) => c.id === id);
+  if (!before) return state;
+  const after = { ...before, ...patch };
+  let next: CellState = { ...state, cells: state.cells.map((c) => (c.id === id ? after : c)) };
+  if (!present(before) && present(after) && after.kind === 'browser' && patch.empty === false) next = focusCell(next, id); // the first page: the browser takes the focus
+  return settle(next);
+}
+
+/** Close a cell; the strip's head (or the first cell) takes the focus. */
+export function closeCell(state: CellState, id: string): CellState {
+  if (!state.cells.some((c) => c.id === id)) return state;
+  const driving = state.driving && (state.driving.agent === id || state.driving.browser === id) ? null : state.driving;
+  return settle({ ...state, cells: state.cells.filter((c) => c.id !== id), stripTop: state.stripTop.filter((x) => x !== id), driving });
+}
+
+/** Keep focus / companion / stripTop pointing at cells that are in the layout. */
+function settle(state: CellState): CellState {
+  let focus = has(state, state.focus) ? state.focus : null;
+  let companion = has(state, state.companion) ? state.companion : null;
+  if (!focus) focus = companion ?? state.stripTop.find((x) => has(state, x)) ?? state.cells.find(present)?.id ?? null;
+  if (companion === focus || !isWide(state.cells.find((c) => c.id === focus))) companion = null;
+  const stripTop = state.stripTop.filter((x) => has(state, x) && x !== focus && x !== companion);
+  return { ...state, focus, companion, stripTop };
+}
+
+/** An agent starts driving a browser cell: the browser takes the focus, the agent pins beside it (remembering what was). */
+export function startDriving(state: CellState, agentId: string, browserId: string): CellState {
+  if (!has(state, agentId) || !state.cells.some((c) => c.id === browserId && c.kind === 'browser')) return state;
+  const before = state.driving?.before ?? { focus: state.focus, companion: state.companion };
+  const withPage = state.cells.map((c) => (c.id === browserId ? { ...c, empty: false } : c));
+  const s: CellState = { ...state, cells: withPage };
+  const browserIn = has(s, browserId);
+  return settle({
+    ...s,
+    focus: browserIn ? browserId : agentId,
+    companion: browserIn ? agentId : null,
+    stripTop: pushTop(s.stripTop, state.focus, [browserId, agentId]),
+    driving: { agent: agentId, browser: browserId, before },
+  });
+}
+
+/** The agent stops driving: the focus goes back to what it was (when those cells are still there). */
+export function endDriving(state: CellState): CellState {
+  if (!state.driving) return state;
+  const { before } = state.driving;
+  const focus = has(state, before.focus) ? before.focus : state.focus;
+  return settle({ ...state, focus, companion: before.companion, stripTop: pushTop(state.stripTop, state.focus, [focus]), driving: null });
+}
+
+export function toggleGrid(state: CellState): CellState {
+  return { ...state, view: state.view === 'grid' ? 'focus' : 'grid' };
+}
+
+/** A dragged divider: the focus | strip share, or the dual-focus left share — clamped to the policy's bounds. */
+export function setCellSizes(state: CellState, policy: DesktopCellLayoutPolicy, sizes: { focusRatio?: number; driverRatio?: number }): CellState {
+  const clamp = (v: number | undefined, lo: number, hi: number, keep: number | null): number | null =>
+    v === undefined ? keep : Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : keep;
+  return {
+    ...state,
+    sizes: {
+      focusRatio: clamp(sizes.focusRatio, policy.focus.minRatio, policy.focus.maxRatio, state.sizes.focusRatio),
+      driverRatio: clamp(sizes.driverRatio, policy.dualFocus.minDriverRatio, policy.dualFocus.maxDriverRatio, state.sizes.driverRatio),
+    },
+  };
+}
+
+// ── the layout of one window size ───────────────────────────────────────────────────────────────────────────────────
+
+export interface CellRect { readonly x: number; readonly y: number; readonly w: number; readonly h: number }
+export type SlotRole = 'focus' | 'dual-left' | 'dual-right' | 'grid';
+export interface PlacedCell extends CellRect { readonly id: string; readonly kind: CellKind; readonly role: SlotRole; readonly attention: boolean }
+export interface StripItem {
+  readonly id: string; readonly kind: CellKind; readonly attention: boolean; readonly pinned: boolean; readonly mode: 'mini' | 'row';
+  /** Lines of the cell's latest output a mini shows (policy strip.preview_lines); 0 for a one-line row. */
+  readonly previewLines: number;
+}
+export interface CellLayout {
+  readonly view: 'focus' | 'grid';
+  readonly sidebar: CellRect | null;
+  readonly slots: readonly PlacedCell[];
+  /** column = a column of mini cells right of the centre · tabs = one line of tabs above the focus cell · none. */
+  readonly stripAs: 'column' | 'tabs' | 'none';
+  readonly strip: (CellRect & { readonly items: readonly StripItem[] }) | null;
+  readonly absent: readonly { readonly id: string; readonly why: 'empty-browser' | 'popped-out' }[];
+  readonly columns: number;
+}
+
+const round = (n: number): number => Math.round(n);
+
+/** Columns of the grid view for this window width (1 = no grid: focus + strip). */
+export function gridColumnsFor(policy: DesktopCellLayoutPolicy, width: number): number {
+  return (policy.grid.columns.find((row) => width >= row.minWindowPx) ?? policy.grid.columns.at(-1)!).columns;
+}
+
+function rankOf(policy: DesktopCellLayoutPolicy, cell: CellSpec): number {
+  return policy.collapsePriority.indexOf(cell.attention ? 'attention' : cell.kind);
+}
+
+/**
+ * Where every cell goes in a window of `width` × `height` px (the app's own viewport). Pure: same input, same answer.
+ * Strip order = ⚠ cells · the pinned driver · the cells that lost the focus last · the rest in opening order. When the
+ * strip cannot show every cell as a mini preview, the lowest `collapse_priority` fold to one line (their place stays).
+ */
+export interface CellLayoutOptions {
+  /** The window's width when `width` is only the page's centre (thresholds — dual focus, grid columns — read the window). */
+  readonly windowWidth?: number;
+  /** false = the host draws its own sidebar outside `width` (the PWA's chat list): no sidebar rect, the content is `width`. */
+  readonly sidebar?: boolean;
+}
+
+export function cellLayout(policy: DesktopCellLayoutPolicy, state: CellState, width: number, height: number, options: CellLayoutOptions = {}): CellLayout {
+  const windowWidth = options.windowWidth ?? width;
+  const absent = state.cells.filter((c) => !present(c)).map((c) => ({ id: c.id, why: c.poppedOut ? 'popped-out' as const : 'empty-browser' as const }));
+  const s = settle(state);
+  const live = s.cells.filter(present);
+  const sidebarW = options.sidebar !== false && width >= policy.sidebar.hideBelowWindowPx ? policy.sidebar.widthPx : 0;
+  const sidebar = sidebarW ? { x: 0, y: 0, w: sidebarW, h: height } : null;
+  const x0 = sidebarW;
+  const content = Math.max(0, width - sidebarW);
+  const columnsAvail = gridColumnsFor(policy, windowWidth);
+  const base = { sidebar, absent, columns: columnsAvail };
+  if (live.length === 0) return { ...base, view: 'focus', slots: [], stripAs: 'none', strip: null };
+  const byId = new Map(live.map((c) => [c.id, c]));
+  const focus = byId.get(s.focus!) ?? live[0]!;
+  const pinned = s.driving && byId.has(s.driving.agent) ? s.driving.agent : null;
+
+  // The strip's lead after the ⚠ cells: the driving agent, else (focus view) the browser's companion when it is not beside it.
+  let lead: string | null = pinned;
+  const orderOthers = (cells: CellSpec[]): CellSpec[] => {
+    const top = s.stripTop.filter((id) => cells.some((c) => c.id === id));
+    const score = (c: CellSpec): number => (c.attention ? 0 : c.id === lead ? 1 : top.includes(c.id) ? 2 : 3);
+    return cells
+      .map((c, i) => ({ c, i, t: top.indexOf(c.id) }))
+      .sort((a, b) => score(a.c) - score(b.c) || (score(a.c) === 2 ? a.t - b.t : a.i - b.i))
+      .map((x) => x.c);
+  };
+  const stripItems = (cells: CellSpec[], stripH: number, forceRows: boolean): StripItem[] => {
+    const n = cells.length;
+    const { miniHeightPx: mini, rowHeightPx: row } = policy.strip;
+    const minis = forceRows ? 0 : Math.max(0, Math.min(n, Math.floor((stripH - n * row) / (mini - row))));
+    const keep = new Set(cells.map((c, i) => ({ c, i })).sort((a, b) => rankOf(policy, a.c) - rankOf(policy, b.c) || a.i - b.i).slice(0, minis).map((x) => x.c.id));
+    return cells.map((c) => ({ id: c.id, kind: c.kind, attention: !!c.attention, pinned: c.id === pinned, mode: keep.has(c.id) ? 'mini' : 'row', previewLines: keep.has(c.id) ? policy.strip.previewLines : 0 }));
+  };
+  // A window smaller than the tab bar (or the strip) still answers sizes ≥ 0 — the cell is there, just 0 px tall.
+  const place = (c: CellSpec, role: SlotRole, r: CellRect): PlacedCell => ({ id: c.id, kind: c.kind, role, attention: !!c.attention, x: round(r.x), y: round(r.y), w: Math.max(0, round(r.w)), h: Math.max(0, round(r.h)) });
+
+  // ⌘⇧G — the grid: focus first, then by collapse priority; what does not fit waits in the strip as one line each.
+  // The grid's columns also have to fit the centre itself: a column is never narrower than a strip column (strip.min_px),
+  // and a grid that overflows keeps one strip column beside it. Too narrow for two columns → the focus view.
+  const fitColumns = (count: number): number => {
+    let cols = columnsAvail;
+    while (cols > 1) {
+      const over = count > cols * policy.grid.maxRows;
+      if (content - (over ? policy.strip.minPx : 0) >= cols * policy.strip.minPx) break;
+      cols -= 1;
+    }
+    return cols;
+  };
+  const gridColumns = fitColumns(live.length);
+  if (s.view === 'grid' && gridColumns > 1 && live.length > 1) {
+    const capacity = gridColumns * policy.grid.maxRows;
+    const ordered = [focus, ...live.filter((c) => c !== focus).map((c, i) => ({ c, i })).sort((a, b) => rankOf(policy, a.c) - rankOf(policy, b.c) || a.i - b.i).map((x) => x.c)];
+    const inGrid = ordered.slice(0, capacity);
+    const over = orderOthers(ordered.slice(capacity));
+    const stripW = over.length ? policy.strip.minPx : 0;
+    const gridW = content - stripW;
+    // As square as it gets within the window's columns: 4 → 2 × 2 · 6 → 3 × 2 (2560) · 6 at 1440 → 2 × 2 + 2 in the strip.
+    const cols = Math.min(gridColumns, Math.max(Math.ceil(inGrid.length / policy.grid.maxRows), Math.ceil(Math.sqrt(inGrid.length))));
+    const rows = Math.ceil(inGrid.length / cols);
+    const slots = inGrid.map((c, i) => place(c, 'grid', { x: x0 + (i % cols) * (gridW / cols), y: Math.floor(i / cols) * (height / rows), w: gridW / cols, h: height / rows }));
+    const strip = over.length ? { x: x0 + gridW, y: 0, w: stripW, h: height, items: stripItems(over, height, true) } : null;
+    return { ...base, view: 'grid', slots, stripAs: strip ? 'column' : 'none', strip };
+  }
+
+  // Focus view (and dual focus when the browser has the focus beside its companion on a wide window).
+  const companion = s.companion && byId.has(s.companion) ? byId.get(s.companion)! : null;
+  const dual = !!companion && isWide(focus) && windowWidth >= policy.dualFocus.minWindowPx;
+  // Narrow: the companion is not beside the browser — it heads the strip (pinned when it drives, else as the last focus).
+  if (!dual && companion) lead = pinned ?? companion.id;
+  const others = orderOthers(live.filter((c) => c !== focus && !(dual && c === companion)));
+  const centerRatio = dual ? policy.dualFocus.centerRatio : s.sizes.focusRatio ?? policy.focus.ratio;
+  let stripAs: CellLayout['stripAs'] = others.length ? 'column' : 'none';
+  let stripW = others.length ? Math.min(policy.strip.maxPx, Math.max(policy.strip.minPx, round(content * (1 - centerRatio)))) : 0;
+  if (others.length && content - stripW < policy.focus.minPx) { stripAs = 'tabs'; stripW = 0; }
+  const top = stripAs === 'tabs' ? Math.min(Math.max(0, height), policy.strip.rowHeightPx) : 0;
+  const centerW = content - stripW;
+  const slots: PlacedCell[] = [];
+  if (dual) {
+    const leftW = centerW * (s.sizes.driverRatio ?? policy.dualFocus.driverRatio);
+    slots.push(place(companion!, 'dual-left', { x: x0, y: top, w: leftW, h: height - top }));
+    slots.push(place(focus, 'dual-right', { x: x0 + leftW, y: top, w: centerW - leftW, h: height - top }));
+  } else {
+    slots.push(place(focus, 'focus', { x: x0, y: top, w: centerW, h: height - top }));
+  }
+  const strip = stripAs === 'column'
+    ? { x: x0 + centerW, y: 0, w: stripW, h: height, items: stripItems(others, height, false) }
+    : stripAs === 'tabs'
+      ? { x: x0, y: 0, w: content, h: top, items: stripItems(others, 0, true) }
+      : null;
+  return { ...base, view: 'focus', slots, stripAs, strip };
+}
+
+/** Where each strip item sits (absolute px, same space as the layout): minis stacked, rows one line, tabs side by side. */
+export function stripItemRects(policy: DesktopCellLayoutPolicy, layout: CellLayout): Array<StripItem & CellRect> {
+  const strip = layout.strip;
+  if (!strip) return [];
+  if (layout.stripAs === 'tabs') {
+    const w = strip.w / Math.max(1, strip.items.length);
+    return strip.items.map((item, i) => ({ ...item, x: round(strip.x + i * w), y: strip.y, w: round(w), h: strip.h }));
+  }
+  // Folded rows that do not all fit share what is left (every cell stays reachable — a click or ⌥⌘arrows).
+  const minis = strip.items.filter((i) => i.mode === 'mini').length;
+  const rows = strip.items.length - minis;
+  const rowH = rows ? Math.min(policy.strip.rowHeightPx, Math.max(0, (strip.h - minis * policy.strip.miniHeightPx) / rows)) : 0;
+  let y = strip.y;
+  return strip.items.map((item) => {
+    const h = item.mode === 'mini' ? policy.strip.miniHeightPx : rowH;
+    const rect = { ...item, x: strip.x, y, w: strip.w, h };
+    y += h;
+    return rect;
+  });
+}
+
+/** Reading order (slots, then the strip) — ⌥⌘← / ⌥⌘→ step through it. */
+export function cellOrder(layout: CellLayout): string[] {
+  return [...layout.slots.map((s) => s.id), ...(layout.strip?.items.map((i) => i.id) ?? [])];
+}
+
+/** The one observation line per layout change: `[desktop] cells view=… focus=… strip=… absent=…`. */
+export function cellLayoutLogLine(layout: CellLayout): string {
+  const slots = layout.slots.map((s) => `${s.role}:${s.kind}`).join(',') || 'none';
+  const strip = layout.strip ? `${layout.stripAs}:${layout.strip.items.length}(mini ${layout.strip.items.filter((i) => i.mode === 'mini').length}, ⚠ ${layout.strip.items.filter((i) => i.attention).length})` : 'none';
+  const absent = layout.absent.map((a) => a.why).join(',') || 'none';
+  return `[desktop] cells view=${layout.view} slots=${slots} strip=${strip} absent=${absent}`;
+}
+
+// ── memory (one key per project, restored after a restart) ──────────────────────────────────────────────────────────
+
+const ID_RE = /^[\w.:-]{1,128}$/;
+
+export function cellStateStorageKey(policy: DesktopCellLayoutPolicy, projectId: string | null): string {
+  return `${policy.cells.storageKey}.${projectId && projectId.trim() ? projectId.trim() : 'none'}`;
+}
+
+/** What is remembered: the cells (attention is live state — not kept), the focus, the dragged sizes, the view. */
+export function writeCellState(state: CellState): string {
+  return JSON.stringify({
+    cells: state.cells.map((c) => ({
+      id: c.id, kind: c.kind, ...(c.empty ? { empty: true } : {}), ...(c.poppedOut ? { poppedOut: true } : {}),
+      ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null } : {}),
+      ...(c.kind === 'app' && c.app ? { app: c.app } : {}),
+    })),
+    focus: state.focus, companion: state.companion, stripTop: state.stripTop, view: state.view, sizes: state.sizes,
+  });
+}
+
+/** A stored layout read back; whatever does not read falls back (a broken cell is dropped, an empty list = the default). */
+export function readCellState(text: string | null, policy: DesktopCellLayoutPolicy, mintId: (kind: CellKind) => string): CellState {
+  const fallback = defaultCellState(policy, mintId);
+  if (!text) return fallback;
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return fallback; }
+  if (!raw || typeof raw !== 'object') return fallback;
+  const r = raw as Record<string, unknown>;
+  const seen = new Set<string>();
+  const cells: CellSpec[] = [];
+  for (const item of Array.isArray(r.cells) ? r.cells : []) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    if (typeof c.id !== 'string' || !ID_RE.test(c.id) || seen.has(c.id) || !policy.cells.kinds.includes(c.kind as CellKind)) continue;
+    if (cells.length >= policy.cells.maxCells) break;
+    seen.add(c.id);
+    const terminal = c.kind === 'terminal' && typeof c.terminalId === 'string' && ID_RE.test(c.terminalId)
+      ? { terminalId: c.terminalId, launcher: typeof c.launcher === 'string' && /^[a-z][a-z0-9-]*$/.test(c.launcher) ? c.launcher : null }
+      : {};
+    const app = c.kind === 'app' ? readAppCell(c.app) : undefined;
+    if (c.kind === 'app' && !app) continue; // an app cell that does not say what to run is dropped
+    // A terminal without a PTY id is kept (a picker not answered yet); the host mints its id before it starts one.
+    cells.push({ id: c.id, kind: c.kind as CellKind, ...(c.empty === true ? { empty: true } : {}), ...(c.poppedOut === true ? { poppedOut: true } : {}), ...terminal, ...(app ? { app } : {}) });
+  }
+  if (cells.length === 0) return fallback;
+  // Only an empty or popped-out browser left: the centre would be blank — the default cells come back in front of it.
+  if (!cells.some(present)) {
+    for (const extra of fallback.cells.slice(0, Math.max(0, policy.cells.maxCells - cells.length)).reverse()) if (!seen.has(extra.id)) { cells.unshift(extra); seen.add(extra.id); }
+    if (!cells.some(present)) return fallback;
+  }
+  const id = (v: unknown): string | null => (typeof v === 'string' && seen.has(v) ? v : null);
+  const ratio = (v: unknown, lo: number, hi: number): number | null => (typeof v === 'number' && v >= lo && v <= hi ? v : null);
+  const sizes = (r.sizes && typeof r.sizes === 'object' ? r.sizes : {}) as Record<string, unknown>;
+  return settle({
+    cells,
+    focus: id(r.focus),
+    companion: id(r.companion),
+    stripTop: Array.isArray(r.stripTop) ? r.stripTop.map(id).filter((x): x is string => !!x) : [],
+    view: r.view === 'grid' ? 'grid' : 'focus',
+    sizes: {
+      focusRatio: ratio(sizes.focusRatio, policy.focus.minRatio, policy.focus.maxRatio),
+      driverRatio: ratio(sizes.driverRatio, policy.dualFocus.minDriverRatio, policy.dualFocus.maxDriverRatio),
+    },
+    driving: null,
+  });
+}
+
+/** What an app cell remembers, read back: the id, the name and an https (or loopback http) address only. */
+export function readAppCell(raw: unknown): CellSpec['app'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const a = raw as Record<string, unknown>;
+  if (typeof a.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(a.id) || typeof a.name !== 'string' || typeof a.entry !== 'string') return undefined;
+  let url: URL;
+  try { url = new URL(a.entry); } catch { return undefined; }
+  if (url.protocol !== 'https:' || url.username || url.password) return undefined;
+  const allow = Array.isArray(a.allow) ? a.allow.filter((p): p is string => p === 'camera' || p === 'microphone') : [];
+  return { id: a.id, name: a.name.slice(0, 60), entry: a.entry, allow: [...new Set(allow)] };
+}
+
+/** The frame's Permissions Policy: the devices the person allowed, every other device explicitly off. */
+export function appFrameAllow(allow: readonly string[]): string {
+  return (['camera', 'microphone'] as const).map((d) => (allow.includes(d) ? d : `${d} 'none'`)).join('; ');
+}
+
+/**
+ * The frame's sandbox. Never `allow-top-navigation*` or `allow-popups-to-escape-sandbox`. `allow-same-origin` (the app keeps
+ * its own storage and sign-in) only when ALL hold: the desktop window guards the frame's navigations and redirects
+ * (apps/desktop/src/app-frame-guard.ts — it never lets a sub-frame land on the shell's origin), and the app is not on the
+ * page's own origin. A browser tab has no such guard, so there the app always runs on an opaque origin.
+ */
+export function appFrameSandbox(entry: string, pageOrigin: string | null, navigationGuarded = false): string {
+  const base = 'allow-scripts allow-forms allow-downloads allow-popups allow-modals';
+  let origin: string | null = null;
+  try { origin = new URL(entry).origin; } catch { origin = null; }
+  return navigationGuarded && origin && pageOrigin && origin !== pageOrigin ? `${base} allow-same-origin` : base;
+}
+
+/** The name the shell gives an app cell's frame (the desktop guard hands its cross-origin hops to the browser cell). */
+export const appFrameName = (appId: string): string => `elanous-app:${appId}`;

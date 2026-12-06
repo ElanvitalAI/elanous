@@ -44,7 +44,18 @@ import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
 import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/media';
 
 export { mcpResultImages, mcpAppResourceUriOf };
+import { creativeWidgetId } from '../../../../src/creative/widget-contract';
+import { appCardFromToolOutput, type AppCard } from '../../../../src/maturity/desktop-apps';
 import { mcpResultSheets } from './rich-widgets';
+import { mcpResultWorkbooks } from './workbook';
+import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
+
+/** DESKTOP-SIMPLE-MODE — the largest browser capture (base64 chars ≈ 450 KB PNG) the transcript keeps for the widget;
+ *  a bigger one keeps only its page facts. */
+const BROWSER_CAPTURE_MAX_CHARS = 600_000;
+/** The page facts of a desktop_browser_* result (null for any other tool) — the same on every chat path. */
+const browserFactsOf = (toolName: string, rawOutput: unknown): BrowserFacts | null =>
+  browserVerb(toolName) ? browserFactsFromOutput(rawOutput, BROWSER_CAPTURE_MAX_CHARS) : null;
 
 // PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M1 — process-wide HUD
 // state lives OUTSIDE the per-turn `ChatBlock[]` because HUD is shared
@@ -182,8 +193,14 @@ const ACP_THOUGHT_MAX_CHARS = 65536;
 /** REL9p — a tool answer's ```elanous-card``` blocks become their own text block (rendered as cards).
  *  Every place that finishes a tool block calls this, like `mcpResultImages` — the pill never shows output. */
 export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean {
+  const jobId = creativeWidgetId(rawOutput);
+  if (jobId && !blocks.some((block) => block.kind === 'creative_widget' && block.id === jobId)) {
+    blocks.push({ kind: 'creative_widget', id: jobId });
+  }
+  const app = appCardFromToolOutput(rawOutput);
+  if (app && !blocks.some((block) => block.kind === 'app_card' && block.app.id === app.id)) blocks.push({ kind: 'app_card', app });
   const text = cardTextFromToolOutput(rawOutput);
-  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return false;
+  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined;
   blocks.push({ kind: 'text', text });
   return true;
 }
@@ -277,7 +294,12 @@ export type ChatBlock =
   | { kind: 'text'; text: string }
   | { kind: 'image'; src: string; mediaType: string; alt?: string }
   /** DESKTOP-CHAT-RICH-WIDGETS — a CSV/TSV table a tool returned (the file the turn wrote) · rendered as a sheet. */
+  | { kind: 'creative_widget'; id: string }
+  /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
+  | { kind: 'app_card'; app: AppCard }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
+  /** DESKTOP-CHAT-RICH-WIDGETS round 2 — an .xlsx/.xls workbook a tool returned (base64) · a sheet with a tab picker. */
+  | { kind: 'workbook'; name: string; data: string }
   /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
    *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
    *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
@@ -294,6 +316,8 @@ export type ChatBlock =
       args?: Record<string, unknown>;
       summary?: string;
       sources?: ContextSource[];
+      /** DESKTOP-SIMPLE-MODE — page facts of a desktop_browser_* step (the chat's browser widget reads them). */
+      browser?: BrowserFacts;
     }
   | {
       kind: 'mcp_app';
@@ -1042,12 +1066,14 @@ export async function runChatTurnStreaming(
           });
         } else {
           const prev = blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>;
+          const browser = browserFactsOf(prev.name, rawOutput);
           const updated = {
             ...prev,
             status,
             endedAt: Date.now(),
             ...(summary !== undefined ? { summary } : {}),
             ...(sources !== null ? { sources } : {}),
+            ...(browser ? { browser } : {}),
           };
           if (sources === null) delete updated.sources;
           blocks[idx] = updated;
@@ -1622,11 +1648,13 @@ export async function runChatTurnAcp(
         });
       } else {
         const prev = blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>;
+        const browser = browserFactsOf(prev.name, update.rawOutput);
         blocks[idx] = {
           ...prev,
           status,
           endedAt: Date.now(),
           ...(update.title ? { summary: update.title } : {}),
+          ...(browser ? { browser } : {}),
         };
       }
       // ⛔⭐⭐⭐ **위젯 블록은 «여기»에도 있어야 한다 — 이 경로가 살아 있는 길이다.**
@@ -1653,6 +1681,10 @@ export async function runChatTurnAcp(
       for (const sheet of mcpResultSheets(update.rawOutput)) {
         if (blocks.some((b) => b.kind === 'sheet' && b.name === sheet.name && b.text === sheet.text)) continue;
         blocks.push({ kind: 'sheet', ...sheet });
+      }
+      for (const book of mcpResultWorkbooks(update.rawOutput)) {
+        if (blocks.some((b) => b.kind === 'workbook' && b.name === book.name && b.data === book.data)) continue;
+        blocks.push({ kind: 'workbook', ...book });
       }
       const acpResourceUri = mcpAppResourceUriOf(update.rawOutput);
       if (acpResourceUri) {
@@ -2046,11 +2078,13 @@ export function runAcpForeignTurnObserver(
         });
       } else {
         const prev = blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>;
+        const browser = browserFactsOf(prev.name, update.rawOutput);
         blocks[idx] = {
           ...prev,
           status,
           endedAt: Date.now(),
           ...(update.title ? { summary: update.title } : {}),
+          ...(browser ? { browser } : {}),
         };
       }
       pushDeployResult(blocks, update.toolCallId,

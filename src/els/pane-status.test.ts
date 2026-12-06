@@ -41,3 +41,59 @@ describe('els status <pane> — from the PTY the server owns', () => {
       .toBe('p-3 unknown · input unknown · last output unknown · (no working row and no prompt recognised on screen)');
   });
 });
+
+// DESKTOP-STATUS-VOCAB (대표 12-06 12:5x screenshot) — the first-run screens that waited unseen in the desktop's cells.
+describe('first-run screens wait for the person', () => {
+  test('Claude Code folder trust / security menu → blocked · approval (never typed into)', () => {
+    const screen = [
+      'this folder first.',
+      "Claude Code'll be able to read, edit, and execute files here.",
+      'This is your home folder, so Yes lasts for this session only.',
+      'Security guide',
+      '',
+      '❯ No, exit',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n');
+    expect(paneStatus({ pane: 'c', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now, kind: 'claude' }))
+      .toMatchObject({ state: 'blocked', waitsFor: 'approval' });
+  });
+
+  test('Elanous first-run «Choose setup … Choice [2]:» → blocked · question', () => {
+    const screen = [
+      '[elanous] Elanous is also running in the background — open the web app with `elanous nexus pwa show`',
+      'Choose setup: 1) Terminal  2) Web (browser) (recommended)',
+      'Choice [2]: ',
+    ].join('\n');
+    expect(paneStatus({ pane: 'e', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now }))
+      .toMatchObject({ state: 'blocked', waitsFor: 'question' });
+  });
+
+  test('the setup answered (Enter took the default) and back at the shell → not waiting any more', () => {
+    const screen = [
+      'Choose setup: 1) Terminal  2) Web (browser) (recommended)',
+      'Choice [2]: ',
+      '[elanous] Web app ready — http://127.0.0.1:7777',
+      '~ ❯ ',
+    ].join('\n');
+    expect(paneStatus({ pane: 'e2', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now }).state).not.toBe('blocked');
+  });
+
+  test('the Claude trust menu answered and the session started → not waiting any more', () => {
+    // The menu scrolled up past the bottom rows the approval words are read in: the welcome box, the tips, the prompt.
+    const screen = ['Security guide', '❯ Yes, proceed', 'Enter to confirm · Esc to cancel', '', '╭──────────────────────────╮', '│ ✻ Welcome to Claude Code │',
+      '│   cwd: /Users/me/demo    │', '╰──────────────────────────╯', ' Tips for getting started:', ' 1. Ask Claude to create a new app', ' 2. Use Claude to help with file analysis',
+      '╭──────────────────────────╮', '│ >                        │', '╰──────────────────────────╯', '  ? for shortcuts'].join('\n');
+    expect(paneStatus({ pane: 'c2', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now, kind: 'claude' }).state).not.toBe('blocked');
+  });
+
+  test('the trust menu answered with a short output after it (the footer is no longer the last line) → not waiting', () => {
+    const screen = ['Security guide', '❯ Yes, proceed', 'Enter to confirm · Esc to cancel', 'Trusted. Starting…', '> '].join('\n');
+    expect(paneStatus({ pane: 'c3', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now, kind: 'claude' }).state).not.toBe('blocked');
+  });
+
+  test('a shell line that merely mentions a choice is not a block', () => {
+    const screen = ['$ echo "Choice [2]: later"', 'Choice [2]: later', '$ '].join('\n');
+    expect(paneStatus({ pane: 's', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now }).state).not.toBe('blocked');
+  });
+});

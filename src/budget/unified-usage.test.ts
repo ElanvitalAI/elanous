@@ -90,6 +90,31 @@ describe('collectUnifiedUsage — 계정 행 × 크레딧 축 × 구독 축', ()
     expect(process.env.CODEX_HOME).not.toBe('/tmp/codex-team');
   });
 
+  it('CODEX-DEFAULT-TEST-LEAK — a vanished stored home: default falls back to its rule · a named account says what is wrong', async () => {
+    const homes: string[] = [];
+    const report = await collectUnifiedUsage({
+      listCodexAccounts: () => [
+        { name: 'default', storeKey: 'openai-codex' },
+        { name: 'team', storeKey: 'openai-codex:team' },
+        { name: 'third', storeKey: 'openai-codex:third' },
+      ],
+      loadCodexHome: (key) => key === 'openai-codex' ? '/tmp/gone/tui-request-size-compact-X/codex'
+        : key === 'openai-codex:team' ? '/tmp/gone/team' : '/tmp/codex-third',
+      codexHomeExists: (home) => !home.startsWith('/tmp/gone/'),
+      fetchCodex: async (opts) => { homes.push(opts.codexHome ?? '(none)'); return codexSnap(19, 81); },
+      codexHomeSignals: () => [],
+      fetchGrok: async () => grokOk(),
+      resolveGrokCredential: () => GROK_CREDENTIAL,
+    });
+    const codex = report.rows.filter((r) => r.provider === 'codex');
+    expect(codex.map((r) => [r.accountName, r.credits.status])).toEqual([['default', 'ok'], ['team', 'error'], ['third', 'ok']]);
+    // default never spawns against the vanished temp home — the default rule (no explicit home) is used
+    expect(homes).toEqual(['(none)', '/tmp/codex-third']);
+    const team = codex[1]!.credits;
+    expect(team.status === 'error' && team.detail).toContain('codexHome missing: /tmp/gone/team');
+    expect(team.status === 'error' && team.detail).toContain('account import team');
+  });
+
   it('계정이 하나뿐이면 하나뿐임이 값으로 보인다', async () => {
     const report = await collectUnifiedUsage({
       listCodexAccounts: () => [{ name: 'default', storeKey: 'openai-codex' }],

@@ -54,7 +54,32 @@ export interface CollectorDeps {
   readonly metaFetchPerTick?: number;
   /** judging.yaml sim_evidence (scene_paths) · absent = the policy file. */
   readonly simPolicy?: SimEvidencePolicy;
+  /** JUDGE-COLLECT-BUDGET: the wall-clock budget of one collect pass (agent.yaml collect_budget_sec · collect_carry_max_min).
+   *  Absent = no budget (manual reads · the fresh read before a sign). */
+  readonly budget?: CollectBudget;
 }
+
+/** JUDGE-COLLECT-BUDGET (대표 12-06 19:1x «감독 루프는 왜 또 고장»): 12-06 the butler's collect pass made ~5–10 serial git calls per
+ *  cited merged PR (receipt identity · delta · own diff); at HQ load 120 one git call took ~1.3 s, so the pass alone ran past
+ *  the 30-min sub-thread cap — 5 ticks killed in 2 h, no tick finished after 02:26Z, nothing signed. The pass now refreshes the
+ *  stalest PRs first (never-read first) and, past `budgetMs`, carries each remaining PR's last collected facts (same landed
+ *  head · younger than `carryMaxMs`). Facts are flushed as they are read, so a killed pass still makes progress. A carried fact
+ *  never signs on its own: the sign step re-reads the cell's PRs fresh (ports.freshFacts · no budget). */
+export interface CollectBudget {
+  readonly budgetMs: number;
+  /** Past this nothing is read — a PR with no carryable facts is left out of the view (read first next pass). */
+  readonly hardBudgetMs: number;
+  readonly carryMaxMs: number;
+  /** The clock the budget reads (tests drive it) · absent = Date.now. */
+  readonly clock?: () => number;
+  /** One row per pass (observation): fresh reads · carried · never-read past the budget (still read) · elapsed. */
+  readonly onPass?: (row: { prs: number; fresh: number; carried: number; overBudgetFresh: number; deferred: number; ms: number }) => void;
+}
+
+type StoredFacts = Omit<PrFacts, 'binding'>;
+interface FactsRow { readonly at: number; readonly facts: StoredFacts }
+const FACTS_FILE = 'pr-facts.json';
+const FLUSH_EVERY_MS = 20_000; // not-policy: how often a long pass persists its progress (a killed pass keeps what it read)
 
 export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<number, PrFacts> {
   const cachePath = d.cacheDir ? join(d.cacheDir, 'pr-meta.json') : null;
@@ -63,9 +88,43 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
   let dirty = false; let fetches = 0; let diffReads = 0;
   const simPolicy = d.simPolicy ?? loadSimEvidencePolicy();
   const out = new Map<number, PrFacts>();
-  for (const pr of new Set(prs)) {
+  // JUDGE-COLLECT-BUDGET: the last collected facts per PR (only with a budget and a cache dir)
+  const b = d.budget && d.cacheDir ? d.budget : null;
+  const clock = b?.clock ?? Date.now; const t0 = clock();
+  const factsPath = b ? join(d.cacheDir!, FACTS_FILE) : null;
+  let stored: Record<string, FactsRow> = {};
+  try { if (factsPath && existsSync(factsPath)) stored = JSON.parse(readFileSync(factsPath, 'utf8')) as Record<string, FactsRow>; } catch { stored = {}; }
+  let factsDirty = false; let lastFlush = t0;
+  // a row past the carry age is never carried — dropped, so the file holds only the PRs still in play
+  if (b) for (const [k, r] of Object.entries(stored)) if (!r || typeof r.at !== 'number' || t0 - r.at > b.carryMaxMs) { delete stored[k]; factsDirty = true; }
+  const flush = (): void => {
+    if (dirty && cachePath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(cachePath, JSON.stringify(cache)); dirty = false; } catch { /* cache only */ } }
+    if (factsDirty && factsPath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(factsPath, JSON.stringify(stored)); factsDirty = false; } catch { /* cache only */ } }
+    lastFlush = clock();
+  };
+  const pass = { fresh: 0, carried: 0, overBudgetFresh: 0, deferred: 0 };
+  // stalest first: never-read PRs, then the oldest read — a pass cut by the budget refreshes a different tail next time
+  const order = [...new Set(prs)];
+  if (b) order.sort((x, y) => (stored[String(x)]?.at ?? -1) - (stored[String(y)]?.at ?? -1));
+  for (const pr of order) {
     if (!d.merged.has(pr)) { out.set(pr, { pr, merged: false, landedHead: null, receipt: null, files: null, securityFindings: [], binding: null }); continue; }
     let meta: PrMeta | undefined = cache[String(pr)];
+    if (b) {
+      const over = clock() - t0 >= b.budgetMs;
+      const row = stored[String(pr)];
+      const head = d.landedHead(pr); // carry only against the ledger's landed head — an unconfirmed head is read fresh (Terra #43107)
+      if (over && row && head && row.facts.landedHead === head && clock() - row.at <= b.carryMaxMs && meta) {
+        const own = !d.cells ? null : bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
+        out.set(pr, { ...row.facts, binding: own });
+        pass.carried++;
+        continue;
+      }
+      // past the hard budget nothing is read any more: a never-read PR stays out of this view (its cell waits a tick · the
+      // stalest-first order reads it first next pass) — the pass itself always ends
+      if (clock() - t0 >= b.hardBudgetMs) { pass.deferred++; continue; }
+      pass.fresh++; if (over) pass.overBudgetFresh++;
+      if (clock() - lastFlush >= FLUSH_EVERY_MS) flush();
+    }
     const needHead = !meta?.head || !meta.files;
     if ((needHead || meta?.body === undefined) && (needHead || d.metaFetchPerTick === undefined || fetches < d.metaFetchPerTick)) {
       fetches++;
@@ -115,9 +174,12 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     // (JUDGE-MAIN-RED-NOT-BLOCKING: a focused stage red only on main-also failures passed · FOCUSED_PREEXISTING_ONLY)
     const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy, receipt.focusedBaseline) : [];
     const terraVerdict = landedHead && d.terra && meta.files && security4Hits(meta.files).length ? (() => { try { return d.terra!(pr, landedHead)?.verdict ?? null; } catch { return null; } })() : null;
-    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) });
+    const facts: PrFacts = { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
+    out.set(pr, facts);
+    if (b && landedHead) { const { binding: _b, ...keep } = facts; stored[String(pr)] = { at: clock(), facts: keep }; factsDirty = true; }
   }
-  if (dirty && cachePath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(cachePath, JSON.stringify(cache)); } catch { /* cache only */ } }
+  flush();
+  if (b?.onPass) { try { b.onPass({ prs: out.size, ...pass, ms: clock() - t0 }); } catch { /* observation only */ } }
   return out;
 }
 

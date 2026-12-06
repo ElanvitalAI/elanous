@@ -6,6 +6,7 @@ import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land
 import { planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
 import { writeCliStderr } from './cli-stderr.js';
 import { localGhAnswer, snapshotFileOpenPrs } from '../kit/gh-proxy/local-answer.js';
+import { snapshotViewPrs } from '../kit/gh-proxy/view-prs.js';
 
 const LF = 0x0a;
 const MAX_GH_RETRY_ATTEMPTS = 3;
@@ -177,7 +178,9 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   // GH-QUOTA-BURN-1204: a read git (or the shared open-PR snapshot) answers exactly never reaches GitHub (kit/gh-proxy/local-answer.ts).
   if (!opts.bin) {
     const local = localGhAnswer(args, opts.cwd ?? process.cwd(), governor
-      ? { openPrs: snapshotFileOpenPrs(governor.stateRoot, governor.now(), governor.policy.snapshot.staleMaxSec * 1000) } : {});
+      ? { openPrs: snapshotFileOpenPrs(governor.stateRoot, governor.now(), governor.policy.snapshot.staleMaxSec * 1000),
+          // GH-PRVIEW-LOCAL-1206: `pr view <N> --json …` from the shared snapshot (one refresher) ⊕ git head
+          viewPrs: snapshotViewPrs(governor, (a, o) => runGhCliWithResult(a, o)) } : {});
     if (local) {
       if (governor) { try { appendLedger(governor, { ...ledgerWho(governor), k: 'rest', w: 0, l: local.label, o: 'cache' }); } catch { /* bookkeeping */ } }
       return ghResult(args, local.stdout, Buffer.alloc(0), local.status);
@@ -234,6 +237,16 @@ function spawnGh(args: string[]): Promise<{ stdout: Buffer; stderr: Buffer; stat
     child.once('error', (e) => resolve({ stdout: Buffer.concat(out), stderr: Buffer.concat([...err, Buffer.from(String(e))]), status: null }));
     child.once('close', (code) => resolve({ stdout: Buffer.concat(out), stderr: Buffer.concat(err), status: code }));
   });
+}
+
+/** Every issue-comment row of one PR, read through the governed door (all pages: `--paginate --slurp` flattened).
+ *  The one place callers read a PR's comment history — heavy-reader modules (land-graph-cli) never spell `--paginate` themselves
+ *  (ratchet: src/kit/gh-governor/gh-governor.test.ts «heavy readers go through the one door»). Throws on a failed or refused read. */
+export function readIssueCommentRows(slug: string, pr: number, opts: GhRunOptions = {}): unknown[] {
+  const res = runGhCliWithResult(['api', '--paginate', '--slurp', `repos/${slug}/issues/${pr}/comments?per_page=100`], opts);
+  if (!res.ok) throw new Error(`gh comments #${pr}: exit ${res.exitCode}${res.refused ? ` (${res.refused})` : ''}`);
+  const pages = JSON.parse(res.stdout.toString('utf8')) as unknown;
+  return Array.isArray(pages) ? pages.flat() : [];
 }
 
 /** Same gateway without blocking the event loop — for daemon request handlers. */

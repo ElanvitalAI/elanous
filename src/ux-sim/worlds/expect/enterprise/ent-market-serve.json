@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-MARKET-SERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ENT-MARKET-SERVE",
+      "reason": "Company-scoped market index enforces session and Ed25519 signature validation, returns HTTP 403 for cross-org/non-member/departed access, and automatically reconciles internalMarkets."
+    }
+  }
+}

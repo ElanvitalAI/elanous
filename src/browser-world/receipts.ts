@@ -5,6 +5,7 @@
 // Storage = two append-only JSON-lines files under <config dir>/<receipts.dir>/ (steps · cards). No daemon needed; the desktop,
 // the companion hub and the CLI share them. Card state = the last line for that card id (append-only, fold on read).
 
+import type { CursorStatus } from '../browser-shared/browser-agent-cursor.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -33,10 +34,12 @@ export interface StepReceipt {
   result: string;
   code?: string;
   ms: number;
+  costUsd?: number;
   shot?: string;
   brain?: BrainPick | { refused: string };
   brainRouting?: BrowserBrainReceipt;
   card?: string;
+  cursor?: CursorStatus;
 }
 
 export type CardStatus = 'pending' | 'approved' | 'declined' | 'expired';
@@ -53,6 +56,7 @@ export interface StepCard {
   /** The page context the step runs with once approved (any process that approves it runs it). */
   ctx: PageContext;
   status: CardStatus;
+  manualBrowserAction?: true;
   answeredVia?: string;
   answeredAt?: string;
   /** The receipt of the run that followed the answer. */

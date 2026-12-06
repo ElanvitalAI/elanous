@@ -152,7 +152,7 @@ function jsonResponse(body: unknown, status: number, headers?: HeadersInit): Res
   });
 }
 
-async function readJsonBody(req: Request): Promise<unknown> {
+export async function readWidgetJsonBody(req: Request): Promise<unknown> {
   if (!req.body) throw new SyntaxError('missing body');
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -367,7 +367,7 @@ export async function handleMcpWidgetCall(
 
   let body: unknown;
   try {
-    body = await readJsonBody(req);
+    body = await readWidgetJsonBody(req);
   } catch (err) {
     if (err instanceof RangeError) return jsonResponse({ error: 'mcp-widget-request-too-large' }, 413);
     return jsonResponse({ error: 'invalid-mcp-widget-request' }, 400);

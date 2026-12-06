@@ -30,7 +30,7 @@ test('refuses an unauthorized caller and anything but GET; a broken policy says 
 });
 
 test('the policy parser names the broken field', () => {
-  const ok = { version: 1, launchers: [{ id: 'shell', label: 'Shell', command: '', key: '5' }], panes: { min_pane_px: 1, divider_px: 1, max_panes: 2, storage_key: 'k', running_seconds: 10 } };
+  const ok = { version: 1, launchers: [{ id: 'shell', label: 'Shell', command: '', key: '5' }], panes: { min_pane_px: 1, divider_px: 1, max_panes: 2, storage_key: 'k', running_seconds: 10 }, sign_in: { cache_seconds: 60 } };
   expect(parseDesktopTerminalLaunchers(ok).launchers).toEqual([{ id: 'shell', label: 'Shell', command: '', key: '5', install: '' }]);
   const bad = (patch: Record<string, unknown>) => () => parseDesktopTerminalLaunchers({ ...ok, ...patch });
   expect(bad({ version: 2 })).toThrow('desktop-terminal-launchers policy: version must be 1');
@@ -70,4 +70,30 @@ test('the picker list is the desktop AGENT_CLI_PROFILES plus a shell, Claude Cod
   expect(agents.map((l) => l.id).sort()).toEqual([...profiles!].sort());
   for (const agent of agents) expect(source).toContain(`command: '${agent.command}',`);
   expect(policy.launchers.map((l) => l.label)).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Elanous', 'Shell']);
+});
+
+// DESKTOP-SPLIT-AGENT-PICK — §4b «미설치/미로그인은 회색 + Fix»: the picker learns signed in / out per launcher.
+test('signed in per launcher: installed ones carry the detection answer, not-installed ones and unknowns carry null', async () => {
+  const res = await handleDesktopTerminalLaunchers(req(), {
+    authorize: () => true,
+    policy: () => loadDesktopTerminalLaunchers(),
+    which: (command) => (command === 'agy' ? null : `/bin/${command}`),
+    signIn: async () => ({ claude: false, codex: true, agy: true }),
+  });
+  const body = await res.json() as { launchers: Array<{ id: string; installed: boolean; signedIn: boolean | null }> };
+  expect(body.launchers.map((l) => [l.id, l.installed, l.signedIn])).toEqual([
+    ['claude', true, false], ['codex', true, true], ['agy', false, null], ['eln', true, null], ['shell', true, null],
+  ]);
+});
+
+test('a failing sign-in detection never fails the picker: every launcher answers «not known»', async () => {
+  const res = await handleDesktopTerminalLaunchers(req(), {
+    authorize: () => true,
+    policy: () => loadDesktopTerminalLaunchers(),
+    which: (command) => `/bin/${command}`,
+    signIn: async () => { throw new Error('claude auth status timed out'); },
+  });
+  expect(res.status).toBe(200);
+  const body = await res.json() as { launchers: Array<{ signedIn: boolean | null }> };
+  expect(body.launchers.every((l) => l.signedIn === null)).toBe(true);
 });

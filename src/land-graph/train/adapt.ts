@@ -2,12 +2,13 @@
 // events → signals → policy knob changes inside the YAML bounds, each with its reason. No numbers here — they live in the YAML.
 import { parse } from 'yaml';
 import type { LandTrainPolicy } from './plan.js';
+import { parseRefusalTable, type RefusalTable } from './refusals.js';
 
 export type SituationSignal = 'main_red_rate' | 'flaky_rate' | 'unmeasured_rate' | 'host_pass_rate';
 export type Knob = 'train.max_cars' | 'classes.scene.max_cars' | 'isolate.max_ejects' | 'train.target_green' | 'check.avoid_host';
 export interface KnobAdjust { knob: Knob; scale?: number; add?: number; min?: number; max?: number }
 export interface Situation { id: string; signal: SituationSignal; atLeast?: number; below?: number; minSamples: number; reason: string; adjust: KnobAdjust[] }
-export interface TrainSituations { supervisor: string; windowChecks: number; situations: Situation[] }
+export interface TrainSituations { supervisor: string; windowChecks: number; /** LAND-TRAIN-BATCH-RESTORE: signals count only events newer than this many minutes · null = no time cap */ windowMin: number | null; /** signal_revision: running = only events stamped with the running code revision */ sameRevision: boolean; situations: Situation[]; /** LAND-REFUSAL-PATTERN: the supervisor's B4/B5 table (refusals.ts) · null = off */ refusals?: RefusalTable | null }
 
 const SIGNALS: readonly SituationSignal[] = ['main_red_rate', 'flaky_rate', 'unmeasured_rate', 'host_pass_rate'];
 const KNOBS: readonly Knob[] = ['train.max_cars', 'classes.scene.max_cars', 'isolate.max_ejects', 'train.target_green', 'check.avoid_host'];
@@ -45,13 +46,29 @@ export function parseTrainSituations(source: string): TrainSituations {
     });
     return { id: s.id, signal: s.signal, ...(atLeast !== undefined ? { atLeast } : {}), ...(below !== undefined ? { below } : {}), minSamples, reason: s.reason, adjust };
   });
-  return { supervisor: d.supervisor, windowChecks, situations };
+  const windowMin = num(d.window_min, 'window_min') ?? null;
+  if (d.signal_revision !== undefined && d.signal_revision !== 'running') throw new Error('train-situations: signal_revision must be running (or absent)');
+  return { supervisor: d.supervisor, windowChecks, windowMin, sameRevision: d.signal_revision === 'running', situations, refusals: parseRefusalTable(d.refusals as Record<string, unknown> | undefined) };
 }
 
 export interface LedgerSignals { checks: number; mainRed: number; flaky: number; unmeasured: number; hosts: Record<string, { pass: number; fail: number }> }
 
-/** Signals of the last `windowChecks` checks in the run ledger (oldest first). */
-export function ledgerSignals(events: readonly Record<string, unknown>[], windowChecks: number): LedgerSignals {
+/** The oldest event time a signal may read (LAND-TRAIN-BATCH-RESTORE · 대표 12-06 11:1x «과거 결함 신호로 묶음을 죽이고 있다») = the
+ *  window_min cap · null = no cap. Which CODE measured an event is its `rev` stamp (see ledgerSignals), not a time. */
+export function signalSince(s: Pick<TrainSituations, 'windowMin'>, nowMs: number): number | null {
+  return s.windowMin !== null ? nowMs - s.windowMin * 60_000 : null;
+}
+
+/** Signals of the last `windowChecks` checks in the run ledger (oldest first) · `sinceMs` = drop events older than this and events
+ *  whose time cannot be read · `revision` = keep only events stamped `rev: <revision>` — the checks the running code measured (12-06:
+ *  checks of the old copied code, a Linux-only slot probe, were 90 % unmeasured; an old process still running after an install writes
+ *  its own rev, so its checks never count for the new code). null = no revision filter. */
+export function ledgerSignals(all: readonly Record<string, unknown>[], windowChecks: number, sinceMs: number | null = null, revision: string | null = null): LedgerSignals {
+  const events = all.filter((e) => {
+    if (revision !== null && e.rev !== revision) return false;
+    if (sinceMs === null) return true;
+    const t = typeof e.at === 'string' ? Date.parse(e.at) : NaN; return Number.isFinite(t) && t >= sinceMs;
+  });
   let start = 0; let seen = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i]!.event === 'train.check') { seen++; start = i; if (seen >= windowChecks) break; }

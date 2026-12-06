@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-MAINT-WINDOW-CADENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-06 HOST-MAINT-WINDOW-CADENCE",
+      "reason": "Dynamic TSV scheduling (6-host online 42/42, 4-host non-hardcoded, 9-row status diff with conditional failover drain 0 and offline cloud start 0), demand migration with 1 golden-AMI VM start/join/stop within cap, stage failure OP SQLite mail with guaranteed undrain, and post-reboot verify + undrain."
+    }
+  }
+}

@@ -1,0 +1,104 @@
+# Elan template — scale-out capsule (ELAN-CAPSULE-TASK · 대표 12-06 13:3x «판정국·리뷰 캡슐은 엘란이긴 한 거죠?»).
+# One instance = one leased capsule of judge-butler / review-loop (agent.yaml scale.elan): run the capsule's door command ONCE
+# (same-head pregate light · same-head review) and end. The capsule's outcome is read from the door's own same-head evidence
+# (src/kit/loop-scale-out/elan-runner.ts) — never from this Elan's text. Signing · retry · park · reap stay the executor's.
+# Body = the shared kind elan.life (no template code) · started by `openTemplateElan` (= `eln elan run`: the one assignment door ·
+# its own ledger claim · its own memory). Placement = the guardian's single placement door (elan-runner `place` port).
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: scale-capsule-task
+  version: 0.1.0
+  description: "스케일아웃 캡슐 하나 — 그 문 명령(같은 head pregate light · 같은 head 리뷰)을 한 번 돌리고 끝난다 · 결과는 문의 같은 head 영수가 말한다"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: scale-capsule-task
+    kpis: [elan_done_ratio, elan_residue]
+identity:
+  id: scale-capsule-task
+  address: SCALE-CAPSULE-TASK
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: landing
+goal: "캡슐 하나의 문 명령을 같은 head 로 한 번 — 영수(GREEN · RED · 리뷰 결과)가 남는다 · 잔해 0"
+policies:
+  wall_min: 30                 # one capsule's wall budget (pregate light ≈ 5 min · a review ≈ 10 min ⊕ margin)
+  ticks_max: 12
+  organs_max: 1                # the door runs ONCE per capsule — no organ retry, no climb (a retry is the executor's back-off on a new lease)
+  climb_after: 1
+  max_failures: 1
+  recall_top_k: 3
+  forget_after_d: 14
+  max_lessons: 2
+  pack_promote_areas: 3
+  max_active: 16               # = the scale ceiling at SURGE (judge-butler · review-loop phase knobs) — the executor bounds it first
+  max_warm: 0                  # a capsule is one-shot: nothing kept warm
+  warm_ttl_min: 1
+  tick_budget_sec: 60
+  heavy_floor_sec: 15
+  tick_every_sec: 15
+  parallel_one: 1
+  feather_words_max: 80
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 0.8
+  residue_max: 0
+task:
+  done_when: [probe:door-ran]  # the Elan's own check: the door ran (pack judge) · the capsule OUTCOME = the door's same-head evidence (elan-runner)
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [child-harness], start: child-harness, climb_after_failures: $policies.climb_after }
+  secret_scope: []
+  memory_scope: { area_key: [capsule], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L1
+  domain_pack: pack.yaml
+  signals: [result.evidence]
+  weight:
+    feather: { organ_max: child-harness, recall: true, record: true, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [result.evidence], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: false, pack: full, secrets: false, world: ask, signals: [result.evidence], parallel: $policies.parallel_one, proposals: false }
+    heavy: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: false, pack: full, secrets: false, world: ask, signals: [result.evidence], parallel: $policies.parallel_one, proposals: false }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+done_when:
+  - "같은 head 영수(pregate GREEN/RED 또는 리뷰 결과 파일)가 이 캡슐 시작 뒤에 남는다"
+never_auto:
+  - "파일 편집 · commit · push — 캡슐은 재기만 한다"
+  - "착지(merge) — 열차의 몫"
+  - "서명 — 집사·리뷰 루프가 같은 head 영수를 보고 한다"
+soul:
+  purpose: 캡슐 하나의 문 명령을 같은 head 로 한 번 돌려 영수를 남기고, 실패 꼴을 기억해 다음 캡슐이 덜 헛돌게 한다
+  values:
+    - 명령은 그대로 한 번 — 고치지 않고, 바꾸지 않는다
+    - 결과는 영수가 말한다 — 내 말이 아니다
+    - 끝나면 잔해 0
+  do_not:
+    - edit
+    - push
+    - merge
+  voice: 짧다. 캡슐 id · PR@head · 문 · 마지막 출력 줄
+  serves:
+    - "판정 집사 · 리뷰 루프 — 같은 head 영수를 늘린다"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, off]

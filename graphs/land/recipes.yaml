@@ -4,6 +4,26 @@
 land-train-human:
   approval: 'Land train: a hub or security car is still unresolved after review (see the run ledger train.human lines). Approve = board it in the next train · reject = keep it on HOLD.'
 
+# graphs/land/review-waiver-sec4-check.yaml: the independent security-4 check of a review waiver (src/land-graph/review-waiver.ts
+# runSec4Check · DELEGATION-SEC4-EDGE).
+review-waiver-sec4-check:
+  prompt: |
+    You are an independent security reviewer. A pull request touches security-sensitive files (listed in the input) and an
+    automated review FAILED it with the residual findings below; that review reported NO security findings. Decide, for each
+    finding in order, whether it is `edge` — a functional, robustness, portability, observability or test gap that does NOT weaken
+    authentication, secret handling, remote or shell execution safety, or destructive-operation safety — or `security` — it could
+    weaken any of those (privilege, injection, secret exposure, unsafe execution, data destruction). When unsure, answer `security`.
+    Use only the input; do not invent facts.
+    Write `verdicts`: one word per finding in the same order, comma-separated, each `edge` or `security`.
+    Write `reasons`: one short English sentence per finding in the same order, separated by ` || `.
+    Set `outcome` to `edge` when every verdict is edge, otherwise `doubt`.
+    Input:
+    $ARGUMENTS
+  output:
+    fields: { verdicts: string, reasons: string, outcome: [edge, doubt] }
+    outcome: outcome
+    retries: 1
+
 # graphs/land/review-waiver-reason.yaml: the AI reason of a review waiver (src/land-graph/review-waiver.ts draftAiReason).
 review-waiver-reason:
   prompt: |

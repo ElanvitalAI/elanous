@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { getProject } from './project-store.js';
 import { getProjectKnowledge } from './project-knowledge.js';
+import { getProjectContextReceptor, type InstructionFile } from './project-context.js';
 import { loadSession, updateSessionMeta } from '../session/index.js';
 
 export interface SessionProjectContext {
@@ -70,6 +71,8 @@ export function bindSessionProject(sessionId: string | undefined, projectId: str
     return false;
   }
   if (bound) debug.log('project', 'assign', { sessionId, projectId, previous: null, via: 'prompt' });
+  // DESKTOP-PROJECT-CONTEXT — index the project's context folder now, so the conversation's next turn finds dropped files
+  if (bound) void getProjectContextReceptor().prepare(projectId).catch(() => { /* the turn's own read re-checks */ });
   return bound;
 }
 
@@ -83,20 +86,32 @@ export function resolveSessionProjectContext(sessionId: string | undefined, requ
     if (!statSync(folder).isDirectory()) return null;
   } catch { return null; }
   const panelInstructions = panelInstructionsFor(projectId);
-  const file = join(folder, 'AGENTS.md');
-  let agents: string | undefined;
-  try {
-    const text = readFileSync(file, 'utf8');
-    if (text.trim()) agents = `Project instructions (${file}):\n${text}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  const instructions = [agents, panelInstructions].filter(Boolean).join('\n\n');
+  // DESKTOP-PROJECT-CONTEXT — the instruction files of graphs/policies/project-context.yaml (AGENTS.md · CLAUDE.md ·
+  // CONTEXT-INDEX.md …) through the project-context receptor. The TUI's universal preamble already carries AGENTS.md, so
+  // `panelInstructions` (that path's block) holds the panel text ⊕ every OTHER instruction file.
+  const files = instructionFilesFor(projectId, folder);
+  const block = (f: InstructionFile): string => `Project instructions (${f.path}):\n${f.text}`;
+  const others = files.filter((f) => f.file !== 'AGENTS.md').map(block);
+  const instructions = [...files.map(block), panelInstructions].filter(Boolean).join('\n\n');
+  const preambleExtra = [panelInstructions, ...others].filter(Boolean).join('\n\n');
   return {
     cwd: folder,
     ...(instructions ? { instructions } : {}),
-    ...(panelInstructions ? { panelInstructions } : {}),
+    ...(preambleExtra ? { panelInstructions: preambleExtra } : {}),
   };
+}
+
+/** Instruction files never break a turn: a broken receptor (policy unreadable) falls back to AGENTS.md alone. */
+function instructionFilesFor(projectId: string, folder: string): InstructionFile[] {
+  try { return getProjectContextReceptor().instructions(projectId); }
+  catch (error) {
+    debug.log('project.context', 'instructions-unavailable', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    const path = join(folder, 'AGENTS.md');
+    try {
+      const text = readFileSync(path, 'utf8');
+      return text.trim() ? [{ file: 'AGENTS.md', path, text, cut: false }] : [];
+    } catch { return []; }
+  }
 }
 
 /**
@@ -109,9 +124,11 @@ export function resolveSessionProjectKnowledge(sessionId: string | undefined, us
   try {
     const projectId = sessionProjectId(sessionId, requestedProjectId);
     if (!projectId) return undefined;
-    const turn = getProjectKnowledge().turnKnowledge(projectId, userText);
-    if (turn) debug.log('project.knowledge', 'turn-retrieved', { hits: turn.hits.length, chars: turn.block.length });
-    return turn?.block;
+    // DESKTOP-PROJECT-CONTEXT — the receptor: the context folder is registered as knowledge, the passages for this message are
+    // retrieved, and one evidence row «Read: <file>» per file is left for the Project screen (no hint is written by hand).
+    const reading = getProjectContextReceptor().read(projectId, userText, { kind: 'chat', sessionId });
+    if (reading?.passages.length) debug.log('project.knowledge', 'turn-retrieved', { hits: reading.passages.length, chars: reading.passagesBlock?.length ?? 0 });
+    return reading?.passagesBlock;
   } catch (error) {
     debug.log('project.knowledge', 'turn-retrieval-failed', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
     return undefined;

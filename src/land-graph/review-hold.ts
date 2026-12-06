@@ -14,7 +14,10 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { legacyReviewSecurity } from './land-graph.js';
 import type { IdentityMatch, ReceiptKind } from '../kit/receipt-identity/index.js';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 export const LAND_REVIEW_HOLD_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/land-review-hold.yaml');
 
@@ -25,6 +28,9 @@ export interface ReviewHoldPolicy {
   readonly clearVerdicts: readonly string[];
   readonly failVerdicts: readonly string[];
   readonly failBlocksHead: boolean;
+  /** REVIEW-FAIL-SECURITY-ONLY (대표 «Terra 지적은 보안4 실결함만 구속 · 나머지는 알아서 진행»): a FAIL whose review counted 0
+   *  security-4 findings admits the head (its must stays on the review ledger as FU) · unknown count = still blocks (fail closed). */
+  readonly failBlocksSecurityOnly: boolean;
   readonly waiverLedger: string;
   readonly waiverActors: readonly string[];
   /** LAND-REVIEW-WAIVER-DELEGATION: `by` prefix of a waiver written by a signed standing delegation (graphs/policies/
@@ -85,6 +91,7 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
     clearVerdicts: strs(p, 'clear_verdicts', '').map(s => s.toLowerCase()),
     failVerdicts: strs(p, 'fail_verdicts', '').map(s => s.toLowerCase()),
     failBlocksHead: bool(p, 'fail_blocks_head', ''),
+    failBlocksSecurityOnly: p.fail_blocks_security_only === undefined ? false : bool(p, 'fail_blocks_security_only', ''),
     waiverLedger: waiver.ledger,
     waiverActors: strs(waiver, 'actors', 'waiver.').map(s => s.toUpperCase()),
     delegatedActorPrefix: waiver.delegated_actor_prefix === undefined ? null
@@ -113,7 +120,11 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
 }
 
 /** One completed review of one head. */
-export interface ReviewRecord { readonly head: string; readonly verdict: string; readonly reviewer: string; readonly at: string }
+export interface ReviewRecord { readonly head: string; readonly verdict: string; readonly reviewer: string; readonly at: string;
+  /** REVIEW-FAIL-SECURITY-ONLY: the review's security-4 finding count · absent = unknown (a FAIL then still blocks). */
+  readonly security?: number;
+  /** The review's must-fix count (the FU the non-security FAIL leaves behind · shown in the admission line). */
+  readonly must?: number }
 /** One waiver row (CROWN / OP) for one head. */
 export interface ReviewWaiver {
   readonly pr: number; readonly head: string; readonly by: string; readonly reason: string; readonly at: string;
@@ -121,6 +132,8 @@ export interface ReviewWaiver {
   readonly via?: string; readonly ref?: string;
   /** Where the reason came from (ai = the AI draft as is · custom = typed or a chip · template = the AI failed) ⊕ the AI draft. */
   readonly reasonSource?: 'ai' | 'custom' | 'template'; readonly aiDraft?: string;
+  /** DELEGATION-SEC4-EDGE: structured evidence of a delegated waiver (e.g. the independent security-4 check) — kept on the row whole. */
+  readonly evidence?: Readonly<Record<string, unknown>>;
 }
 /** Is `by` a signer the policy admits (CROWN / OP · or a delegated waiver when the policy names the prefix)? */
 export function isWaiverActor(by: string, policy: ReviewHoldPolicy, at?: string): boolean {
@@ -134,7 +147,7 @@ export function isWaiverActor(by: string, policy: ReviewHoldPolicy, at?: string)
   return !!d && Number.isFinite(t) && Date.parse(d.grantedAt) <= t && t < Date.parse(d.expiresAt);
 }
 /** The pregate receipt's security block · `unreadable` = a receipt was named but its security block could not be read (fail closed). */
-export type PregateSecurity = { readonly status: string; readonly candidates: number } | 'unreadable';
+export type PregateSecurity = { readonly status: string; readonly candidates: number; readonly scanned?: false } | 'unreadable';
 
 export interface ReviewHoldFacts {
   readonly pr: number;
@@ -159,7 +172,7 @@ export interface CarriedReceipt { readonly kind: ReceiptKind; readonly fromHead:
 
 export type ReviewAdmission =
   | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt }
-  | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required'; readonly why: string; readonly carried?: CarriedReceipt };
+  | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt };
 
 /** The explicit hold mark of a PR (label · title marker) — null = none. */
 export function heldMark(pr: { readonly title: string; readonly labels?: readonly string[] }, policy: ReviewHoldPolicy): string | null {
@@ -178,6 +191,7 @@ export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'fil
   }
   const s = f.pregateSecurity;
   if (s === 'unreadable') return 'pregate receipt security block unreadable (fail closed)';
+  if (s && s.scanned === false) return 'Security review required because the receipt has no candidate scan';
   if (s && policy.requireStatuses.includes(s.status) && s.candidates >= policy.minCandidates) return `pregate security=${s.status} (${s.candidates} candidates)`;
   return null;
 }
@@ -205,7 +219,9 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   const on = (h: string) => (h === f.head ? 'this head' : `${h.slice(0, 12)} (same PR-own diff)`);
   // A FAIL on this head (or an equal-identity head) blocks it whether or not the receipt asked for a review.
   const verdict = (r: ReviewRecord) => r.verdict.toLowerCase();
-  const isFail = (r: ReviewRecord) => policy.failVerdicts.includes(verdict(r));
+  // REVIEW-FAIL-SECURITY-ONLY: a FAIL with a counted 0 security-4 findings is a non-blocking FAIL — it clears like a WARN.
+  const nonSecurityFail = (r: ReviewRecord) => policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r)) && r.security === 0;
+  const isFail = (r: ReviewRecord) => policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
   const mine = f.reviews.filter(r => r.head === f.head || ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same);
   const fails = mine.filter(isFail);
   const newestFailMs = fails.length ? Math.max(...fails.map(r => Date.parse(r.at)).filter(Number.isFinite)) : -Infinity;
@@ -227,13 +243,14 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   if (!need) return { admit: true, via: 'not-required', why: 'review not required' };
   // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
   if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
-  const clears = mine.filter(r => policy.clearVerdicts.includes(verdict(r)));
+  const clears = mine.filter(r => policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
+    const fu = nonSecurityFail(clear) ? ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)` : '';
     return c
-      ? { admit: true, via: 'carried', why: `${need} · review ${clear.verdict} by ${clear.reviewer} on ${clear.head.slice(0, 12)} carried (PR-own diff unchanged · ${c.via})`, carried: c }
-      : { admit: true, via: 'clear', why: `${need} · review ${clear.verdict} by ${clear.reviewer} on this head` };
+      ? { admit: true, via: 'carried', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on ${clear.head.slice(0, 12)} carried (PR-own diff unchanged · ${c.via})`.slice(0, 240), carried: c }
+      : { admit: true, via: 'clear', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on this head`.slice(0, 240) };
   }
   return { admit: false, cls: 'review-required', why: `${need} · no clearing review on this PR-own diff — \`elanous self review ${f.pr}\`` };
 }
@@ -278,7 +295,8 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
         const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
         const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict;
         const list = byPr.get(m.pr) ?? [];
-        list.push({ head: m.head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at: String(row.at ?? '') });
+        list.push({ head: m.head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at: String(row.at ?? ''),
+          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), must });
         byPr.set(m.pr, list);
       }
     }
@@ -315,7 +333,10 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
             if (!isObj(j) || j.reviewed !== true || j.invalid === true || typeof j.verdict !== 'string' || typeof j.headCommit !== 'string') continue;
             if (!accept({ respondedModel: j.respondedModel, model: j.model })) continue;
             // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
-            rows.unshift({ head: j.headCommit, verdict: j.verdict, reviewer: String(j.model ?? '?'), at: legacyReviewAt(j, fd) });
+            // TRAIN-REVIEW-HOLD-LEGACY-SECURITY: the file's security axis through the land graph's one reader (absent key = 0 —
+            // the writer omits an empty list), never «unknown»: 12-06 #43076 · #43080 · #43090 Terra FAIL · security 0 parked.
+            rows.unshift({ head: j.headCommit, verdict: j.verdict, reviewer: String(j.model ?? '?'), at: legacyReviewAt(j, fd),
+              security: legacyReviewSecurity(j).length, ...(Array.isArray(j.mustFix) ? { must: j.mustFix.length } : {}) });
           } finally { closeSync(fd); }
         } catch { continue; }
       }
@@ -351,21 +372,84 @@ export function writeReviewWaiver(stateRoot: string, policy: ReviewHoldPolicy, w
   return row;
 }
 
-/** The pregate receipt's security block (`<receiptDir>/receipt.json` `.security`) — null when unreadable. */
+function parsePregateSecurity(s: unknown): PregateSecurity {
+  if (!isObj(s) || typeof s.status !== 'string' || !s.status.trim() || !Array.isArray(s.candidates)) return 'unreadable';
+  return { status: s.status, candidates: s.candidates.length, ...(s.scanned === false ? { scanned: false as const } : {}) };
+}
+
 export function readPregateSecurity(receiptDir: string): PregateSecurity {
   try {
-    const j = JSON.parse(readFileSync(join(receiptDir, 'receipt.json'), 'utf8')) as Record<string, unknown>;
-    const s = j.security;
-    // A missing or malformed candidates list is unreadable, never «0 candidates».
-    if (!isObj(s) || typeof s.status !== 'string' || !Array.isArray(s.candidates)) return 'unreadable';
-    return { status: s.status, candidates: s.candidates.length };
+    return parsePregateSecurity(JSON.parse(readFileSync(join(receiptDir, 'receipt.json'), 'utf8')).security);
   } catch { return 'unreadable'; }
+}
+
+type ReceiptSecurityRecovered = { kind: 'refetched'; security: Exclude<PregateSecurity, 'unreadable'> };
+type ReceiptSecurityRepair = { kind: 'repair'; why: string };
+type ReceiptSecurityVerification =
+  | { kind: 'local'; head: string; security: Exclude<PregateSecurity, 'unreadable'> }
+  | (ReceiptSecurityRecovered & { head: string; raw: string })
+  | ReceiptSecurityRepair;
+
+export type FetchReceiptSource = (host: string, path: string) => string | null;
+
+function receiptJson(raw: string | null): unknown {
+  try { return raw === null ? undefined : JSON.parse(raw); } catch { return undefined; }
+}
+
+/** Verify the receipt against the retained run digest. If the local receipt is
+ * readable, its other fields must agree with the source because they may already
+ * have been used to check focused results. */
+export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchReceiptSource): ReceiptSecurityVerification {
+  try {
+    let localRaw: string | null = null;
+    try { localRaw = readFileSync(join(dir, 'receipt.json'), 'utf8'); } catch { /* recover from the source */ }
+    const decoded = receiptJson(localRaw);
+    if (isObj(decoded) && typeof decoded.pr === 'number' && decoded.pr !== pr) {
+      return { kind: 'repair', why: 'Receipt belongs to a different pull request' };
+    }
+    // These are the fields receipt selection needs to have used the local proof.
+    const local = isObj(decoded) && decoded.pr === pr && typeof decoded.head === 'string' ? decoded : null;
+    const summary = receiptJson(readFileSync(join(dir, 'SUMMARY.json'), 'utf8'));
+    if (!isObj(summary) || typeof summary.head !== 'string' || !/^[a-f0-9]{40}$/.test(summary.head) || typeof summary.status !== 'string' ||
+        typeof summary.host !== 'string' || typeof summary.receipt !== 'string' ||
+        typeof summary.receiptSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(summary.receiptSha256) ||
+        (summary.pr !== undefined && summary.pr !== pr) ||
+        (local && (local.head !== summary.head || local.host !== summary.host || local.status !== summary.status))) {
+      return { kind: 'repair', why: 'Receipt source could not be verified' };
+    }
+    const hash = summary.receiptSha256;
+    const matchesDigest = (bytes: string | null): bytes is string =>
+      bytes !== null && createHash('sha256').update(bytes).digest('hex') === hash;
+    if (local && matchesDigest(localRaw)) {
+      const security = parsePregateSecurity(local.security);
+      if (security !== 'unreadable') return { kind: 'local', head: summary.head, security };
+      return { kind: 'repair', why: 'Original receipt lacks security information' };
+    }
+
+    let raw: string | null = null;
+    try { raw = readFileSync(join(dir, 'runs', hash, 'receipt.json'), 'utf8'); } catch { /* try the source host */ }
+    if (!matchesDigest(raw)) raw = fetch?.(summary.host, summary.receipt) ?? null;
+    if (!matchesDigest(raw)) return { kind: 'repair', why: 'Original receipt unavailable or its checksum changed' };
+    const source = receiptJson(raw);
+    if (!isObj(source) || source.pr !== pr || source.head !== summary.head ||
+        source.host !== summary.host || source.status !== summary.status) {
+      return { kind: 'repair', why: 'Original receipt identity could not be verified' };
+    }
+    const { security, ...sourceRun } = source;
+    const recovered = parsePregateSecurity(security);
+    if (recovered === 'unreadable') return { kind: 'repair', why: 'Original receipt lacks security information' };
+    if (local) {
+      const { security: _localSecurity, ...localRun } = local;
+      if (!isDeepStrictEqual(localRun, sourceRun)) return { kind: 'repair', why: 'Original receipt belongs to a different run' };
+    }
+    return { kind: 'refetched', head: summary.head, security: recovered, raw };
+  } catch { return { kind: 'repair', why: 'Receipt or its source record is unreadable' }; }
 }
 
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
 export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers'>, policy: ReviewHoldPolicy): string {
   return `rh:${JSON.stringify([heldMark(f, policy),
-    f.reviews.map(r => [r.head, r.verdict, r.at]),
+    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
 }
 
@@ -378,6 +462,9 @@ export interface LiveReviewHold {
 export function createLiveReviewHold(o: {
   readonly stateRoot: string; readonly configRoot: string; readonly accept: Accept;
   readonly carries: (kind: ReceiptKind, oldHead: string, head: string, pr: number) => IdentityMatch; readonly policy?: () => ReviewHoldPolicy;
+  readonly fetchReceiptSource?: FetchReceiptSource;
+  readonly verifiedSmartMergeCarry?: (pr: number, oldHead: string, head: string) => boolean;
+  readonly onReceiptSecurity?: (pr: number, head: string, result: ReceiptSecurityRecovered | ReceiptSecurityRepair) => void;
   /** `receipt.carried` sink (called on every admission resting on an older head's receipt · dedupe in the sink). */
   readonly onCarried?: (pr: number, head: string, c: CarriedReceipt) => void;
 }): LiveReviewHold {
@@ -386,10 +473,29 @@ export function createLiveReviewHold(o: {
   return {
     admission(pr, receiptDir, landHold) {
       const policy = pol();
+      let security: PregateSecurity = 'unreadable';
+      if (receiptDir) {
+        const verified = verifyReceiptSecurity(receiptDir, pr.number, o.fetchReceiptSource);
+        const verification: ReceiptSecurityVerification = verified.kind !== 'repair' && verified.head !== pr.head &&
+          !o.verifiedSmartMergeCarry?.(pr.number, verified.head, pr.head) &&
+          !o.carries('pregate-green', verified.head, pr.head, pr.number).same
+          ? { kind: 'repair', why: 'Receipt does not match this commit or a verified earlier commit' }
+          : verified;
+        if (verification.kind === 'refetched') {
+          o.onReceiptSecurity?.(pr.number, pr.head, { kind: 'refetched', security: verification.security });
+        }
+        if (verification.kind === 'repair') {
+          o.onReceiptSecurity?.(pr.number, pr.head, verification);
+          const mark = heldMark(pr, policy);
+          if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
+          return { admit: false, cls: 'receipt-security-repair', why: `${verification.why}. Restore the original receipt or re-run the checks for this commit.` };
+        }
+        security = verification.security;
+      }
       const a = reviewAdmission({
         pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
         // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
-        pregateSecurity: receiptDir ? readPregateSecurity(receiptDir) : 'unreadable',
+        pregateSecurity: security,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
       }, policy);

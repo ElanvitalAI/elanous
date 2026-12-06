@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-SIMPLE-MODE
+    module: src/ux-sim/sim-world/desktop/desktop-simple-mode.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-CHROME-BOOKMARKS": {
+      "expect": "green",
+      "reason": "Person bookmarks deduplicate, persist changes across restarts, reopen in a person tab, and cannot save agent pages from the person toolbar.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

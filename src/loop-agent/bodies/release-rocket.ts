@@ -31,7 +31,8 @@ import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 // RELEASE-CUT-TRIGGER-OWNER: the cut-due rule, the wake marker and the wake trigger id live in the shared release door
 // (src/release-loop/release-graph-knob.ts) — this body only routes them (PLUGIN-FIRST: no agent-specific functions here).
-import { CUT_WAKE_TRIGGER, cutDueOf, cutWakeMarker, type CutDue } from '../../release-loop/release-graph-knob.js';
+import { CUT_WAKE_TRIGGER, cutDueOf, cutWakeMarker, readGraphKnob, type CutDue } from '../../release-loop/release-graph-knob.js';
+import { hasWouldRunSteps } from '../../release-loop/release-graph-exec.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, evaluateCadenceWaiver, loadReleaseCadencePolicy } from '../../kit/release-cadence/index.js';
 
 export const AGENT_ID = 'release-rocket';
@@ -39,6 +40,8 @@ export const AGENT_ID = 'release-rocket';
 export interface Clock { readonly rehearsalAt: string; readonly cutAt: string; readonly publishAt: string }
 export type ClockSource = 'run' | 'schedule' | 'default';
 export interface RunView {
+  /** Effective graph mode for this run. */
+  readonly mode?: import('../../release-loop/release-graph-exec.js').Mode;
   readonly exists: boolean; readonly done: boolean; readonly hardStop: string | null; readonly steps: Readonly<Record<string, string>>;
   /** The run's cut-time rollover (🟡 → next board) went through (absent = unknown). */
   readonly rolledOver?: boolean;
@@ -78,7 +81,8 @@ export interface ReleaseRocketDeps {
 export type MilestoneId = 'rehearsal' | 'cut' | 'publish';
 export interface Milestone { readonly id: MilestoneId; readonly dueAt: string; readonly state: 'done' | 'started' | 'pending' | 'late' | 'skipped'; readonly why: string }
 
-const startedStatus = (s: string | undefined) => s === 'running' || s === 'done' || s === 'skipped' || s === 'would-run';
+const startedStatus = (s: string | undefined, mode: RunView['mode']) =>
+  s === 'running' || s === 'done' || s === 'skipped' || (mode === 'shadow' && s === 'would-run');
 
 /** Milestones of a release view at `now` — pure. */
 export function milestones(v: ReleaseView, now: Date): Milestone[] {
@@ -99,7 +103,7 @@ export function milestones(v: ReleaseView, now: Date): Milestone[] {
   if (v.clockSource !== 'default') {
     const cutDue = Date.parse(v.clock.cutAt);
     const cutStep = v.run?.steps.cut;
-    const cutState: Milestone['state'] = v.published || cutStep === 'done' ? 'done' : startedStatus(cutStep) ? 'started'
+    const cutState: Milestone['state'] = v.published || cutStep === 'done' ? 'done' : startedStatus(cutStep, v.run?.mode) ? 'started'
       : t >= cutDue + graceMs ? 'late' : 'pending';
     out.push({ id: 'cut', dueAt: v.clock.cutAt, state: cutState, why: cutState === 'late' ? (v.run?.exists ? `컷 단계 ${cutStep ?? '없음'}` : '발행 런 없음') : cutState });
     const pubState: Milestone['state'] = v.published ? 'done' : v.run?.done ? 'done' : t >= pub + graceMs ? 'late' : v.run?.exists ? 'started' : 'pending';
@@ -228,8 +232,8 @@ export function defaultClock(now: Date): Clock {
 }
 
 type Exec = typeof import('../../release-loop/release-graph-exec.js');
-const runView = (s: import('../../release-loop/release-graph-exec.js').RunState | null): RunView =>
-  s ? { exists: true, done: !!s.done, hardStop: s.hardStop ? s.hardStop.reason.slice(0, 120) : null, steps: Object.fromEntries(Object.entries(s.steps).map(([k, v]) => [k, v.status])),
+const runView = (s: import('../../release-loop/release-graph-exec.js').RunState | null, mode: RunView['mode']): RunView =>
+  s ? { exists: true, mode, done: !!s.done && (mode !== 'live' || !hasWouldRunSteps(s)), hardStop: s.hardStop ? s.hardStop.reason.slice(0, 120) : null, steps: Object.fromEntries(Object.entries(s.steps).map(([k, v]) => [k, v.status])),
     rolledOver: !!s.rolloverAtCutDone, createdBy: s.createdBy ?? null }
     : { exists: false, done: false, hardStop: null, steps: {} };
 
@@ -248,6 +252,8 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
         const cur = cv.resolveCurrentVersion({ hqRoot: join(homedir(), 'elanous-hq'), graphVersion: cv.readReleaseGraphVersion(), boardVersion: null });
         const version = cur.version.replace(/-.*$/u, '');
         const x = exec();
+        const knob = readGraphKnob();
+        const mode = x.configuredMode(version, { release: { graph: knob } });
         const run = (() => { try { return x.loadRun(stateRoot, version); } catch { return null; } })();
         const reh = (() => { try { return x.loadRun(stateRoot, x.rehearsalKey(version)); } catch { return null; } })();
         let clock: Clock | null = null; let clockSource: ClockSource | null = null;
@@ -274,14 +280,13 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
           const ledgerRoot = releaseLedgerRoot();
           const rows = existsSync(join(ledgerRoot, 'release', 'features.sqlite'))
             ? (require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js')).readSchedules(ledgerRoot) : [];
-          const knob = (require('../../release-loop/release-graph-knob.js') as typeof import('../../release-loop/release-graph-knob.js')).readGraphKnob();
           cutDue = cutDueOf({ now, schedules: rows, graph: knob,
             hasRun: (v) => { try { return !!x.loadRun(stateRoot, v); } catch { return false; } },
             published: (v) => cv.isPublishedVersion(v, ledgerRoot),
             handCut: (v) => { try { return readFileSync(join(x.releaseHome(v), 'cut.sha'), 'utf8').trim().slice(0, 12) || null; } catch { return null; } } });
         } catch { cutDue = null; }
         const woken = (() => { try { return (require('node:fs') as typeof import('node:fs')).existsSync(cutWakeMarker(stateRoot, version)); } catch { return undefined; } })();
-        return { version, published: cur.published, clock, clockSource, run: runView(run), rehearsal: runView(reh), yellow, cutDue, ...(woken !== undefined ? { cutWoken: woken } : {}) };
+        return { version, published: cur.published, clock, clockSource, run: runView(run, mode), rehearsal: runView(reh, mode), yellow, cutDue, ...(woken !== undefined ? { cutWoken: woken } : {}) };
       } catch { return null; }
     },
     startRehearsal(version, clock, now) {

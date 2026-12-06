@@ -18,7 +18,7 @@ import { ALLOC_PURPOSE_KINDS, validAllocId } from '../../allocation/alloc-events
 import { byPurpose, byWho, foldAllocations, meteringKpi, topConsumers, type AllocGroup, type AllocRow } from '../../allocation/fold.js';
 import { resolveCallerIdentity, UNATTRIBUTED, type AllocEnv } from '../../allocation/identity.js';
 import { effectivePolicy, normalizeProvider } from '../../allocation/policy.js';
-import { recordAllocEventsWith, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
+import { recordAllocEvents, recordAllocEventsWith, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 
 export { allocView, byPurpose, byWho, effectivePolicy, foldAllocations, meteringKpi, normalizeProvider, topConsumers };
 export type { AllocBilling, AllocBudgetPolicy, AllocGroup, AllocIdentity, AllocPurpose, AllocPurposeKind, AllocRow };
@@ -201,6 +201,12 @@ export function meterLlmCallSpend(input: MeterLlmCallSpendInput, deps: AllocDeps
         basis: 'caller',
       },
     };
+    // SPEND-METER-APPEND-ONLY: a fresh random id cannot already be in the ledger — append without the 132 MB read ⊕ fold
+    // inside the global lock. Only a caller-supplied id (a retry of the same call) is de-duplicated against the ledger.
+    if (input.id === undefined) {
+      recordAllocEvents(path, [reserve, grantRow, releaseRow]);
+      return { recorded: true, id, who, purpose, provider, tokens, usd };
+    }
     const appended = recordAllocEventsWith(path, (events) => {
       const existing = foldAllocations(events, now).some(r => r.id === id);
       return existing ? [] : [reserve, grantRow, releaseRow];

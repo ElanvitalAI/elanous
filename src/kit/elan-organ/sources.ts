@@ -11,23 +11,38 @@ import type { MemberStatus, OrganFacts } from './tick.js';
 
 type Pending = NonNullable<OrganFacts['pending']>;
 
-/** `land-ledger-refused`: PRs whose latest land-graph ledger event is `refused` (synthetic rows skipped). Reads the ledger file
- *  itself (land-graph.ts landHome · ledger.jsonl) — importing the land graph module would pull the whole landing stack into a
- *  read view. A torn line is skipped (the same rule as land-graph readLedger). */
-async function landLedgerRefused(stateRoot: string): Promise<Pending | string> {
+/** One refused PR as the land ledger last decided it (head · class · reason · whose move is next). */
+export interface RefusedRow { readonly pr: number; readonly head: string | null; readonly at: string; readonly cls: string | null; readonly why: string | null; readonly nextOwner: string | null }
+
+/** The land graph's VERDICT events (a decision · a land-step refusal · a landing): `noticed` · `card` · `stall` · `receipt.*` …
+ *  rows interleave with them and say nothing about whether the PR is refused now (12-06: the latest-of-any-event rule found 0
+ *  refused PRs while 5 waited on a hand). */
+const VERDICT_EVENTS: ReadonlySet<string> = new Set(['refused', 'decision', 'landing', 'landed']);
+
+/** `land-ledger-refused` rows: PRs whose latest land-graph VERDICT event is a refusal (`refused` · `decision` action `refuse`) —
+ *  synthetic rows skipped. Reads the ledger file itself (land-graph.ts landHome · ledger.jsonl) — importing the land graph module
+ *  would pull the whole landing stack into a read view. A torn line is skipped (the same rule as land-graph readLedger). */
+export function landLedgerRefusedRows(stateRoot: string): RefusedRow[] | string {
   const p = join(stateRoot, 'land-graph', 'ledger.jsonl');
   if (!existsSync(p)) return 'no land ledger on this state root';
   try {
-    const last = new Map<number, { event: string; at: string }>();
+    const last = new Map<number, RefusedRow & { refused: boolean }>();
     for (const l of readFileSync(p, 'utf8').split('\n')) {
       if (!l) continue;
-      let r: { pr?: unknown; event?: unknown; at?: unknown; synthetic?: unknown };
+      let r: { pr?: unknown; event?: unknown; action?: unknown; at?: unknown; synthetic?: unknown; head?: unknown; cls?: unknown; why?: unknown; next?: { owner?: unknown } | null };
       try { r = JSON.parse(l) as typeof r; } catch { continue; }
-      if (r.synthetic || typeof r.pr !== 'number' || typeof r.event !== 'string' || typeof r.at !== 'string') continue;
-      last.set(r.pr, { event: r.event, at: r.at });
+      if (r.synthetic || typeof r.pr !== 'number' || typeof r.event !== 'string' || typeof r.at !== 'string' || !VERDICT_EVENTS.has(r.event)) continue;
+      const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+      last.set(r.pr, { pr: r.pr, at: r.at, head: str(r.head), cls: str(r.cls), why: str(r.why), nextOwner: str(r.next?.owner),
+        refused: r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse') });
     }
-    return [...last.entries()].filter(([, r]) => r.event === 'refused').map(([pr, r]) => ({ id: String(pr), since: r.at }));
+    return [...last.values()].filter(r => r.refused).map(({ refused: _r, ...row }) => row);
   } catch (e) { return `land ledger unreadable: ${String(e).slice(0, 120)}`; }
+}
+
+async function landLedgerRefused(stateRoot: string): Promise<Pending | string> {
+  const rows = landLedgerRefusedRows(stateRoot);
+  return typeof rows === 'string' ? rows : rows.map(r => ({ id: String(r.pr), since: r.at }));
 }
 
 /** `elan-escalation`: missions whose single Elan's captain chose form-organ (kit/elan-organ/escalate.ts) — one JSON line each in

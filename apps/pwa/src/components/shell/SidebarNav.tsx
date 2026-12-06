@@ -18,6 +18,7 @@ import { desktopRailShown } from '../../../../../src/maturity/desktop-menu-tree'
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
 import { shownUtilities, utilityHref } from '../../../../../src/maturity/desktop-utilities';
 import { UTILITY_ICON } from '@/components/utilities/UtilityIcon';
+import { PinnedApps } from '@/components/apps/PinnedApps';
 
 const NAV_ITEMS = SIDEBAR_NAV_ITEMS;
 
@@ -97,7 +98,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
     return (
       <li key={item.href} className="group/nav relative">
         <Link
-          href={item.href as never}
+          href={(item.href === '/apps' ? appsHref(search) : item.href) as never}
           aria-current={active ? 'page' : undefined}
           onClick={() => {
             onNavigate?.();
@@ -133,6 +134,8 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
             />
           )}
         </Link>
+        {/* DESKTOP-APPS-FIND-RUN — the last apps run, pinned under Apps (one click runs again). */}
+        {shell.desktop && !compact && item.href === '/apps' && <PinnedApps onNavigate={onNavigate} />}
         {/* compact rail tooltip — 첫 사용자가 아이콘만 보고
             망설일 때 hover 즉시 label + 한국어 hint 노출.
             native title 도 fallback (key-nav · 모바일 long-press).
@@ -256,4 +259,11 @@ function NavGroup({ label, compact, children }: { label: string; compact: boolea
       <ul className="mt-1 space-y-1">{children}</ul>
     </div>
   );
+}
+
+/** DESKTOP-APPS-FIND-RUN — Apps keeps the project you are in, so Run opens the app in that project's cells. */
+function appsHref(search: string): string {
+  let project: string | null = null;
+  try { project = new URLSearchParams(search).get('project'); } catch { project = null; }
+  return project ? `/apps?project=${encodeURIComponent(project)}` : '/apps';
 }

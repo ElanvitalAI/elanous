@@ -15,6 +15,7 @@
 // session-store layer maps chatId → sessionId so a Telegram or
 // Discord chat keeps its conversation across messages.
 
+import { agyBinPolicy, probeAgyBin } from './agy-bin-policy.js';
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
@@ -44,6 +45,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { createAcpStderrSummarizer } from './stderr-summary.js';
 import { type AcpAuthState } from './acp-v2-shapes.js';
 import { openAcpLink, type AcpLink, type AcpLinkHost, type ForkSessionResponse } from './acp-client-link.js';
+import type { AcpTurnState } from './acp-v1-v2-shim.js';
 import {
   AcpForkSessionUnsupportedError,
   AcpListSessionsUnsupportedError,
@@ -426,6 +428,9 @@ export interface AcpAgentOpts {
   protocolVersions?: readonly number[];
   /** Read-only raw-frame tap (see AcpFrameTap). */
   onFrame?: AcpFrameTap;
+  /** ACP-V1-PEER-V2-SHIM — turn state per session (running · requires_action · idle with stop reason
+   *  and usage), the same on a v2 peer and on a v1 peer seen through the shim. Observers only. */
+  onTurnState?: (sessionId: SessionId, state: AcpTurnState) => void;
 }
 
 /** ACP-V2-NATIVE — a backend shipped as a JS package bin (claude-agent-acp) runs on the runtime
@@ -494,6 +499,9 @@ export class AcpAgent {
   private authMethods: string[] = [];
   private readonly protocolVersions: readonly number[] | undefined;
   private readonly onFrame: AcpFrameTap | undefined;
+  private readonly onTurnState: AcpAgentOpts['onTurnState'];
+  private readonly turnStates = new Map<SessionId, AcpTurnState>();
+  private readonly sessionConfigOptions = new Map<SessionId, SessionConfigOption[]>();
   private negotiated: number | null = null;
 
   constructor(opts: AcpAgentOpts) {
@@ -527,6 +535,7 @@ export class AcpAgent {
     const versions = opts.protocolVersions && opts.protocolVersions.length > 0 ? opts.protocolVersions : this.spec.protocolVersions;
     this.protocolVersions = versions && versions.length > 0 ? [...versions] : undefined;
     this.onFrame = opts.onFrame;
+    this.onTurnState = opts.onTurnState;
   }
 
   /** Protocol version agreed at initialize (null before start()). */
@@ -554,7 +563,9 @@ export class AcpAgent {
     // Resolve the binary via the local node_modules/.bin so we don't
     // depend on the user's PATH containing it. The binary is shipped
     // with the npm package we bundled.
-    const resolvedBin = this.resolveBinPath();
+    const resolvedBin = this.spec.id === 'agy' && !this.hasCustomSpawnChild
+      ? await resolveAgyBinPath(this.spec, { cwd: this.cwd, env: this.env }, agyBinPolicy().timeoutMs, line => this.log(line))
+      : this.resolveBinPath();
     const spawnEvent = {
       backendId: this.spec.id,
       bin: resolvedBin.path,
@@ -696,6 +707,12 @@ export class AcpAgent {
       clientInfo,
       clientCapabilities,
       host: this.linkHost(),
+      // ACP-V1-PEER-V2-SHIM — what a v1 peer needs to look v2: its effort suffixes and its own sign-in check.
+      shim: {
+        ...(this.spec.effortSuffixes ? { effortSuffixes: this.spec.effortSuffixes } : {}),
+        ...(this.spec.authStatus ? { authProbe: () => this.probeVendorAuth() } : {}),
+        ...(this.spec.authStatus?.recheckMs !== undefined ? { authRecheckMs: this.spec.authStatus.recheckMs } : {}),
+      },
       backendId: this.spec.id,
     });
     if (this.proc !== child) { link.close(); throw new Error('acp: subprocess exited during initialize'); }
@@ -771,6 +788,68 @@ export class AcpAgent {
    *  non-null after. Consumers (skill-tool, session-persistence,
    *  background-agent) feature-gate against this instead of re-parsing
    *  the wire response. */
+  /** The initialize answer as the link presents it (v1-shaped; a v1 peer as the shim offers it). */
+  get initializeResult(): Record<string, unknown> | null {
+    return this.connection?.initialize ?? null;
+  }
+
+  /** ACP-V1-PEER-V2-SHIM — turn state of a session (idle when none was reported). */
+  turnState(sessionId: SessionId): AcpTurnState {
+    return this.turnStates.get(sessionId) ?? { state: 'idle' };
+  }
+
+  /** Typed config options of a session (v2 natively · `model`/`effort` built by the shim for a v1 peer). */
+  getSessionConfigOptions(sessionId: SessionId): SessionConfigOption[] {
+    return this.sessionConfigOptions.get(sessionId) ?? [];
+  }
+
+  /** Set one typed config option (`model`, `effort` …).
+   *  SDK 2.x link `setConfigOption` (v2 natively · a v1 peer through the shim). false only when the PEER
+   *  refuses (a JSON-RPC error answer) — logged so the caller shows it (ACP-PARITY-EFFORT metrics).
+   *  Anything else (link without the method, transport death, a bug) throws: never a silent «effort=none».
+   *  The session's options after a successful set are kept for `getSessionConfigOptions`. */
+  async setSessionConfigOption(sessionId: SessionId, configId: string, value: string | boolean): Promise<boolean> {
+    if (!this.connection) throw new Error('AcpAgent not started');
+    let response: { configOptions?: SessionConfigOption[] | null };
+    try {
+      response = await this.connection.setConfigOption(sessionId, configId, value);
+    } catch (error) {
+      if (!isPeerRefusal(error)) throw error;
+      const why = error instanceof Error ? error.message : String(error);
+      this.log(`config option ${configId}=${String(value)} refused by peer (${why})`);
+      debug.log('acp.client', 'config-option-refused', { backend: this.spec.id, configId, value, why }, { level: 'warn' });
+      return false;
+    }
+    const options = Array.isArray(response.configOptions) ? response.configOptions : this.getSessionConfigOptions(sessionId);
+    this.sessionConfigOptions.set(sessionId, options);
+    return true;
+  }
+
+  /** The vendor CLI's own sign-in check (spec.authStatus), run with the same bin and env as the ACP child. */
+  private probeVendorAuth(): Promise<AcpAuthState> {
+    const check = this.spec.authStatus;
+    if (!check) return Promise.resolve('unknown');
+    const bin = this.resolveBinPath().path;
+    return new Promise((resolveState) => {
+      let out = '';
+      let settled = false;
+      const done = (state: AcpAuthState): void => { if (!settled) { settled = true; resolveState(state); } };
+      try {
+        const child = spawn(bin, [...check.args], { cwd: this.cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+        const timer = setTimeout(() => { child.kill('SIGTERM'); done('unknown'); }, 15_000);
+        (timer as { unref?: () => void }).unref?.();
+        child.stdout.on('data', (c: Buffer) => { out += c.toString('utf8'); });
+        child.stderr.on('data', (c: Buffer) => { out += c.toString('utf8'); });
+        child.once('error', () => { clearTimeout(timer); done('unknown'); });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          if (code === 0) done('authenticated');
+          else done(new RegExp(check.signedOutPattern, 'i').test(out) ? 'unauthenticated' : 'unknown');
+        });
+      } catch { done('unknown'); }
+    });
+  }
+
   getCapabilities(): ElanousCapabilities | null {
     return this.peerCapabilities;
   }
@@ -804,12 +883,15 @@ export class AcpAgent {
     if (!this.peerCapabilities?.loadSession) {
       throw new AcpLoadSessionUnsupportedError(this.spec.id);
     }
-    return this.connection.loadSession({
+    const response = await this.connection.loadSession({
       sessionId: req.sessionId,
       cwd: req.cwd ?? this.cwd,
       mcpServers: req.mcpServers ?? [],
       ...(req._meta ? { _meta: req._meta } : {}),
     });
+    if (Array.isArray(response.configOptions)) this.sessionConfigOptions.set(req.sessionId, response.configOptions);
+    else this.sessionConfigOptions.delete(req.sessionId);
+    return response;
   }
 
   /** Resume an existing session without returning its previous messages.
@@ -826,12 +908,15 @@ export class AcpAgent {
       throw new AcpResumeSessionUnsupportedError(this.spec.id);
     }
     debug.log('acp.client', 'session-resume', { sessionId: req.sessionId });
-    return this.connection.resumeSession({
+    const response = await this.connection.resumeSession({
       sessionId: req.sessionId,
       cwd: req.cwd ?? this.cwd,
       mcpServers: req.mcpServers ?? [],
       ...(req._meta ? { _meta: req._meta } : {}),
     });
+    if (Array.isArray(response.configOptions)) this.sessionConfigOptions.set(req.sessionId, response.configOptions);
+    else this.sessionConfigOptions.delete(req.sessionId);
+    return response;
   }
 
   /** Fork an existing session into a distinct session without modifying the
@@ -901,6 +986,7 @@ export class AcpAgent {
       ? claudeModelState(response.configOptions)
       : (response as typeof response & { models?: SessionModelState }).models;
     if (models) this.sessionModels.set(response.sessionId, models);
+    if (Array.isArray(response.configOptions)) this.sessionConfigOptions.set(response.sessionId, response.configOptions);
     this.log(`new session ${response.sessionId}`);
     debug.log('acp.client', 'session-new', { sessionId: response.sessionId });
     return response.sessionId;
@@ -925,24 +1011,6 @@ export class AcpAgent {
       await this.connection.request('session/set_model', { sessionId, modelId });
       const state = this.sessionModels.get(sessionId);
       if (state) this.sessionModels.set(sessionId, { ...state, currentModelId: modelId });
-    }
-  }
-
-  /** ACP-PARITY-EFFORT — set one session config option (effort, mode …) the peer advertised.
-   *  SDK 2.x: the link's `setConfigOption` (v2 `session/set_config_option`; a v1 peer is shimmed by the link).
-   *  False only when the PEER refuses (a JSON-RPC error answer) — logged and returned so the caller shows it.
-   *  Anything else (link without the method, transport death, a bug) throws: never a silent «effort=none». */
-  async setSessionConfigOption(sessionId: SessionId, configId: string, value: string): Promise<boolean> {
-    if (!this.connection) throw new Error('AcpAgent not started');
-    try {
-      await this.connection.setConfigOption(sessionId, configId, value);
-      return true;
-    } catch (error) {
-      if (!isPeerRefusal(error)) throw error;
-      const why = error instanceof Error ? error.message : String(error);
-      this.log(`config option ${configId}=${value} refused by peer (${why})`);
-      debug.log('acp.client', 'config-option-refused', { backend: this.spec.id, configId, value, why }, { level: 'warn' });
-      return false;
     }
   }
 
@@ -1097,6 +1165,8 @@ export class AcpAgent {
    *  does not advertise close, or refuses it, changes nothing. */
   async closeSession(sessionId: SessionId): Promise<boolean> {
     this.sessionModels.delete(sessionId);
+    this.sessionConfigOptions.delete(sessionId);
+    this.turnStates.delete(sessionId);
     if (!this.connection || !this.peerCapabilities?.session.close) return false;
     try { await this.connection.closeSession(sessionId); return true; }
     catch (error) { this.log(`session/close failed (${error instanceof Error ? error.message : String(error)})`); return false; }
@@ -1207,6 +1277,10 @@ export class AcpAgent {
         return { outcome: { outcome: 'selected', optionId } };
       },
 
+      turnState: (sessionId: SessionId, state: AcpTurnState): void => {
+        this.turnStates.set(sessionId, state);
+        try { this.onTurnState?.(sessionId, state); } catch { /* observers never break the turn */ }
+      },
       authState: (state: AcpAuthState): void => {
         debug.log('acp.client', 'auth-state', { backendId: this.spec.id, state });
       },
@@ -1415,6 +1489,61 @@ export function resolveAcpBinPath(
     reason: 'default',
     detail: `ACP binary "${spec.command}" not found in installed node_modules/.bin or PATH`,
   };
+}
+
+export async function resolveAgyBinPath(
+  spec: Pick<AcpBackendSpec, 'id' | 'command' | 'extraBinCandidates'>,
+  opts: ResolveAcpBinPathOpts = {},
+  timeoutMs = agyBinPolicy().timeoutMs,
+  log: (line: string) => void = () => {},
+): Promise<AcpBinResolution> {
+  const skipped = new Set<string>();
+  const held: string[] = [];
+  let otherFailures = 0;
+  let configuredPath = opts.configuredPath !== undefined ? opts.configuredPath : getUserConfig().acp.binaryPaths?.[spec.id] ?? null;
+  let currentSpec = spec;
+  // Every known candidate is probed at once (results land in the probe cache) — several held copies cost one launch
+  // timeout, not one each; the loop below still walks them in policy order.
+  // Probes still running once a candidate is chosen (or all are held) are killed on the way out.
+  const check = opts.checkExecutable ?? defaultCheckExecutable;
+  const home = opts.homedir ?? osHomedir();
+  const leftovers = new AbortController();
+  const started: Promise<unknown>[] = [];
+  const env = opts.env as NodeJS.ProcessEnv | undefined;
+  for (const raw of [...(configuredPath ? [configuredPath] : []), ...(spec.extraBinCandidates ?? [])]) {
+    const candidate = raw.startsWith('~/') ? join(home, raw.slice(2)) : raw;
+    if (isAbsolute(candidate) && check(candidate) === 'executable') started.push(probeAgyBin(candidate, timeoutMs, env, leftovers.signal));
+  }
+  try { while (true) {
+    const r = resolveAcpBinPath(currentSpec, { ...opts, configuredPath, checkExecutable: p => skipped.has(resolve(p)) ? 'missing' : check(p) });
+    if (!r.ok) {
+      if (held.length && !otherFailures && r.status !== 'binary-not-executable') {
+        const error = new Error(`gatekeeper-held: ${held.join(', ')}; launch did not respond within ${timeoutMs}ms; policy remedy: ${agyBinPolicy().remedy}`) as Error & { code: string };
+        error.code = 'AGY_GATEKEEPER_HELD';
+        throw error;
+      }
+      return r;
+    }
+    const path = resolve(r.path);
+    let result = await probeAgyBin(path, timeoutMs, env, leftovers.signal);
+    // Another caller's pick killed the probe we shared — ours is still owed an answer.
+    // A re-probe started here carries our own signal (aborted only after this loop), so this ends.
+    while (result === 'aborted') result = await probeAgyBin(path, timeoutMs, env, leftovers.signal);
+    if (result === 'ok') { log(`agy selected=${path} skipped=${held.join(',') || 'none'}`); return { ...r, path }; }
+    skipped.add(path);
+    if (result === 'gatekeeper-held') {
+      held.push(path);
+      log(`agy skipped=${path} reason=gatekeeper-held (policy launch timeout ${timeoutMs}ms; possible cause; remedy: ${agyBinPolicy().remedy})`);
+    } else { otherFailures++; log(`agy skipped=${path} reason=version-probe-error`); }
+    if (r.status === 'configured') {
+      if (configuredPath) configuredPath = null;
+      else currentSpec = { ...currentSpec, command: 'agy' };
+    }
+  } } finally {
+    // Kill the probes nobody needs now and wait until they are reaped — none outlives this call.
+    leftovers.abort();
+    await Promise.allSettled(started);
+  }
 }
 
 export function chooseAcpPermissionOption(options: PermissionOption[], approved: boolean): string | null {

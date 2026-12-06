@@ -57,7 +57,7 @@ export interface OrgBucketMeterEntry {
 
 export interface EnterpriseBucketMembershipPort {
   membershipForMember(memberId: string, orgId: string): OrgMembershipRecord | null;
-  quotaForOrg(orgId: string): OrgBucketQuota | null;
+  quotaForOrg?(orgId: string): OrgBucketQuota | null;
 }
 
 export interface EnterpriseBucketApiOptions {
@@ -99,6 +99,10 @@ function readSessionToken(request: Request): string | null {
 }
 
 /** Validates and normalizes an object key inside an enterprise bucket (rejects traversal/control chars). */
+export function isEnterpriseBucketPath(path: string): boolean {
+  return parseBucketRoute(path) !== null;
+}
+
 export function validateBucketKey(rawKey: string): string | null {
   let decoded: string;
   try {
@@ -233,7 +237,7 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
   }
 
   function resolveQuota(orgId: string): OrgBucketQuota | null {
-    if (options.membershipPort) return options.membershipPort.quotaForOrg(orgId);
+    if (options.membershipPort?.quotaForOrg) return options.membershipPort.quotaForOrg(orgId);
     const row = db.query(`
       SELECT max_bytes, max_files, max_file_bytes FROM org_bucket_quotas WHERE org_id = ?
     `).get(orgId) as { max_bytes: number; max_files: number; max_file_bytes: number } | null;
@@ -304,8 +308,8 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
 
   async function handle(request: Request): Promise<Response | undefined> {
     const url = new URL(request.url);
-    const parsed = parseBucketRoute(url.pathname);
-    if (!parsed) return undefined;
+    const route = parseBucketRoute(url.pathname);
+    if (!route) return undefined;
 
     const token = readSessionToken(request);
     const now = nowIso();
@@ -314,14 +318,15 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
       return json(401, { error: 'unauthorized' });
     }
 
-    const membership = resolveMembership(member.id, parsed.orgId);
+    const membership = resolveMembership(member.id, route.orgId);
     if (!membership) {
-      return json(403, { error: 'org-forbidden', orgId: parsed.orgId });
+      return json(403, { error: 'org-forbidden', orgId: route.orgId });
     }
     if (membership.status === 'revoked') {
-      return json(403, { error: 'org-membership-revoked', orgId: parsed.orgId });
+      return json(403, { error: 'org-membership-revoked', orgId: route.orgId });
     }
 
+    const parsed = { ...route, orgId: membership.orgId };
     const quota = resolveQuota(parsed.orgId);
     if (!quota) {
       return json(403, { error: 'org-quota-unprovisioned', orgId: parsed.orgId });
@@ -575,6 +580,10 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
     setOrgMembership,
     setOrgQuota,
     usageForOrg,
+    storageForOrg(orgId: string) {
+      const quota = resolveQuota(orgId);
+      return quota ? { usedBytes: usageForOrg(orgId).usedBytes, limitBytes: quota.maxBytes } : null;
+    },
     listMeterEntries,
     close(): void { db.close(); },
   };
@@ -588,18 +597,18 @@ export function createEnterpriseBucketRoute(options: {
   readonly now?: () => Date;
 }) {
   let api: ReturnType<typeof createEnterpriseBucketApi> | undefined;
+  const getApi = () => (api ??= createEnterpriseBucketApi({
+    dbPath: options.dbPath ?? join(nexusRootDir(), 'members', 'enterprise-buckets.sqlite'),
+    memberStore: options.memberStore,
+    ...(options.membershipPort ? { membershipPort: options.membershipPort } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  }));
   return {
     handle(request: Request): Promise<Response | undefined> | undefined {
-      const path = new URL(request.url).pathname;
-      if (!parseBucketRoute(path)) return undefined;
-      api ??= createEnterpriseBucketApi({
-        dbPath: options.dbPath ?? join(nexusRootDir(), 'members', 'enterprise-buckets.sqlite'),
-        memberStore: options.memberStore,
-        ...(options.membershipPort ? { membershipPort: options.membershipPort } : {}),
-        ...(options.now ? { now: options.now } : {}),
-      });
-      return api.handle(request);
+      if (!isEnterpriseBucketPath(new URL(request.url).pathname)) return undefined;
+      return getApi().handle(request);
     },
+    storageForOrg(orgId: string) { return getApi().storageForOrg(orgId); },
     close(): void { api?.close(); api = undefined; },
   };
 }

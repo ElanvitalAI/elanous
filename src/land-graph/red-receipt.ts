@@ -29,7 +29,7 @@ export const MERGE_MAIN_STEP = 'merge-main';
 export const TSC_STEP = 'changed-tsc';
 export const TIMEOUT_EXIT = 124;
 
-export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'other';
+export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'infra-only' | 'other';
 export interface RedVerdict { kind: RedKind; tscTimeout: boolean; focusedRed: boolean; other: string[] }
 
 /** Zero-step pregate launcher/infra failures (no stage ran on the PR — retryable infra, not an author pregate-red). */
@@ -64,12 +64,16 @@ export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   if (!failed.length && isTransientPregateInfraFailure(r.red.failure)) {
     return { kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] };
   }
-  if (failed.length > 0 && failed.every(s => s.name === MERGE_MAIN_STEP)) {
+  const measuredFailures = failed.filter(s => s.name !== 'infra-error');
+  if (failed.length > 0 && measuredFailures.length === 0) {
+    return { kind: 'infra-only', tscTimeout: false, focusedRed: false, other: [] };
+  }
+  if (measuredFailures.length > 0 && measuredFailures.every(s => s.name === MERGE_MAIN_STEP)) {
     return { kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] };
   }
-  const tscTimeout = failed.some(s => s.name === TSC_STEP && s.exit === TIMEOUT_EXIT);
-  const focusedRed = failed.some(s => FOCUSED_STEPS.has(s.name));
-  const other = failed.filter(s => !FOCUSED_STEPS.has(s.name) && !(s.name === TSC_STEP && s.exit === TIMEOUT_EXIT)).map(s => `${s.name}=${s.exit}`);
+  const tscTimeout = measuredFailures.some(s => s.name === TSC_STEP && s.exit === TIMEOUT_EXIT);
+  const focusedRed = measuredFailures.some(s => FOCUSED_STEPS.has(s.name));
+  const other = measuredFailures.filter(s => !FOCUSED_STEPS.has(s.name) && !(s.name === TSC_STEP && s.exit === TIMEOUT_EXIT)).map(s => `${s.name}=${s.exit}`);
   if (!failed.length) other.push(`no failed step recorded${r.red.failure ? ` (${r.red.failure})` : ''}`);
   const kind: RedKind = other.length ? 'other' : tscTimeout ? 'tsc-timeout' : 'focused-only';
   return { kind, tscTimeout, focusedRed, other };
@@ -172,6 +176,15 @@ export const legacyIsolationUnmeasured = (cls: RefusalClass | undefined, why: st
 
 /** Land command output → «tsc preflight unmeasured» (enqueue-tsc-preflight rc 2 = timeout / ssh / no result line). */
 export const tscUnmeasured = (text: string): boolean => /STOP tsc-preflight rc=2\b/.test(text);
+
+/** LAND-REFUSAL-TOPN: the why-tokens of an unmeasured tsc preflight (` · reason=<x> [waited=<n>s] [runner=<…>]` · '' = none) — the
+ *  supervisor's B4 table refines tsc-timeout by them (slots-unmeasured · runner stale = the checker · no-free-slot = the hosts). */
+export function tscUnmeasuredCause(text: string): string {
+  const line = text.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('TSC_PREFLIGHT result=unmeasured')).pop();
+  if (!line) return '';
+  const keep = line.split(/\s+/u).filter((w) => w.startsWith('reason=') || w.startsWith('waited=') || w.startsWith('runner='));
+  return keep.length ? ` · ${keep.join(' ').slice(0, 160)}` : '';
+}
 
 /** RATCHET-UNMEASURED: land command output → «ratchet preflight unmeasured» (enqueue-ratchet-preflight rc 2 = host not allowed ·
  *  bundle copy · ssh · no result line → op-direct-land-v2 `STOP preflight rc=2`). Not a ratchet failure. */

@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/seat/seat-drive-lease.ts
+    count: 1
+    status: registered
+    reason: SEAT-TUI-SINGLETON-PASSIVE — the seat owner's lease beat (one per seat-owner TUI, unref'd, stopped when the TUI closes or the lease is lost). Timing is in seat-drive.yaml beat_seconds.
   - file: src/loop-agent/v5/elan-life.ts
     count: 1
     status: registered

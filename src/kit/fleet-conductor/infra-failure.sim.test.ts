@@ -30,6 +30,21 @@ function deps(ledger: Partial<Ledger>, now: Date, launched: string[] = [], launc
 }
 
 describe('fleet infra failure — no attempt spent', () => {
+  test('observed review and git host faults re-place without spending an attempt', () => {
+    for (const summary of [
+      'review fallback: GLM review is prohibited (openrouter/z-ai/glm-5.3)',
+      'git worktree add failed — error: cannot update ref',
+      'git worktree base sync failed — origin/main unavailable',
+      'salvage push failed: Command failed: git status --porcelain',
+    ]) {
+      const launched: string[] = [];
+      const d = deps({ goals: { A: goal('A', { status: 'autopsy', attempts: 2, host: 'minih', summary }) } }, T0, launched);
+      nodeAutopsy(d);
+      expect(readLedger(d).goals.A).toMatchObject({ status: 'verified', attempts: 2 });
+      expect(nodePlace(d).outcome).toBe('placed');
+      expect(launched).toEqual(['aws2']);
+    }
+  });
   test('policy: the shipped patterns read the real ledger tails · a goal failure is not infra', () => {
     expect(policy.infraFailure.hostCooldownMin).toBe(60);
     expect(policy.infraFailure.requeueMax).toBe(6);
@@ -52,12 +67,13 @@ describe('fleet infra failure — no attempt spent', () => {
     expect(l.goals.A!.attempts).toBe(1);
     expect(l.goals.A!.infraRequeues).toBe(1);
     expect(l.goals.A!.triedHosts).toEqual(['minih']);
-    expect(l.hostHolds).toEqual({ minih: { until: '2026-12-05T01:00:00.000Z', why: 'infra: no space left on device', at: '2026-12-05T00:00:00.000Z' } });
+    expect(l.hostHolds).toEqual({ 'minih': { until: '2026-12-05T01:00:00.000Z', why: 'infra: no space left on device', at: '2026-12-05T00:00:00.000Z' } });
+    expect(l.hostHoldCounts).toEqual({ 'infra: no space left on device': 1 });
     expect(l.goals.B!.cls).not.toBe('infra');
   });
 
   test('place: a held host gets no batch · the hold expires by itself', () => {
-    const hold = { minih: { until: '2026-12-05T01:00:00.000Z', why: 'infra', at: '2026-12-05T00:00:00.000Z' } };
+    const hold = { 'minih': { until: '2026-12-05T01:00:00.000Z', why: 'infra', at: '2026-12-05T00:00:00.000Z' } };
     const launched: string[] = [];
     const d = deps({ goals: { A: goal('A', {}) }, hostHolds: hold }, new Date('2026-12-05T00:30:00Z'), launched);
     expect(nodePlace(d).outcome).toBe('placed');
@@ -82,18 +98,40 @@ describe('fleet infra failure — no attempt spent', () => {
 
   test('revive: carded infra goals → routed with attempts 0 · goal failures stay carded · before→after counts', () => {
     const d = deps({ goals: {
-      A: goal('A', { status: 'carded', attempts: 3, host: 'minih', cls: 'unclassified', summary: '... No space left on device' }),
-      B: goal('B', { status: 'carded', attempts: 3, host: 'minih', summary: 'child-harness spawn: Command failed: git worktree add' }),
+      A: goal('A', { status: 'carded', attempts: 3, host: 'minih', cls: 'unclassified', summary: '... No space left on device', failureHistoryComplete: true, failureHistory: ['... No space left on device'] }),
+      B: goal('B', { status: 'carded', attempts: 3, host: 'minih', summary: 'child-harness spawn: Command failed: git worktree add', failureHistoryComplete: true, failureHistory: ['child-harness spawn: Command failed: git worktree add'] }),
       C: goal('C', { status: 'carded', attempts: 3, host: 'aws2', summary: 'tests failed' }),
       D: goal('D', { status: 'carded', attempts: 0, route: 'human', summary: 'ENOSPC' }),
+      E: goal('E', { status: 'carded', attempts: 3, summary: 'ENOSPC', failureHistoryComplete: true, failureHistory: ['tests failed', 'ENOSPC'] }),
+      F: goal('F', { status: 'carded', attempts: 3, summary: 'ENOSPC' }),
     } }, T0);
     const out = reviveInfraCarded(d);
-    expect(out).toEqual({ outcome: 'revived', before: { carded: 4, routed: 0 }, after: { carded: 2, routed: 2 }, revived: ['A', 'B'] });
+    expect(out).toEqual({ outcome: 'revived', before: { carded: 6, routed: 0 }, after: { carded: 4, routed: 2 }, revived: ['A', 'B'] });
     const l = readLedger(d);
     expect(l.goals.A!.attempts).toBe(0);
     expect(l.goals.A!.goal).toBeUndefined();
     expect(l.goals.A!.revived).toEqual({ at: '2026-12-05T00:00:00.000Z', attempts: 3, cls: 'unclassified', host: 'minih' });
     expect(l.goals.C!.status).toBe('carded');
-    expect(reviveInfraCarded(d)).toEqual({ outcome: 'none', before: { carded: 2, routed: 2 }, after: { carded: 2, routed: 2 }, revived: [] });
+    expect(reviveInfraCarded(d)).toEqual({ outcome: 'none', before: { carded: 4, routed: 2 }, after: { carded: 4, routed: 2 }, revived: [] });
+  });
+
+  test('revive: legacy HQ cards require a parseable, all-infra summary', () => {
+    const hqUnknown = '본부는 unknown gen unknown — 원장 쓰기는 지금 본부로 보내라';
+    const card = { status: 'carded', cls: 'hq-unknown', why: 'hq-unknown · retries spent' } as const;
+    const d = deps({ goals: {
+      'HQ-ONLY': goal('HQ-ONLY', { ...card, failureHistory: null, summary: `HQ-ONLY-1: ${hqUnknown} · HQ-ONLY-2: ${hqUnknown}` }),
+      'HQ-MIXED': goal('HQ-MIXED', { ...card, summary: `HQ-MIXED-1: gate failed · HQ-MIXED-2: ${hqUnknown}` }),
+      'HQ-BARE': goal('HQ-BARE', { ...card, summary: hqUnknown }),
+      'HQ-MALFORMED': goal('HQ-MALFORMED', { ...card, summary: `gate failed · HQ-MALFORMED-2: ${hqUnknown}` }),
+      'HQ-INCOMPLETE': goal('HQ-INCOMPLETE', { ...card, failureHistory: [hqUnknown], failureHistoryComplete: false, summary: `HQ-INCOMPLETE-1: ${hqUnknown}` }),
+      'HQ-EMPTY': goal('HQ-EMPTY', { ...card, failureHistory: [], failureHistoryComplete: true, summary: `HQ-EMPTY-1: ${hqUnknown}` }),
+    } }, T0);
+
+    expect(reviveInfraCarded(d)).toMatchObject({ outcome: 'revived', revived: ['HQ-ONLY'] });
+    const ledger = readLedger(d);
+    expect(ledger.goals['HQ-ONLY']?.status).toBe('routed');
+    for (const id of ['HQ-MIXED', 'HQ-BARE', 'HQ-MALFORMED', 'HQ-INCOMPLETE', 'HQ-EMPTY']) {
+      expect(ledger.goals[id]?.status).toBe('carded');
+    }
   });
 });

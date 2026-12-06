@@ -1,0 +1,64 @@
+# DESKTOP-CELL-LAYOUT-POLICY (대표 12-06 12:5x · 내부 문서 `DESKTOP-SHELL-REDESIGN` §4e) — «everything is a cell».
+# Chat, terminals (claude · codex · agy · eln · shell), the browser and the files are all cells of one layout:
+#   sidebar (Projects first) + ONE focus cell (~55–60% of the content) + a status strip of the other cells (mini previews,
+#   ⚠ needs-you cells float to the top). ⌘⇧G = the grid view (the window width picks the columns).
+# The browser opens into the focus slot; on wide windows it is «dual focus» (the cell that asked for it on the left, the
+# browser on the right). While an agent drives the browser its cell pins left (or to the top of the strip on narrow
+# windows) and goes back when it stops. An empty browser (no page) makes no cell; a popped-out browser (⇧⌘O) leaves the layout.
+# Narrow windows fold cell by cell in `collapse_priority` order (the focus cell is always kept).
+#
+# Every number of that layout lives here — no literals in code. Read by src/maturity/desktop-cell-layout.ts (pure rules:
+# parse + cellLayout + the state moves); the PWA and the sim scenes call it. A malformed file throws, naming the field.
+# Later slices fold graphs/policies/desktop-panels-layout.yaml and desktop-terminal-launchers.yaml into this one file (§4e ⑧).
+version: 1
+cells:
+  # What a cell can be. Every kind gets the same header · close · maximise · move · resize.
+  # app = an app run from the Apps screen (one app, one cell · DESKTOP-APPS-FIND-RUN).
+  kinds: [chat, terminal, browser, files, app]
+  # The layout of a project that never had one: one chat cell (the picker offers the rest).
+  default_cells: [chat]
+  # At most this many cells per project (the picker greys out «New cell» at the limit).
+  max_cells: 9
+  # Where each project's cell layout is remembered on this device (localStorage, one key per project).
+  storage_key: elanous.desktop.cells.v1
+sidebar:
+  width_px: 260
+  # Below this window width the sidebar folds away (a ☰ button brings it back over the cells).
+  hide_below_window_px: 900
+focus:
+  # Share of the content (window minus sidebar) the focus cell takes when there is a strip beside it.
+  ratio: 0.58
+  # The person may drag the focus | strip divider between these shares (the dragged share is remembered per project).
+  min_ratio: 0.4
+  max_ratio: 0.8
+  # The focus cell never gets narrower than this; when it would, the strip becomes a one-line tab bar above it.
+  min_px: 480
+strip:
+  # The strip column's width bounds (px) — a strip narrower than min_px becomes the tab bar.
+  min_px: 220
+  max_px: 1000
+  # One mini cell: its header + preview_lines lines of the cell's latest output (px tall).
+  mini_height_px: 132
+  preview_lines: 3
+  # A folded cell: one line (its header only) — also the tab bar's height.
+  row_height_px: 28
+dual_focus:
+  # From this window width the browser shares the centre with the cell that asked for it (or the agent driving it).
+  min_window_px: 2200
+  # In dual focus the centre (left + right) takes this share of the content; the strip keeps the rest.
+  center_ratio: 0.72
+  # The left (driver) cell's share of the centre; dragged values are clamped to [min, max] and remembered.
+  driver_ratio: 0.42
+  min_driver_ratio: 0.35
+  max_driver_ratio: 0.45
+grid:
+  # ⌘⇧G: the first row whose min_window_px the window reaches sets the columns. 1 column = no grid (focus + strip).
+  # 2560 → 3 × 2 · 1440 → 2 × 2 · ≤ 1024 → focus + strip.
+  columns:
+    - { min_window_px: 2200, columns: 3 }
+    - { min_window_px: 1200, columns: 2 }
+    - { min_window_px: 0, columns: 1 }
+  max_rows: 2
+# Who keeps a mini preview (and a grid slot) first when there is no room for every cell: the focus cell is always kept,
+# then these, in order. Folded cells stay in the strip as one line; a folded chat keeps a one-line input.
+collapse_priority: [attention, terminal, chat, app, browser, files]

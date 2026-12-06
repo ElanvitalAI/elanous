@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: HOT-FILE-SPLIT-SELF-REVIEW-CLI-TEST-9354D5
+    module: src/ux-sim/sim-world/harness/self-review-hot-split.ts

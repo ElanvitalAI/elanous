@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickLand } from '../land-graph/land-graph.js';
@@ -70,9 +71,17 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
   process.env.LAND_GRAPH_GH = fake;
   process.env.GH_REPO = 'acme/widget';
   writeFileSync(json, JSON.stringify(pr));
+  // #42888: the live review hold reads pregate security only from a receipt bound to its SUMMARY digest — a missing dir is
+  // «receipt-security-repair» (wait), which never reaches the stale-revert guard this test counts. Give it a verified clean receipt.
+  const receiptDir = join(nonRepo, 'receipt');
+  mkdirSync(receiptDir);
+  const receiptBytes = JSON.stringify({ pr: pr.number, head: pr.headRefOid, host: 'test', status: 'GREEN', security: { status: 'PASS', candidates: [] } });
+  writeFileSync(join(receiptDir, 'receipt.json'), receiptBytes);
+  writeFileSync(join(receiptDir, 'SUMMARY.json'), JSON.stringify({ pr: pr.number, head: pr.headRefOid, host: 'test', status: 'GREEN',
+    receipt: join(receiptDir, 'receipt.json'), receiptSha256: createHash('sha256').update(receiptBytes).digest('hex') }));
   let guards = 0;
   const d = defaultLandDeps({ stateRoot: nonRepo, mode: 'live', org: { path: org },
-    receipt: () => ({ dir: '/receipt', head: pr.headRefOid, host: 'test', focused: ['x'], rawDir: '/raw' }),
+    receipt: () => ({ dir: receiptDir, head: pr.headRefOid, host: 'test', focused: ['x'], rawDir: '/raw' }),
     olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
     // Keep the pre-merge reread on the fake snapshot, not host-local refs for a real PR number.
     prNow: async n => resolveLandPrNow(n, { repo: { root: null, slug: 'acme/widget' }, stateRoot: join(nonRepo, 'reread') }),

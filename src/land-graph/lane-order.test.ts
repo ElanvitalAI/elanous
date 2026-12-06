@@ -3,13 +3,18 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrInfo } from './land-graph.js';
-import { loadLandPolicy, parseLandPolicy, pinOrder, policyOrder, trainOrderOf } from './lane-order.js';
+import { landOrder as rank, loadLandPolicy, parseLandPolicy, pinOrder, policyOrder, trainOrderOf } from './lane-order.js';
 import { landOrder, orderBasis, type LedgerRow } from './land-graph.js';
 import { agentLandDeps } from '../loop-agent/v3/land-graph-kind.js';
 
 const stewardDeps = (d: Parameters<typeof agentLandDeps>[0], level: 'live' | 'shadow', capture: () => void, pack: Parameters<typeof agentLandDeps>[4]) => agentLandDeps(d, level, 'LAND-STEWARD', capture, pack);
 
 const pr = (n: number, files: string[]): PrInfo => ({ number: n, head: `h${n}`, base: 'main', draft: false, state: 'OPEN', title: `pr ${n}`, author: 'UX', files, headRef: `b${n}`, createdAt: '2026-11-27T05:00:00Z' });
+
+test('the lane-order module owns ranking and the land graph exposes the same function', () => {
+  expect(rank).toBe(landOrder);
+  expect(rank([pr(8, ['a']), pr(2, ['b'])], [], 0).map(p => p.number)).toEqual([8, 2]);
+});
 
 describe('land-steward policy pack — lane order', () => {
   test('the shipped pack parses (mode train · its train keys · no pins)', () => {

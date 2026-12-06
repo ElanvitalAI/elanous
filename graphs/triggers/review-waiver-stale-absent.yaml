@@ -1,0 +1,39 @@
+# REVIEW-WAIVER-OWN-TICK ② (대표 12-06 «90분 동안 아무도 몰랐다») — the review waiver's stale watch.
+# Condition `absent`: land-graph/review-waiver-tick.json not rewritten within run.stale_alarm_min (within_min mirrors it · contract
+# test) → `eln land review-waiver watch` posts ONE channel line on loop:train-manager per stale episode (and one recovery line) ·
+# no mail · KPI review_waiver_decision_age_min (train-manager agent.yaml · liaison-map).
+graph_id: review-waiver-stale-absent
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 리뷰 면제 정지 감시 — 마지막 면제 판정 30분 무갱신 → 기차 매니저 채널 경보 1회 (우편 0)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: {stateRoot}/land-graph/review-waiver-tick.json has not been rewritten within 30 min. The watch re-judges the
+    age from the policy (run.stale_alarm_min) and writes one channel line per stale episode (land-graph/review-waiver-alarm.json).
+  owner: TC
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: review-waiver-stale
+        source: { file: '{stateRoot}/land-graph/review-waiver-tick.json' }
+        within_min: 30
+      cooldown_min: 10
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/review-waiver-alarm.json'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: watch
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: watch, kind: agent, recipe: 'cmd:review-waiver-watch', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: watch, on: outcome, map: { ok: done, fail: failed, error: failed } }

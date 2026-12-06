@@ -1,9 +1,9 @@
 // kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
 import { describe, expect, test } from 'bun:test';
-import { failureReasonFromLog, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
+import { failureReasonFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0 };
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
 const H = 'a'.repeat(40);
 // A decision shaped as decideReviewer builds it for a two-reviewer mix with grok as the one when_blocked fallback.
 const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision => {
@@ -63,7 +63,10 @@ describe('review-loop kit', () => {
     const p = planReviewTick({ ...base, free: 2 });
     expect(p.steps.map(s => `${s.action}:${s.target}:${'reviewer' in s ? s.reviewer : ''}`)).toEqual([`review:11@${H.slice(0, 12)}:claude-acp`, `review:12@${H.slice(0, 12)}:terra`]);
     expect(p.waiting).toBe(2);
-    expect(planReviewTick({ ...base, free: null }).steps.length).toBe(0);
+    expect(p.held.map(h => h.why)).toEqual([`#13 @${H.slice(0, 12)} 미발사: 빈 슬롯 0`, `#14 @${H.slice(0, 12)} 미발사: 빈 슬롯 0`]);
+    const unknown = planReviewTick({ ...base, free: null });
+    expect(unknown.steps.length).toBe(0);
+    expect(unknown.held.map(h => h.why)).toEqual(waits.map(w => `#${w.pr} @${H.slice(0, 12)} 미발사: 리뷰 슬롯 cap 을 읽지 못함`));
   });
 
   // REVIEW-LOOP-CLEAR-STALE: a same-head result with no settle record (no run of this loop owns it) is settled · settled once only ·
@@ -93,5 +96,23 @@ describe('failureReasonFromLog (REVIEW-FAILURE-REASON)', () => {
     expect(failureReasonFromLog('Killed: 9')).toBeNull();
     expect(failureReasonFromLog('{"failureReason":""}')).toBeNull();
     expect(failureReasonFromLog('{"failureReason":"cut off mid')).toBeNull();
+  });
+});
+
+// REVIEW-REFUSAL-NOT-REVIEWER — the 12-06 16:2x run logs (review-loop/runs/*.log), literal.
+describe('refusalFromLog (REVIEW-REFUSAL-NOT-REVIEWER)', () => {
+  const merge = '{"pr":"43016","error":"PR 43016: 델타 리뷰를 고정하지 못했습니다 (main-merge-resolution-unknown).","reviewed":false,"verdict":null,"refusal":"delta-base-invalid","deltaOutcome":"refused","deltaRefusal":"main-merge-resolution-unknown","headCommit":"c6d6c62378356f492a6ecef3e2cf6d8be01b1d3b"}';
+  const cap = '{"pr":"43002","reviewed":false,"refusal":"waiver-needed","failureReason":"waiver-needed","previousRoundCount":5}';
+  test('a refused run names its class · delta refusals carry the delta cause · --full only for delta-base-invalid', () => {
+    expect(refusalFromLog(merge)).toBe('delta-base-invalid:main-merge-resolution-unknown');
+    expect(refusalFromLog(cap)).toBe('waiver-needed');
+    expect(refusalWantsFull(refusalFromLog(merge))).toBe(true);
+    expect(refusalWantsFull(refusalFromLog(cap))).toBe(false);
+    expect(refusalWantsFull(null)).toBe(false);
+  });
+  test('no refusal → null · a reason-less refusal still reads as the failure reason', () => {
+    expect(refusalFromLog('{"pr":"1","failureReason":"ACP handshake timeout (60000ms)"}')).toBeNull();
+    expect(refusalFromLog('')).toBeNull();
+    expect(failureReasonFromLog(merge)).toBe('refused: delta-base-invalid:main-merge-resolution-unknown');
   });
 });

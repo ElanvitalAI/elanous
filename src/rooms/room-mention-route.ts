@@ -95,7 +95,7 @@ export function createRoomRouter(options: RoomRouterOptions): RoomRouter {
   };
 
   const runTurn = async (room: RoomState, agent: RoomAgentAddress, trigger: RoomMessage, feedback?: RoomFeedbackSignal): Promise<void> => {
-    if (disposed) return;
+    if (disposed || !room.agents.has(agent)) return;
     const responder = responderFor(agent);
     const label = roomAgentLabel(policy, agent);
     if (!responder) {

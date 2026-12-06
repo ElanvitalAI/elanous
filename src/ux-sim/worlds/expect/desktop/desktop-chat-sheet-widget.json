@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-SHEET-WIDGET": {
+      "expect": "green",
+      "reason": "A KD booth quote shows as a chat sheet that catches the vendor's wrong total, takes an edit that turns the check green, charts the Amount column, narrows by search and expands into the side panel with the same edits; the event schedule stays a plain table; the same two tables as one .xlsx open as a workbook with Quote and Schedule tabs.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

@@ -237,6 +237,17 @@ test('W6 the body env holds only allowlisted names · an extra name is refused �
   } finally { delete process.env.ELAN_W6_LEAK; }
 });
 
+test('W6b a remote host\'s codex access-only marker reaches the body (policy marker, not a credential) · secrets still dropped', () => {
+  // 12-06 msb1: the marker lived only in ~/.zshenv · the body env dropped it · every capsule's `eln agent` got Codex API 401
+  const run = resolveElanWorkdirContract(facts({ parentEnv: {
+    PATH: '/usr/bin', HOME: '/home/sim', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1', OPENAI_API_KEY: 'sk-leak',
+  } }), POLICY);
+  const body = elanWorkdirBody(run, 'b6b');
+  expect(body.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY).toBe('1');
+  expect(body.env.OPENAI_API_KEY).toBeUndefined();
+  expect(validateElanWorkdirContract(body, { scope: 'body', policy: POLICY, exists: () => false })).toEqual({ ok: true });
+});
+
 test('W7 the task Elan validates the contract at wake, hands it to every organ, records it in the envelope', async () => {
   const lint = lintAgentDir(join(TREE, 'graphs', 'loop-agents', '_templates', 'land-repair-task'), { triggersDir: join(TREE, 'graphs', 'triggers') });
   expect(lint.ok).toBe(true);

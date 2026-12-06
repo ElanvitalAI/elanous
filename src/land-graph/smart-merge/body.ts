@@ -101,6 +101,12 @@ export function readSmartMergeReceipt(landDir: string, pr: number, head: string)
   try { return JSON.parse(readFileSync(join(landDir, 'smart-merge', receiptName(pr, head)), 'utf8')) as SmartMergeReceipt; } catch { return null; }
 }
 
+export function readGreenSmartMergeParent(landDir: string, pr: number, head: string): string | null {
+  const sm = readSmartMergeReceipt(landDir, pr, head);
+  return sm?.pr === pr && sm.headAfter === head && sm.verify?.checks === 'green' && /^[a-f0-9]{40}$/.test(sm.headBefore)
+    ? sm.headBefore : null;
+}
+
 const fileKey = (f: string) => f.replace(/[^A-Za-z0-9._-]/g, '_');
 
 /** Per-file lock (hot-file serialization) · exclusive create · a lock of a dead pid or past ttl is taken over. */

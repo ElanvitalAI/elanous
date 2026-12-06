@@ -76,6 +76,8 @@ export interface Car {
   pathRefusals?: number;
   /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: intake found no clearing review of this head (land-review-hold.yaml) — the review node runs one. */
   reviewRequired?: boolean;
+  /** LAND-TRAIN-BATCH-RESTORE: a stacked child released with its parent (queue note stack-parent:#N) — rides right behind it. */
+  stackParent?: number;
 }
 
 export const touchesHub = (car: Car, policy: LandTrainPolicy): boolean =>
@@ -110,7 +112,7 @@ export function carRisk(car: Car, policy: LandTrainPolicy): number {
   return Math.min(r.ceil, Math.max(r.floor, Math.round(p * 1000) / 1000));
 }
 
-export type Deferred = { pr: number; reason: 'overlap' | 'files-unknown' | 'size' | 'class'; with?: number[] };
+export type Deferred = { pr: number; reason: 'overlap' | 'files-unknown' | 'size' | 'class' | 'stack'; with?: number[] };
 
 /**
  * The next train from the queue (queue order = landing order). planTrain (src/self-implement/merge-train.ts) drops cars whose
@@ -120,7 +122,17 @@ export type Deferred = { pr: number; reason: 'overlap' | 'files-unknown' | 'size
  */
 export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { train: Car[]; deferred: Deferred[]; pGreen: number; cls: CarClass | null } {
   const byPr = new Map(queue.map((c) => [c.pr, c]));
-  const candidates: TrainCandidate[] = queue.map((c) => (c.files ? { number: c.pr, head: c.head, files: c.files } : { number: c.pr, head: c.head, filesUnmeasured: true }));
+  // A stacked child carries its parent's changes too (its diff to main includes them): when its parent is earlier in this queue, the
+  // parent's files are not an overlap of the child — the child rides right behind it (build merges heads in order · child ⊇ parent).
+  const ownFiles = (c: Car): string[] | null => {
+    if (!c.files || c.stackParent === undefined) return c.files;
+    const parent = queue.slice(0, queue.indexOf(c)).find((x) => x.pr === c.stackParent);
+    const inherited = new Set(parent ? [...(parent.files ?? []), ...(ownFilesOf.get(parent.pr) ?? [])] : []);
+    return c.files.filter((f) => !inherited.has(f));
+  };
+  const ownFilesOf = new Map<number, string[]>();
+  for (const c of queue) if (c.files) ownFilesOf.set(c.pr, c.files);
+  const candidates: TrainCandidate[] = queue.map((c) => { const f = ownFiles(c); return f ? { number: c.pr, head: c.head, files: f } : { number: c.pr, head: c.head, filesUnmeasured: true }; });
   // planTrain only separates overlaps here (no size cap: a class-deferred car must not take a seat); the class cap and the adaptive
   // size below decide how many ride.
   const planned = planTrain(candidates, { maxBatch: Math.max(1, candidates.length) });
@@ -131,6 +143,8 @@ export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { 
   let cap = 0;
   for (const c of planned.batch) {
     const car = byPr.get(c.number)!;
+    // a stacked child whose parent is in this queue rides only if its parent rides (its parent-file exemption depends on it)
+    if (car.stackParent !== undefined && byPr.has(car.stackParent) && !train.some((t) => t.pr === car.stackParent)) { deferred.push({ pr: car.pr, reason: 'stack', with: [car.stackParent] }); continue; }
     const p = carRisk(car, policy);
     const k = carClass(car, policy);
     if (train.length === 0) { cls = k; cap = classMaxCars(k, policy); train.push(car); pGreen *= p; continue; }

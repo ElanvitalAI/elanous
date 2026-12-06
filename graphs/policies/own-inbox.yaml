@@ -1,0 +1,15 @@
+# The own-inbox door's knobs — the ONE rule every carded loop agent's tick reads (DSP-INBOX-BACKLOG-38 · P0).
+# Read by src/loop-agent/own-inbox.ts (answerOwnInbox · answerBundled · pendingOwnMail): COS, DSP, TRAIN-MANAGER,
+# RUN-DOCTOR, RELEASE-ROCKET all ride this door.
+# S: 38 unanswered assignment-request mails sat in DSP's inbox (oldest 183 min) — the door answered per MAIL at ≤5/tick,
+#    so one hand with several pending mails ate the whole tick's budget and the backlog never drained.
+# A: the cap bounds BUNDLED REPLIES (senders) per tick, not mails — every unanswered mail from ONE sender takes ONE voice
+#    turn and ONE reply that lists each item (reply_to the sender's oldest). The fetch window is the whole pending window
+#    the door groups per sender (the SQL LIMIT) — a 38-mail backlog drains in one tick.
+#    Missing / unreadable / malformed file = the fail-closed row in the door (the same values as below), never a crash.
+version: 1
+
+# Bundled replies (senders) per tick — was 5 answers per mail (the v2 shell)
+max_bundled_replies_per_tick: 12
+# The pending window the door fetches before grouping per sender (the SQL LIMIT)
+pending_fetch_max: 40

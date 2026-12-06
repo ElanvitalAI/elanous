@@ -186,7 +186,7 @@ export function createNextTuiBackgroundBridge(sessionId: string, bufferedCount: 
     .watchShellLineFrames(sessionId, globalTaskNotificationQueue, (frame) => { process.stderr.write(frame); });
   const onTaskStop = (message: unknown): void => {
     if (!message || typeof message !== 'object') return;
-    const request = message as { type?: unknown; sessionId?: unknown; taskId?: unknown };
+    const request = message as { type?: unknown; sessionId?: unknown; taskId?: unknown; reason?: unknown };
     if (request.type !== 'elanous.next-tui.task-stop' || request.sessionId !== sessionId || typeof request.taskId !== 'string') return;
     const known = backgroundTaskIds.has(request.taskId) ? globalAgentRegistry.get(request.taskId) : undefined;
     const verdict = judgeStop({
@@ -198,6 +198,10 @@ export function createNextTuiBackgroundBridge(sessionId: string, bufferedCount: 
       requester: sessionId,
     });
     if (verdict.stopped && known) globalAgentRegistry.abort(known.id);
+    // ONE-STOP-DOOR (WORKER-UNIFY §2-7) — the TUI's stop leaves the same ledger row as every other door.
+    (require('../agent/stop-request.js') as typeof import('../agent/stop-request.js')).recordStop({ who: `tui:${sessionId}`,
+      reason: typeof request.reason === 'string' && request.reason ? request.reason : 'task-stop',
+      target: { kind: 'task', id: request.taskId, target: `task:${request.taskId}` } }, verdict);
     emit();
   };
   process.on('message', onTaskStop);
@@ -816,7 +820,8 @@ export function buildReplTools(options: {
       // REPL's own table first, then mail tools and the session runtime (Agent and the native families) as the fallback.
       const { dispatchThroughToolDoor } = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
       return await dispatchThroughToolDoor({ scope: 'repl', surface: 'tui-next', table: dispatchByName, name, args,
-        ...(dctx?.signal ? { signal: dctx.signal } : {}), fallback: async () => {
+        ...(dctx?.signal ? { signal: dctx.signal } : {}),
+        fallback: async () => {
         if (isReplMessageTool(name)) return await dispatchReplMessageTool(name, coordinator && name === 'MsgList' ? coordinatorMsgListArgs(args) : args);
         return await sr.dispatchSessionRuntimeTool(name, args, {
           // ELN-CAPSULE-COMPLETION-SCOPED ①: background Agent receipts carry this session (was unscoped → any session drained them).
@@ -850,11 +855,17 @@ export function buildReplTools(options: {
                 ? dispatch(toolName, toolArgs) : child.dispatch(toolName, toolArgs),
             };
           },
-          getToolRuntime: () => undefined,
-          dispatchToolRuntime: async (n) => ({ error: `runtime unavailable in REPL: ${n}` }),
+          // ONE-TOOL-DISPATCH (§2-4) — a registered ToolRuntime runs through dispatchToolByName (was `() => undefined`).
+          ...(require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js')).registryRuntimeDeps('tui', () => callSignal),
           dispatchPluginTool: async (toolName, toolArgs, toolSignal) => {
             const routed = await pluginBridge.dispatchPluginTool(toolName, toolArgs, combineSignals(callSignal, toolSignal));
             declineGuard.observe(routed);
+            // ONE-TOOL-DISPATCH (§2-4) — the end of the chain: a name no plugin, catalog or runtime holds gets the ONE
+            // unknown-tool answer (same as skills · continuation). A structured plugin failure (code · instruction) keeps its fields.
+            if (!routed.ok && Object.keys(routed).every((k) => k === 'ok' || k === 'error') && !pluginBridge.hostTools.some((t) => t.name === toolName)) {
+              const registry = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
+              if (!registry.isRegistryKnownTool(toolName)) return { ok: false as const, ...registry.unknownToolError(toolName, 'repl', specs.map((s) => s.name)) };
+            }
             if (!routed.ok) return routed;
             if (toolName === 'brief_today') {
               const handlerRef = pluginBridge.hostTools.find(tool => tool.name === toolName)?.handlerRef;

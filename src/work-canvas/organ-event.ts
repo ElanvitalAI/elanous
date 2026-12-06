@@ -51,7 +51,10 @@ export function normalizeOrganEvent(raw: unknown, organ: string, seq: number, no
   if (typeof type !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(type)) return { error: 'type must be a dotted word' };
   const at = typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)) ? r.at : now.toISOString();
   const gen = typeof r.gen === 'number' && Number.isSafeInteger(r.gen) && r.gen > 0 ? r.gen : 1;
-  const { kind: _kind, ...rest } = r;
+  // `kind` is the type's old name only when there is no `type`; next to a type it is the line's own field (signal.sent kind
+  // steer · stop · door-refused — ELAN-STAGE-LIVE-RUN: the store dropped it and the stage lost what the signal was)
+  const { kind: _kind, ...without } = r;
+  const rest = r.type !== undefined ? r : without;
   return { event: { ...rest, ...askFields(type, r), v: 1, seq, at, organ, gen, type: type === 'human.answered' ? 'human.replied' : type } as OrganEvent };
 }
 

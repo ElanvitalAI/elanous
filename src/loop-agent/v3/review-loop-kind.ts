@@ -25,7 +25,7 @@ import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  failureReasonFromLog, judgeRequestWaits, mergeWaits, overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
+  failureReasonFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
@@ -46,6 +46,11 @@ export interface ReviewLoopDeps {
   /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the review ledger (kit/review-loop judgeRequestWaits) ·
    *  absent = none (old deps). */
   judgeRequests?(): ReviewWait[];
+  /** TRAIN-REVIEW-SELF-DISPATCH: the land train's requests in the review ledger (kit/review-loop trainRequestWaits) · absent = none. */
+  trainRequests?(nowMs: number, maxAgeMin: number): ReviewWait[];
+  /** TRAIN-REVIEW-SELF-DISPATCH: why the review door refuses this head over its round cap with no OP allow-list grant (the door's own
+   *  breaker lock names this head ⊕ the PR is not on the OP list) · null = it would run · absent = not read (old deps). */
+  overCap?(pr: number, head: string): string | null;
   /** JUD-KINGDOM-LOOP-TAKEOVER: the PR author's model families (review-mix.yaml independence.author_signals over the head branch ·
    *  commit messages) · [] = no signal (unknown author) · null = the lookup failed → that PR waits for the next tick (fail closed) ·
    *  absent = independence not read (old deps). */
@@ -57,7 +62,7 @@ export interface ReviewLoopDeps {
   alive(pid: number): boolean;
   logTail(path: string): string;
   /** Acquire one slot and start the review detached · the slot token and child pid, or why not. */
-  start(pr: number, head: string, reviewer: Reviewer, log: string, opts?: { scope?: string; authorFamilies?: readonly string[] }): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
+  start(pr: number, head: string, reviewer: Reviewer, log: string, opts?: { scope?: string; authorFamilies?: readonly string[]; full?: boolean }): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
   /** Release a slot (outcome recorded by the ledger). */
   release(token: string | null, outcome: Record<string, unknown>): void;
   /** Keep a running review's slot fresh (the ledger reclaims a holder silent for 15 min). */
@@ -95,9 +100,12 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     // read on their own: a land-ledger outage does not stop security judgments already in the review ledger
     let judgeWaits: ReviewWait[] = [];
     try { judgeWaits = deps.judgeRequests?.() ?? []; } catch { judgeWaits = []; }
-    if (!rows && !judgeWaits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
+    // TRAIN-REVIEW-SELF-DISPATCH: the land train's held security-4 heads (review ledger · via land-train) join the same queue
+    let trainWaits: ReviewWait[] = [];
+    try { trainWaits = deps.trainRequests?.(ctx.now.getTime(), policy.trainRequestMaxAgeMin) ?? []; } catch { trainWaits = []; }
+    if (!rows && !judgeWaits.length && !trainWaits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
     const landWaits = rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [];
-    waits = mergeWaits(landWaits, judgeWaits);
+    waits = mergeWaits(mergeWaits(landWaits, judgeWaits), trainWaits);
     // REVIEW-STAGE-ONE-LEDGER: record requested PR×head entries in the ONE review stage ledger (owner = REVIEW-LOOP).
     try {
       const rio = liveReviewIo(env.stateRoot);
@@ -127,7 +135,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)) && !unread.includes(w.pr));
     const planWaits = waits.filter(w => !unread.includes(w.pr) && !badResult.includes(w));
     const plan = planReviewTick({ waits: planWaits, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free,
-      decide: pr => pickReviewer(deps.decide(pr, families(pr)), overloaded), policy });
+      decide: pr => pickReviewer(deps.decide(pr, families(pr)), overloaded), policy,
+      ...(deps.overCap ? { overCap: (pr: number, head: string) => { try { return deps.overCap!(pr, head); } catch { return null; } } } : {}) });
     if (unread.length) plan.lines.push(`작성자 계열 조회 실패 → 이번 틱 보류(독립성 fail closed): ${unread.map(n => `#${n}`).join(' ')}`);
     if (badResult.length) plan.lines.push(`리뷰 결과 읽기 실패 → 정리·재리뷰 보류: ${badResult.map(w => `#${w.pr} @${w.head.slice(0, 12)} (${(unreadableResults.get(runKey(w.pr, w.head)) ?? '').slice(0, 80)})`).join(' · ')}`);
     authorFamiliesOf = families;
@@ -136,11 +145,16 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     st.kpi = { review_waiting: plan.waiting + unread.length + badResult.length, running, cap: free === null ? null : free + running };
     for (const inc of plan.incidents) st.incidents.push(inc.key.replace(/^review-loop:no-result:/u, ''));
     writeReviewLoopState(home, st);
-    const subjects: Subject[] = steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) }));
+    const subjects: Subject[] = [
+      ...steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) })),
+      ...plan.held.map(h => ({ id: h.target, kind: 'hold', summary: h.why.slice(0, 160) })),
+      ...unread.map(pr => ({ id: `#${pr}`, kind: 'hold', summary: `작성자 계열 조회 실패 → 이번 틱 보류` })),
+      ...badResult.map(w => ({ id: runKey(w.pr, w.head), kind: 'hold', summary: `리뷰 결과 읽기 실패 → 정리·재리뷰 보류` })),
+    ];
     return {
       kpi: plan.waiting + unread.length + badResult.length, subjects,
       facts: [
-        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         ...plan.lines.slice(0, 8),
       ],
       ...(plan.incidents.length ? { incidents: plan.incidents.map(x => ({ key: x.key, owner: env.card.supervisor, detail: x.detail, severity: 'P2', refs: [x.key] })) } : {}),
@@ -182,11 +196,13 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         mkdirSync(join(home, 'runs'), { recursive: true });
         const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
         const fams = authorFamiliesOf(s.pr);
-        const r = deps.start(s.pr, s.head, s.reviewer, log, { ...(s.scope ? { scope: s.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}) });
+        // REVIEW-REFUSAL-NOT-REVIEWER: the last run of this head was refused delta-base-invalid → this one runs --full
+        const full = (readReviewLoopState(home).fullNext ?? []).includes(target);
+        const r = deps.start(s.pr, s.head, s.reviewer, log, { ...(s.scope ? { scope: s.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
         if (!r.ok) return { ok: true, line: `#${s.pr} 리뷰 시작 안 함 — ${r.why} (다음 틱)` };
         st = readReviewLoopState(home);
         const attempt = (st.retries[target] ?? 0) + 1;
-        st.runs.push({ pr: s.pr, head: s.head, reviewer: s.reviewer, token: r.token, pid: r.pid, startedAt: ctx.now.toISOString(), attempt, log, ...(s.scope ? { scope: s.scope } : {}) });
+        st.runs.push({ pr: s.pr, head: s.head, reviewer: s.reviewer, token: r.token, pid: r.pid, startedAt: ctx.now.toISOString(), attempt, log, ...(s.scope ? { scope: s.scope } : {}), ...(full ? { full: true } : {}) });
         st.picks.push({ at: ctx.now.toISOString(), pr: s.pr, reviewer: s.reviewer });
         writeReviewLoopState(home, st);
         // REVIEW-STAGE-ONE-LEDGER: record assigned → running in the ONE review stage ledger.
@@ -237,16 +253,37 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           line = `#${run.pr} ${run.reviewer} 과부하 ${prev + 1}회 연속`;
         } else {
           st.retries[target] = (st.retries[target] ?? 0) + 1;
+          const tail = s.state === 'failed' ? deps.logTail(run.log) : '';
+          const refused = s.state === 'failed' ? refusalFromLog(tail) : null;
           try {
             const rio = liveReviewIo(env.stateRoot);
             // REVIEW-FAILURE-REASON: the run's own failureReason (not the bare state) so the ledger tells login from handshake from timeout
-            const cause = s.state === 'failed' ? failureReasonFromLog(deps.logTail(run.log)) : null;
-            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: run.reviewer, reviewed: false, verdict: null, failed: true, failureReason: cause ? `${s.state}: ${cause}` : s.state }, ctx.now);
+            const cause = s.state === 'failed' ? failureReasonFromLog(tail) : null;
+            // REVIEW-REFUSAL-NOT-REVIEWER: a refusal is the PR's state — the row carries `refused` and the failure streak skips it
+            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: run.reviewer, reviewed: false, verdict: null, failed: true, failureReason: cause ? `${s.state}: ${cause}` : s.state, ...(refused ? { refused } : {}) }, ctx.now);
           } catch { /* fail-soft */ }
-          line = `#${run.pr} ${run.reviewer} 결과 없음(${s.state}) · 재시도 집계 ${st.retries[target]}`;
+          const fullNext = (st.fullNext ?? []).filter(k => k !== target);
+          st.fullNext = (refusalWantsFull(refused) && !run.full ? [...fullNext, target] : fullNext).slice(-200);
+          line = refused
+            ? `#${run.pr} ${run.reviewer} 리뷰 거부(${refused}) — PR 상태 · 리뷰어 실패 아님${st.fullNext.includes(target) ? ' · 다음 실행 --full' : ''} · 재시도 집계 ${st.retries[target]}`
+            : `#${run.pr} ${run.reviewer} 결과 없음(${s.state}) · 재시도 집계 ${st.retries[target]}`;
         }
         writeReviewLoopState(home, st);
         return { ok: true, line };
+      },
+    },
+    'over-cap-note': {
+      describe: '리뷰 문이 r5 상한으로 거절하는 head(OP 허용 목록 밖) — 리뷰를 보내지 않고 L0(OP)에 한 줄 · PR head 당 1회',
+      run: (target): ActionResult => {
+        const s = stepOf('over-cap-note', target);
+        if (!s) return { ok: false, line: `${target}: 방금 판정의 상한 줄이 아니다` };
+        const body = `[리뷰 루프 → ${env.card.supervisor} · 리뷰 상한] #${s.pr} @${s.head.slice(0, 12)} — ${s.why} · 리뷰를 보내지 않았다 · 풀기: OP traffic.json reviewOverCapAllow 에 #${s.pr} ⊕ --over-cap-reason · 또는 OP waiver`;
+        const id = deps.post(`${env.card.id}:over-cap:${target}`, env.card.supervisor, body, 'info');
+        if (id === false) return { ok: false, line: `${env.card.supervisor} 우편 실패` };
+        st = readReviewLoopState(home);
+        st.overCapNoted = [...(st.overCapNoted ?? []).filter(k => k !== target), target].slice(-200);
+        writeReviewLoopState(home, st);
+        return { ok: true, line: `#${s.pr} 상한 줄 → ${env.card.supervisor} ${id === null ? '이미 있음' : `#${id}`}`, ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}) };
       },
     },
     'waiver-card': {
@@ -376,6 +413,24 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       const { projectReviewLedger } = require('../../kit/stage-ledger/review.js') as typeof import('../../kit/stage-ledger/review.js');
       return judgeRequestWaits(projectReviewLedger(read.rows));
     },
+    trainRequests(nowMs, maxAgeMin) {
+      const rio = liveReviewIo(env.stateRoot);
+      if (!rio) return [];
+      const read = rio.store.read();
+      if (!read.ok) return [];
+      const { projectReviewLedger } = require('../../kit/stage-ledger/review.js') as typeof import('../../kit/stage-ledger/review.js');
+      return trainRequestWaits(projectReviewLedger(read.rows), nowMs, maxAgeMin);
+    },
+    overCap(pr, head) {
+      // The review door's own word (self-review-cli writes review-loop-breaker-<PR>.json when it refuses a head over r5) ⊕ the OP list
+      // it reads (traffic.json reviewOverCapAllow) — no second count of review rounds here.
+      let lock: { head?: unknown; reason?: unknown } | null;
+      try { lock = JSON.parse(readFileSync(join(resultsDir(), `review-loop-breaker-${pr}.json`), 'utf8')) as { head?: unknown; reason?: unknown } | null; } catch { return null; }
+      if (!lock || lock.reason !== 'review-cap-exceeded' || typeof lock.head !== 'string' || lock.head.toLowerCase() !== head.toLowerCase()) return null;
+      const { readOpReviewOverCapAllow } = require('../../agent-substrate/self-review-cli.js') as typeof import('../../agent-substrate/self-review-cli.js');
+      if (readOpReviewOverCapAllow()?.includes(pr)) return null;
+      return 'r5 리뷰 상한 초과 · OP 허용 목록(traffic.json reviewOverCapAllow) 밖';
+    },
     authorFamilies(pr, head) {
       // One `gh pr view` per PR×head (gh door), cached under the agent home — a later head (another hand's commits) is read again.
       // A failed read or an unreadable policy = null → the loop holds that PR this tick (fail closed), never «unknown author».
@@ -427,6 +482,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       try {
         const policy = loadReviewMixPolicy();
         args = selfReviewArgsFor({ engine: policy.reviewers[reviewer].engine, model: reviewerModel(reviewer, policy) } as Parameters<typeof selfReviewArgsFor>[0]);
+        if (opts?.full) args = [...args, '--full'];
         if (reviewer === 'claude-acp') extraEnv = { ...this.decide(pr, opts?.authorFamilies).env };
         // JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment carries the judge-standards instruction (security4.review_request.context)
         if (opts?.scope === 'security-4') {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CAPACITY-AUTOSCALE": {
+      "expect": "red",
+      "reason": "The land graph reports ready backlog, but the guardian slot planner ignores it when capacity-wait decisions are absent.",
+      "redReason": "authoritative ready backlog does not drive guardian slot scaling"
+    }
+  }
+}

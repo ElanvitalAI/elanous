@@ -17,7 +17,11 @@ targets:
 # The window ends by itself at `until` (one `expired` row · normal rules) or `eln pulse fast --stop`.
 fast:
   lane_headroom_policy: host_load_per_cpu_max   # graphs/loop-agents/guardian/agent.yaml key (1.0 = load ÷ ncpu at the overload line)
-  review_per_reviewer_slots: 6                  # Source: stage-slots.yaml review per_reviewer_slots 4 × 1.5 (one more review in flight per 2)
+  # REVIEW-CAPACITY-0300 (12-07 02:5x P0 · Claude OP 직권 정책값): review is the only landing bottleneck — waiting 82 · cap 12 (2 × 6) full ·
+  # wait per slot 7.75 (target ≤ 2) · 37 reviews/h. Room measured 02:56: codex 3 accounts 12–56 % weekly · Claude default 21 % weekly ·
+  # review hosts msb1 0.40/cpu (cap 16) · minim5 · minih · mbp (POOL-CAPS review_cap sum 37). One step to 10 per half (20 in all);
+  # supervision unchanged: an overload surge (loss_rate_abort) still shrinks it · the window still ends by itself.
+  review_per_reviewer_slots: 10                 # Source: #43311 12-07 02:56 measurement above (was 6 = stage-slots per_reviewer_slots 4 × 1.5)
   loss_rate_abort: 0.6                          # Source: 2 × stage-slots.yaml land conflict_rate_down 0.3 — a surge, not noise
   default_window_min: 120                       # Source: one rail period (2 h · 대표 11-27 레일 2시간 정규)
   max_window_min: 480                           # Source: one work shift — a forgotten window still ends the same day

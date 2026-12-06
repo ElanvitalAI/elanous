@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NEW-PROJECT": {
+      "expect": "green",
+      "reason": "With no project yet, Move to project offers nothing; a name only makes <root>/Elanous/<name> through the real POST /v1/projects and the page goes to that project with a fresh chat; the same name again is refused with the folder's path and «Open it» reuses the same project; an existing folder from the picker becomes a project once; a cancelled picker asks nothing and a bad name is refused before any request; Move to project changes the chat's projectId (to a project, back to No project) and a missing project changes nothing.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

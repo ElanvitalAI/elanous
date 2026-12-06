@@ -25,8 +25,34 @@ import type { VoiceMessage } from './runtime.js';
 
 /** Mail older than this is not answered by the door (a stale question is the L0's). */
 export const OWN_INBOX_LOOKBACK_MS = 6 * 3_600_000; // not-policy: the door's window, unchanged from the v2 shell (live.ts mailInbox)
-/** Answers per tick (the voice is one LLM turn each). */
-export const OWN_INBOX_MAX_PER_TICK = 5; // not-policy: unchanged from the v2 shell
+/** The own-inbox door's knobs — ONE policy pack, `graphs/policies/own-inbox.yaml` (YAML-first · DSP-INBOX-BACKLOG-38:
+ *  the cap bounds BUNDLED REPLIES — senders — per tick, not mails; the fetch window is the whole pending window the
+ *  door groups per sender). Every carded loop agent's tick reads this door (COS · DSP · TRAIN-MANAGER · RUN-DOCTOR · RELEASE-ROCKET). */
+export interface OwnInboxPolicy {
+  /** Bundled replies per tick — one per sender; the voice is one LLM turn per bundled reply (was 5 answers/tick, per mail —
+   *  one hand with many pending mails ate the whole tick's budget and left 38 unanswered, oldest 183 min). */
+  readonly maxBundledRepliesPerTick: number;
+  /** The pending window the door fetches before grouping per sender (the SQL LIMIT — the backlog one tick drains). */
+  readonly pendingFetchMax: number;
+}
+/** Fail-closed row — the SAME values as `graphs/policies/own-inbox.yaml` (a missing/unreadable/malformed pack never crashes the door). */
+const OWN_INBOX_FAIL_CLOSED: OwnInboxPolicy = { maxBundledRepliesPerTick: 12, pendingFetchMax: 40 };
+export const ownInboxPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'own-inbox.yaml');
+/** Pure: parse the own-inbox policy pack — a malformed knob throws, no silent default (DSP-INBOX-BACKLOG-38 · YAML-SYSTEM). */
+export function parseOwnInboxPolicy(text: string): OwnInboxPolicy {
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; max_bundled_replies_per_tick?: unknown; pending_fetch_max?: unknown };
+  if (y.version !== 1) throw new Error(`own-inbox policy pack: version must be 1 (got ${JSON.stringify(y.version)})`);
+  const knob = (v: unknown, key: string): number => {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`own-inbox policy pack: ${key} must be a positive integer (got ${JSON.stringify(v)})`);
+    return v;
+  };
+  return { maxBundledRepliesPerTick: knob(y.max_bundled_replies_per_tick, 'max_bundled_replies_per_tick'), pendingFetchMax: knob(y.pending_fetch_max, 'pending_fetch_max') };
+}
+/** Live: the door's knobs from `graphs/policies/own-inbox.yaml`, read fresh per tick; any failure (missing · unreadable ·
+ *  malformed) fails closed to OWN_INBOX_FAIL_CLOSED — the same values as the pack — so the door never throws. */
+export function loadOwnInboxPolicy(path = ownInboxPolicyPath()): OwnInboxPolicy {
+  try { return parseOwnInboxPolicy(readFileSync(path, 'utf8')); } catch { return OWN_INBOX_FAIL_CLOSED; }
+}
 /** One reply line at most this long (tabs: 287–559 chars on average · LOOP-TAB-PARITY ⓓ). */
 export const OWN_INBOX_REPLY_MAX = 700; // not-policy: a display bound
 
@@ -69,13 +95,15 @@ const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request
  *  and not a tab's `reply` to an outbound message sent by `address` (prevents reply ping-pong; those are marked seen by `ackInboundReplies`). Pure read.
  *  LOOP-TAB-PARITY step 2 (SLA): questions first, newest first — a backlog never starves a fresh question (11-30: JUDGE-BUTLER read
  *  oldest-first and answered 0 of 131 questions inside 15 min); what falls out of the window is folded by `foldOwnBacklog`. */
-export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = OWN_INBOX_MAX_PER_TICK): Message[] {
+export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick): Message[] {
   const rows = store.db.query(`SELECT id FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
-    AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id) ORDER BY CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT 40`)
-    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, address) as Array<{ id: number }>;
+    AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)
+    AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = ?) -- DSP-INBOX-BACKLOG-38: seen (= acked — answered inside a same-hand bundle) is not pending
+    ORDER BY CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT ?`)
+    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, address, address, max) as Array<{ id: number }>;
   return rows.map(r => store.getMessage(r.id)).filter((m): m is Message => !!m && !isHand(m) && !isDoorRow(m)).slice(0, max);
 }
 
@@ -115,54 +143,121 @@ const receipt = (store: MsgStore, id: number, recipient: string, state: 'deliver
   try { return store.recordReceipt({ messageId: id, recipient, state, source: 'loop-agent' }).recorded; } catch { return false; }
 };
 
-/** Answer the agent's own inbox once (≤ max per tick). Never throws. */
+/** Answer the agent's own inbox once (≤ max bundled replies per tick — one per sender). Never throws.
+ *  DSP-INBOX-BACKLOG-38: same-hand bundling — every unanswered mail from ONE sender takes ONE voice turn and ONE
+ *  reply that lists each item (reply_to the sender's oldest), so one hand cannot eat the whole per-tick budget. */
 export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   const out: OwnInboxReport = { read: 0, answered: 0, seen: 0, bus: [], failed: [] };
   out.seen += ackInboundReplies(d.store, d.address, d.now.getTime());
   let mails: Message[] = [];
-  try { mails = pendingOwnMail(d.store, d.address, d.now.getTime(), d.max ?? OWN_INBOX_MAX_PER_TICK); } catch { return out; }
+  const policy = loadOwnInboxPolicy();
+  try { mails = pendingOwnMail(d.store, d.address, d.now.getTime(), policy.pendingFetchMax); } catch { return out; }
+  const cap = Math.max(1, d.max ?? policy.maxBundledRepliesPerTick);
+  const bySender = new Map<string, Message[]>();
   for (const m of mails) {
+    const g = bySender.get(m.from);
+    if (g) g.push(m); else bySender.set(m.from, [m]);
+  }
+  let sent = 0;
+  for (const g of bySender.values()) {
+    if (sent >= cap) break;
+    sent += 1;
+    if (g.length === 1) await answerOne(d, g[0]!, out);
+    else await answerBundled(d, g, out);
+  }
+  return out;
+}
+
+/** The one-mail path (one pending mail from one sender): a door mail executes here; anything else takes one voice turn. */
+async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Promise<void> {
+  out.read += 1;
+  receipt(d.store, m.id, d.address, 'delivered');
+  let dr: DoorReply | null = null;
+  try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+  if (dr) {
+    try {
+      const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;
+      d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+    } catch { out.failed.push(m.id); return; }
+    out.answered += 1;
+    if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+    return;
+  }
+  const body = d.context ? `${m.body}\n\n${d.context}` : m.body;
+  let v: OwnInboxVoice;
+  try { v = await d.voice({ id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
+  catch { out.failed.push(m.id); return; }
+  if (v.withheld) {
+    // a refusal is never the answer — acked (not asked again next tick) · the incident is the follow-up
+    try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
+    (out.withheld ??= []).push(m.id);
+    return;
+  }
+  let replyId: number;
+  try {
+    replyId = d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
+      refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }, { dedupe: false }).id;
+  } catch { out.failed.push(m.id); return; }
+  out.answered += 1;
+  if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+  busPost(d, m, replyId, v, out);
+}
+
+/** DSP-INBOX-BACKLOG-38 — same-hand bundling: every unanswered mail from ONE sender takes ONE voice turn and ONE
+ *  reply that lists each item (reply_to the sender's oldest pending). Door mails still answer per mail — a door
+ *  ref is an execution, not a question — and each answered mail still gets its own bus item and seen receipt. */
+async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInboxReport): Promise<void> {
+  const voiceMails: Message[] = [];
+  for (const m of g) {
     out.read += 1;
     receipt(d.store, m.id, d.address, 'delivered');
-    let v: OwnInboxVoice;
     let dr: DoorReply | null = null;
     try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
-    if (dr) {
-      try {
-        const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n근거 msg:${m.id}`;
-        d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
-      } catch { out.failed.push(m.id); continue; }
-      out.answered += 1;
-      if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
-      continue;
-    }
-    const body = d.context ? `${m.body}\n\n${d.context}` : m.body;
-    try { v = await d.voice({ id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
-    catch { out.failed.push(m.id); continue; }
-    if (v.withheld) {
-      // a refusal is never the answer — acked (not asked again next tick) · the incident is the follow-up
-      try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
-      (out.withheld ??= []).push(m.id);
-      continue;
-    }
-    let replyId: number;
+    if (!dr) { voiceMails.push(m); continue; }
     try {
-      replyId = d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
-        refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }, { dedupe: false }).id;
+      const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;
+      d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
     } catch { out.failed.push(m.id); continue; }
     out.answered += 1;
     if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
-    const type = v.folded ? null : busItemFor(m);
-    if (type && d.bus) {
-      const head = type === 'decision' ? `${m.from} 결정 요청 #${m.id} → ${d.address} 답 #${replyId}` : `${m.from} 요청 #${m.id} → ${d.address} 맡음 · 답 #${replyId}`;
-      try {
-        const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
-          ...(type === 'commitment' ? { owner: d.address, doneWhen: m.doneWhen! } : {}) }, d.l0);
-        if (id) out.bus.push(`${type}:${id}`);
-      } catch { /* the reply is the fact; the bus item is context */ }
-    }
   }
-  return out;
+  if (!voiceMails.length) return;
+  const oldest = [...voiceMails].sort((a, b) => a.id - b.id)[0]!;
+  const items = voiceMails.map(m => `msg:${m.id}: ${m.body}`).join('\n\n');
+  const body = d.context ? `${items}\n\n${d.context}` : items;
+  const bundledRefs = [...new Set(voiceMails.flatMap(m => m.refs ?? []))];
+  let v: OwnInboxVoice;
+  try { v = await d.voice({ id: oldest.id, from: oldest.from, body, at: oldest.createdAt, channel: 'mail', thread: `mail:${oldest.from}`, kind: oldest.intent ?? oldest.kind ?? null, priority: oldest.priority ?? null, refs: bundledRefs, rawBody: items }); }
+  catch { out.failed.push(...voiceMails.map(m => m.id)); return; }
+  if (v.withheld) {
+    // one refusal covers the sender's bundle — each mail is acked, none is mailed
+    for (const m of voiceMails) {
+      try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
+      (out.withheld ??= []).push(m.id);
+    }
+    return;
+  }
+  const itemRefs = [...new Set([`msg:${oldest.id}`, ...voiceMails.map(m => `msg:${m.id}`), ...v.refs.filter(r => r !== `mail:${oldest.id}`)])];
+  let replyId: number;
+  try {
+    replyId = d.store.post({ from: d.address, to: oldest.from, body: oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
+      refs: itemRefs.slice(0, 12) }, { dedupe: false }).id;
+  } catch { out.failed.push(...voiceMails.map(m => m.id)); return; }
+  out.answered += voiceMails.length;
+  for (const m of voiceMails) if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+  for (const m of voiceMails) busPost(d, m, replyId, v, out);
+}
+
+/** The answered mail's bus item (idempotent by key) — fail-soft: the reply is the fact, the bus item is context. */
+function busPost(d: OwnInboxDeps, m: Message, replyId: number, v: OwnInboxVoice, out: OwnInboxReport): void {
+  const type = v.folded ? null : busItemFor(m);
+  if (!type || !d.bus) return;
+  const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${'답'} #${replyId}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${'답'} #${replyId}`;
+  try {
+    const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
+      ...(type === 'commitment' ? { owner: d.address, doneWhen: m.doneWhen! } : {}) }, d.l0);
+    if (id) out.bus.push(`${type}:${id}`);
+  } catch { /* fail-soft */ }
 }
 
 // ── COS-INBOX-BACKLOG: automatic disposition of informational/expired notices + same-shape folding + 처분 원장 ───────────

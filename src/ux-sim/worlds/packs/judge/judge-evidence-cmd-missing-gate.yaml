@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-EVIDENCE-CMD-MISSING-GATE
+    module: src/ux-sim/sim-world/judge/judge-evidence-cmd-missing-gate.ts

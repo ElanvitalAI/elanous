@@ -40,15 +40,53 @@ export function loadTscRadiusPolicy(path = process.env.ELANOUS_TSC_RADIUS_POLICY
   return policy;
 }
 
-/** /proc/meminfo (Linux) · os.totalmem/freemem elsewhere (macOS has no MemAvailable — freemem undercounts, the safe side). */
-export function hostMemory(meminfo = '/proc/meminfo'): HostMemory {
+/**
+ * Available bytes from macOS `vm_stat`: (free + inactive + speculative) × page size (header «page size of N bytes»).
+ * Purgeable pages are NOT added: vm_stat reports them as a cross-cutting count that overlaps the active/inactive/speculative
+ * queues, so adding them on top double-counts and over-states what the slot gate may admit under memory pressure.
+ * null when the page size or the free count cannot be read. Missing inactive/speculative lines count as 0.
+ */
+export function parseDarwinVmStat(text: string): number | null {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  if (!(pageSize > 0)) return null;
+  const pages = (name: string): number | undefined => {
+    const m = new RegExp(`^Pages ${name}:\\s+(\\d+)`, 'm').exec(text);
+    return m ? Number(m[1]) : undefined;
+  };
+  const free = pages('free');
+  if (free === undefined) return null;
+  return (free + (pages('inactive') ?? 0) + (pages('speculative') ?? 0)) * pageSize;
+}
+
+/** The external process boundary: run `/usr/bin/vm_stat` (tests inject a fake). */
+export type VmStatRunner = () => { status: number | null; stdout: string };
+const runVmStat: VmStatRunner = () => spawnSync('/usr/bin/vm_stat', [], { encoding: 'utf8', timeout: 5000 });
+
+/** vm_stat → parseDarwinVmStat · null when the command fails, throws or prints nothing parsable. */
+export function darwinAvailableBytes(run: VmStatRunner = runVmStat): number | null {
+  try {
+    const r = run();
+    return r.status === 0 ? parseDarwinVmStat(r.stdout) : null;
+  } catch { return null; }
+}
+
+export interface HostMemoryDeps { vmStat?: VmStatRunner; freemem?: () => number; totalmem?: () => number }
+
+/**
+ * /proc/meminfo MemAvailable (Linux) · macOS: vm_stat free+inactive+speculative (purgeable excluded — it overlaps those queues)
+ * — os.freemem() there excludes the reclaimable inactive pages (mbp 12-06: free ≈6.5 GB beside ≈54 GB inactive), so the
+ * land-full gate never admitted and every macOS pregate changed-tsc waited 900 s (TSC-SLOT-DARWIN-FREEMEM) · os.freemem() when
+ * vm_stat fails, and on other platforms.
+ */
+export function hostMemory(meminfo = '/proc/meminfo', platform: NodeJS.Platform = process.platform, deps: HostMemoryDeps = {}): HostMemory {
   try {
     const text = readFileSync(meminfo, 'utf8');
     const kb = (name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(text)?.[1]);
     const total = kb('MemTotal'); const avail = kb('MemAvailable');
     if (total > 0 && avail >= 0) return { totalGb: total / 1048576, availableGb: avail / 1048576 };
   } catch { /* not Linux */ }
-  return { totalGb: totalmem() / 1073741824, availableGb: freemem() / 1073741824 };
+  const darwin = platform === 'darwin' ? darwinAvailableBytes(deps.vmStat) : null;
+  return { totalGb: (deps.totalmem ?? totalmem)() / 1073741824, availableGb: (darwin ?? (deps.freemem ?? freemem)()) / 1073741824 };
 }
 
 export function pidAlive(pid: number): boolean {

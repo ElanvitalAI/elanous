@@ -74,6 +74,19 @@ elanous def show graphs/loop-agents/memory-steward/agent.yaml
 
 `schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.3-dev.0 build checked on 2026-12-03, that command exited 0, while `def lint` and `def show` both exited 1 for the memory-steward file and reported unknown keys `rights`, `space`, `memory_steward`, and `card`. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
 
+## Package the loop as a plugin
+
+The graph above is the loop. To let someone else install it, package it as a plugin. The manifest is `plugin.yaml`. A `loopAgent` pointer in that file names the loop's `agent.yaml` v3 definition. That definition declares the schedule, policies and measures. An audit plugin uses those measures to watch a fleet you configure. In the agent file the measures are listed under `kpis`. They are numbers for that installation, not a guarantee about another one.
+
+Review the manifest, then install or remove it:
+
+```bash
+elanous plugin add <plugin>@<market>
+elanous plugin remove <name>
+```
+
+`plugin add` installs by name. `plugin remove` retires that install. See [Plugins](plugins.md) and [Build a plugin](build-a-plugin.md).
+
 ## 5. Going further
 
 - **Decide, don't just run** — a `judge` step can send a round back (for example "the report is empty → collect again") within `max_visits`.

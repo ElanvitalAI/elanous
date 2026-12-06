@@ -14,16 +14,21 @@
 //    their class · links · YES / NO with reason chips · 🔍 자세히 · ⏸ 나중에 · private owner chat · one-time nonce). The answer
 //    is read back on a later tick: YES = a CROWN waiver for exactly the card's head (still the open PR's head), NO = back to the
 //    owner — both only from 대표's own Telegram id and only with a reason · a head change voids the card («head 바뀜 · 무효»).
+//    DELEGATION-SEC4-EDGE (대표 12-06 15:4x «언제까지 제가 터미널에서 타이핑해야 하나요?»): a PR touching a security-4 path with no
+//    security finding is auto-waived only after the guard (`security4_rule`): no always-crown file ⊕ every finding has a disposition ⊕
+//    an independent LLM of another model family classifies every finding edge (runSec4Check · rule fallback = doubt) — else the
+//    same one-tap 대표 card. The waiver row ⊕ audit row carry the check's evidence and one OP notice goes out.
 // 세 얼굴: 관측 = audit ledger rows ⊕ debug `land.review-waiver` ⊕ the card's status lines · 판단 근거 = the YAML ⊕ review ledger ⊕
 //          pregate receipt ⊕ PR comments · 수복과 인계 = auto-waiver → the train boards it · card → 대표 · NO → the owner.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { InProcessHandler, InProcessHandlerResult } from '../graph-runner/in-process-registry.js';
 import type { DecisionEntry, RaiseInput } from '../decisions/decision-types.js';
 import { CARD_BATCH_REF_PREFIX, CARD_DETAIL_MARKER, CARD_V2_REF, CROWN_SIGN_PRIVATE_REF } from '../decisions/decision-cards.js';
 import { appendLedger, readLedger, type PrInfo } from './land-graph.js';
-import { loadReviewHoldPolicy, writeReviewWaiver, type ReviewAdmission, type ReviewHoldPolicy } from './review-hold.js';
+import { loadReviewHoldPolicy, readReviewWaivers, writeReviewWaiver, type ReviewAdmission, type ReviewHoldPolicy } from './review-hold.js';
+import { security4Hits } from '../judge-butler/done-when.js';
 
 export const REVIEW_WAIVER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-waiver-delegation.yaml');
 export const REVIEW_WAIVER_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver.yaml');
@@ -54,6 +59,8 @@ export interface Delegation {
 }
 export interface ReviewWaiverPolicy {
   readonly delegations: readonly Delegation[];
+  /** DELEGATION-SEC4-EDGE: the extra checks for a PR touching a security-4 path · null = section absent (no extra checks). */
+  readonly security4Rule: Sec4Rule | null;
   readonly pregateStatus: readonly string[];
   readonly pregateCarriedOk: boolean;
   readonly rationaleMarkers: readonly string[];
@@ -62,6 +69,10 @@ export interface ReviewWaiverPolicy {
   readonly rationaleMinChars: number;
   /** GitHub logins whose rationale comment counts (OP · owner accounts) — a marker comment from anyone else never enables a waiver. */
   readonly rationaleAuthors: readonly string[];
+  /** REVIEW-WAIVER-OWN-TICK ③: no rationale comment after the grace → the train manager posts an AI-drafted rationale (comment carrying
+   *  `marker`, never counted as a human rationale) · `afterMin` later, still no human rationale and still the same FAIL → that draft is
+   *  the rationale of a delegation waiver. A security finding never takes this path (it escalates first). */
+  readonly autoRationale: { readonly enabled: boolean; readonly afterMin: number; readonly marker: string };
   /** The AI reason (graphs/land/review-waiver-reason.yaml): brain grade or route (role-llm agentVoiceLlm) · hard timeout · length cap. */
   readonly ai: { readonly brain: string; readonly timeoutMs: number; readonly reasonChars: number };
   /** Finding classes OP writes in the rationale comment (`[<id>]` per line, in finding order) → their Korean label. */
@@ -80,6 +91,40 @@ export interface ReviewWaiverPolicy {
   readonly auditLedger: string;
   readonly statePath: string;
   readonly digest: { readonly hourKst: number; readonly kind: string; readonly sendWhenEmpty: boolean };
+  /** One run's health: a run at least `slowAfterMs` long is named in the tick line · the run lock is broken by age only after
+   *  `lockStaleMs` (a dead holder is broken at once). */
+  readonly run: {
+    readonly slowAfterMs: number; readonly lockStaleMs: number;
+    /** REVIEW-WAIVER-OWN-TICK: the waiver's own trigger cadence (graphs/triggers/review-waiver.yaml max_wait mirrors it · contract test). */
+    readonly tickEveryMin: number;
+    /** No completed run for this long = stale → one channel line on loop:train-manager (KPI review_waiver_decision_age_min). */
+    readonly staleAlarmMin: number;
+    /** The land tick runs the waiver inline when its own tick is stale (the device never stops while the own trigger is missing). */
+    readonly landTickFallback: boolean;
+    /** REVIEW-WAIVER-BUDGET (12-06 02:36Z: first own-tick run timed out at 15 min — 57 FAIL PRs × 3–12 s admission each): collect ⊕
+     *  judge stop starting new PRs after this many seconds (waive gets as much again) · the rest go first next run (fair order). */
+    readonly budgetSec: number;
+    /** A measured admission is reused while the PR's head ⊕ review/waiver fingerprint is unchanged, for at most this long. */
+    readonly admissionCacheMin: number;
+    /** DELEGATION-SEC4-EDGE: at least this many admissions are measured every run (absent = 0) · the measure window starts when
+     *  measuring starts (listing the open PRs is not measuring). */
+    readonly measureMinPerRun: number;
+  };
+}
+/** DELEGATION-SEC4-EDGE (graphs/policies/review-waiver-delegation.yaml `security4_rule`). */
+export interface Sec4Rule {
+  readonly enabled: boolean;
+  readonly alwaysCrownClasses: readonly string[];
+  readonly alwaysCrownPaths: readonly RegExp[];
+  readonly requireDispositions: boolean;
+  readonly check: {
+    readonly timeoutMs: number; readonly reasonChars: number;
+    readonly reviewerFamilies: readonly { readonly family: string; readonly re: RegExp }[];
+    readonly forbiddenFamilies: readonly string[];
+    readonly brainByReviewerFamily: Readonly<Record<string, string>>;
+    readonly cacheMin: number;
+  };
+  readonly noticeTo: string;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -132,10 +177,39 @@ export function parseReviewWaiverPolicy(text: string): ReviewWaiverPolicy {
     if (v.length > 6 || v.some(x => Array.from(x).length > 40)) fail(`card.${k} must be 1..6 chips of ≤ 40 characters`);
     return v;
   };
+  const security4Rule = ((): Sec4Rule | null => {
+    if (root.security4_rule === undefined) return null;
+    const r = sect(root, 'security4_rule'); const c = sect(r, 'check'); const w = 'security4_rule.';
+    const fams = sect(c, 'reviewer_families');
+    const reviewerFamilies = Object.entries(fams).map(([family, re]) => {
+      if (typeof re !== 'string' || !re.trim()) fail(`${w}check.reviewer_families.${family} must be a regex string`);
+      try { return { family, re: new RegExp(re as string, 'i') }; } catch { return fail(`${w}check.reviewer_families.${family} is not a valid regex`); }
+    });
+    if (!reviewerFamilies.length) fail(`${w}check.reviewer_families must not be empty`);
+    const brains = sect(c, 'brain_by_reviewer_family');
+    const brainByReviewerFamily: Record<string, string> = {};
+    for (const [fam, b] of Object.entries(brains)) {
+      if (typeof b !== 'string' || !b.trim()) fail(`${w}check.brain_by_reviewer_family.${fam} must be a grade or route id`);
+      if (!reviewerFamilies.some(f => f.family === fam)) fail(`${w}check.brain_by_reviewer_family.${fam} names no reviewer family`);
+      brainByReviewerFamily[fam] = (b as string).trim();
+    }
+    const forbiddenFamilies = Array.isArray(c.forbidden_families) ? (c.forbidden_families as unknown[]).map(String) : fail(`${w}check.forbidden_families must be a list`);
+    const paths = Array.isArray(r.always_crown_paths) ? (r.always_crown_paths as unknown[]) : fail(`${w}always_crown_paths must be a list`);
+    return {
+      enabled: bool(r, 'enabled', w),
+      alwaysCrownClasses: strs(r, 'always_crown_classes', w),
+      alwaysCrownPaths: paths.map((x, i) => { if (typeof x !== 'string' || !x.trim()) fail(`${w}always_crown_paths[${i}] must be a regex string`); try { return new RegExp(x as string, 'i'); } catch { return fail(`${w}always_crown_paths[${i}] is not a valid regex`); } }),
+      requireDispositions: bool(r, 'require_dispositions', w),
+      check: { timeoutMs: int(c, 'timeout_ms', `${w}check.`, 1000), reasonChars: int(c, 'reason_chars', `${w}check.`, 40), reviewerFamilies, forbiddenFamilies,
+        brainByReviewerFamily, cacheMin: int(c, 'cache_min', `${w}check.`, 1) },
+      noticeTo: str(r, 'notice_to', w),
+    };
+  })();
   const batchGroup = str(card, 'batch_group', 'card.');
   if (!/^[a-z0-9-]{1,32}$/.test(batchGroup)) fail('card.batch_group must be lower-case letters, digits and dashes');
   return {
     delegations,
+    security4Rule,
     pregateStatus: strs(req, 'pregate_status', 'require.'),
     pregateCarriedOk: bool(req, 'pregate_carried_ok', 'require.'),
     rationaleMarkers: strs(req, 'rationale_markers', 'require.').map(s => s.toLowerCase()),
@@ -143,6 +217,7 @@ export function parseReviewWaiverPolicy(text: string): ReviewWaiverPolicy {
     rationaleGraceMin: int(req, 'rationale_grace_min', 'require.'),
     rationaleMinChars: int(req, 'rationale_min_chars', 'require.', 1),
     rationaleAuthors: strs(req, 'rationale_authors', 'require.').map(a => a.toLowerCase()),
+    autoRationale: (() => { const a = sect(req, 'auto_rationale'); return { enabled: bool(a, 'enabled', 'require.auto_rationale.'), afterMin: int(a, 'after_min', 'require.auto_rationale.'), marker: str(a, 'marker', 'require.auto_rationale.').toLowerCase() }; })(),
     ai: (() => { const a = sect(root, 'ai'); return { brain: str(a, 'brain', 'ai.'), timeoutMs: int(a, 'timeout_ms', 'ai.', 1000), reasonChars: int(a, 'reason_chars', 'ai.', 40) }; })(),
     classes, unclassifiedLabel: str(root, 'unclassified_label', ''), crownEscalationClasses: crownEscalationClasses as 'security'[],
     card: { raisedBy: str(card, 'raised_by', 'card.'), tier: str(card, 'tier', 'card.'),
@@ -153,6 +228,10 @@ export function parseReviewWaiverPolicy(text: string): ReviewWaiverPolicy {
     auditLedger: str(audit, 'ledger', 'audit.'),
     statePath: str(audit, 'state', 'audit.'),
     digest: { hourKst, kind: str(digest, 'kind', 'digest.'), sendWhenEmpty: bool(digest, 'send_when_empty', 'digest.') },
+    run: (() => { const r = sect(root, 'run'); return { slowAfterMs: int(r, 'slow_after_sec', 'run.', 1) * 1000, lockStaleMs: int(r, 'lock_stale_min', 'run.', 1) * 60_000,
+      tickEveryMin: int(r, 'tick_every_min', 'run.', 1), staleAlarmMin: int(r, 'stale_alarm_min', 'run.', 1), landTickFallback: bool(r, 'land_tick_fallback', 'run.'),
+      budgetSec: int(r, 'budget_sec', 'run.', 10), admissionCacheMin: int(r, 'admission_cache_min', 'run.'),
+      measureMinPerRun: r.measure_min_per_run === undefined ? 0 : int(r, 'measure_min_per_run', 'run.') }; })(),
   };
 }
 
@@ -190,12 +269,29 @@ export interface WaiverFacts {
   readonly securityPathContact: boolean;
   /** null = no rationale comment (or comments unreadable). */
   readonly rationale: RationaleFact | null;
+  /** DELEGATION-SEC4-EDGE: the security-4 guard facts (read only when the PR touches a security-4 path and the rule is enabled) ·
+   *  `check` undefined = not run yet (the judge asks for it once everything else holds). */
+  readonly sec4?: { readonly alwaysCrown: readonly string[]; readonly check?: Sec4Check };
+}
+/** The independent check of a security-4 PR's residual findings (graphs/land/review-waiver-sec4-check.yaml). */
+export interface Sec4Check {
+  readonly verdict: 'edge' | 'doubt';
+  /** Why (doubt) or a summary (edge). */
+  readonly why: string;
+  readonly reviewerFamily: string | null;
+  /** The route asked · the model that answered («provider/model») · its family. */
+  readonly route: string | null; readonly model: string | null; readonly family: string | null;
+  /** One per residual finding, in review order. */
+  readonly findings: readonly { readonly cls: 'edge' | 'security' | null; readonly reason: string }[];
+  readonly at: string;
 }
 export type WaiverJudgement =
   | { readonly kind: 'waive'; readonly delegation: Delegation; readonly why: string }
   | { readonly kind: 'escalate'; readonly reasons: readonly string[] }
   | { readonly kind: 'repair'; readonly reasons: readonly string[] }
-  | { readonly kind: 'wait'; readonly why: string };
+  | { readonly kind: 'wait'; readonly why: string }
+  /** DELEGATION-SEC4-EDGE: everything holds except the independent check, which has not run yet → run it, then judge again. */
+  | { readonly kind: 'check' };
 
 /** The rationale comment for a FAIL: the newest comment carrying a marker (written at/after the FAIL when the policy asks). */
 export function pickRationale(comments: readonly RationaleFact[], failAt: string | null, policy: ReviewWaiverPolicy): RationaleFact | null {
@@ -208,6 +304,8 @@ export function pickRationale(comments: readonly RationaleFact[], failAt: string
   };
   // Only an authorized author's comment counts (policy rationale_authors) — anyone can comment on a PR.
   const hits = comments.filter(c => policy.rationaleAuthors.includes(c.author.toLowerCase())
+    // The train manager's own AI-drafted rationale is posted under the same account: never a human rationale.
+    && !c.text.toLowerCase().includes(policy.autoRationale.marker)
     && policy.rationaleMarkers.some(m => c.text.toLowerCase().includes(m)) && substance(c.text) >= policy.rationaleMinChars
     && (!policy.rationaleAfterReview || (Number.isFinite(failMs) && Date.parse(c.at) >= failMs)));
   return hits.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
@@ -227,6 +325,8 @@ export function classifyFindings(mustFix: readonly string[], rationale: Rational
 }
 
 /** ALL conditions or nothing: auto-waive · wait (only the rationale is missing, inside the grace) · escalate confirmed security findings or record repair. */
+export const NO_RATIONALE = 'The pull request has no rationale comment';
+
 export function judgeWaiver(f: WaiverFacts, policy: ReviewWaiverPolicy, now: Date): WaiverJudgement {
   const reasons: string[] = [];
   const delegation = activeDelegation(policy, now);
@@ -248,11 +348,106 @@ export function judgeWaiver(f: WaiverFacts, policy: ReviewWaiverPolicy, now: Dat
     const failMs = f.review?.failAt ? Date.parse(f.review.failAt) : NaN;
     const graceEnd = failMs + policy.rationaleGraceMin * 60_000;
     if (Number.isFinite(failMs) && now.getTime() < graceEnd) wait = `Waiting for a rationale comment until ${new Date(graceEnd).toISOString()}`;
-    else reasons.push('The pull request has no rationale comment');
+    else reasons.push(NO_RATIONALE);
   }
   if (reasons.length) return { kind: security && policy.crownEscalationClasses.includes('security') ? 'escalate' : 'repair', reasons };
   if (wait) return { kind: 'wait', why: wait };
-  return { kind: 'waive', delegation: delegation!, why: `과한 리뷰(보안 아닌 지적 ${f.review!.mustFix.length}건) · pregate ${f.pregate!.status} · 근거 ${f.rationale!.author}` };
+  // DELEGATION-SEC4-EDGE: a security-4 path with no security finding — the guard decides between the waiver and one 대표 card.
+  const rule = policy.security4Rule;
+  let sec4Why = '';
+  const always = f.sec4?.alwaysCrown ?? [];
+  // An always-crown file (e.g. the waiver machinery, which is no security-4 path) brings the guard even without a security-4 contact.
+  if (rule?.enabled && (f.securityPathContact || always.length)) {
+    const guard: string[] = [];
+    if (!f.sec4) guard.push('Security-path guard facts were not read');
+    if (always.length) guard.push(`Files that always need the Crown's signature: ${always.slice(0, 3).join(', ')}`);
+    if (rule.requireDispositions && classifyFindings(f.review!.mustFix, f.rationale, policy).some(c => c === null)) guard.push('Not every finding has a disposition in the rationale comment');
+    if (!guard.length && f.sec4 && !f.sec4.check) return { kind: 'check' };
+    if (!guard.length && f.sec4?.check?.verdict !== 'edge') guard.push(`Independent check: ${f.sec4?.check?.why ?? 'not run'}`.slice(0, 200));
+    if (guard.length) return { kind: 'escalate', reasons: guard };
+    sec4Why = ` · 보안4 경로 독립 판정 edge ${f.review!.mustFix.length}건 (${f.sec4!.check!.model})`;
+  }
+  return { kind: 'waive', delegation: delegation!, why: `과한 리뷰(보안 아닌 지적 ${f.review!.mustFix.length}건) · pregate ${f.pregate!.status} · 근거 ${f.rationale!.author}${sec4Why}` };
+}
+
+/** DELEGATION-SEC4-EDGE: files of the PR a waiver never covers (always_crown_classes of security4-paths.yaml ⊕ always_crown_paths). */
+export function sec4AlwaysCrown(files: readonly string[], rule: Sec4Rule): string[] {
+  const byClass = security4Hits(files).filter(h => rule.alwaysCrownClasses.includes(h.split(':')[0]!));
+  const byPath = files.filter(f => rule.alwaysCrownPaths.some(re => re.test(f))).map(f => `waiver:${f}`);
+  return [...new Set([...byClass, ...byPath])];
+}
+
+/** The model family of a reviewer id or an answering «provider/model» (first matching reviewer_families regex) · null = none. */
+export function modelFamily(id: string | null | undefined, rule: Sec4Rule): string | null {
+  if (!id?.trim()) return null;
+  return rule.check.reviewerFamilies.find(f => f.re.test(id.trim()))?.family ?? null;
+}
+
+export const REVIEW_WAIVER_SEC4_CHECK_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver-sec4-check.yaml');
+/** The LLM of the independent check for one route / grade: answers the text and the model that answered · null = no route. */
+export type Sec4Llm = (brain: string) => ((prompt: string) => Promise<{ text: string; model: string }>) | null;
+export interface Sec4CheckInput {
+  readonly pr: number; readonly title: string; readonly files: readonly string[]; readonly mustFix: readonly string[];
+  readonly rationale: string | null; readonly reviewer: string;
+}
+
+/** Run the independent check (an LLM node of another family ⊕ a rule decision). Rule fallback: anything short of «every finding edge
+ *  with a reason, answered by a model of another, allowed family inside the timeout» is a doubt. Never throws. */
+export async function runSec4Check(i: Sec4CheckInput, rule: Sec4Rule, llmFor: Sec4Llm | null, o: { root: string; now: Date; graphPath?: string; runGraph?: RunReviewWaiverOptions['runGraph'] }): Promise<Sec4Check> {
+  const reviewerFamily = modelFamily(i.reviewer, rule);
+  const at = o.now.toISOString();
+  const route = reviewerFamily ? rule.check.brainByReviewerFamily[reviewerFamily] ?? null : null;
+  let model: string | null = null;
+  const doubt = (why: string, findings: Sec4Check['findings'] = []): Sec4Check => ({ verdict: 'doubt', why, reviewerFamily, route, model, family: modelFamily(model, rule), findings, at });
+  if (!reviewerFamily) return doubt(`reviewer family unknown (${i.reviewer || '?'})`);
+  if (!route) return doubt(`no independent brain for reviewer family ${reviewerFamily}`);
+  if (!i.mustFix.length) return doubt('no residual findings to classify');
+  let llm: ReturnType<Sec4Llm> = null;
+  try { llm = llmFor ? llmFor(route) : null; } catch { llm = null; }
+  if (!llm) return doubt(`independent LLM unavailable (${route})`);
+  const ask = llm;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const run = o.runGraph ?? (await import('../graph-runner/runner.js')).runGraph;
+    const callLLM = async (prompt: string): Promise<string> => { const r = await ask(prompt); model = r.model; return r.text; };
+    const input = { pr: i.pr, title: i.title, files: i.files.slice(0, 40), findings: i.mustFix, rationale: i.rationale };
+    const graph = run(o.graphPath ?? REVIEW_WAIVER_SEC4_CHECK_GRAPH, { quiet: true, input: JSON.stringify(input), deps: { root: o.root, callLLM } } as Parameters<typeof run>[1]);
+    const late = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${rule.check.timeoutMs}ms`)), rule.check.timeoutMs); });
+    const state = await Promise.race([graph, late]);
+    // The run must have ended in `done` (never `failed` or cut short) …
+    if (state.status !== 'done') return doubt(`check graph ended ${String(state.status)}`);
+    // Each node's output by its node id (the last execution of that node): `classify` = the LLM's answer · `decide` = the rule decision.
+    const outputOf = (id: string) => {
+      const n = [...state.nodes].reverse().find(x => (x as { nodeId?: string }).nodeId === id && x.ok);
+      if (!n) return null;
+      try { return JSON.parse(typeof n.output === 'string' ? n.output : JSON.stringify(n.output ?? null)) as { verdicts?: unknown; reasons?: unknown; outcome?: unknown; choice?: unknown } | null; } catch { return null; }
+    };
+    const parsed = outputOf('classify');
+    if (!parsed || typeof parsed.verdicts !== 'string') return doubt('malformed answer (no verdicts)');
+    // The graph must have ended at `done` through the rule decision `decide`, and that decision must be edge.
+    const path = Array.isArray(state.path) ? state.path : [];
+    const decided = path.at(-1) === 'done' && path.at(-2) === 'decide' ? outputOf('decide')?.choice : undefined;
+    const verdicts = String(parsed.verdicts).split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
+    const reasons = typeof parsed.reasons === 'string' ? parsed.reasons.split('||').map(r => cut(r, rule.check.reasonChars)) : [];
+    const findings = i.mustFix.map((_, k) => {
+      const v = verdicts[k];
+      return { cls: v === 'edge' || v === 'security' ? v : null, reason: reasons[k] ?? '' } as const;
+    });
+    const fam = modelFamily(model, rule);
+    if (!model || !fam) return doubt(`answering model family unknown (${model ?? 'none'})`, findings);
+    if (fam === reviewerFamily) return doubt(`answered by the reviewer's own family (${model})`, findings);
+    if (rule.check.forbiddenFamilies.includes(fam)) return doubt(`answered by a forbidden family (${model})`, findings);
+    if (verdicts.length !== i.mustFix.length) return doubt(`${verdicts.length} verdicts for ${i.mustFix.length} findings`, findings);
+    const sec = findings.findIndex(f => f.cls !== 'edge');
+    if (sec >= 0) return doubt(`finding ${sec + 1} classified ${findings[sec]!.cls ?? 'unknown'}: ${findings[sec]!.reason || '(no reason)'}`, findings);
+    if (findings.some(f => !f.reason)) return doubt('a finding has no reason', findings);
+    // … and the model's own outcome must say edge (verdicts and outcome that disagree are a doubt).
+    if (parsed.outcome !== 'edge') return doubt(`the check's outcome is ${String(parsed.outcome ?? 'missing')} although every verdict is edge`, findings);
+    if (decided !== 'edge') return doubt(`the check graph's decision is ${String(decided ?? 'missing')}`, findings);
+    return { verdict: 'edge', why: `${findings.length} findings edge`, reviewerFamily, route, model, family: fam, findings, at };
+  } catch (error) {
+    return doubt(`check failed: ${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 /** The reason of an auto-waiver: the rationale comment (linked) ⊕ every finding with OP's class ⊕ the delegation id. */
@@ -335,6 +530,15 @@ export interface ReviewWaiverPorts {
   listPrs(): Promise<PrInfo[]>;
   /** The live review admission of this PR@head (review-hold.ts) · null = not wired. */
   admission(pr: PrInfo): ReviewAdmission | null;
+  /** REVIEW-WAIVER-COLLECT-PREFILTER: does the review ledger hold any FAIL for this PR (any head)? A cheap index read · `false` = the
+   *  admission can never be `review-fail`, so collect skips the costly admission (receipt identity = git per head) · absent / throws =
+   *  measure the admission as before. */
+  hasFail?(pr: number): boolean;
+  /** REVIEW-WAIVER-BUDGET: a cheap key of what the admission reads besides the receipt (head ⊕ review/waiver fingerprint) · null /
+   *  absent = never cached. */
+  admissionKey?(pr: PrInfo): string | null;
+  /** Wall clock for the run budget (ms) — tests drive it · default Date.now. */
+  clock?(): number;
   pregate(pr: PrInfo): PregateFact | null;
   /** The residual findings of the FAIL measured on `failHead` (existing classifier) · null = unreadable. */
   review(pr: number, failHead: string): ReviewFact | null;
@@ -367,6 +571,10 @@ export interface ReviewWaiverPorts {
   reviewHoldPolicy?(): ReviewHoldPolicy;
   /** The LLM of the AI reason node (brain door · policy ai.brain) · null = none (template reasons). */
   readonly callLLM?: CallLlm | null;
+  /** DELEGATION-SEC4-EDGE: the independent check's LLM per brain (security4_rule.check) · null / absent = none (doubt → card). */
+  readonly sec4Llm?: Sec4Llm | null;
+  /** DELEGATION-SEC4-EDGE: one notice line to a seat (security4_rule.notice_to) after a security-4 auto-waiver. */
+  notice?(to: string, text: string, correlationId: string): void;
   /** Graph runner seam for the AI reason graph (tests). */
   readonly runGraph?: RunReviewWaiverOptions['runGraph'];
 }
@@ -383,17 +591,34 @@ export interface ReviewWaiverResult {
   refused: { pr: number; head: string; decision: string; why: string }[];
   landed: { pr: number; decision: string; state: PrState }[];
   digest: { sent: boolean; count: number } | null;
+  /** How the run spent its time: open PRs ⊕ admissions measured ⊕ collect / whole-run milliseconds (the tick line shows a slow run). */
+  timing?: { prs: number; measured: number; collectMs: number; totalMs?: number; slow?: boolean; cached?: number; deferred?: { measure: number; judge: number; waive: number } };
+  /** `locked`: who holds the review-waiver lock and for how long (a run stuck behind it is visible in the tick line, not silent). */
+  lockHeld?: { pid: number | null; ageMin: number };
 }
 export const emptyReviewWaiverResult = (): ReviewWaiverResult => ({ status: 'unstarted', path: [], waived: [], escalated: [], repair: [], waiting: [], signed: [], sentBack: [], voided: [], refused: [], landed: [], digest: null });
 
 /** `sending-back` = a valid NO whose mail or PR comment is still being retried — already an answer (never re-judged). */
 type Settled = 'signed' | 'sent-back' | 'sending-back' | 'refused' | 'void' | 'held';
-interface RunState { settled: Record<string, Settled>; mailed: Record<string, true>; commented?: Record<string, true>; finished: Record<string, PrState>; digestDay?: string }
+/** An AI-drafted rationale posted for one FAIL (`pr:head:failAt`): when it was posted and what it says. */
+interface AutoRationale { at: string; text: string }
+/** REVIEW-WAIVER-BUDGET: one measured admission (reused while its key holds and it is younger than run.admission_cache_min). */
+interface CachedAdmission { key: string; at: string; a: ReviewAdmission }
+interface RunState { settled: Record<string, Settled>; mailed: Record<string, true>; commented?: Record<string, true>; finished: Record<string, PrState>; digestDay?: string; autoRationale?: Record<string, AutoRationale>;
+  admissions?: Record<string, CachedAdmission>; measuredAt?: Record<string, string>; judgedAt?: Record<string, string>;
+  /** DELEGATION-SEC4-EDGE: the independent check per `pr:head:failAt` (reused for security4_rule.check.cache_min). */
+  sec4Checks?: Record<string, Sec4Check>;
+  /** DELEGATION-SEC4-EDGE: OP notices not delivered yet (correlation id → notice) — retried every run until delivered. */
+  sec4Notices?: Record<string, { pr: number; head: string; to: string; text: string }> }
 function readState(p: string): RunState {
   try {
     const j = JSON.parse(readFileSync(p, 'utf8')) as Partial<RunState>;
     return { settled: isObj(j.settled) ? j.settled as Record<string, Settled> : {}, mailed: isObj(j.mailed) ? j.mailed as Record<string, true> : {},
-      finished: isObj(j.finished) ? j.finished as Record<string, PrState> : {}, ...(isObj(j.commented) ? { commented: j.commented as Record<string, true> } : {}), ...(typeof j.digestDay === 'string' ? { digestDay: j.digestDay } : {}) };
+      finished: isObj(j.finished) ? j.finished as Record<string, PrState> : {}, ...(isObj(j.commented) ? { commented: j.commented as Record<string, true> } : {}), ...(typeof j.digestDay === 'string' ? { digestDay: j.digestDay } : {}), ...(isObj(j.autoRationale) ? { autoRationale: j.autoRationale as Record<string, AutoRationale> } : {}),
+      ...(isObj(j.admissions) ? { admissions: j.admissions as Record<string, CachedAdmission> } : {}), ...(isObj(j.measuredAt) ? { measuredAt: j.measuredAt as Record<string, string> } : {}),
+      ...(isObj(j.judgedAt) ? { judgedAt: j.judgedAt as Record<string, string> } : {}),
+      ...(isObj(j.sec4Checks) ? { sec4Checks: j.sec4Checks as Record<string, Sec4Check> } : {}),
+      ...(isObj(j.sec4Notices) ? { sec4Notices: j.sec4Notices as RunState['sec4Notices'] & object } : {}) };
   } catch { return { settled: {}, mailed: {}, finished: {} }; }
 }
 function writeState(p: string, s: RunState): void {
@@ -440,6 +665,14 @@ interface Candidate { pr: PrInfo; failHead: string; reviewed: WaiverFacts['revie
 export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWaiverPolicy, out: ReviewWaiverResult): Record<string, InProcessHandler> {
   const ok = (result: Record<string, unknown>, outcome = 'ok'): InProcessHandlerResult => ({ ok: true, outcome, result });
   const now = ports.now();
+  // REVIEW-WAIVER-BUDGET: the run's wall-clock budget (never the scene clock `now`).
+  const clock = () => (ports.clock ? ports.clock() : Date.now());
+  const startedMs = clock();
+  const overBudget = (factor = 1) => clock() - startedMs >= policy.run.budgetSec * 1000 * factor;
+  const deferred = { measure: 0, judge: 0, waive: 0 };
+  /** Oldest first (never = first): a PR deferred by the budget goes first next run — nothing starves. */
+  const fairOrder = <T>(xs: readonly T[], pr: (x: T) => number, at: Record<string, string> | undefined): T[] =>
+    [...xs].sort((a, b) => (Date.parse(at?.[pr(a)] ?? '') || 0) - (Date.parse(at?.[pr(b)] ?? '') || 0));
   const at = now.toISOString();
   const statePath = join(ports.stateRoot, policy.statePath);
   const state = readState(statePath);
@@ -513,20 +746,107 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
     const baseline = Number.isFinite(cardFailMs) ? cardFailMs : Date.parse(card.raisedAt ?? card.importedAt ?? '');
     return Date.parse(failAt) > baseline;
   };
+  /** ③ One AI-drafted rationale per FAIL: posted once (a failed post retries next run) · counted only `afterMin` after it was posted ·
+   *  a newer FAIL has its own key (failAt), so an old draft never answers it. */
+  const autoRationale = async (c: Candidate, review: ReviewFact): Promise<{ kind: 'wait'; why: string } | { kind: 'ready'; rationale: RationaleFact }> => {
+    const key = `${c.pr.number}:${c.pr.head}:${review.failAt ?? FAIL_AT_UNKNOWN}`;
+    const posted = state.autoRationale?.[key];
+    if (!posted) {
+      const ai = await draft(c.pr, review, null);
+      // The class id tag (`[<id>]`) makes the draft's dispositions machine-readable (classifyFindings · security4_rule.require_dispositions).
+      const lines = review.mustFix.map((f, i) => `${i + 1}. [${label(ai.classes[i] ?? null)}]${ai.classes[i] ? ` [${ai.classes[i]}]` : ''} ${f.replace(/\s+/g, ' ').slice(0, 160)}`);
+      const text = [`${policy.autoRationale.marker} No rationale comment was written for the failed review of ${c.pr.head.slice(0, 12)}.`,
+        `${ai.source === 'ai' ? '🤖 AI-drafted rationale' : 'Summary'}: ${ai.reason}`, ...lines,
+        `Unless a human rationale or a newer review appears, this commit is waived under the standing delegation in ${policy.autoRationale.afterMin} min. Security findings are never waived this way.`].join('\n');
+      const ok2 = await ports.comment(c.pr.number, text).catch(() => false);
+      if (!ok2) return { kind: 'wait', why: 'AI-drafted rationale comment could not be posted · retried next run' };
+      (state.autoRationale ??= {})[key] = { at, text }; dirty = true; save();
+      audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: 'auto-rationale-posted', failAt: review.failAt, reasonSource: ai.source, ...(ai.error ? { aiError: ai.error } : {}) });
+      return { kind: 'wait', why: `AI-drafted rationale posted · waived after ${policy.autoRationale.afterMin} min unless a human answers` };
+    }
+    const dueMs = Date.parse(posted.at) + policy.autoRationale.afterMin * 60_000;
+    if (now.getTime() < dueMs) return { kind: 'wait', why: `AI-drafted rationale posted ${posted.at} · waiver due ${new Date(dueMs).toISOString()}` };
+    return { kind: 'ready', rationale: { at: posted.at, author: 'auto-rationale', text: posted.text } };
+  };
+  /** DELEGATION-SEC4-EDGE: the independent check of one FAIL — reused while younger than security4_rule.check.cache_min. */
+  const sec4Of = new Map<number, Sec4Check>();
+  const sec4Check = async (c: Candidate, review: ReviewFact, rationale: RationaleFact | null): Promise<Sec4Check> => {
+    const rule = policy.security4Rule!;
+    const key = `${c.pr.number}:${c.pr.head}:${review.failAt ?? FAIL_AT_UNKNOWN}`;
+    const hit = state.sec4Checks?.[key];
+    if (hit && now.getTime() - Date.parse(hit.at) < rule.check.cacheMin * 60_000) return hit;
+    const check = await runSec4Check({ pr: c.pr.number, title: c.pr.title, files: c.pr.files ?? [], mustFix: review.mustFix, reviewer: review.reviewer,
+      rationale: rationale ? clause(rationale.text, policy.card.rationaleChars) : null }, rule, ports.sec4Llm ?? null,
+    { root: join(ports.stateRoot, dirname(policy.statePath), 'review-waiver-sec4-runs'), now, ...(ports.runGraph ? { runGraph: ports.runGraph } : {}) });
+    (state.sec4Checks ??= {})[key] = check; dirty = true;
+    audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: `sec4-check-${check.verdict}`, why: check.why, route: check.route, model: check.model, findings: check.findings, failAt: review.failAt });
+    return check;
+  };
+  /** DELEGATION-SEC4-EDGE: deliver the queued OP notices (this run's and any earlier failed ones) · each outcome is audited. */
+  const flushNotices = (): void => {
+    for (const [cid, n] of Object.entries(state.sec4Notices ?? {})) {
+      // Only a waiver that was actually written is announced (a run interrupted between the queue and the row drops its notice).
+      // A read error is not «no row»: the notice stays queued (audited) and is tried again next run.
+      const written = ((): boolean | 'unreadable' => { try { const hp = holdPolicy(); const pre = hp.delegatedActorPrefix; return !!pre && readReviewWaivers(ports.stateRoot, hp, n.pr).some(w => w.head === n.head && w.by.startsWith(pre)); } catch { return 'unreadable'; } })();
+      if (written === 'unreadable') {
+        audit({ pr: n.pr, head: n.head, actor: 'system', owner: policy.card.raisedBy, outcome: 'sec4-notice-failed', to: n.to, why: 'waiver ledger unreadable · retried next run' });
+        continue;
+      }
+      if (!written) {
+        audit({ pr: n.pr, head: n.head, actor: 'system', owner: policy.card.raisedBy, outcome: 'sec4-notice-dropped', why: 'no delegated waiver row for this head' });
+        delete state.sec4Notices![cid]; dirty = true; continue;
+      }
+      let sent = false; let why = 'no notice port';
+      if (ports.notice) { try { ports.notice(n.to, n.text, cid); sent = true; } catch (e) { why = e instanceof Error ? e.message.slice(0, 160) : String(e); } }
+      audit({ pr: n.pr, head: n.head, actor: 'system', owner: policy.card.raisedBy, outcome: sent ? 'sec4-notice-sent' : 'sec4-notice-failed', to: n.to, ...(sent ? {} : { why }) });
+      if (sent) { delete state.sec4Notices![cid]; dirty = true; }
+    }
+  };
   const actorOf = (e: DecisionEntry): string => (e.decidedBy?.kind === 'auto' ? `auto:${e.decidedBy.agent}` : e.decidedBy?.kind === 'human' ? `human:${e.decidedBy.via ?? '?'}` : 'unknown');
 
   return {
     'review-waiver-collect': async () => {
+      const t0 = Date.now();
       prs = (await ports.listPrs()).filter(p => p.state === 'OPEN');
+      let measured = 0, cached = 0;
+      const open = new Set(prs.map(p => String(p.number)));
+      for (const k of Object.keys(state.admissions ?? {})) if (!open.has(k)) { delete state.admissions![k]; dirty = true; }
+      const keyOf = (pr: PrInfo): string | null => { try { return ports.admissionKey ? ports.admissionKey(pr) : null; } catch { return null; } };
+      const take = (pr: PrInfo, a: ReviewAdmission | null) => {
+        if (!a || a.admit || a.cls !== 'review-fail') return;
+        candidates.push({ pr, failHead: a.carried?.fromHead ?? pr.head, reviewed: a.carried ? 'carried' : 'same-head', why: a.why });
+      };
+      const misses: { pr: PrInfo; key: string | null }[] = [];
       for (const pr of prs) {
         if (pr.draft) continue;
+        // Only a PR with a FAIL somewhere in the review ledger can be `review-fail` (review-hold.ts reviewAdmission): the rest skip
+        // the admission, whose receipt identity costs several git calls per head (12-06: 219 open PRs · 49 with a FAIL · collect 15m+).
+        let failed = true;
+        try { failed = ports.hasFail ? ports.hasFail(pr.number) : true; } catch { failed = true; }
+        if (!failed) continue;
+        // REVIEW-WAIVER-BUDGET: an admission measured on this head with the same reviews ⊕ waivers is reused (bounded age).
+        const key = keyOf(pr);
+        const hit = key ? state.admissions?.[pr.number] : undefined;
+        if (hit && hit.key === key && now.getTime() - Date.parse(hit.at) < policy.run.admissionCacheMin * 60_000) { cached++; take(pr, hit.a); continue; }
+        misses.push({ pr, key });
+      }
+      // DELEGATION-SEC4-EDGE (12-06 06:33Z «measured 0 · deferred 89»): the measure window starts here — listing the open PRs is not
+      // measuring — and at least run.measure_min_per_run admissions are measured every run (the oldest first: nothing starves).
+      const measureStart = clock();
+      for (const { pr, key } of fairOrder(misses, m => m.pr.number, state.measuredAt)) {
+        // Collect gets half the budget: judge always keeps the other half (re-measuring can never starve the decisions).
+        if (measured >= policy.run.measureMinPerRun && clock() - measureStart >= policy.run.budgetSec * 500) { deferred.measure++; continue; }
+        measured++;
         let a: ReviewAdmission | null;
         try { a = ports.admission(pr); } catch { a = null; }
-        if (!a || a.admit || a.cls !== 'review-fail') continue;
-        candidates.push({ pr, failHead: a.carried?.fromHead ?? pr.head, reviewed: a.carried ? 'carried' : 'same-head', why: a.why });
+        (state.measuredAt ??= {})[pr.number] = at; dirty = true;
+        if (a && key) (state.admissions ??= {})[pr.number] = { key, at, a };
+        take(pr, a);
       }
       cards = ports.ledger.list({ status: 'all' }).filter(e => parseReviewWaiverRef(e.refs));
-      return ok({ prs: prs.length, candidates: candidates.length, cards: cards.length });
+      out.timing = { prs: prs.length, measured, cached, collectMs: Date.now() - t0, deferred };
+      save();
+      return ok({ prs: prs.length, measured, candidates: candidates.length, cards: cards.length });
     },
     'review-waiver-settle': async () => {
       const byNumber = new Map(prs.map(p => [p.number, p]));
@@ -671,7 +991,12 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       const answered = new Set(cards.filter(e => state.settled[e.id] === 'signed' || state.settled[e.id] === 'sent-back' || state.settled[e.id] === 'sending-back'
         || (e.status === 'decided' && (!state.settled[e.id] || state.settled[e.id] === 'held')))
         .map(e => { const r = parseReviewWaiverRef(e.refs)!; return `${r.pr}:${r.head}:${cardFailAtOf(e) ?? FAIL_AT_UNKNOWN}`; }));
-      for (const c of candidates) {
+      let judgedThisRun = 0;
+      for (const c of fairOrder(candidates, x => x.pr.number, state.judgedAt)) {
+        // At least one candidate is judged every run, whatever collect spent.
+        if (judgedThisRun > 0 && overBudget()) { deferred.judge++; continue; }
+        judgedThisRun++;
+        (state.judgedAt ??= {})[c.pr.number] = at; dirty = true;
         let review: ReviewFact | null; try { review = ports.review(c.pr.number, c.failHead); } catch { review = null; }
         if (answered.has(`${c.pr.number}:${c.pr.head}:${review?.failAt ?? FAIL_AT_UNKNOWN}`)) continue;
         const pregate = (() => { try { return ports.pregate(c.pr); } catch { return null; } })();
@@ -681,18 +1006,37 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         if (review) {
           try { rationale = pickRationale(await ports.comments(c.pr.number), review.failAt, policy); } catch { rationale = null; }
         }
+        const contact = (() => { try { return ports.securityPathContact(c.pr); } catch { return true; } })();
+        const rule = policy.security4Rule;
         const facts: WaiverFacts = { pr: c.pr.number, head: c.pr.head, failHead: c.failHead, reviewed: c.reviewed, pregate, review,
-          securityPathContact: (() => { try { return ports.securityPathContact(c.pr); } catch { return true; } })(), rationale };
-        const j = judgeWaiver(facts, policy, now);
+          securityPathContact: contact, rationale, ...(rule?.enabled ? { sec4: { alwaysCrown: sec4AlwaysCrown(c.pr.files ?? [], rule) } } : {}) };
+        let j = judgeWaiver(facts, policy, now);
+        // REVIEW-WAIVER-OWN-TICK ③: the only thing missing is a rationale → an AI-drafted one (posted, then waited on).
+        if (j.kind === 'repair' && review && policy.autoRationale.enabled && j.reasons.length === 1 && j.reasons[0] === NO_RATIONALE) {
+          const auto = await autoRationale(c, review);
+          if (auto.kind === 'wait') { out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: auto.why }); continue; }
+          rationale = auto.rationale;
+          j = judgeWaiver({ ...facts, rationale }, policy, now);
+        }
+        // DELEGATION-SEC4-EDGE: everything else holds on a security-4 PR → the independent check (cached per FAIL) → judged again.
+        if (j.kind === 'check' && review && facts.sec4 && policy.security4Rule) {
+          const check = await sec4Check(c, review, rationale);
+          j = judgeWaiver({ ...facts, rationale, sec4: { ...facts.sec4, check } }, policy, now);
+          if (j.kind === 'waive') sec4Of.set(c.pr.number, check);
+        }
         if (j.kind === 'waive') toWaive.push({ c, j, review: review!, rationale: rationale! });
         else if (j.kind === 'escalate') toEscalate.push({ c, j, review: review!, rationale });
         else if (j.kind === 'repair') recordRepair(c, j.reasons, review?.failAt ?? null, pregate);
         else if (j.kind === 'wait') out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: j.why });
+        else if (j.kind === 'check') out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: 'security-path check not run' });
       }
+      save();
       return ok({ act: toWaive.length + toEscalate.length, waive: toWaive.length, escalate: toEscalate.length, waiting: out.waiting.length });
     },
     'review-waiver-waive': async () => {
       for (const { c, j, review, rationale } of toWaive) {
+        // The AI reason may take tens of seconds per PR: past twice the budget the rest wait for the next run (judged again first).
+        if (overBudget(2)) { deferred.waive++; out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: 'run budget spent · waived next run' }); continue; }
         const actor = `delegation:${j.delegation.id}`;
         // Always the AI reason on the delegation path (template when the AI fails) · OP's classes first, the AI's for the rest.
         const ai = await draft(c.pr, review, rationale);
@@ -712,11 +1056,24 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         const op = classifyFindings(review.mustFix, rationale, policy);
         const classes = op.map((x, k) => x ?? ai.classes[k] ?? null);
         const reasonSource: ReasonSource = ai.source;
-        const reason = `${ai.source === 'ai' ? '🤖 AI-proposed reason' : 'Summary'}: ${ai.reason}\n${composeAutoReason({ delegation: j.delegation, rationale, review, classes }, policy)}`;
-        writeReviewWaiver(ports.stateRoot, holdPolicy(), { pr: c.pr.number, head: c.pr.head, by: `DELEGATION:${j.delegation.id}`, reason: reason.replace(/\n/g, ' · ').slice(0, 300), via: 'policy', ref: j.delegation.id,
-          reasonSource, ...(ai.source === 'ai' ? { aiDraft: ai.reason } : {}) }, now);
+        const sec4 = sec4Of.get(c.pr.number) ?? null;
+        const sec4Line = sec4 ? `\nSecurity-path check (${sec4.model}, independent of ${review.reviewer}): ${sec4.findings.map((f, k) => `${k + 1}) ${f.cls} — ${f.reason}`).join(' ')}` : '';
+        const reason = `${ai.source === 'ai' ? '🤖 AI-proposed reason' : 'Summary'}: ${ai.reason}\n${composeAutoReason({ delegation: j.delegation, rationale, review, classes }, policy)}${sec4Line}`;
+        if (sec4 && policy.security4Rule) {
+          // One OP notice per waiver: queued and saved BEFORE the waiver row (an interrupted run never loses it), delivered below (a failed delivery is audited and retried next run).
+          (state.sec4Notices ??= {})[`review-waiver-sec4:${c.pr.number}:${c.pr.head.slice(0, 12)}`] = { pr: c.pr.number, head: c.pr.head, to: policy.security4Rule.noticeTo,
+            text: `[기차 매니저 · 보안4 경로 위임 면제] #${c.pr.number}@${c.pr.head.slice(0, 12)} «${c.pr.title.slice(0, 80)}» — 보안 지적 0 · 남은 지적 ${review.mustFix.length}건 모두 edge (독립 판정 ${sec4.model} · 리뷰어 ${review.reviewer}) · 위임 ${j.delegation.id}` };
+          dirty = true;
+        }
+        save();
+        // The security-4 evidence leads the row (the 300-character cap never cuts it away) and rides whole in `evidence`.
+        const rowHead = sec4 ? `sec4 edge ${sec4.findings.length}/${sec4.findings.length} by ${sec4.model} · reviewer ${review.reviewer} · 0 security · ` : '';
+        writeReviewWaiver(ports.stateRoot, holdPolicy(), { pr: c.pr.number, head: c.pr.head, by: `DELEGATION:${j.delegation.id}`, reason: `${rowHead}${reason.replace(/\n/g, ' · ')}`.slice(0, 300), via: 'policy', ref: j.delegation.id,
+          reasonSource, ...(ai.source === 'ai' ? { aiDraft: ai.reason } : {}),
+          ...(sec4 ? { evidence: { sec4: { reviewer: review.reviewer, reviewerFamily: sec4.reviewerFamily, model: sec4.model, family: sec4.family, securityFindings: review.securityFindings.length, findings: sec4.findings } } } : {}) }, now);
         out.waived.push({ pr: c.pr.number, head: c.pr.head, delegation: j.delegation.id, reason });
-        audit({ pr: c.pr.number, head: c.pr.head, actor, outcome: 'auto-waived', title: c.pr.title.slice(0, 120), why: j.why, reason, reasonSource, aiDraft: ai.source === 'ai' ? ai.reason : null, ...(ai.error ? { aiError: ai.error } : {}), rationale: rationale.url ?? null, expiresAt: j.delegation.expiresAt });
+        audit({ pr: c.pr.number, head: c.pr.head, actor, outcome: 'auto-waived', title: c.pr.title.slice(0, 120), why: j.why, reason, reasonSource, aiDraft: ai.source === 'ai' ? ai.reason : null, ...(ai.error ? { aiError: ai.error } : {}), rationale: rationale.url ?? null, expiresAt: j.delegation.expiresAt,
+          ...(sec4 ? { sec4: { reviewer: review.reviewer, reviewerFamily: sec4.reviewerFamily, model: sec4.model, family: sec4.family, findings: sec4.findings, securityFindings: review.securityFindings.length, pregate: c.pr.head } } : {}) });
         const posted = await ports.comment(c.pr.number, `Review waived under standing delegation for commit ${c.pr.head.slice(0, 12)}.\n${reason}\nDelegation: ${j.delegation.id} (expires ${j.delegation.expiresAt})`).catch(() => false);
         if (!posted) audit({ pr: c.pr.number, head: c.pr.head, actor, outcome: 'comment-failed' });
         // An open card for this head is answered by the delegation now.
@@ -725,7 +1082,9 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
           if (e.status === 'open' && r.pr === c.pr.number && r.head === c.pr.head) { try { ports.ledger.withdraw(e.id, `위임 자동 면제 (${actor})`); } catch { /* closed meanwhile */ } }
         }
       }
-      return ok({ waived: toWaive.length });
+      flushNotices();
+      save();
+      return ok({ waived: out.waived.length, deferred: deferred.waive });
     },
     'review-waiver-escalate': async () => {
       for (const { c, j, review, rationale } of toEscalate) {
@@ -744,6 +1103,8 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         const opClasses = classifyFindings(review.mustFix, rationale, policy);
         const classes = opClasses.map((x, k) => x ?? ai.classes[k] ?? null);
         const batchYes = false;
+        // DELEGATION-SEC4-EDGE: a security-path guard card (no security finding) recommends YES; a security finding recommends NO.
+        const guardCard = security.length === 0;
         const url = ports.prUrl(c.pr.number);
         const lines = [
           ...security.slice(0, policy.card.maxFindings).map(s => `• [Security] ${collapse(s, policy.card.findingLines, policy.card.lineChars)}`),
@@ -765,7 +1126,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         ].join('\n');
         try {
           const e = ports.ledger.raiseOnce({
-            title: clause(`Security review · #${c.pr.number} ${c.pr.title}`, 80),
+            title: clause(`${guardCard ? 'Security-path waiver' : 'Security review'} · #${c.pr.number} ${c.pr.title}`, 80),
             // The existing private signing flow requires a reason on both choices.
             category: 'other',
             scqa: { s: clause(c.pr.title, 200), c: clause(j.reasons.join(' / '), 220) },
@@ -773,7 +1134,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
               { key: 'a', label: '✅ YES · Sign waiver', consequence: `Sign a waiver for commit ${c.pr.head.slice(0, 12)}`, reasons: [...policy.card.yesReasons], defaultReason: ai.reason },
               { key: 'b', label: '❌ NO · Return for fixes', consequence: 'Return the reason and findings to the pull request owner', reasons: [...policy.card.noReasons] },
             ],
-            recommendation: { option: 'b', why: 'Fix the security findings before landing' },
+            recommendation: guardCard ? { option: 'a', why: 'No security findings — the security-path guard needs your signature for this commit' } : { option: 'b', why: 'Fix the security findings before landing' },
             raisedBy: { agent: policy.card.raisedBy },
             refs: [ref, 'class:security', `pr:${c.pr.number}`, `kind:${policy.card.kind}`, `tier:${policy.card.tier}`, CROWN_SIGN_PRIVATE_REF, CARD_V2_REF, `${CARD_BATCH_REF_PREFIX}${policy.card.batchGroup}`,
               ...(c.failHead !== c.pr.head ? [`${FAIL_HEAD_REF_PREFIX}${c.failHead}`] : []),
@@ -793,6 +1154,8 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       return ok({ escalated: out.escalated.length });
     },
     'review-waiver-digest': async () => {
+      // A notice that failed on an earlier run is retried even on a run with nothing to waive.
+      if (Object.keys(state.sec4Notices ?? {}).length) { flushNotices(); save(); }
       const today = kstDay(now);
       if (state.digestDay === today || kstHour(now) < policy.digest.hourKst) return ok({ digest: 'not-due' });
       const yesterday = kstDay(new Date(now.getTime() - 24 * 3600_000));
@@ -834,13 +1197,24 @@ export async function runReviewWaiver(ports: ReviewWaiverPorts, policy?: ReviewW
   const lockPath = join(ports.stateRoot, dirname(use.statePath), 'review-waiver.lock');
   mkdirSync(dirname(lockPath), { recursive: true });
   let release: () => void;
-  try { release = acquireLockSync(lockPath, { breakDeadHolder: true, maxTries: 1 }); } catch { out.status = 'locked'; return out; }
+  try { release = acquireLockSync(lockPath, { breakDeadHolder: true, staleMs: use.run.lockStaleMs, maxTries: 1 }); } catch {
+    out.status = 'locked';
+    // The holder ⊕ how long it has held the lock: a run stuck (or slow) behind it shows in every skipped tick's line.
+    try {
+      const st = statSync(lockPath);
+      const pid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
+      out.lockHeld = { pid: Number.isFinite(pid) ? pid : null, ageMin: Math.max(0, Math.round((ports.now().getTime() - st.mtimeMs) / 60_000)) };
+    } catch { /* released meanwhile */ }
+    return out;
+  }
+  const started = Date.now();
   try {
     const handlers = reviewWaiverHandlers(ports, use, out);
     const run = opts.runGraph ?? (await import('../graph-runner/runner.js')).runGraph;
     const state = await run(opts.graphPath ?? REVIEW_WAIVER_GRAPH, { quiet: true, input: { ask: 'review waiver delegation' },
       deps: { ...(opts.root ? { root: opts.root } : {}), inProcessHandlers: handlers } } as Parameters<typeof run>[1]);
     out.status = state.status; out.path = state.path;
+    if (out.timing) { out.timing.totalMs = Date.now() - started; out.timing.slow = out.timing.totalMs >= use.run.slowAfterMs; }
     return out;
   } finally { release(); }
 }
@@ -859,7 +1233,12 @@ export function reviewWaiverLine(r: ReviewWaiverResult): string {
     r.landed.length ? `landed ${ids(r.landed)}` : '',
     r.waiting.length ? `waiting ${r.waiting.length}${r.waiting.some(w => w.why.startsWith('fail-closed:')) ? ' (fail-closed)' : ''}` : '',
     r.digest ? `digest ${r.digest.count}` : '',
-    r.status === 'locked' ? 'skipped (another tick holds the review-waiver lock)' : '',
+    r.status === 'locked' ? `skipped (another tick holds the review-waiver lock${r.lockHeld ? ` · pid ${r.lockHeld.pid ?? '?'} · ${r.lockHeld.ageMin}m` : ''})` : '',
+    // A slow run is named, not hidden: every waiver waits for it (the land tick runs this first).
+    r.timing?.deferred && (r.timing.deferred.measure + r.timing.deferred.judge + r.timing.deferred.waive) > 0
+      ? `budget: deferred measure ${r.timing.deferred.measure} · judge ${r.timing.deferred.judge} · waive ${r.timing.deferred.waive} (next run first)` : '',
+    r.timing?.slow
+      ? `slow ${Math.round((r.timing.totalMs ?? r.timing.collectMs) / 60_000)}m (collect ${Math.round(r.timing.collectMs / 1000)}s · ${r.timing.measured}/${r.timing.prs} PRs measured)` : '',
   ].filter(Boolean);
   return parts.length ? `review-waiver: ${parts.join(' · ')}` : '';
 }

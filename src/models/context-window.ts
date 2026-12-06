@@ -53,12 +53,14 @@ function remoteVendorBareId(modelId: string): string | null {
 }
 
 export function resolveModelContextWindow(modelId: string | undefined): number | null {
-  const normalized = modelId?.trim();
+  const original = modelId?.trim();
+  const normalized = original?.replace(/^(?:agy|claude):/i, '');
   if (!normalized) return null;
   const vendorBare = remoteVendorBareId(normalized);
   const contextWindow = exactCatalogContextWindow(normalized)
     ?? (vendorBare !== null ? exactCatalogContextWindow(vendorBare) : null)
-    ?? capabilityFamilyContextWindow(normalized);
+    ?? capabilityFamilyContextWindow(normalized)
+    ?? (original !== normalized ? capabilityFamilyContextWindow(original!) : null);
   if (contextWindow !== null) return contextWindow;
   // OP-LONG-SESSION-COMPACT (O4 · OP #90602): allow-list remote fallback — everything else is local → unknown.
   const remote = remoteContextWindow(normalized, loadCatalog().catalog.models);

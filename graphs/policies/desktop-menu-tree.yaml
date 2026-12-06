@@ -44,7 +44,10 @@ rail:
   # panes split right/down with the agent picker; the sidebar's «New terminal ⌘T» opens one in the current project.
   - { id: terminal, label: Terminal, route: /term, visible: true, requires: [] }
   - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
-  - { id: apps, label: Apps, route: /apps, visible: false, requires: [advanced] }
+  # DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h): Apps for everyone — one search over My apps ·
+  # From your space · Marketplace · Run opens the app in a cell · the last 3 run are pinned under it. One item, no separate
+  # Plugins/Marketplace entry (the App studio is a button inside, advanced).
+  - { id: apps, label: Apps, route: /apps, visible: true, requires: [] }
   - { id: design-check, label: Design direction, route: /design-check, visible: false, requires: [advanced] }
   - { id: vault, label: Notes, route: /vault, visible: false, requires: [advanced] }
   - { id: voice-notes, label: Voice notes, route: /voice-notes, visible: false, requires: [advanced] }

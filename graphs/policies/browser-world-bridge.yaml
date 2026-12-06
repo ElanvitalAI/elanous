@@ -107,6 +107,10 @@ shell:
 # The desktop built-in browser shows the world panel as a drawer under the page (toolbar button «Elanous»). The same panel
 # component (apps/world-panel/world-panel.js) is the extension's side panel and the web chat's panel.
 desktop:
+  timeline_limit: 50
+  timeline_preview: 10
+  thumbnail_max_px: 160
+  screenshot_max_bytes: 16777216
   drawer_height_ratio: 0.42
   drawer_min_px: 200
   page_min_px: 160

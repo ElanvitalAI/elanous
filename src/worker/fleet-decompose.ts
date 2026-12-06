@@ -27,6 +27,8 @@ export interface FleetDecomposePolicy {
     readonly rootPrefixes: readonly string[];
     readonly radiusDepth: number;
     readonly bigAt: { readonly pastFailures: number; readonly namedFiles: number; readonly radiusFiles: number; readonly doneWhenClauses: number; readonly titleScopeItems: number };
+    /** A goal listing 1..this many files (goals-file `files:`) is launched as is — never sized big, never split. */
+    readonly asIsMaxListedFiles: number;
     readonly titleSeparators: readonly string[];
     readonly doneWhenHeaders: readonly string[];
     readonly openQuestionHeaders: readonly string[];
@@ -36,7 +38,7 @@ export interface FleetDecomposePolicy {
   readonly failureStates: readonly string[];
   readonly plan: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly minSubcells: number; readonly maxSubcells: number; readonly maxFilesPerSubcell: number; readonly maxReplans: number };
   readonly scout: { readonly roots: readonly string[]; readonly minWordLen: number; readonly maxFiles: number; readonly stopWords: readonly string[] };
-  readonly fanOut: { readonly subcellAttempts: number; readonly maxParallelLanes: number; readonly noSlotWaitSec: number; readonly noSlotMaxWaitMin: number };
+  readonly fanOut: { readonly infraRetries: number; readonly infraRetryHourlyCap: number; readonly infraErrorPatterns: readonly string[]; readonly subcellAttempts: number; readonly maxParallelLanes: number; readonly noSlotWaitSec: number; readonly noSlotMaxWaitMin: number };
   readonly decisionCard: { readonly category: string; readonly dueHours: number };
 }
 
@@ -80,6 +82,7 @@ export function parseFleetDecomposePolicy(text: string): FleetDecomposePolicy {
         doneWhenClauses: int(b.done_when_clauses, 'size.big_at.done_when_clauses'),
         titleScopeItems: int(b.title_scope_items, 'size.big_at.title_scope_items'),
       },
+      asIsMaxListedFiles: int(s.as_is_max_listed_files, 'size.as_is_max_listed_files', 0),
       titleSeparators: strs(s.title_separators, 'size.title_separators'),
       doneWhenHeaders: strs(s.done_when_headers, 'size.done_when_headers'),
       openQuestionHeaders: strs(s.open_question_headers, 'size.open_question_headers'),
@@ -98,7 +101,10 @@ export function parseFleetDecomposePolicy(text: string): FleetDecomposePolicy {
     },
     scout: { roots: strs(sc.roots, 'scout.roots'), minWordLen: int(sc.min_word_len, 'scout.min_word_len'), maxFiles: int(sc.max_files, 'scout.max_files'),
       stopWords: strs(sc.stop_words, 'scout.stop_words') },
-    fanOut: { subcellAttempts: int(f.subcell_attempts, 'fan_out.subcell_attempts'), maxParallelLanes: int(f.max_parallel_lanes, 'fan_out.max_parallel_lanes'),
+    fanOut: { infraRetries: Math.min(int(f.infra_retries, 'fan_out.infra_retries', 0), 5), // 출처: bounded retry safety ceiling
+      infraRetryHourlyCap: Math.min(int(f.infra_retry_hourly_cap, 'fan_out.infra_retry_hourly_cap'), 1000), // 출처: inspector safety ceiling
+      infraErrorPatterns: strs(f.infra_error_patterns, 'fan_out.infra_error_patterns').map((p) => { new RegExp(p, 'i'); return p; }),
+      subcellAttempts: int(f.subcell_attempts, 'fan_out.subcell_attempts'), maxParallelLanes: int(f.max_parallel_lanes, 'fan_out.max_parallel_lanes'),
       noSlotWaitSec: int(f.no_slot_wait_sec, 'fan_out.no_slot_wait_sec'), noSlotMaxWaitMin: int(f.no_slot_max_wait_min, 'fan_out.no_slot_max_wait_min') },
     decisionCard: { category: str(d.category, 'decision_card.category'), dueHours: int(d.due_hours, 'decision_card.due_hours') },
   };
@@ -191,6 +197,9 @@ export interface DecomposeGoal {
   /** Set on a sub-cell — never sized or split again. */
   readonly parent?: string;
   readonly files?: readonly string[];
+  /** FLEET-DECOMPOSE-FLEET-FAILURES: the failures the caller counted across the whole fleet (the conductor's attempts) — the host's
+   *  own outcomes ledger only sees the runs on this host, so a cell retried host to host never reached big_at.past_failures. */
+  readonly pastFailures?: number;
 }
 
 export type SizeClass = 'small' | 'big';
@@ -204,6 +213,10 @@ export interface SizeVerdict {
   readonly radius_files: number;
   readonly done_when_clauses: number;
   readonly title_scope_items: number;
+  /** Files the goal lists itself (goals-file `files:` · existing or new). */
+  readonly listed_files: number;
+  /** Launched as is: the goal lists 1..size.as_is_max_listed_files files — the bounds are not read. */
+  readonly as_is: boolean;
   /** Each bound reached, e.g. «past_failures 4 ≥ 2». Empty = small. */
   readonly reasons: readonly string[];
   readonly files: readonly string[];
@@ -229,9 +242,12 @@ export function sizeGoal(input: {
   const bound: Record<keyof typeof m, number> = { past_failures: b.pastFailures, named_files: b.namedFiles, radius_files: b.radiusFiles,
     done_when_clauses: b.doneWhenClauses, title_scope_items: b.titleScopeItems };
   const isSub = !!input.goal.parent?.trim();
-  const reasons = isSub ? [] : (Object.keys(m) as (keyof typeof m)[]).filter((k) => m[k] >= bound[k]).map((k) => `${k} ${m[k]} ≥ ${bound[k]}`);
+  const listed = new Set(input.goal.files ?? []).size;
+  // FLEET-BATCH-NO-REFUSE: a goal that lists its few files is a capsule's work as is (the lister already scoped it)
+  const asIs = !isSub && listed > 0 && listed <= policy.size.asIsMaxListedFiles;
+  const reasons = isSub || asIs ? [] : (Object.keys(m) as (keyof typeof m)[]).filter((k) => m[k] >= bound[k]).map((k) => `${k} ${m[k]} ≥ ${bound[k]}`);
   return { kind: isSub ? 'subcell' : 'cell', size_class: reasons.length > 0 ? 'big' : 'small', open_questions: isSub ? 0 : input.parsed.openQuestions.length,
-    ...m, reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions };
+    ...m, listed_files: listed, as_is: asIs, reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions };
 }
 
 // ---------- outcomes ledger (past failures) ----------
@@ -382,7 +398,10 @@ export interface PlanVerdict { readonly ok: boolean; readonly reasons: readonly 
 /** Reject: bad ids · too few / too many sub-cells · a sub-cell with no file or more than max files · more than one done-when ·
  *  no sim line · unknown depends_on · a cycle · two sub-cells writing one file with no order between them · identical file sets. */
 export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
-  pathState: (path: string) => 'file' | 'dir' | 'missing' = () => 'file'): PlanVerdict {
+  pathState: (path: string) => 'file' | 'dir' | 'missing' = () => 'file', declared: readonly string[] = []): PlanVerdict {
+  // FLEET-BATCH-NO-REFUSE: the goal's own listed files (and their directories) may be new — never «does not exist»
+  const dirOf = (f: string): string => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '.');
+  const declaredDirs = new Set(declared.map(dirOf));
   const p = policy.plan;
   const subs = plan.subcells;
   const reasons: string[] = [];
@@ -396,7 +415,8 @@ export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
     if (s.files.length > p.maxFilesPerSubcell) reasons.push(`${s.id}: ${s.files.length} files > ${p.maxFilesPerSubcell}`);
     for (const f of s.files) {
       if (pathState(f) !== 'missing') continue;
-      const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '.';
+      const dir = dirOf(f);
+      if (declared.includes(f) || declaredDirs.has(dir)) continue;
       if (pathState(dir) !== 'dir') reasons.push(`${s.id}: ${f} does not exist and neither does ${dir}/ — pick files from the candidate list`);
     }
     if (!s.doneWhen) reasons.push(`${s.id}: no done-when`);
@@ -525,7 +545,7 @@ export const newLaneMemo = (): LaneMemo => ({ tries: new Map(), prs: new Map() }
 /** One lane: sub-cells in order · each launched ≤ attempts (in total) · the first sub-cell that fails every attempt stops the lane. */
 export async function runLane(lane: DecomposeLane, subs: ReadonlyMap<string, SubCell>, attempts: number,
   runSubCell: (sub: SubCell, attempt: number) => Promise<{ ok: boolean; pr: number | null; summary: string }>,
-  opts: { readonly signal?: AbortSignal; readonly memo?: LaneMemo } = {}): Promise<LaneResult> {
+  opts: { readonly signal?: AbortSignal; readonly memo?: LaneMemo; readonly infraRetries?: number; readonly infraPatterns?: readonly string[]; readonly onInfraRetry?: (sub: string, cause: string) => void } = {}): Promise<LaneResult> {
   const memo = opts.memo ?? newLaneMemo();
   const all = (): SubCellTry[] => lane.subcells.flatMap((id) => memo.tries.get(id) ?? []);
   const prsOf = (): Record<string, number | null> => Object.fromEntries(lane.subcells.filter((id) => memo.prs.has(id)).map((id) => [id, memo.prs.get(id)!]));
@@ -535,12 +555,18 @@ export async function runLane(lane: DecomposeLane, subs: ReadonlyMap<string, Sub
     const sub = subs.get(id)!;
     const mine = memo.tries.get(id) ?? [];
     memo.tries.set(id, mine);
-    while (mine.length < attempts && !memo.prs.has(id)) {
+    while (!memo.prs.has(id)) {
+      const infra = (summary: string): boolean => /(?:^|[ ·])graph error(?:[ ·]|$)/i.test(summary) && (opts.infraPatterns ?? []).some((p) => new RegExp(p, 'i').test(summary.split('failed node ').at(-1) ?? ''));
+      const infraCount = mine.filter((t) => infra(t.summary)).length;
+      const goalCount = mine.length - infraCount;
+      const lastInfra = mine.length > 0 && infra(mine.at(-1)!.summary);
+      if (lastInfra ? infraCount > (opts.infraRetries ?? 0) : goalCount >= attempts) break;
+      if (lastInfra) opts.onInfraRetry?.(id, mine.at(-1)!.summary);
       if (opts.signal?.aborted) return { lane: lane.lane, ok: false, tries: all(), prs: prsOf(), autopsy: `cancelled before ${id}`, skipped: lane.subcells.slice(i) };
       const a = mine.length + 1;
       let r: { ok: boolean; pr: number | null; summary: string };
       try { r = await runSubCell(sub, a); } catch (e) { r = { ok: false, pr: null, summary: `launch threw: ${e instanceof Error ? e.message : String(e)}` }; }
-      mine.push({ subcell: id, attempt: a, ok: r.ok, pr: r.pr, summary: r.summary.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 300) ?? '' });
+      mine.push({ subcell: id, attempt: a, ok: r.ok, pr: r.pr, summary: r.summary.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 1000) ?? '' });
       if (r.ok) memo.prs.set(id, r.pr);
     }
     if (!memo.prs.has(id)) {

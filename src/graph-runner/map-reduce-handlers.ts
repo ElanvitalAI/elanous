@@ -39,6 +39,7 @@ function runArgv(argv: readonly string[], signal?: AbortSignal): Promise<ChildRe
 /** The live ports (default · no shadow). */
 export async function liveMapReducePorts(): Promise<MapReducePorts> {
   const { liveSubagentCeiling, loadSubagentScaleOutPolicy } = await import('../worker/subagent-scale-out.js');
+  const { captureLiveUniverse } = await import('../worker/remote-universe.js');
   const overflow = await import('../worker/subagent-overflow.js');
   const nested = Number(process.env.ELANOUS_SUBAGENT_DEPTH ?? '0') >= 1;
   const o = loadSubagentScaleOutPolicy().overflow;
@@ -48,6 +49,11 @@ export async function liveMapReducePorts(): Promise<MapReducePorts> {
   const live: Record<string, number> = {};
   return {
     localCeiling: liveSubagentCeiling().ceiling,
+    async parentUniverse() {
+      const capture = await (port?.captureParentUniverse?.() ?? captureLiveUniverse());
+      if ('error' in capture) throw new Error(capture.error);
+      return capture;
+    },
     hosts: () => snapshot.map((h) => ({ ...h, freeSlots: Math.max(0, h.freeSlots - (live[h.name] ?? 0)) })),
     runLocal: async (env: SubagentEnvelope, signal?: AbortSignal) => {
       if (env.argv) return runArgv(env.argv, signal);
@@ -55,10 +61,10 @@ export async function liveMapReducePorts(): Promise<MapReducePorts> {
       const r = await dispatchAgent({ description: env.description, prompt: env.prompt, subagent_type: env.subagentType, run_in_background: false }, { awaitResult: true, ...(signal ? { signal } : {}) });
       return { ok: true, output: r.output };
     },
-    runRemote: async (env, host, target, signal) => {
+    runRemote: async (env, host, target, signal, capture) => {
       if (!port) throw new Error('no overflow port');
       live[host] = (live[host] ?? 0) + 1;
-      try { return await port.runRemote(env, host, target, signal); } finally { live[host] = Math.max(0, (live[host] ?? 1) - 1); }
+      try { return await port.runRemote(env, host, target, signal, capture); } finally { live[host] = Math.max(0, (live[host] ?? 1) - 1); }
     },
   };
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import type { SessionId } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption, SessionId } from '@agentclientprotocol/sdk';
 import { AcpAgent } from '../src/acp/client.js';
 import { AcpResumeSessionUnsupportedError } from '../src/acp/capabilities.js';
 import { debug } from '../src/debug/log.js';
@@ -75,4 +75,30 @@ describe('AcpAgent.resumeSession', () => {
     await expect(agent.resumeSession({ sessionId: 'resume-1' as SessionId }))
       .rejects.toThrow('AcpAgent not started');
   });
+});
+
+describe('AcpAgent load/resume configuration cache', () => {
+  for (const method of ['loadSession', 'resumeSession'] as const) {
+    test(`${method} replaces cached options and clears stale options on null or missing config`, async () => {
+      const agent = new AcpAgent({ backendId: 'claude', cwd: '/workspace', log: () => {} });
+      const options: SessionConfigOption[] = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'new', options: [{ value: 'new', name: 'New' }] }];
+      let response: { configOptions?: unknown } = { configOptions: options };
+      const connection = { loadSession: async () => response, resumeSession: async () => response };
+      (agent as unknown as { connection: unknown }).connection = connection;
+      (agent as unknown as { recordCapabilities: (c: unknown, v: number) => void }).recordCapabilities({ loadSession: true, sessionCapabilities: { resume: {} } }, 1);
+      const sid = 'session-config' as SessionId;
+      const cache = (agent as unknown as { sessionConfigOptions: Map<SessionId, unknown> }).sessionConfigOptions;
+      cache.set(sid, [{ id: 'stale' }]);
+      await agent[method]({ sessionId: sid });
+      expect(agent.getSessionConfigOptions(sid)).toEqual(options);
+      response = { configOptions: null };
+      await agent[method]({ sessionId: sid });
+      expect(agent.getSessionConfigOptions(sid)).toEqual([]);
+      expect(cache.has(sid)).toBe(false);
+      cache.set(sid, options);
+      response = {};
+      await agent[method]({ sessionId: sid });
+      expect(cache.has(sid)).toBe(false);
+    });
+  }
 });

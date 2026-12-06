@@ -4,9 +4,12 @@
 //   2) SM-LATEST-LOCAL-GIT-FAIL-STALE: fetch failure & stale local-git/snapshot fail closed (never false latest) · durable reason & recovery.
 //   4) SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK: a one-PR refresh after a land keeps the other heads · a stale state is refreshed at
 //      tick start on its cadence (never a permanent «pr re-read failed») · the next PRs land in consecutive ticks.
+//   5) SM-LATEST-LOCAL-GIT-ONE-REFRESHER (GIT-OCCAM 12-06): a live refresher holds the lock → readers spawn 0 git and read the last
+//      state · a dead holder is broken · a failing PR batch = batch · main · one retry (never a per-PR fetch of the open set), heads
+//      kept, retried once per cadence · a PR not held is fetched once by the reader that needs it.
 //   3) SM-GH-GLOBAL-GRAPHQL-CAP: global GraphQL sum cap across seats + reserved lanes blocks reads once reached · writes & REST still pass.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { resolveLandPrNow } from '../../../cli/land-graph-cli.js';
 import { buildOverlapMap, loadOverlapPolicy, type FeatureNode } from '../../../kit/feature-overlap/index.js';
@@ -16,7 +19,7 @@ import {
   type GhGovernorPolicy, type RawGhRun,
 } from '../../../kit/gh-governor/index.js';
 import {
-  assessLocalGitLatest, detectLocalPrLanded, detectLocalPrOverlap, readLocalGitLatestState, readLocalPrChangedFiles,
+  assessLocalGitLatest, defaultLocalGitRunner, detectLocalPrLanded, localGitLatestPath, detectLocalPrOverlap, readLocalGitLatestState, readLocalPrChangedFiles,
   readLocalPrHead, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest, refreshLocalGitLatestAtTickStart,
   type LocalGitRunner, type OpenPrRecord, type SnapshotRun,
 } from '../../../kit/gh-governor/open-pr-snapshot.js';
@@ -412,6 +415,97 @@ export const localGitLatestScenarios: readonly SimWorldScenario[] = [
       if (JSON.stringify(landed) !== JSON.stringify([prB, prC])) return fail('landed', JSON.stringify({ landed, refreshes, reReadFailed }));
       if (reReadFailed.length !== 0) return fail('re-read-failed', JSON.stringify(reReadFailed));
       if (JSON.stringify(refreshes) !== JSON.stringify(['fetched', 'fresh'])) return fail('cadence', JSON.stringify(refreshes));
+      return { ok: true };
+    }),
+  },
+  {
+    id: 'SM-LATEST-LOCAL-GIT-ONE-REFRESHER',
+    title: 'one local-git refresher at a time · busy = 0 git spawned · failing PR batch = 3 fetches (never per-PR) · backoff per cadence · a PR not held is fetched once by its reader',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const policy = parseGhGovernorPolicy(policyText());
+      const tag = `s${ctx.seed}`;
+      const prs = [1, 2, 3].map(i => 54000 + ctx.seed * 10 + i);
+      const [prA, prB, prC] = prs as [number, number, number];
+      const prD = 54000 + ctx.seed * 10 + 4;
+      const u = makeGitUniverse(root, { 'src/core.ts': 'export const v = 0;\n' });
+      const heads = new Map<number, string>();
+      for (const n of prs) heads.set(n, u.pushPr(n, `feat/${n}-${tag}`, { [`src/f-${n}.ts`]: `export const f = ${n};\n` }, `feat ${n}`, 'main'));
+      const calls: string[][] = [];
+      let prBatchBroken = false;
+      const git: LocalGitRunner = (cwd, args, t) => {
+        calls.push([...args]);
+        const prSpecs = args.filter(a => a.includes('refs/pull/')).length;
+        if (prBatchBroken && args[0] === 'fetch' && prSpecs > 1) return { status: 1, stdout: '', stderr: "error: cannot lock ref 'refs/remotes/origin/pr/1': simulated race" };
+        return defaultLocalGitRunner(cwd, args, t);
+      };
+      const fetches = () => calls.filter(a => a[0] === 'fetch');
+      let now = T0;
+      const q = { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, git, pid: 4242 };
+      const lock = `${localGitLatestPath(u.stateRoot, TARGET)}.refresh.lock`;
+      const step = () => { now += (policy.localGitLatest.refreshIntervalSec + 5) * 1000; calls.length = 0; };
+
+      const r0 = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs });
+      if (!r0.ok || r0.skipped || Object.keys(r0.state.prHeads).length !== 3) return fail('refresh-0', JSON.stringify(r0));
+
+      // ① a live refresher holds the lock → the reader reads the last state, 0 git spawned
+      step();
+      writeFileSync(lock, `9999 ${now}`);
+      const busy = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs, alive: () => true });
+      const busyGit = calls.length;
+      if (!busy.ok || busy.skipped !== 'busy' || busyGit !== 0) return fail('busy', JSON.stringify({ busy, busyGit }));
+      const headWhileBusy = readLocalPrHead(TARGET, prB, q);
+      if (!headWhileBusy.ok || headWhileBusy.head !== heads.get(prB)) return fail('busy-read', JSON.stringify(headWhileBusy));
+
+      // ② the holder is dead → its lock is broken and this caller refreshes (one batch fetch), then releases
+      calls.length = 0;
+      const dead = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs, alive: () => false });
+      const deadFetches = fetches().length;
+      if (!dead.ok || dead.skipped || deadFetches !== 1) return fail('dead-holder', JSON.stringify({ dead, deadFetches }));
+      if (existsSync(lock)) return fail('lock-not-released', lock);
+
+      // ③ the PR batch fails (ref-lock race) → batch · main · one retry, no per-PR fetch · heads kept · lastOkAt not advanced
+      step();
+      const okAtBefore = readLocalGitLatestState(u.stateRoot, TARGET)!.lastOkAt;
+      heads.set(prC, u.pushPr(prC, `feat/${prC}-${tag}`, { [`src/f-${prC}.ts`]: 'export const f = 0;\n' }, `feat ${prC} v2`));
+      prBatchBroken = true;
+      const broken = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs });
+      const brokenFetches = fetches().map(a => a.filter(x => x.includes('refs/')).length);
+      const stBroken = readLocalGitLatestState(u.stateRoot, TARGET)!;
+      if (!broken.ok || brokenFetches.length !== 3 || brokenFetches[1] !== 1) return fail('batch-fail-fanout', JSON.stringify({ broken, brokenFetches }));
+      if (stBroken.lastOkAt !== okAtBefore || stBroken.lastError !== null || !stBroken.lastFailure?.reason.includes('simulated race')) {
+        return fail('batch-fail-state', JSON.stringify(stBroken));
+      }
+      const keptB = readLocalPrHead(TARGET, prB, q);
+      if (!keptB.ok || keptB.head !== heads.get(prB)) return fail('kept-head', JSON.stringify(keptB));
+
+      // ④ inside the cadence another reader does not retry the failing batch (0 git)
+      now += 5_000; calls.length = 0;
+      const back = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs });
+      if (!back.ok || back.skipped !== 'backoff' || calls.length !== 0) return fail('backoff', JSON.stringify({ back, calls }));
+
+      // ⑤ a PR the state does not hold (opened during the failure) → its reader fetches that one PR once
+      const headD = u.pushPr(prD, `feat/${prD}-${tag}`, { [`src/f-${prD}.ts`]: 'export const f = 4;\n' }, `feat ${prD}`, 'main');
+      calls.length = 0;
+      const snapD: OpenPrRecord[] = [{ number: prD, headRefOid: headD, headRefName: `feat/${prD}-${tag}`, baseRefName: 'main', isDraft: false, state: 'OPEN', title: 'D', author: { login: 'tc' }, files: [] }];
+      const readD = readPrFromLocalLatest(TARGET, prD, { ...q, snapshot: { fetchedAt: now, prs: snapD } });
+      const dFetches = fetches();
+      if (!readD.ok || readD.pr?.headRefOid !== headD || dFetches.length !== 1 || !dFetches[0]!.some(x => x.includes(`refs/pull/${prD}/head`))) {
+        return fail('reader-one-fetch', JSON.stringify({ readD, dFetches }));
+      }
+
+      // ⑥ next cadence, remote healthy → one batch, lastOkAt advances, the moved head is read
+      step(); prBatchBroken = false;
+      const healed = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: [...prs, prD] });
+      const healedFetches = fetches().length;
+      const headC = readLocalPrHead(TARGET, prC, q);
+      if (!healed.ok || healed.skipped || healedFetches !== 1 || healed.state.lastOkAt !== now || !headC.ok || headC.head !== heads.get(prC)) {
+        return fail('healed', JSON.stringify({ healed, healedFetches, headC }));
+      }
+      ctx.recorder.event('smart-merge:latest-local-git-one-refresher', {
+        seed: ctx.seed, busyGit, deadFetches, brokenFetches: brokenFetches.length, backoffGit: 0, readerFetches: dFetches.length, healedFetches, prA,
+      });
       return { ok: true };
     }),
   },

@@ -20,7 +20,10 @@ risk:
   base_green: 0.98              # a same-head GREEN receipt PR with nothing below (12-04 05:59–06:13 lane: 4 of 4 trains of 3–6 cars green)
   floor: 0.30
   ceil: 0.99
-  per_100_changed_lines: 0.01   # minus this per 100 changed lines
+  # LAND-TRAIN-BATCH-RESTORE (대표 12-06 11:1x): 0.01 → 0.003. Source: train.jsonl to 12-06 02:14Z — measured multi-car checks 7/7 green
+  # (2 cars 6 · 3 cars 1) · culprits 7 of 129 measured solo checks (most reds were main-red / flaky, not the car). At 0.01 a 900-line PR
+  # was p .89 and two of them .79 < target_green → every train rode one car (01:45 compose [42889] of [42889,42925]).
+  per_100_changed_lines: 0.003  # minus this per 100 changed lines
   hub_touch: 0.15               # minus when the PR changes a hub (tsc-radius full trigger · lockfile · tsconfig · .d.ts)
   per_prior_refusal: 0.05       # minus per land refusal of this PR in the land ledger
   per_path_refusal: 0.04        # v2 predictor: minus per autopsied refusal on the car's most-refused path (train predictor ledger)

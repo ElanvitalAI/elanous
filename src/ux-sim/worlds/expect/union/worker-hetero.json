@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "entries": {
+    "union/W-CAPSULE-VISIBLE-IN-ELS-TAB": {
+      "expect": "green",
+      "reason": "S-A — A capsule run is visible as an els tab row with its live state.",
+      "greenSince": "2026-12-06"
+    },
+    "union/WORKER-MIXED": {
+      "expect": "green",
+      "reason": "S-B — Mixed-kind fan-out reports through one nexus watch and one projection.",
+      "greenSince": "2026-12-06"
+    },
+    "union/MAP-REDUCE-SHARD-FAILS": {
+      "expect": "green",
+      "reason": "S-B — A failing shard is retried once elsewhere and the reduce names it.",
+      "greenSince": "2026-12-06"
+    },
+    "union/SUBAGENT-CHILD-CRASH": {
+      "expect": "green",
+      "reason": "S-C — A crashed child gives one failure notice and releases its lease.",
+      "greenSince": "2026-12-06"
+    },
+    "union/C4": {
+      "expect": "green",
+      "reason": "S-D — Urgent mail gets a short turn during a background agent; completion gets a later turn.",
+      "greenSince": "2026-12-06"
+    },
+    "union/R1-urgent-band": {
+      "expect": "green",
+      "reason": "S-D — An urgent envelope jumps the queue band without cutting a running turn.",
+      "greenSince": "2026-12-06"
+    },
+    "union/WORKER-STALL": {
+      "expect": "green",
+      "reason": "S-E — A silent worker becomes a stall event.",
+      "greenSince": "2026-12-06"
+    },
+    "union/SUP-WORKER-STALL-RESTART": {
+      "expect": "green",
+      "reason": "S-E — The supervisor restarts a stalled registry worker.",
+      "greenSince": "2026-12-06"
+    },
+    "union/E-SEAT-MIGRATE-ONE-COMMAND": {
+      "expect": "green",
+      "reason": "S-F — A seat moves with one migrate command, same session.",
+      "greenSince": "2026-12-06"
+    },
+    "union/REMOTE-NEW-CLOSE": {
+      "expect": "green",
+      "reason": "S-G — A remote new registers a registry worker on place.host; close marks it done.",
+      "greenSince": "2026-12-06"
+    },
+    "union/SSH-DISCONNECT": {
+      "expect": "green",
+      "reason": "S-G — An SSH disconnect ends one attached stream without retry or input forwarding.",
+      "greenSince": "2026-12-06"
+    },
+    "union/ELS-POD-TAB-S4-SH": {
+      "expect": "green",
+      "reason": "S-H — A Pod job opens as a tab with the pod runtime badge.",
+      "greenSince": "2026-12-06"
+    },
+    "union/REMOTE-ATTACH-REFUSAL": {
+      "expect": "green",
+      "reason": "S-I — A relay host or unknown host is refused before any request (the relay join itself is not built).",
+      "greenSince": "2026-12-06"
+    },
+    "union/SUP-WORKER-ORPHAN-STOP": {
+      "expect": "green",
+      "reason": "S-J — The stop door stops a registry worker (the Telegram card surface is not built).",
+      "greenSince": "2026-12-06"
+    },
+    "union/SHELL-ISOLATION-SK": {
+      "expect": "green",
+      "reason": "S-K — A secret command runs inline-isolated with the secret in that one process only.",
+      "greenSince": "2026-12-06"
+    },
+    "union/HAND-SPAWN-CLI": {
+      "expect": "green",
+      "reason": "S-L — An external CLI opens as a hand tab through the one spawn door.",
+      "greenSince": "2026-12-06"
+    },
+    "union/WORKER-CLI-APPROVAL": {
+      "expect": "green",
+      "reason": "S-L — A CLI approval request becomes a needs-approval event and a card.",
+      "greenSince": "2026-12-06"
+    },
+    "union/BODY-PARITY": {
+      "expect": "green",
+      "reason": "H-1/H-2 — Every body runs the same node through its door and returns the same receipt with a ready handoff.",
+      "greenSince": "2026-12-06"
+    },
+    "union/VERB-PLAIN-DIR": {
+      "expect": "green",
+      "reason": "H-1 — A document ask in a plain folder walks make-doc → verify → done with an envelope and a sha256 handoff.",
+      "greenSince": "2026-12-06"
+    },
+    "union/FLEET-POOL-BODY-BY-SHAPE": {
+      "expect": "green",
+      "reason": "H-3 — Fan-out picks the body by work shape (in-process · child harness · Pod · hand tab).",
+      "greenSince": "2026-12-06"
+    },
+    "union/BODY-FALLBACK": {
+      "expect": "green",
+      "reason": "H-4 — A body not installed, signed out or rate-limited hands the node to the next body (mix.yaml body_fallback, then fit).",
+      "greenSince": "2026-12-06"
+    },
+    "union/BODY-PROBE-WHY": {
+      "expect": "green",
+      "reason": "H-2/H-4 — A body that dies at its start names why (not-installed · not-logged-in · handshake-mismatch · env-missing) and hands the node to the codex-first fallback.",
+      "greenSince": "2026-12-06"
+    },
+    "union/BODY-ENVELOPE-FALLBACK": {
+      "expect": "green",
+      "reason": "H-2 — A maker that writes its deliverable but no envelope gets one from the harness and its handoff is ready.",
+      "greenSince": "2026-12-06"
+    },
+    "union/VERB-PLAIN-DIR-NO-HANDOFF": {
+      "expect": "green",
+      "reason": "H-5 — Verify with no handoff sends the work back to the maker (rework).",
+      "greenSince": "2026-12-06"
+    },
+    "union/BODY-HANDOFF-CHANGED": {
+      "expect": "green",
+      "reason": "H-5 — A handed-over file changed after the maker finished is refused before any body runs.",
+      "greenSince": "2026-12-06"
+    },
+    "union/CHILD-WORK-GRAPH-TIMEOUT-PARTIAL": {
+      "expect": "green",
+      "reason": "H-5 — A goal timeout keeps a partial handoff; a supervisor stop keeps none.",
+      "greenSince": "2026-12-06"
+    },
+    "union/FLEET-BATCH-GOAL-DELIVERABLE": {
+      "expect": "green",
+      "reason": "H-6 — A batch goal naming a deliverable grows the work-graph body in a plain folder.",
+      "greenSince": "2026-12-06"
+    },
+    "union/CHILD-WORK-GRAPH": {
+      "expect": "green",
+      "reason": "H-6 — A non-code child harness walks its work graph to a terminal with a handoff.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

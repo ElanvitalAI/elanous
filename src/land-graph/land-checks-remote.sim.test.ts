@@ -2,7 +2,8 @@
 // capacity ranking and the product's remote runner over a fake ssh world. Literal expectations (OPS-RULES 11) · no ssh · no git.
 import { expect, test } from 'bun:test';
 import { rankHostsByCapacity } from './land-check-hosts.js';
-import { runRemoteCheck, slotVerdict, type RemoteIo } from './land-checks-remote.js';
+import { spawnSync } from 'node:child_process';
+import { resultLine, runRemoteCheck, SLOT_PROBE, slotVerdict, type RemoteIo } from './land-checks-remote.js';
 
 // 출처: #42361 — graphs/policies/land-checks-remote.yaml capacity (literal copy, independent of the product file)
 const POL = { minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15 };
@@ -134,4 +135,101 @@ test('every host down → unmeasured rc 2 (the land retries next tick) — no lo
   const tsc = runRemoteCheck('tsc', { pr: '42400', head: HEAD, main: MAIN, tree: '/repo', hosts }, w.io, RUN);
   expect([tsc.status, tsc.rc]).toEqual(['unmeasured', 2]);
   expect(w.ssh).toEqual(['tsc@gcp4', 'tsc@aws1']);
+});
+
+test('SLOT_PROBE measures this host (macOS or Linux): the probe output parses into a slot verdict, never «slots unmeasured»', () => {
+  // 12-06: the Linux-only probe (/proc/meminfo · pgrep -c) answered «slots unmeasured» on every macOS gate host → 0 land checks.
+  const r = spawnSync('sh', ['-c', SLOT_PROBE], { encoding: 'utf8', timeout: 10_000 });
+  expect(r.status).toBe(0);
+  const lines = r.stdout.trim().split(/\s+/);
+  expect(lines).toHaveLength(4);
+  expect(lines.every(l => /^\d+$/.test(l))).toBe(true);
+  expect(Number(lines[0])).toBeGreaterThan(Number(lines[1]));
+  // A huge reserve still parses (a measured «mem available» refusal), which proves the probe was read.
+  expect(slotVerdict('tsc', r.stdout, { memReserveGb: 0, memGb: { tsc: 0.001, isolation: 0.001 } }).why).not.toBe('slots unmeasured');
+});
+
+test('SLOT_PROBE fails closed when pgrep cannot run: the count line is not a number → «slots unmeasured»', () => {
+  // A PATH without pgrep (exit 127) must not read as «0 running checks» and over-admit a host.
+  const r = spawnSync('sh', ['-c', `pgrep() { return 2; }; ${SLOT_PROBE}`], { encoding: 'utf8', timeout: 10_000 });
+  const lines = r.stdout.trim().split(/\s+/);
+  expect(lines.slice(2)).toEqual(['x', 'x']);
+  expect(slotVerdict('tsc', r.stdout, { memReserveGb: 0, memGb: { tsc: 0.001, isolation: 0.001 } }).why).toBe('slots unmeasured');
+});
+
+// ── LAND-TSC-EMPTY-HOST (12-06): `TSC_PREFLIGHT result=unmeasured … host= secs=2` · ~5 «STOP tsc-preflight rc=2» refusals/h ──
+// The seat checkout that runs the land carried the pre-#42914 probe: msb1 · mbp (macOS) answered, the probe could not be read,
+// both were «skipped» and the land stopped in 2 s with no host. Edge scenes: probe unreadable · every host full → wait · never empty in 2 s.
+// 출처: graphs/policies/land-checks-remote.yaml slots.wait_sec 120 · poll_sec 15 (literal copy)
+const WAIT = { ...RUN, slots: { memReserveGb: 16, memGb: { tsc: 9, isolation: 3 }, waitSec: 120, pollSec: 15 } };
+
+function clockWorld() {
+  const w = world(new Set());
+  let t = NOW; const sleeps: number[] = [];
+  w.io.now = () => t;
+  w.io.sleep = (ms) => { sleeps.push(ms); t += ms; };
+  return { ...w, sleeps };
+}
+
+test('12-06 replay: msb1 · mbp probes answer but cannot be read → fail closed at once, but the line says slots-unmeasured (not no-free-slot)', () => {
+  const w = clockWorld();
+  w.io.probe = (host) => { w.ssh.push(`probe@${host}`); return { status: 0, stdout: '' }; };
+  const tsc = runRemoteCheck('tsc', { pr: '42934', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1', 'mbp'] }, w.io, WAIT);
+  expect([tsc.status, tsc.host, tsc.rc, tsc.line]).toEqual(['unmeasured', '', 2, 'TSC_PREFLIGHT result=unmeasured reason=slots-unmeasured']);
+  expect(w.ssh).toEqual(['probe@msb1', 'probe@mbp']);
+  expect(w.sleeps).toEqual([]);
+});
+
+test('one host full ⊕ one probe unreadable → waits for the full host; a freed slot there runs the check', () => {
+  const w = clockWorld();
+  let probes = 0;
+  w.io.probe = (host) => { probes++; return { status: 0, stdout: host === 'mbp' ? 'garbage' : probes > 2 ? probeOut(512, 300, 0, 0) : probeOut(64, 20, 4, 0) }; };
+  const tsc = runRemoteCheck('tsc', { pr: '42934', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1', 'mbp'] }, w.io, WAIT);
+  expect([tsc.status, tsc.host, w.sleeps]).toEqual(['passed', 'msb1', [15000]]);
+});
+
+test('every capacity host busy → the land waits for a slot (re-probe every 15 s) and runs when one frees — not unmeasured in 2 s', () => {
+  const w = clockWorld();
+  let probes = 0;
+  // msb1 and mbp both full for the first 3 rounds (45 s) · then msb1 frees one slot
+  w.io.probe = (host) => { probes++; const freed = probes > 6 && host === 'msb1'; return { status: 0, stdout: freed ? probeOut(512, 300, 1, 0) : probeOut(64, 20, 4, 0) }; };
+  const tsc = runRemoteCheck('tsc', { pr: '42935', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1', 'mbp'] }, w.io, WAIT);
+  expect([tsc.status, tsc.host, tsc.rc, tsc.secs]).toEqual(['passed', 'msb1', 0, 45]);
+  expect(w.sleeps).toEqual([15000, 15000, 15000]);
+  expect(tsc.tried).toEqual([{ host: 'msb1', status: 'passed' }]);
+});
+
+test('every host full for the whole wait → no-free-slot after wait_sec (bounded) · the tried list is the last round only', () => {
+  const w = clockWorld();
+  w.io.probe = () => ({ status: 0, stdout: probeOut(64, 20, 4, 0) });
+  const tsc = runRemoteCheck('tsc', { pr: '42936', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1', 'mbp'] }, w.io, WAIT);
+  expect([tsc.status, tsc.host, tsc.rc, tsc.line]).toEqual(['unmeasured', '', 2, 'TSC_PREFLIGHT result=unmeasured reason=no-free-slot waited=120s']);
+  expect(w.sleeps).toEqual(Array(8).fill(15000));
+  expect(tsc.tried.map(t => t.host)).toEqual(['msb1', 'mbp']);
+  expect(w.ssh).toEqual([]);
+});
+
+test('slow probes (4 s each) still wait the full wait_sec — the last sleep is the remainder, then one re-probe at the deadline', () => {
+  const w = clockWorld();
+  let t0 = 0; const probeAt: number[] = [];
+  const now0 = w.io.now; t0 = now0();
+  w.io.probe = () => { probeAt.push(w.io.now() - t0); w.io.sleep!(4000); w.sleeps.pop(); return { status: 0, stdout: probeOut(64, 20, 4, 0) }; };
+  const tsc = runRemoteCheck('tsc', { pr: '42938', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1'] }, w.io, WAIT);
+  expect(tsc.line).toBe('TSC_PREFLIGHT result=unmeasured reason=no-free-slot waited=124s');
+  expect(probeAt.at(-1)).toBe(120000);
+});
+
+test('unreachable hosts (probe exit 255) do not make the land wait — nothing to wait for', () => {
+  const w = clockWorld();
+  w.io.probe = () => ({ status: 255, stdout: '' });
+  const tsc = runRemoteCheck('tsc', { pr: '42937', head: HEAD, main: MAIN, tree: '/repo', hosts: ['msb1', 'mbp'] }, w.io, WAIT);
+  expect([tsc.status, tsc.rc, tsc.line, w.sleeps, w.ssh]).toEqual(['unmeasured', 2, 'TSC_PREFLIGHT result=unmeasured reason=no-reachable-host', [], []]);
+});
+
+test('the land output says why it is unmeasured and which runner code ran (12-06: `host= secs=2` only)', () => {
+  const r = { kind: 'tsc' as const, host: '', status: 'unmeasured' as const, rc: 2, line: 'TSC_PREFLIGHT result=unmeasured reason=no-free-slot waited=120s', errors: [], secs: 120, tried: [] };
+  expect(resultLine('tsc', r, MAIN, HEAD, ['src/land-graph/land-checks-remote.ts'])).toBe(
+    `TSC_PREFLIGHT result=unmeasured main=${MAIN} head=${HEAD} host= secs=120 reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)`);
+  expect(resultLine('tsc', { ...r, host: 'msb1', status: 'passed', rc: 0, line: 'TSC_PREFLIGHT result=passed', secs: 44 }, MAIN, HEAD, [])).toBe(
+    `TSC_PREFLIGHT result=passed main=${MAIN} head=${HEAD} host=msb1 secs=44`);
 });

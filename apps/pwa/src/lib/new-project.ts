@@ -1,0 +1,118 @@
+// DESKTOP-NEW-PROJECT (대표 12-06 16:5x «채팅에서 쉽게 프로젝트를 만들 수 없는 구조 — 이것부터 고쳐야» · DESKTOP-SHELL-REDESIGN §5g) —
+// the page side of «+ New project» and «Move to project». Rules = src/maturity/desktop-new-project.ts; the folder for a
+// name-only project is made by the daemon (POST /v1/projects { name, newFolder: true } · projects-route.ts) under the
+// folder graphs/policies/desktop-new-project.yaml names. An existing folder comes from the desktop shell's native picker
+// (elanous://pick-folder · utility-folder-pick.ts) and is registered once (the same folder twice = the same project).
+// ⛔ Nothing here reads `window` during render (static export · hydration).
+
+import { parse } from 'yaml';
+import newProjectPack from '../../../../graphs/policies/desktop-new-project.yaml';
+import {
+  checkFolderName,
+  folderDisplayName,
+  newProjectChatRoute,
+  newProjectErrorLine,
+  parseDesktopNewProjectPolicy,
+  projectForExactFolder,
+  type DesktopNewProjectPolicy,
+} from '../../../../src/maturity/desktop-new-project';
+import type { DaemonClient } from './daemon-client';
+import { chatSwitchFor } from './project-chat-list';
+
+export function loadDesktopNewProjectPolicy(raw: unknown): DesktopNewProjectPolicy {
+  return parseDesktopNewProjectPolicy(typeof raw === 'string' ? parse(raw) : raw);
+}
+
+export const DESKTOP_NEW_PROJECT: DesktopNewProjectPolicy = loadDesktopNewProjectPolicy(newProjectPack);
+
+/** The key the page asks the desktop shell's folder picker with (elanous://pick-folder?key=…). */
+export const NEW_PROJECT_FOLDER_KEY = 'new-project';
+
+export interface NewProjectRecord { readonly id: string; readonly name: string; readonly primaryFolder?: string }
+
+export type NewProjectOutcome =
+  | { readonly ok: true; readonly project: NewProjectRecord; readonly created: boolean }
+  | { readonly ok: false; readonly error: string; readonly message: string; readonly existingPath?: string };
+
+type Client = Pick<DaemonClient, 'fetchResponse'>;
+
+async function call(client: Client, path: string, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  const res = await client.fetchResponse(path, init ? { method: init.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(init.body) } : undefined);
+  let body: Record<string, unknown> | null = null;
+  try { body = await res.json() as Record<string, unknown>; } catch { body = null; }
+  return { status: res.status, body };
+}
+
+function projectOf(body: Record<string, unknown> | null): NewProjectRecord | null {
+  const project = body?.project as Partial<NewProjectRecord> | undefined;
+  return project && typeof project.id === 'string' && typeof project.name === 'string' ? project as NewProjectRecord : null;
+}
+
+/** A new project with only a name: the daemon makes the folder. An existing folder of that name comes back with its path. */
+export async function createProjectByName(client: Client, typed: string, policy: DesktopNewProjectPolicy = DESKTOP_NEW_PROJECT): Promise<NewProjectOutcome> {
+  const checked = checkFolderName(typed, policy);
+  if (!checked.ok) return { ok: false, error: checked.error, message: checked.message };
+  try {
+    const { status, body } = await call(client, '/v1/projects', { method: 'POST', body: { name: checked.name, newFolder: true } });
+    const project = projectOf(body);
+    if (status >= 200 && status < 300 && project) return { ok: true, project, created: true };
+    const error = typeof body?.error === 'string' ? body.error : String(status);
+    return { ok: false, error, message: newProjectErrorLine(error, checked.name), ...(typeof body?.path === 'string' ? { existingPath: body.path } : {}) };
+  } catch {
+    return { ok: false, error: 'unreachable', message: newProjectErrorLine(undefined, checked.name) };
+  }
+}
+
+/** An existing folder as a project: the project already registered for it is reused (never a second one). */
+export async function openFolderAsProject(client: Client, folder: string): Promise<NewProjectOutcome> {
+  try {
+    const list = await call(client, '/v1/projects');
+    const projects = Array.isArray(list.body?.projects) ? list.body!.projects as NewProjectRecord[] : [];
+    const known = projectForExactFolder(projects, folder);
+    if (known) return { ok: true, project: known, created: false };
+    const name = folderDisplayName(folder);
+    const { status, body } = await call(client, '/v1/projects', { method: 'POST', body: { name, primaryFolder: folder } });
+    const project = projectOf(body);
+    // The daemon answers the project it already has for the same real folder (a symlink too) with created: false.
+    if (status >= 200 && status < 300 && project) return { ok: true, project, created: body?.created !== false };
+    const error = typeof body?.error === 'string' ? body.error : String(status);
+    return { ok: false, error, message: newProjectErrorLine(error, name) };
+  } catch {
+    return { ok: false, error: 'unreachable', message: newProjectErrorLine(undefined, folderDisplayName(folder)) };
+  }
+}
+
+/** «Open a folder…»: the shell's picker, then the folder as a project. null = the person cancelled (nothing is asked of the daemon). */
+export async function openPickedFolder(client: Client, pick: () => Promise<string | null>): Promise<NewProjectOutcome | null> {
+  const folder = await pick();
+  return folder ? openFolderAsProject(client, folder) : null;
+}
+
+/**
+ * Right after the project exists: tell the daemon it is the active one (best effort), remember a fresh chat for it and
+ * load its chat page (the New terminal / agent picker is there). Returns the address loaded.
+ */
+export async function startInProject(
+  client: Client,
+  project: NewProjectRecord,
+  deps: { readonly storage: Pick<Storage, 'setItem'> | null; readonly newSessionId: () => string; readonly go: (url: string) => void },
+): Promise<string> {
+  try { await call(client, '/v1/desktop/active-project', { method: 'POST', body: { projectId: project.id } }); } catch { /* the page still opens */ }
+  const move = chatSwitchFor(null, project.id, deps.newSessionId());
+  const url = move.kind === 'load' ? move.url : newProjectChatRoute(project.id);
+  if (move.kind === 'load') { try { deps.storage?.setItem(move.slotKey, move.sessionId); } catch { /* the page opens its remembered chat */ } }
+  deps.go(url);
+  return url;
+}
+
+/** «Move to project»: the conversation's projectId changes (null = No project). */
+export async function moveChatToProject(client: Client, sessionId: string, projectId: string | null): Promise<{ ok: boolean; message: string }> {
+  try {
+    const { status } = await call(client, `/v1/sessions/store/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: { projectId } });
+    if (status >= 200 && status < 300) return { ok: true, message: '' };
+    if (status === 404) return { ok: false, message: 'That project or chat no longer exists. The list is refreshed.' };
+    return { ok: false, message: 'The chat could not be moved. Try again.' };
+  } catch {
+    return { ok: false, message: 'The chat could not be moved. Try again.' };
+  }
+}

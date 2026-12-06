@@ -1,0 +1,84 @@
+# Elan organ — lecture prep (ELAN-STAGE-LIVE-RUN · 대표 12-06 17:5x «실제 미션을 가지고 진행» · first real mission = the 2027-01-04 client
+# AI training). One lecture's units → one task Elan per department, each on its own brain (outline = codex · lab = claude over ACP ·
+# slides = agy over ACP · notice = codex) → each writes its artifact and an elan-artifact@1 envelope → the captain aggregates one
+# teaching package and checks that date · length · headcount agree → a conflict sends the owner department back → the owner signs
+# off on one decision card → dissolve with a memory note. Every step is an organ-event@1 line; with --folder the artifacts land in
+# the mission folder and the units' copilot checks run on it (kit/elan-organ/mission-folder.ts).
+# Run: eln elan organs --run lecture-prep --units <units.json> --folder <dir>   (units = [{id, role: outline|lab|slides|notice, goal, checks?}])
+apiVersion: elanous/elan-organ@1
+id: lecture-prep
+title: "Lecture prep — one lecture in, one checked teaching package out"
+goal: "Every part of the lecture has an artifact whose date, length and headcount agree with the brief and with each other — packaged, checked and signed off"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convenes on the lecture's units (the live driver acts as the convener it was asked to run)" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Reaps a dead department Elan — its units go back to the board on a new lease" }
+  - { role: outline, kind: task, template: lecture-outliner, isolation: none, max: $policies.one_per_dept, brain: brain-high, label: "Outline", color: "#5b5bd6", duty: "Course outline with the minute-by-minute timetable" }
+  - { role: lab, kind: task, template: lab-sheet-maker, isolation: none, max: $policies.one_per_dept, brain: claude-acp, label: "Lab", color: "#2f9e6b", duty: "Lab sheet — one row per exercise" }
+  - { role: slides, kind: task, template: slide-drafter, isolation: none, max: $policies.one_per_dept, brain: gemini-acp, label: "Slides", color: "#b4387a", duty: "Slide draft with speaker notes" }
+  - { role: notice, kind: task, template: notice-writer, isolation: none, max: $policies.one_per_dept, brain: brain-base, label: "Notice", color: "#b8862b", duty: "Attendee notice email draft" }
+form:
+  source: unit-list
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, outline, doctor]
+verbs:
+  - { verb: research }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: captain
+  arg: { max_edits: $policies.arg_max_edits, allowed_kinds: [agent], authority: [repair, add-node] }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.artifact, organ.aggregate, organ.dissolved]
+  subscribers: [convener, doctor, outline, lab, slides, notice]
+package:
+  package:
+    id: teaching-package
+    title: "Teaching package"
+    parts:
+      - { role: outline, artifact: lecture.outline, required: true }
+      - { role: lab, artifact: lab.sheet, required: true }
+      - { role: slides, artifact: slides.draft, required: true }
+      - { role: notice, artifact: notice.email, required: true }
+  checks:
+    - { id: date-lab, label: "Lecture date — lab sheet", left: lab.sheet.lecture_date, op: eq, right: lecture.outline.lecture_date, owner: lab }
+    - { id: date-slides, label: "Lecture date — slides", left: slides.draft.lecture_date, op: eq, right: lecture.outline.lecture_date, owner: slides }
+    - { id: date-notice, label: "Lecture date — notice", left: notice.email.lecture_date, op: eq, right: lecture.outline.lecture_date, owner: notice }
+    - { id: length-notice, label: "Length (min) — notice", left: notice.email.duration_min, op: eq, right: lecture.outline.duration_min, owner: notice }
+    - { id: headcount-lab, label: "Headcount — lab sheet", left: lab.sheet.participants, op: eq, right: lecture.outline.participants, owner: lab }
+  conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign }
+sign_off:
+  wait_min: $policies.sign_off_wait_min
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  one_per_dept: 1
+  units_min: 1
+  window_min: 1440
+  idle_dissolve_min: 60
+  elan_runs_max: 10    # 4 departments ⊕ rework ⊕ one death per department
+  wall_min: 120
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 1
+  max_reassign: 2
+  sign_off_wait_min: 30   # the owner has 30 minutes on the sign-off card (no answer = human.timeout · undelivered)

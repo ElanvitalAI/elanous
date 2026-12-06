@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-BUDGET": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-BUDGET",
+      "reason": "A lock-blocked review-waiver tick records a blocked attempt at once; with 200 PRs and 60 slow FAIL admissions every run ends inside its budget, writes its tick row, and all FAIL PRs are measured across runs in fair order."
+    }
+  }
+}

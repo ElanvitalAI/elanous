@@ -236,4 +236,26 @@ describe('rooms HTTP API', () => {
     const page = await pending;
     expect(page.body.messages.map((m: { body: string }) => m.body)).toEqual(['arrived']);
   });
+  test('invite stays within policy scope, 3-agent ping-pong stops, and malformed path encoding returns 400', async () => {
+    let clock = 1_700_000_000_000;
+    const ledger = createRoomLedger({ dir: dir(), policy, now: () => clock });
+    const r = ledger.createRoom(alice, { space: 'org:acme', title: 'Ring' });
+    if (!r.ok) throw new Error(r.message);
+    const rogue = ledger.invite(alice, r.value.id, 'agent:rogue');
+    expect(rogue.ok ? 'ok' : [rogue.status, rogue.error]).toEqual([403, 'agent-not-allowed']);
+    expect(ledger.invite(alice, r.value.id, 'agent:codex').ok).toBe(true);
+    expect(ledger.invite(alice, r.value.id, 'agent:claude').ok).toBe(true);
+    expect(ledger.invite(alice, r.value.id, 'seat:TC').ok).toBe(true);
+    const ring = [codex, claude, { kind: 'agent', address: 'seat:TC' } as const];
+    let refused = '';
+    for (let i = 0; i < 14 && !refused; i++) {
+      clock += 10_000;
+      const res = ledger.post(ring[i % 3]!, r.value.id, { body: `ring ${i}`, kind: 'answer' });
+      if (!res.ok) refused = res.error;
+    }
+    expect(refused).toBe('refused-ping-pong');
+    expect(ledger.roomState(r.value.id)?.paused?.reason).toBe('ping-pong');
+    const api = createRoomsApi({ ledger, policy, authenticate: auth(alice as Extract<RoomPrincipal, { kind: 'human' }>) });
+    expect((await call(api, 'DELETE', `/v1/rooms/${r.value.id}/agents/%E0%A4%A`)).status).toBe(400);
+  });
 });

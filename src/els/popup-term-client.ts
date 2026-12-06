@@ -20,7 +20,7 @@ const FRAME = '\u001b[32m';
 const DIM = '\u001b[2m';
 const BOLD = '\u001b[1m';
 
-export interface PopupRow { readonly pane: string; readonly workspace: string; readonly state: string; readonly tabId?: string; readonly title?: string }
+export interface PopupRow { readonly pane: string; readonly workspace: string; readonly state: string; readonly tabId?: string; readonly title?: string; readonly inputHolder?: string }
 export const isPopupRow = (row: { readonly workspace: string }): boolean => row.workspace === POPUP_WS;
 
 export interface PopupTermDeps {
@@ -112,7 +112,8 @@ export function createPopupTerm(deps: PopupTermDeps): PopupTerm {
       const pane = (layer.props as { pane?: string } | undefined)?.pane;
       const live = pane !== undefined && pane === attachedPane;
       const help = focused ? ' ctrl+b Esc hide · ctrl+b x close · ctrl+b m to a tab ' : ' click to type ';
-      const title = ` ⌨ Terminal${back > 0 ? ` · ↑ ${back}` : ''} `;
+      const holder = deps.popupRows().find(row => row.pane === pane)?.inputHolder;
+      const title = ` ⌨ Terminal${holder ? ` · ${holder} has input` : ''}${back > 0 ? ` · ↑ ${back}` : ''} `;
       const top = `${FRAME}╭${R}${BOLD}${fitAnsi(title, Math.min(inner, Bun.stringWidth(title)))}${R}${FRAME}${'─'.repeat(Math.max(0, inner - Bun.stringWidth(title)))}╮${R}`;
       const helpCut = Bun.stringWidth(help) <= inner ? help : '';
       const bottom = `${FRAME}╰${'─'.repeat(Math.max(0, inner - Bun.stringWidth(helpCut)))}${R}${DIM}${helpCut}${R}${FRAME}╯${R}`;

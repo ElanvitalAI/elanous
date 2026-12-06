@@ -2,7 +2,8 @@
 // of the daemon's /v1/artifacts and /v1/organs surface (owner credential · the same address and token as every daemon CLI).
 // `organs replay` feeds a recorded organ-event@1 log (JSONL, a JSON array or { events:[…] }) into the daemon — at once or
 // paced — so a test universe can show a real run on the Work board without running it again.
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { renderReplayPage } from '../kit/elan-organ/replay-page.js';
 import { dirname, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { ensureAuthToken } from '../auth/acp-token.js';
@@ -124,10 +125,16 @@ export function registerWorkCanvasCommands(program: Command, deps: WorkCanvasCli
     .option('--project <project>', 'Project the artifacts belong to')
     .option('--pace-ms <ms>', 'Wait between events (0 = all at once)', '0')
     .option('--keep', 'Append to the organ instead of starting it over')
-    .action(async (file: string, o: { organ?: string; root?: string; project?: string; paceMs: string; keep?: boolean }) => {
+    .option('--export <dir>', 'Export a self-contained replay page')
+    .action(async (file: string, o: { organ?: string; root?: string; project?: string; paceMs: string; keep?: boolean; export?: string }) => {
       const abs = resolve(file);
       let lines: Record<string, unknown>[];
       try { lines = parseOrganLog(readFileSync(abs, 'utf8')); } catch (e) { err(`organs: cannot read ${abs}: ${(e as Error).message}`); setExit(1); return; }
+      if (o.export) {
+        try { const html = renderReplayPage(lines); const dir = resolve(o.export); mkdirSync(dir, { recursive: true }); writeFileSync(resolve(dir, 'index.html'), html, { flag: 'wx' }); out(`exported ${lines.length} events · ${Buffer.byteLength(html)} bytes`); }
+        catch (e) { err(`organs: export failed: ${(e as Error).message}`); setExit(1); }
+        return;
+      }
       const organ = o.organ ?? (typeof lines[0]?.organ === 'string' ? (lines[0].organ as string) : null);
       if (!organ) { err('organs: the log names no organ — pass --organ'); setExit(1); return; }
       const root = resolve(o.root ?? dirname(abs));

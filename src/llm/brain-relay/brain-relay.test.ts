@@ -1,0 +1,137 @@
+// HQ-ACP-RELAY — policy · admission · pin (pure parts). Scenes = brain-relay.sim.test.ts.
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { RelayAdmission } from './admission';
+import { loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
+import { readRelayUrl, relayPinFacts } from './serve-facts';
+import { startBrainRelay } from './serve';
+import { accountPinFor, relayPin } from '../../kit/fleet-conductor/graph-nodes';
+import { loadFleetConductorPolicy } from '../../kit/fleet-conductor/graph-nodes';
+import { isJsonRpcRequestError } from '../../acp/acp-client-link';
+
+const ROOT = join(import.meta.dir, '../../..');
+
+function policy(over: Partial<RelayPolicy> = {}, max: Record<string, number> = { claude: 1, codex: 1 }): RelayPolicy {
+  const backends = Object.fromEntries(Object.entries(max).map(([id, m]) => [id, { id, route: `${id}-route`, payer: id, maxSessions: m, enabled: m > 0 }]));
+  return { ...RELAY_OFF, enabled: true, order: Object.keys(max), backends, queueWaitSec: 0.05, ...over };
+}
+
+describe('policy', () => {
+  test('the live mix.yaml block parses: claude → codex → agy → grok, every backend a catalog route', () => {
+    const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
+    expect(r.errors).toEqual([]);
+    expect(r.policy.enabled).toBe(true);
+    expect(r.policy.order).toEqual(['claude', 'codex', 'agy', 'grok']);
+    expect(r.policy.fallbackProvider).toBe('openrouter');
+    for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
+  });
+  test('absent block = off · bad keys named · order names only declared backends', () => {
+    expect(parseRelayPolicy({ version: 1 }).policy.enabled).toBe(false);
+    const r = parseRelayPolicy({ hq_relay: { order: ['claude', 'ghost'], backends: { claude: { route: 'claude-acp', payer: 'claude', max_sessions: -1 } }, queue_wait_sec: 'x' } }, 'm.yaml');
+    expect(r.errors.join(' | ')).toContain('m.yaml hq_relay.backends.claude.max_sessions');
+    expect(r.errors.join(' | ')).toContain('«ghost» is not a declared backend');
+    expect(r.errors.join(' | ')).toContain('hq_relay.queue_wait_sec');
+  });
+  test('route → ref: an ACP route is <cli>:<model> · any other is the model id', () => {
+    expect(relayRefOf({ provider: 'claude', channel: 'acp', modelId: 'opus' })).toBe('claude:opus');
+    expect(relayRefOf({ provider: 'openai-codex', channel: 'cli', modelId: 'gpt-x' })).toBe('gpt-x');
+  });
+  test('capsule ref = hq:<backend> only (the capsule never names a model)', () => {
+    expect(parseHqRelayRef('hq:claude')).toEqual({ backend: 'claude' });
+    expect(parseHqRelayRef('hq:claude:opus')).toBeNull();
+    expect(parseHqRelayRef('claude:opus')).toBeNull();
+  });
+});
+
+describe('admission', () => {
+  test('cap per backend · FIFO queue · release hands the slot to the next waiter', async () => {
+    const a = new RelayAdmission(policy({ queueWaitSec: 5 }));
+    const first = await a.admit('claude', 'c1');
+    expect(first.ok).toBe(true);
+    const second = a.admit('claude', 'c2');
+    expect(a.snapshot().find(s => s.backend === 'claude')).toMatchObject({ running: 1, queued: 1 });
+    if (first.ok) first.release();
+    const got = await second;
+    expect(got.ok).toBe(true);
+    if (got.ok) { expect(got.queuedAt).not.toBeNull(); got.release(); }
+    expect(a.snapshot().find(s => s.backend === 'claude')).toMatchObject({ running: 0, queued: 0 });
+  });
+  test('full past queue_wait_sec = saturated · no queue asked = saturated at once', async () => {
+    const a = new RelayAdmission(policy());
+    const held = await a.admit('claude', 'c1');
+    expect(await a.admit('claude', 'c2')).toMatchObject({ ok: false, refusal: 'saturated' });
+    expect(await a.admit('claude', 'c3', undefined, { queue: false })).toMatchObject({ ok: false, refusal: 'saturated' });
+    if (held.ok) held.release();
+  });
+  test('payer at cap · cooling down · one capsule one turn · unknown · off', async () => {
+    const a = new RelayAdmission(policy({}, { claude: 2, codex: 1, agy: 0 }), { payerFactor: (p) => (p === 'codex' ? 0 : 1) });
+    expect(await a.admit('codex', 'c1')).toMatchObject({ ok: false, refusal: 'payer-at-cap' });
+    expect(await a.admit('agy', 'c1')).toMatchObject({ ok: false, refusal: 'disabled' });
+    expect(await a.admit('ghost', 'c1')).toMatchObject({ ok: false, refusal: 'unknown-backend' });
+    const one = await a.admit('claude', 'c1');
+    expect(await a.admit('claude', 'c1')).toMatchObject({ ok: false, refusal: 'capsule-busy' });
+    if (one.ok) one.release();
+    a.coolDown('claude', '429');
+    expect(await a.admit('claude', 'c2')).toMatchObject({ ok: false, refusal: 'cooling-down' });
+  });
+  test('a capsule that goes away while queued leaves the queue', async () => {
+    const a = new RelayAdmission(policy({ queueWaitSec: 5 }));
+    const held = await a.admit('claude', 'c1');
+    const ac = new AbortController();
+    const waiting = a.admit('claude', 'c2', ac.signal);
+    ac.abort();
+    expect(await waiting).toMatchObject({ ok: false, refusal: 'aborted' });
+    expect(a.snapshot().find(s => s.backend === 'claude')!.queued).toBe(0);
+    if (held.ok) held.release();
+  });
+});
+
+describe('fleet pin (SPOT · acp-hq-relay)', () => {
+  const pick = (provider: string) => ({ verdict: 'credits', provider, account: null, model: 'vendor/sim-or-model', why: 'x' });
+  test('the live fleet policy asks the relay for spot hosts, OpenRouter as the fallback', () => {
+    const acc = loadFleetConductorPolicy().placement.account;
+    expect(acc.preemptible).toEqual({ provider: 'acp-hq-relay', fallbackProvider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' });
+  });
+  test('relay up = hq:<backend> ⊕ URL ⊕ fallback model — no credential name in the env', () => {
+    const acc = loadFleetConductorPolicy().placement.account;
+    const pin = accountPinFor(true, acc, pick, undefined, { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' });
+    expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/sim-or-model' });
+    expect(Object.keys(pin.env!).some(k => /TOKEN|KEY|AUTH|CODEX_HOME|CLAUDE_CONFIG/.test(k))).toBe(false);
+    expect(pin.account).toBeNull();
+  });
+  test('no relay serving = the OpenRouter pin alone (as before) and the reason', () => {
+    const acc = loadFleetConductorPolicy().placement.account;
+    const pin = relayPin(acc.preemptible, pick, relayPinFacts(null, policy()));
+    expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' });
+    expect(pin.why).toContain('HQ relay not used: no relay serving on HQ');
+    expect(relayPin(acc.preemptible, pick, { url: 'http://x;rm -rf/', backend: 'claude', why: '' }).env?.ELANOUS_LLM_MODEL).toBe('vendor/sim-or-model');
+  });
+  test('a permanent host keeps its codex pin', () => {
+    const acc = loadFleetConductorPolicy().placement.account;
+    expect(accountPinFor(false, acc, (p) => ({ verdict: 'ok', provider: p, account: 'default', model: 'm', why: 'y' }), undefined, { url: 'http://100.64.0.9:7841', backend: 'claude', why: '' }))
+      .toEqual({ account: 'default', why: 'y' });
+  });
+});
+
+test('ACP v2 version mismatch (-32022) is asked again offering 1, like a JSON-RPC request error', () => {
+  expect(isJsonRpcRequestError({ code: -32022 })).toBe(true);
+  expect(isJsonRpcRequestError({ code: -32600 })).toBe(true);
+  expect(isJsonRpcRequestError({ code: -32001 })).toBe(false);
+});
+
+test('a relay url file whose serving process is gone is not pinned (stale after a crash)', async () => {
+  expect(readRelayUrl('http://100.64.0.1:7841\n4242\n', () => true)).toEqual({ url: 'http://100.64.0.1:7841', why: 'serving' });
+  expect(readRelayUrl('http://100.64.0.1:7841\n4242\n', () => false).url).toBeNull();
+  expect(readRelayUrl(null, () => true).why).toContain('not running');
+  expect(readRelayUrl('http://100.64.0.1:7841\n', () => true).url).toBeNull();          // no pid: cannot tell it is alive
+  expect(readRelayUrl('garbage;rm\n4242\n', () => true).url).toBeNull();
+});
+
+test('serve refuses a non-tailnet bind (0.0.0.0 · LAN) · loopback only when asked', async () => {
+  await expect(startBrainRelay({ hostname: '0.0.0.0', port: 0, token: 't'.repeat(24), advertise: null })).rejects.toThrow('not a tailnet address');
+  await expect(startBrainRelay({ hostname: '192.168.1.5', port: 0, token: 't'.repeat(24), advertise: null })).rejects.toThrow('not a tailnet address');
+  await expect(startBrainRelay({ hostname: '127.0.0.1', port: 0, token: 't'.repeat(24), advertise: null })).rejects.toThrow('not a tailnet address');
+  const s = await startBrainRelay({ hostname: '127.0.0.1', port: 0, token: 't'.repeat(24), advertise: null, allowLoopback: true });
+  expect(s.url).toStartWith('http://127.0.0.1:');
+  s.stop();
+});

@@ -628,6 +628,23 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     const { message } = await runChatTurnAcp(handle.acp, '조사해줘', makeAcpCtx('sess-sources'));
     expect(message.sourceUsage).toEqual({ firecrawl: 1, grok: 1, market: 1 });
   });
+  it('turns the app_card tool answer into one app card in the finished message — no raw text block (DESKTOP-APPS-FIND-RUN PR3)', async () => {
+    const handle = makeProgrammableAcp();
+    const appCard = { id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor · KD class', description: 'Take a photo.', verified: true,
+      source: 'space', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: 'k1' };
+    const answer = { appCard, output: 'Here is Photo Booth. Click Run to open it.' };
+    handle.programNext('session/prompt', [
+      chunkUpdate('sess-app', { sessionUpdate: 'tool_call', toolCallId: 'card', title: 'app_card' }),
+      chunkUpdate('sess-app', { sessionUpdate: 'tool_call_update', toolCallId: 'card', status: 'completed', rawOutput: answer }),
+      // The same answer once more as MCP text content (a path that repeats a result) — still one card.
+      chunkUpdate('sess-app', { sessionUpdate: 'tool_call_update', toolCallId: 'card', status: 'completed', rawOutput: { content: [{ type: 'text', text: JSON.stringify(answer) }] } }),
+      chunkUpdate('sess-app', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here it is.' } }),
+    ], { stopReason: 'end_turn' });
+    const { message } = await runChatTurnAcp(handle.acp, 'Open Photo Booth', makeAcpCtx('sess-app'));
+    const blocks = message.blocks ?? [];
+    expect(blocks.filter((b) => b.kind === 'app_card').map((b) => (b as Extract<typeof b, { kind: 'app_card' }>).app.id)).toEqual(['photo-booth']);
+    expect(blocks.some((b) => b.kind === 'text' && b.text.includes('appCard'))).toBe(false);
+  });
   it('counts internal research metadata sent through ACP without a named tool result', async () => {
     const handle = makeProgrammableAcp();
     handle.programNext('session/prompt', [

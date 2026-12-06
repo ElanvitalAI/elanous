@@ -66,7 +66,7 @@ describe('dsp card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('dsp');
     expect(c).toMatchObject({ id: 'dsp', address: 'DSP', supervisor: 'OP', name: 'DSP (배정자)', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease']);
+    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'risk-report-answer']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/dsp/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'DSP').length).toBeGreaterThanOrEqual(3);
   });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRST-SCREEN": {
+      "expect": "green",
+      "reason": "A new install shows only the «What do you want to do?» line; with 5 past sessions and 2 panes waiting for the person (Claude folder-trust menu · Elanous setup question) Needs you counts 2, the waiting cards come first, then the recent ones within the per-project limit, the rest fold under «Show N older»; Resume continues the CLI's own last session (claude --continue · codex resume --last), Elanous starts again, and the one line becomes Claude Code's shell-quoted first prompt.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

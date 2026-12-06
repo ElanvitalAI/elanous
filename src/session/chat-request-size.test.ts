@@ -22,7 +22,7 @@ let fetchDevice: FakeFetchDevice | undefined;
 let captures: FetchCapture[] = [];
 /** TURN-REQUEST-SIZE-LOSS sims — per-call SSE override (call index → SSE text); undefined = the default success stream. */
 let sseFor: ((call: number) => string | undefined) | undefined;
-const envKeys = ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_SESSION_ROOT', 'ELANOUS_TEST_FAKE_LLM'] as const;
+const envKeys = ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_STATE_DIR', 'ELANOUS_SESSION_ROOT', 'ELANOUS_TEST_FAKE_LLM'] as const;
 let savedEnv: Partial<Record<typeof envKeys[number], string>> = {};
 let restoreCodexWorld: (() => void) | undefined;
 
@@ -32,6 +32,8 @@ beforeEach(async () => {
   process.env.HOME = root;
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.CODEX_HOME = join(root, 'codex');
+  // ⛔ CODEX-DEFAULT-TEST-LEAK (12-06): the store follows ELANOUS_STATE_DIR, not HOME — this suite once wrote the operating auth.json.
+  process.env.ELANOUS_STATE_DIR = join(root, 'state');
   process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
   process.env.ELANOUS_TEST_FAKE_LLM = '1';
   restoreCodexWorld = installCodexOwnerTestWorld(root);

@@ -1,0 +1,40 @@
+# COMPUTE-GRANT — share your own compute credit (a RunPod key first) with people, without ever handing them the key.
+# 🔗 내부 문서 `COMPUTE-GRANT` · code src/kit/compute-grant/ · CLI `eln grant …`
+# v1 = person to person (대표 12-06 20:0x) — the relay runs on the sharer's own machine. No space, no members server.
+version: 1
+
+relay:
+  # The relay listens here. Loopback by default — the sharer chooses how people reach it (tailnet address, a funnel).
+  bind: 127.0.0.1
+  port: 7461
+  # The address people's links point at (https://<public_base>/g/<code>). null = http://<bind>:<port>.
+  public_base: null
+  max_body_bytes: 65536
+  # Wrong-code guessing guard: redeem/preview tries per caller address per minute.
+  redeem_per_peer_per_min: 10
+
+# Defaults a grant takes unless `eln grant create` says otherwise.
+defaults:
+  runs_per_seat_per_hour: 20
+  concurrent_per_seat: 1
+
+# Jobs a grant may allow. A hold = max_seconds × max_usd_per_hour (the most one run can cost) is taken before the run starts;
+# the real cost settles after it ends and the rest is released. A job whose image is null is declared but not runnable yet.
+# output_fields = the only fields a seat holder gets back (primitives, key masked) — everything else a provider returns is dropped.
+jobs:
+  gpu-probe:
+    provider: runpod
+    description: Start the smallest GPU, see it come up, stop it.
+    image: runpod/pytorch:2.1.0-py3.10-cuda11.8.0-devel-ubuntu22.04
+    gpu_types: [NVIDIA RTX A4000, NVIDIA RTX A4500, NVIDIA RTX A5000, NVIDIA GeForce RTX 3090, NVIDIA RTX 4000 Ada Generation]
+    max_seconds: 300
+    max_usd_per_hour: 0.6
+    output_fields: [gpu, startedInSeconds]
+  image-to-3d:
+    provider: runpod
+    description: One photo to one 3D model (Booth Studio).
+    image: null # BOOTH-STUDIO-GPU-SOURCE sets the worker image
+    gpu_types: [NVIDIA RTX A5000, NVIDIA GeForce RTX 4090, NVIDIA RTX A6000]
+    max_seconds: 600
+    max_usd_per_hour: 0.9
+    output_fields: [modelUrl, format]

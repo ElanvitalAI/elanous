@@ -1,0 +1,15 @@
+schema: 1
+policy_id: rehearsal-pod-pool-hosts
+title: "Rehearsal Pod Pool and hard-mid Host Binding Policy"
+owner: REL
+rules:
+  require_registered_gate_host: true
+  forbid_hq_host: true
+  require_single_isolated_member: true
+  require_ssh_host_match: true
+  require_context_host_binding: true
+  forbid_mixed_hosts: true
+  allow_explicit_hard_mid_remote: true
+  cloud_vm_boot_when_paid_host: true
+  context_host_prefix: "pool-"
+  required_role: "gate"

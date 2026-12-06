@@ -1,0 +1,13 @@
+# DESKTOP-NEW-PROJECT (대표 12-06 16:5x «채팅에서 쉽게 프로젝트를 만들 수 없는 구조 — 이것부터 고쳐야» ·
+# 내부 문서 `DESKTOP-SHELL-REDESIGN` §5g). «+ New project» in the chat sidebar and on the first screen: open a folder
+# that exists, or type only a name and Elanous makes the folder. Parsed and checked by src/maturity/desktop-new-project.ts
+# (a malformed file throws, naming the field). Read by the daemon (src/nexus/api/projects-route.ts: POST /v1/projects with
+# `newFolder: true`) and the page (apps/pwa/src/components/chat/NewProjectButton.tsx) — the same rules on both sides.
+version: 1
+
+new_folder:
+  # Where a folder typed by name is made: this sub-folder of the daemon's first project folder root (the person's home
+  # folder unless the daemon is given other roots). Relative only — the daemon refuses an absolute or climbing value.
+  parent: Elanous
+  # The longest name a person may type (the project's name is the same text · project-store caps it at 80).
+  name_max: 80

@@ -27,6 +27,8 @@ export interface DesktopTerminalLaunchersDeps {
   readonly policy: () => DesktopTerminalLaunchers;
   /** The full path of `command` on the pane shell's PATH, or null. */
   readonly which: (command: string) => string | null;
+  /** DESKTOP-SPLIT-AGENT-PICK — launcher id → signed in (launcherSignIn). Absent or failing = not known (null). */
+  readonly signIn?: () => Promise<Readonly<Record<string, boolean | null>>>;
 }
 
 export interface DesktopTerminalLaunchersBody {
@@ -40,7 +42,9 @@ export async function handleDesktopTerminalLaunchers(req: Request, deps: Desktop
   try { policy = deps.policy(); } catch (error) {
     return Response.json({ error: 'policy-unreadable', reason: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
-  const body: DesktopTerminalLaunchersBody = { launchers: launcherStatuses(policy, (command) => deps.which(command) !== null) };
+  let signIn: Readonly<Record<string, boolean | null>> = {};
+  try { signIn = (await deps.signIn?.()) ?? {}; } catch { signIn = {}; }
+  const body: DesktopTerminalLaunchersBody = { launchers: launcherStatuses(policy, (command) => deps.which(command) !== null, signIn) };
   return Response.json(body, { headers: { 'cache-control': 'no-store' } });
 }
 

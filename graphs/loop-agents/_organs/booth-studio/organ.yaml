@@ -1,0 +1,52 @@
+apiVersion: elanous/elan-organ@1
+id: booth-studio
+title: "Booth Studio — Build · Spec · Check"
+goal: "Build, document and verify the Booth Studio mission with a captain coordinating the units"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convene the mission and coordinate its units" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Recover stalled members" }
+  - { role: code, kind: task, template: dev-mission, isolation: worktree, max: $policies.per_role_max, brain: claude-acp, label: "Build", color: "#5b5bd6", duty: "Implement code and provide evidence" }
+  - { role: document, kind: task, template: mice-analyst, isolation: none, max: $policies.per_role_max, brain: brain-high, label: "Spec", color: "#b4387a", duty: "Write the requested specifications and screen copy as documented artifacts" }
+  - { role: verify, kind: task, template: mission, isolation: none, max: $policies.per_role_max, brain: brain-high, label: "Check", color: "#0fa3a3", duty: "Verify the requested results and report evidence" }
+form: { source: unit-list, units_at_least: $policies.units_min, window_min: $policies.window_min }
+dissolve: { when_all_done: true, on_budget_exhausted: true, idle_min: $policies.idle_min }
+budget: { elan_runs_max: $policies.runs_max, wall_min: $policies.wall_min }
+members_fresh_min: $policies.fresh_min
+captain: { order: [convener, code, document, verify, doctor] }
+verbs:
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor: { ref: run-doctor, arg: { max_edits: $policies.max_edits, allowed_kinds: [agent], authority: [repair, add-node] } }
+aggregate:
+  call: aggregate@1
+  merge: [units, files, evidence]
+  checks:
+    - { check: all-parts-done, on_fail: needs-human }
+    - { check: units-covered, on_fail: conflict }
+    - { check: no-file-overlap, on_fail: conflict }
+  resolve: { conflict: serialize, max_rounds: $policies.rounds_max }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.stage, organ.dissolved]
+  subscribers: [convener, doctor, code, document, verify]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.zero }
+    - { name: organ_members_down, at_most: $policies.zero }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  per_role_max: 3
+  units_min: 1
+  window_min: 240
+  idle_min: 60
+  runs_max: 10
+  wall_min: 240
+  fresh_min: 30
+  max_edits: 2
+  rounds_max: 2
+  zero: 0

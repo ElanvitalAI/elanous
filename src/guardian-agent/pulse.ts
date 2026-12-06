@@ -31,6 +31,8 @@ import { handsUnknown } from '../worker/census.js';
 export interface PulseDeps {
   readonly stateRoot: string;
   readonly now: Date;
+  /** GUARDIAN-PULSE-BUDGET: wall clock (ms) for the pulse budget — absent = Date.now (sims pass one that advances per sub). */
+  clock?(): number;
   readonly memory: ButlerMemory;
   /** the guardian package dir (agent.yaml) — absent = the shipped graphs/loop-agents/guardian (sims run an edited copy) */
   readonly defDir?: string;
@@ -127,6 +129,11 @@ export interface PulseDeps {
 
 export interface PulseReport {
   readonly at: string; readonly level: string; readonly changes: WorldChange[]; readonly spawned: string[]; readonly reaped: string[]; readonly kpi: KpiRow[]; readonly route: string | null;
+  /** GUARDIAN-PULSE-BUDGET: subs that were due but not started (the pulse was past pulse_budget_sec) · absent = none */
+  readonly deferred?: string[];
+  /** GUARDIAN-PULSE-BUDGET: wall time of the body (ms) ⊕ of each inline sub that ran (the slow one is named, not guessed) */
+  readonly elapsedMs?: number;
+  readonly subMs?: Readonly<Record<string, number>>;
   /** GUARDIAN-SUBS: detector ladders this pulse (kit/case-ledger guardian-<sub>) — opened · acting · resolved · escalated */
   readonly cases?: LadderResult;
   /** GUARDIAN-V3-SMART: plan lines that changed an action · lessons created · knowhow promoted · retro written */
@@ -162,6 +169,12 @@ const CONTRACT_SELF_KPIS: ReadonlySet<string> = new Set(['subs_kpi_breached', 'e
 
 export function runResidentPulse(d: PulseDeps): PulseReport {
   const at = d.now.toISOString(); const nowMs = d.now.getTime();
+  // GUARDIAN-PULSE-BUDGET (12-06 03:01–04:31Z: six pulses in a row killed at the 600 s node timeout — nothing was recorded, so the
+  // world rows · KPI · route went stale for the whole federation): past pulse_budget_sec no further sub starts this pulse — it is
+  // named in `deferred`, keeps its last KPI row and is due again next pulse. The pulse always reaches its snapshot and route.
+  const clock = d.clock ?? Date.now; const t0 = clock();
+  const overBudget = (): boolean => clock() - t0 > gp('pulse_budget_sec') * 1000;
+  const deferred: string[] = []; const subMs: Record<string, number> = {};
   const mem = d.memory; const level = mem.level().level;
   // GUARDIAN-V3-SMART: the ONE definition (graphs/loop-agents/guardian/agent.yaml) — refused → last-known-good ⊕ one L0 card
   const def = guardianDef({ stateRoot: d.stateRoot, ...(d.defDir ? { dir: d.defDir } : {}) });
@@ -661,7 +674,11 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     }
     if (ranPicks.length) mem.appendCase({ at, kind: 'elan-pick', subject: `brain ${ranPicks.length}`, why: ranPicks.join(' · ').slice(0, 400), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   } catch { /* picks are an extra · the rules ran anyway */ }
-  const runners: Partial<Record<SubAgentId, SubAgentRunner>> = Object.fromEntries(def.subs.map(s => [s.id, () => runSub(s)]));
+  const runners: Partial<Record<SubAgentId, SubAgentRunner>> = Object.fromEntries(def.subs.map(s => [s.id, (): SubAgentResult => {
+    if (overBudget()) { deferred.push(s.id); return { kpi: { value: `deferred — pulse past pulse_budget_sec ${gp('pulse_budget_sec')}s`, ok: null }, actions: [] }; }
+    const st = clock();
+    try { return runSub(s); } finally { subMs[s.id] = clock() - st; }
+  }]));
   // GUARDIAN-V4 child: this process IS one sub — run it, merge its own marks, hand the result back; a throw exits non-zero
   // (the body harvests it as a failure of this sub alone)
   if (d.onlySub) {
@@ -691,6 +708,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       ({ ran, reaped } = runSubAgents({ due, runners, ledger, now: d.now, resource: (spec) => ((spec as GuardianSub).resource === 'hosts' ? `hosts:${((rf) => rf.sanitizeHosts(rf.resourceFacts().hosts))(require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).join(',')}` : 'local') }));
     }
   } finally { (heavy as { close(): void } | null)?.close(); }
+  ran = ran.filter(r => !deferred.includes(r.agent)); // a deferred sub keeps its last KPI row and its spawn mark (due again next pulse)
   if (!launch) for (const r of ran) mine[`spawn:${r.agent}`] = at;
   // ③b 임대관 — ALLOCATION-BUDGET leases past their TTL go back (LLM 0 · one ledger lock · fail-open)
   const reclaimed = (() => { try { return d.reclaimAllocations?.() ?? []; } catch { return []; } })();
@@ -791,7 +809,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       return { value: known.length ? known.filter(k => k.ok === false).length : null, ...(!known.length ? { unobservable: 'No sub-agent KPIs are observable' } : {}), facts: kpi.map(k => `${k.agent} ${k.ok === false ? '✗' : k.ok ? '✓' : '?'} ${k.value}`.slice(0, 160)), facet, acted: actedNow, ranPicks };
     } catch { return undefined; }
   })();
-  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(subIncidents.length ? { subIncidents } : {}), ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), ...(elan ? { elan } : {}), def: def.source };
+  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(deferred.length ? { deferred } : {}), elapsedMs: clock() - t0, subMs, ...(subIncidents.length ? { subIncidents } : {}), ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), ...(elan ? { elan } : {}), def: def.source };
 }
 
 /** 연료관 live routes: the llm-accounts decision (the same one the router · codex rotation read) → per usage account. */
@@ -892,13 +910,17 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   let store: import('../msg/msg-store.js').MsgStore | null = null;
   const msg = () => { if (!store) { const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js'); store = m.openMsgStore(m.defaultMsgStorePath()); } return store; };
+  // GUARDIAN-PULSE-BUDGET: this pulse's probes, taken once — the heavy view reuses them and every per-host ssh sweep skips the
+  // hosts they found unreachable (12-06: 13 retired spot rows × 3 sweeps × ConnectTimeout = 218 s + 90 s of a 600 s node budget)
+  let probed: HostProbe[] | null = null;
+  const sweepHosts = (hosts: readonly string[]): string[] => (require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js')).reachableForSweep(hosts, probed).hosts;
   return {
     stateRoot, now, memory,
     probes: () => {
       // VM-ROLES 12-02: approved, unreserved paid VMs are probed too (their load reaches the world rows → real lane room).
       // CLOUD-HQ-FORMAL: the probe set is the facts' capacity hosts — no office host list (facts unreadable → the code defaults).
       const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-      return rf.pulseProbeHosts(rf.resourceFacts().hosts).map(h => probeHost(h));
+      return (probed = rf.pulseProbeHosts(rf.resourceFacts().hosts).map(h => probeHost(h)));
     },
     hostFacts: (probes) => (require('./hosts.js') as typeof import('./hosts.js')).writeHostFacts(probes, now),
     // HAND-WORKTREE-AGE-HYGIENE: every sanitized host (the macrophage's own host set · a reserved host too — it must come back)
@@ -908,7 +930,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       const { hostname } = require('node:os') as typeof import('node:os');
       const me = new Set([hostname().split('.')[0]!.toLowerCase()]);
       try { const n = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName(); if (n) me.add(n); } catch { /* OS hostname */ }
-      return (require('../kit/reap/hand-wt-age.js') as typeof import('../kit/reap/hand-wt-age.js')).sweepHandDisk(rf.sanitizeHosts(rf.resourceFacts().hosts),
+      return (require('../kit/reap/hand-wt-age.js') as typeof import('../kit/reap/hand-wt-age.js')).sweepHandDisk(sweepHosts(rf.sanitizeHosts(rf.resourceFacts().hosts)),
         { isLocal: (h) => me.has(h), actorOf: (h) => ({ id: `${hs.isPaid(h) ? 'vm' : 'host'}:${h}`, kind: hs.isPaid(h) ? 'vm' : 'host' }), now });
     },
     fuelSnapshot: () => {
@@ -930,9 +952,14 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       try { const m = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js'); return new m.DecisionLedger({ stateDir: stateRoot }).raiseOnce({ ...card, options: [...card.options], refs: [...card.refs], raisedBy: { ...card.raisedBy } } as Parameters<InstanceType<typeof m.DecisionLedger>['raiseOnce']>[0], ref).id; }
       catch { return null; }
     },
+    // GUARDIAN-PULSE-BUDGET: the exposure scan reads 24 h of logs.db (61 s under load 88 on 12-06) — it runs at most every
+    // secret_scan_every_min; between runs the pulse reads the last result (coordinates ⊕ a 4-char prefix only · never a value)
     scanSecrets: () => {
-      try { return (require('../kit/guard/secret-exposure-scan.js') as typeof import('../kit/guard/secret-exposure-scan.js')).scanSecretExposures({ publish: false }).candidates; }
-      catch { return []; }
+      const path = join(stateRoot, 'loop-agents', GUARDIAN_ID, 'secret-scan.json');
+      return (require('../kit/guard/secret-exposure-scan.js') as typeof import('../kit/guard/secret-exposure-scan.js')).cachedScan(path, now.getTime(), gp('secret_scan_every_min') * 60_000, () => {
+        try { return (require('../kit/guard/secret-exposure-scan.js') as typeof import('../kit/guard/secret-exposure-scan.js')).scanSecretExposures({ publish: false }).candidates; }
+        catch { return null; }
+      });
     },
     refreshFuel: () => { require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'usage', 'status-cache'], { stdio: 'ignore', timeout: 75_000 }); },
     // REMOTE-CRED-MIRROR-FRESH: remote tab hosts = the els host ledger · probe = ssh metadata only · push/renew = the owner's own CLI
@@ -960,7 +987,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       try { const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js'); const w = appendOnce(msg(), key, () => ({ from: GUARDIAN_SEAT, to, body, kind: 'request', intent: 'decision', refs: [key] })); return w.fresh ? w.mail.id : 0; }
       catch { return null; }
     },
-    heavy: () => { const { guardianLive } = require('./live.js') as typeof import('./live.js'); return guardianLive(now); },
+    heavy: () => { const { guardianLive } = require('./live.js') as typeof import('./live.js'); return guardianLive(now, probed ?? undefined); },
     beat: (saw) => { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe({ name: 'guardian-pulse', saw, everyMin: 2, last: now.toISOString() }); } catch { /* fail-open */ } },
     // CREDIT-PACE-METERING: the live body must hand the 연료관 its phase ports — without this line (lost in the #40510 main
     // merge) no level/phase was ever evaluated live: «no guardian state yet» at 100 % with credits burning.

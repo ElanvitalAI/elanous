@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-GOAL-DELIVERABLE": {
+      "expect": "green",
+      "reason": "A batch goal naming a deliverable or completion grows the work-graph body in a plain folder; a goal naming none stays a code body; an unknown completion is refused before spawn.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

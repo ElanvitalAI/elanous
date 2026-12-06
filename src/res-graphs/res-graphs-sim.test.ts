@@ -16,8 +16,9 @@ import { evaluatePredicate, parsePredicate, type ConditionProbes } from '../loop
 let dir: string; let seat: string; let state: string; let clock: Date;
 let calls: string[]; let failStep: string | null; let inflight: number;
 
+let pool: string[] = [];
 const deps = (): NodeDeps => ({
-  now: () => clock,
+  now: () => clock, burstHosts: () => pool,
   actuate: (step, host) => {
     calls.push(`${step}:${host}`);
     if (step === 'inflight') return { status: 0, stdout: `${inflight}\n`, stderr: '' };
@@ -65,7 +66,7 @@ const expand = (s: string) => s.replaceAll('{seatState}', seat).replaceAll('{sta
 describe('ready pool', () => {
   for (const seed of [1, 2, 3]) {
     test(`seed ${seed}: never-ready hosts are made ready one per run, each stopped; the predicate goes quiet`, async () => {
-      const hosts = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'].slice(0, seed + 1);
+      const hosts = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'].slice(0, seed + 1); pool = hosts;
       const pred = parsePredicate({ kind: 'res', check: 'ready-stale', hosts, max_age_days: 7 });
       for (let i = 0; i < hosts.length; i++) {
         const r = await evaluatePredicate(pred, probes(), { expand, sinceIso: clock.toISOString() });
@@ -186,6 +187,39 @@ describe('burst lease', () => {
     clock = new Date('2026-11-25T17:09:12Z');
     expect(walk('res-burst-lease', 'h1', 'route', LEASE_EDGES, LEASE_RECIPE)).toEqual(['route=drain', 'drain=stop', 'stop=ok', 'mark=ok', 'done']);
     expect(existsSync(permitPath(root(), 'aws1'))).toBe(false);
+  });
+
+  test('RES-LEASE-STOP-POLICY-REFUSAL: a keep-on/PROTECT stop refusal (exit 3) ends the lease once, host left running — no re-fire; exit 1/4 and a dry run still drain', () => {
+    requestLease(root(), { host: 'gcp3', ttlMin: 60, reason: 'sim', requester: 'OP' }, clock);
+    let stopRes = { status: 3, stdout: '', stderr: '[keep-on-guard] ⛔ elanous-gcp3 은 elanous-keep-on=true — 정지 거부. label first.\n' };
+    const d = deps(); const inner = d.actuate!;
+    d.actuate = (s, h, l) => (s === 'stop' ? (calls.push(`stop:${h}`), stopRes) : inner(s, h, l));
+    const go = (id: string): string[] => { const path: string[] = []; let node = 'route';
+      for (let i = 0; i < 30 && node !== 'done' && node !== 'failed'; i++) { const out = runNode(LEASE_RECIPE[node as keyof typeof LEASE_RECIPE]!, ctx('res-burst-lease', id), d); path.push(`${node}=${out.outcome}`); node = (LEASE_EDGES as Record<string, Record<string, string>>)[node]![out.outcome] ?? 'failed'; }
+      return [...path, node]; };
+    expect(go('k1').at(-1)).toBe('done'); // activation
+    markRequesterDone(root(), 'gcp3', clock);
+    expect(go('k2')).toEqual(['route=drain', 'drain=stop', 'stop=ok', 'mark=ok', 'done']);
+    const lease = loadLeases(root())[0]!;
+    expect(lease.state).toBe('stopped');
+    expect(String(lease.note)).toContain('host left running: keep-on/protect refusal');
+    expect(readFileSync(join(root(), 'receipts.jsonl'), 'utf8')).toContain('"kind":"lease-end-policy-refused"');
+    expect(existsSync(permitPath(root(), 'gcp3'))).toBe(false);
+    expect(dueLeases(root(), clock)).toEqual([]); // the 74×/29h loop: nothing left to re-fire
+    clock = new Date(clock.getTime() + 10 * 60_000);
+    expect(go('k3')).toEqual(['route=none', 'mark=ok', 'done']);
+    // real failures keep the lease draining (re-fires): label unreadable (4), cloud failure (1), a dry run (wiring fault)
+    for (const [i, bad] of ([{ status: 4, stdout: '', stderr: '[keep-on-guard] 라벨 조회 실패 rc=1 — 정지 거부' },
+      { status: 1, stdout: '', stderr: '[cloud-vm] ⛔ gcp4 stop failed rc=1' },
+      { status: 0, stdout: '[cloud-vm] gcp4 stop dry-run: VM 조작·미터 원장 없음\n', stderr: '' }] as const).entries()) {
+      stopRes = { ...bad };
+      requestLease(root(), { host: `gcp${4 + i}`, ttlMin: 60, reason: 'sim', requester: 'OP' }, clock);
+      go(`a${i}`); markRequesterDone(root(), `gcp${4 + i}`, clock);
+      expect(go(`s${i}`)).toEqual(['route=drain', 'drain=stop', 'stop=fail', 'failed']);
+      expect(loadLeases(root()).find(l => l.host === `gcp${4 + i}`)!.state).toBe('draining');
+      stopRes = { status: 0, stdout: '[cloud-vm] stop confirmed state=stopped\n', stderr: '' }; // the next fire retries and succeeds
+      expect(go(`c${i}`)).toEqual(['route=drain', 'drain=stop', 'stop=ok', 'mark=ok', 'done']);
+    }
   });
 
   test('a leased host is never picked by the ready pool', () => {

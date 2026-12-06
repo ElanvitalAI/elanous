@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-VOCAB-DYNAMIC-REGISTER": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Dynamic capability/verb/outcome registration proposed by supervisor/user passes contract + test verification, pins to version SHA-256 snapshot and lowers cleanly in lowerGraphV2; failed tests and unregistered reads fail honestly in ledger; write failure rolls back; empty name, oversized contract, and tampered snapshot digest fail closed (5 seeds · legacy+graph)"
+    }
+  }
+}

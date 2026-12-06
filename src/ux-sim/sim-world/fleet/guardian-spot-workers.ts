@@ -23,6 +23,12 @@ interface Opts {
   /** aws spot price per offer id (default 0.20) */
   prices?: Record<string, number>;
   pressure?: boolean;
+  gateMinutes?: number;
+  runRateUsd?: () => number;
+  quotaAvailable?: () => number;
+  quotaRejectHost?: () => string | undefined;
+  launchBarrier?: () => Promise<void>;
+  stageSlots?: SpotDeps['stageSlots'];
   onDemandStartAllowed?: boolean;
   monthSpendUsd?: number;
   smokeFails?: boolean;
@@ -47,9 +53,15 @@ export function spotWorld(universe: string, o: Opts = {}) {
     pressure: { on, sustained: on, why: on ? 'land wait/slot 5 · host-room' : 'no signal' } });
   if (o.monthSpendUsd) write(join(root, 'vm-roster/samples.jsonl'), `${JSON.stringify({ ts: now.toISOString(), hourlyUsd: o.monthSpendUsd * 6 })}\n`);
   const deps = (): SpotDeps => ({
+    async spotAsync(step, host, offer) {
+      if (step === 'launch') await o.launchBarrier?.();
+      return this.spot(step, host, offer);
+    },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
     now, root, seatState: seat, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
-    runRateUsd: () => 0,
+    runRateUsd: o.runRateUsd ?? (() => 0),
+    stageSlots: o.stageSlots,
+    gateMinutes: () => o.gateMinutes ?? null,
     // 출처: AWS on-demand r8g.2xlarge Seoul = r8g.4xlarge 1.13696 / 2 (OP/cloud-rates.tsv row) — a literal here
     ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
     rosterSampleMin: () => 10,
@@ -66,8 +78,10 @@ export function spotWorld(universe: string, o: Opts = {}) {
       calls.push(`${step}:${host}${step === 'launch' || step === 'price' ? `:${id}` : ''}`);
       const ok = (v: unknown) => ({ status: 0, stdout: `${JSON.stringify(v)}\n`, stderr: '' });
       switch (step) {
+        case 'quota': return ok({ pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
         case 'price': return ok({ usd: o.prices?.[id] ?? 0.2 });
         case 'launch': {
+          if (host === o.quotaRejectHost?.()) return { status: 6, stdout: '', stderr: 'MaxSpotInstanceCountExceeded' };
           const a = o.stock?.[id] ?? 'ok';
           if (a === 'nostock') return { status: 4, stdout: '', stderr: 'no stock: InsufficientInstanceCapacity' };
           if (a === 'error') return { status: 1, stdout: '', stderr: 'launch failed: UnauthorizedOperation' };
@@ -127,7 +141,113 @@ async function scene(universe: string, o: Opts, fn: (w: ReturnType<typeof spotWo
   try { return await fn(w); } finally { w.restoreEnv(); }
 }
 
+async function demandScene(universe: string, opts: Opts, verify: (w: ReturnType<typeof spotWorld>, before: number) => Promise<SimWorldScenarioOutcome>) {
+  let want = 1;
+  return scene(universe, { ...opts, gateMinutes: 9, stageSlots: () => ({ stages: { land: { blocked: 'host-room', cap: 1, kpi: { waitPerSlot: 2 + want * 10 } } } }) }, async (w) => {
+    // Seed five with ticks accepted by both the old and new graph. Nine-minute gates turn every ten queued items into one worker.
+    for (let i = 0; i < 5; i++) {
+      w.tick(25); w.setPressure(true);
+      want = i + 1;
+      await w.walk('guardian-spot-workers');
+      for (const worker of w.fleet().workers) w.load[worker.host] = 8;
+    }
+    want = 12;
+    w.tick(1); w.setPressure(true);
+    return verify(w, w.fleet().workers.length);
+  });
+}
+
 export const spotWorkerScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'SPOT-DEMAND-PROPORTIONAL',
+    title: 'Five busy workers and demand for twelve → seven launches and seven verified admissions in one tick',
+    run: ({ universeRoot }) => {
+      let barrier: Promise<void> | undefined;
+      let release: (() => void) | undefined;
+      let flight = 0;
+      return demandScene(universeRoot, { launchBarrier: async () => {
+        if (!barrier) return;
+        if (++flight === 7) release?.();
+        await barrier;
+      } }, async (w, before) => {
+        barrier = new Promise<void>(resolve => { release = resolve; });
+        const walk = w.walk('guardian-spot-workers');
+        // One event-loop turn lets the fake cloud see all submissions before any completion.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const concurrent = flight;
+        release?.();
+        await walk;
+        const added = w.fleet().workers.slice(before);
+        return verdict(eq('starting fleet', before, 5), eq('parallel launch requests', concurrent, 7),
+          eq('same-tick launches', added.length, 7),
+          eq('same-tick verified admissions', added.filter(worker => worker.state === 'ready').length, 7));
+      });
+    },
+  },
+  {
+    id: 'SPOT-DEMAND-BUDGET-ROOM',
+    title: 'The live pace can pay for three additional workers → only three are launched',
+    run: ({ universeRoot }) => {
+      let onDemandRate = 0;
+      return demandScene(universeRoot, { runRateUsd: () => onDemandRate }, async (w, before) => {
+        // ~$2143 over ~396 remaining hours permits ~$5.41/h. Existing spend rate $4.70/h leaves room for three $0.20/h VMs.
+        onDemandRate = 3.7;
+        await w.walk('guardian-spot-workers');
+        return verdict(eq('budget-bounded ready additions', w.fleet().workers.slice(before).map(x => x.state), ['ready', 'ready', 'ready']));
+      });
+    },
+  },
+  {
+    id: 'SPOT-DEMAND-QUOTA-BACKOFF',
+    title: 'Three slots in quota, one revoked during admission → two verified, no retries until failure backoff expires',
+    run: ({ universeRoot }) => {
+      let available = 1000;
+      let reject: string | undefined;
+      return demandScene(universeRoot, { quotaAvailable: () => available, quotaRejectHost: () => reject }, async (w, before) => {
+        available = 24;
+        reject = 'spot-aws-sim-7';
+        await w.walk('guardian-spot-workers');
+        const added = w.fleet().workers.slice(before);
+        w.tick(1);
+        w.setPressure(true);
+        const launches = () => w.calls.filter(c => c.startsWith('launch:')).length;
+        const afterFirst = launches();
+        await w.walk('guardian-spot-workers');
+        const duringBackoff = launches();
+        const backoff = w.events().some(e => e.kind === 'guard-deny' && String(e.deny).includes('failed launch backoff'));
+        available = 1000;
+        for (const row of added) w.load[row.host] = 8;
+        w.tick(20);
+        w.setPressure(true);
+        await w.walk('guardian-spot-workers');
+        return verdict(eq('quota-bounded calls', afterFirst - before, 3),
+          eq('partial result', added.map(x => x.state), ['ready', 'failed', 'ready']),
+          eq('no cloud remnant for quota rejection', w.cloud[reject], undefined),
+          eq('calls in backoff', duringBackoff, afterFirst), eq('backoff recorded', backoff, true),
+          eq('recovered to demand after backoff', w.fleet().workers.filter(x => x.state === 'ready').length, 12));
+      });
+    },
+  },
+  {
+    id: 'SPOT-DEMAND-RUNAWAY',
+    title: 'Twenty launches in the previous hour blocks scale-up and appears in guardian KPI',
+    run: ({ universeRoot }) => demandScene(universeRoot, {}, async (w, before) => {
+      const fleet = w.fleet();
+      const at = w.now.toISOString();
+      fleet.workers.push(...Array.from({ length: 20 }, (_, i) => ({ ...fleet.workers[0]!, host: `spot-runaway-${i}`,
+        instanceId: `i-runaway-${i}`, state: 'retired' as const, launchedAt: at, stateAt: at, endedAt: at })));
+      write(join(w.root, 'spot-workers/fleet.json'), fleet);
+      await w.walk('guardian-spot-workers');
+      const status = await runSpotNode('status', w.deps());
+      const kpi = JSON.parse(readFileSync(join(w.root, 'spot-workers/status.json'), 'utf8')).scaleUp;
+      const deny = w.events().find(e => e.kind === 'guard-deny' && String(e.deny).startsWith('runaway:'))?.deny;
+      return verdict(eq('no extra cloud launch', w.calls.filter(c => c.startsWith('launch:')).length, before),
+        eq('runaway status emitted', status.outcome, 'ok'),
+        eq('KPI counter and limit', [kpi.recentLaunches, kpi.launchLimit], [23, 19]),
+        eq('same reason on ledger and KPI', deny, 'runaway: launches last hour 23 > 19 (want + step_max)'),
+        eq('KPI reason', kpi.reason, deny));
+    }),
+  },
   {
     id: 'SPOT-LAUNCH-ONBOARD-TAKES-WORK',
     title: 'Sustained backlog with the on-demand pool exhausted → one spot worker launched, joined, onboarded by one real task PASS, then in the pregate pool',
@@ -203,14 +323,14 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SPOT-BUDGET-CAP-NO-LAUNCH',
     title: 'The month VM spend at the 3,000,000원 line → no launch, the deny recorded',
-    // 출처: policy budget 3,000,000 / 1400 = $2142.86 · $2142 spent + the cheapest cap $0.35 × 4 h = $2143.4 > the line
-    run: ({ universeRoot }) => scene(universeRoot, { monthSpendUsd: 2142 }, async (w) => {
+    // Policy budget is 3,000,000 / 1400 = $2142.86. The fixture spends $2143 before proposing a launch.
+    run: ({ universeRoot }) => scene(universeRoot, { monthSpendUsd: 2143 }, async (w) => {
       w.setPressure(true);
       const path = await w.walk('guardian-spot-workers');
       const deny = w.events().find(e => e.kind === 'guard-deny')?.deny;
       return verdict(
         eq('path', path, ['facts', 'guard', 'report', 'done']),
-        eq('deny', typeof deny === 'string' && deny.startsWith('budget: $2143 > $2143'), true),
+        eq('deny', typeof deny === 'string' && deny.startsWith('runaway: budget pace $2143 > $2143'), true),
         eq('no cloud launch', w.calls.filter(c => c.startsWith('launch')), []),
       );
     }),
@@ -242,7 +362,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       const facts = first.map(h => existsSync(join(w.root, 'going-away', `${h}.json`)));
       const gone = w.fleet().workers.filter(x => x.state === 'gone').map(x => x.host);
       w.tick(1); w.setPressure(true);
-      await w.walk('guardian-spot-workers');  // inside the launch cooldown — nothing launched
+      await w.walk('guardian-spot-workers');  // the mass hold sends the launch to the on-demand fallback
       w.tick(21); w.setPressure(true);
       await w.walk('guardian-spot-workers');
       const last = w.fleet().workers.at(-1)!;

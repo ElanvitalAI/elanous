@@ -29,7 +29,7 @@ if (!shouldRunCliEntry()) {
   } else {
     // `els` is the argv0 alias of `elanous side` (same package, same entry).
     const invokedAsEls = process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.(mjs|cjs|js)$/, '') === 'els';
-    if (invokedAsEls && process.argv[2] !== 'side') process.argv.splice(2, 0, 'side');
+    if (invokedAsEls) process.argv.splice(2, 0, 'side');
     // CLI-LAZY-IMPORT — root help is the only answer that needs the whole command tree; it is cached per code version
     // under the universe's state root (src/cli/help-cache.ts · key = sources + HEAD + output shape · stale = miss).
     const rootHelp = process.env.ELANOUS_FAST_ROUTER !== '0' && process.argv.length === 3

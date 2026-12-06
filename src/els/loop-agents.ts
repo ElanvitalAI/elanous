@@ -89,7 +89,7 @@ export function loopNext(agent: LoopAgent, now: number): string {
  * the right count stays (open 0 · close 0); list tabs in any other space, a stale count, a duplicate, and the per-loop tabs «↻ <id>»
  * it opened before close. When the loops tab reopens, the triggers tab reopens after it so it stays last.
  */
-export interface LoopTabPane { readonly tab: string; readonly title: string; readonly workspace: string; /** els address `els:<wsId>/<tab>/<pane>` (the space id). */ readonly address?: string }
+export interface LoopTabPane { readonly tab: string; readonly title: string; readonly workspace: string; /** els address `els:<wsId>/<tab>/<pane>` (the space id). */ readonly address?: string; /** els pane state — an `exited` list tab is dead: closed and reopened. */ readonly state?: string }
 export type LoopListKind = 'loops' | 'triggers';
 /** `ws` = where `els new --ws` opens it (the space id) · `space` = the `loop trigger loops|triggers <space>` argument (the declared value). */
 export interface LoopTabsPlan {
@@ -116,9 +116,13 @@ export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[
     if (id) { drop(pane.tab, id); continue; }
     const loops = loopsListCount(pane.title);
     const triggers = triggersListCount(pane.title);
-    const kind: LoopListKind | undefined = loops !== undefined ? 'loops' : triggers !== undefined ? 'triggers' : undefined;
+    // A bare «⏱ triggers» (an older title with no count) is a stale triggers list tab, not a stranger.
+    const bareTriggers = triggers === undefined && /^⏱ triggers$/u.test(pane.title.replace(/\s*\[[^\]]*\]\s*$/u, '').trim());
+    const kind: LoopListKind | undefined = loops !== undefined ? 'loops' : triggers !== undefined || bareTriggers ? 'triggers' : undefined;
     if (!kind) continue;
-    const count = (kind === 'loops' ? loops : triggers)!;
+    // ELS-RESTART-NO-DEAD-TABS (12-06 15:15): an exited list tab is dead — closed, and the kind reopens below.
+    if (pane.state === 'exited') { drop(pane.tab, kind); continue; }
+    const count = (kind === 'loops' ? loops : triggers) ?? -1;
     const wsId = wsIdOf(pane);
     const inTarget = wsId !== undefined ? wsId === target.id : pane.workspace === target.name;
     if (inTarget && counts[kind] > 0) {

@@ -68,6 +68,9 @@ export interface SupervisorDef {
   readonly memory?: AgentMemoryConfig | null;
   /** DSP-TO-ELAN: agent.yaml `elan:` (resident Elan organs) · absent = a plain v3 supervisor. */
   readonly elan?: import('../../kit/elan-resident/index.js').ElanResidentSpec | null;
+  /** ELAN-JUDGE-REVIEW: every agent.yaml KPI (the declared contract reads the ones its organs name) ⊕ the stale cut for their files. */
+  readonly elanKpis?: readonly import('./agent-yaml.js').AgentKpi[];
+  readonly elanKpiMaxAgeMin?: number;
   /** OP-PHASE: the policy name the card's KPI target reads ($policies.<name>) — a phase knob on it moves the target too. */
   readonly kpiRef?: string | null;
 }
@@ -104,6 +107,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
     soul: r.compiled.soul,
     memory: r.compiled.memory ?? null,
     elan: r.compiled.elan ?? null,
+    ...(r.compiled.elan?.contract ? { elanKpis: r.compiled.kpis, elanKpiMaxAgeMin: r.compiled.policies.elan_kpi_max_age_min ?? 60 } : {}), // not-policy: fallback = guardian's elan_kpi_max_age_min when an agent names none
     kpiRef: (r.compiled.kpis.find(k => k.name === card.kpi.name) ?? r.compiled.kpis[0])?.ref ?? null,
   };
 }
@@ -128,8 +132,14 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
   const tickCard = phase?.sub ? phaseCard(def.card, phase.policies, def.kpiRef) : def.card;
   // DSP-TO-ELAN: a resident Elan (agent.yaml `elan:`) ticks with its organs — self-check ⊕ brain wrap the body (kit/elan-resident);
   // the existence lines (soul purpose · serves · goal) open the judge prompt. No organ port (sims) = the body alone.
+  // ELAN-JUDGE-REVIEW: an Elan with `elan.contract` reads every contract KPI its body did not report (kpis[].from) ⊕ its graph organs
+  // (elan.contract.graph_organs — e.g. the scale-out dispatch's organs/capsule-scale.json) before the organs judge (kit/elan-resident/declared).
+  const declaredBody = def.elan?.contract && ports.elanOrgans && def.elanKpis
+    ? (require('../../kit/elan-resident/declared.js') as typeof import('../../kit/elan-resident/declared.js')).withDeclaredOrgans(body, def.elan,
+      { kpis: def.elanKpis, home: join((await import('../live.js')).liveStateRoot(), 'loop-agents', card.id), maxAgeMin: def.elanKpiMaxAgeMin ?? 60 }) // not-policy: same fallback as above
+    : body;
   const elanBody = def.elan && ports.elanOrgans
-    ? (require('../../kit/elan-resident/index.js') as typeof import('../../kit/elan-resident/index.js')).withElanOrgans(body, def.elan,
+    ? (require('../../kit/elan-resident/index.js') as typeof import('../../kit/elan-resident/index.js')).withElanOrgans(declaredBody, def.elan,
       ports.elanOrgans([def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${tickCard.goal}`].filter(Boolean).join('\n')))
     : body;
   const watchBody = def.workers ? createWorkerWatchBody(elanBody, def.workers, workerWatch ?? liveWorkerWatchDeps(tickCard, ports, (await import('../live.js')).liveStateRoot())) : elanBody;

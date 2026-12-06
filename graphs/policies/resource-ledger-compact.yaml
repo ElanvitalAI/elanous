@@ -1,0 +1,18 @@
+# RESOURCE-LEDGER-COMPACT (12-06 · 132 MB · 378k rows) — the guardian rolls closed allocations out of the live resource ledger.
+# Reader: src/resource-ledger/compact.ts (one reader) · runner: graphs/triggers/resource-ledger-compact.yaml (guardian-supervised).
+# S: every allocation grant (recordAllocEventsWith) and every world write (recordWorldEventsWith) reads the WHOLE ledger inside the
+#    one ledger lock; 82 % of its 132 MB were alloc.reserve/grant/release triples of allocations closed long ago. 3.7 s per read ×
+#    ~25 grants a minute queued every writer behind the lock (judge-butler tick and the guardian pulse waited 9 min on 12-06).
+# A: an allocation whose close (alloc.release · alloc.reclaim) is older than retain_closed_alloc_hours leaves the live file — all its
+#    rows go, unchanged, to an archive segment. Every allocator window is ≤ 24 h (fold.ts · allocator.ts · advisor.ts), so the
+#    retention keeps every row any reader folds. Nothing else is touched (world rows · policies · decisions stay).
+# 세 얼굴: 관측 = {stateRoot}/resource-ledger/compact.json (before/after bytes · rows moved · segment) · 판단 근거 = this file ·
+#          수복과 인계 = the archive segment holds every moved row byte for byte (cat it back to restore) · a run that cannot finish
+#          leaves the live file untouched.
+schema: 1
+# closed allocations older than this leave the live ledger — above every allocator window (24 h today) by a 2 h margin · 12-06 measured: 26 h moves 76 MB of 134 MB
+retain_closed_alloc_hours: 26
+# the live file is compacted only above this size (bytes) — a small ledger is left alone
+min_bytes: 33554432
+# archive segments older than this are deleted (days)
+archive_keep_days: 14

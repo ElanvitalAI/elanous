@@ -53,7 +53,7 @@ describe('lane room by capacity (합성 호스트 4)', () => {
 
 describe('FAST window', () => {
   test('policy: the live throughput-targets.yaml fast block', () => {
-    expect(parseFastPolicy(targetsDoc())).toEqual({ laneHeadroomPolicy: 'host_load_per_cpu_max', reviewPerReviewerSlots: 6, lossRateAbort: 0.6, defaultWindowMin: 120, maxWindowMin: 480 }); // 출처: R-TST36 literal fixture (throughput-targets.yaml fast ⊕ stage-slots.yaml review)
+    expect(parseFastPolicy(targetsDoc())).toEqual({ laneHeadroomPolicy: 'host_load_per_cpu_max', reviewPerReviewerSlots: 10, lossRateAbort: 0.6, defaultWindowMin: 120, maxWindowMin: 480 }); // 출처: R-TST36 literal fixture (throughput-targets.yaml fast ⊕ stage-slots.yaml review)
     const bad = targetsDoc(); delete (bad.fast as Record<string, unknown>).loss_rate_abort;
     expect(() => parseFastPolicy(bad)).toThrow('throughput-targets policy: invalid fast.loss_rate_abort');
   });
@@ -103,7 +103,7 @@ describe('FAST window', () => {
     const s = openFast({ policy: p, now, forMin: null, by: 'OP', why: 'drain' });
     startFast(dir, s, p);
     expect(activeFast(readFastState(dir), T + 119 * M)?.until).toBe(AT_120);
-    expect(fastWindowOf(readFastState(dir), p, 1, T + 10 * M)).toEqual({ until: T + 120 * M, by: 'OP', headroom: 1, reviewPerReviewerSlots: 6, lossRateAbort: 0.6 });
+    expect(fastWindowOf(readFastState(dir), p, 1, T + 10 * M)).toEqual({ until: T + 120 * M, by: 'OP', headroom: 1, reviewPerReviewerSlots: 10, lossRateAbort: 0.6 });
     expect(expireFast(dir, new Date(T + 60 * M))).toBe(null);
     expect(expireFast(dir, new Date(T + 120 * M))).toBe('FAST 창 끝 — 보통 규칙으로 복귀');
     expect(existsSync(fastStatePath(dir))).toBe(false);
@@ -112,7 +112,7 @@ describe('FAST window', () => {
     expect(closeFast(dir, 'stop', 'OP', new Date(T + 6 * M))).toBe(false);
     const rows = readFileSync(fastLedgerPath(dir), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
     expect(rows.map(r => [r.action, r.by])).toEqual([['start', 'OP'], ['expired', 'GUARDIAN'], ['start', 'CEO'], ['stop', 'OP']]);
-    expect(rows[0]).toEqual({ at: AT_0, action: 'start', by: 'OP', until: AT_120, windowMin: 120, why: 'drain', how: { laneHeadroomPolicy: 'host_load_per_cpu_max', reviewPerReviewerSlots: 6, lossRateAbort: 0.6 } });
+    expect(rows[0]).toEqual({ at: AT_0, action: 'start', by: 'OP', until: AT_120, windowMin: 120, why: 'drain', how: { laneHeadroomPolicy: 'host_load_per_cpu_max', reviewPerReviewerSlots: 10, lossRateAbort: 0.6 } });
     writeFileSync(fastStatePath(dir), 'not json');
     expect(expireFast(dir, new Date(T))).toBe('FAST 창 끝 — 보통 규칙으로 복귀'); // a torn window file closes too
   });

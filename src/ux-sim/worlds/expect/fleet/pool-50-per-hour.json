@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/POOL-50-PER-HOUR":{"expect":"green","greenSince":"2026-12-06","reason":"Both literal case expectations are checked inside the scene."}}}

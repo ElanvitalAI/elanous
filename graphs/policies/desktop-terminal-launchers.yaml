@@ -31,3 +31,7 @@ panes:
   # Sidebar status dot: a live pane that printed within this many seconds is «running», else «idle»; a pane whose shell is
   # gone is «ended» (folded into one «n ended» line). «needs you» comes with DESKTOP-STATUS-VOCAB.
   running_seconds: 10
+sign_in:
+  # DESKTOP-SPLIT-AGENT-PICK (DESKTOP-SHELL-REDESIGN §4b «미로그인은 회색 + Fix»): the pickers show «Not signed in» per agent.
+  # The daemon asks provider detection (Claude Code's own `auth status`, up to 5 s) and reuses one answer this long.
+  cache_seconds: 60

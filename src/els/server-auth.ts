@@ -24,7 +24,7 @@ export const AUTH_OWNER_TOKEN_ENV = 'ELANOUS_ELS_OWNER_TOKEN';
  * `child` reads are decided by MUTATING_CHILD_ACTIONS below (tree/summary are reads; status updates state).
  */
 // GOAL-ORCHESTRATION-NL: tile-frame is the tile view's read of a pane screen (same data as read); without it every tile drew blank.
-export const READ_OPS: ReadonlySet<string> = new Set(['ping', 'auth', 'ls', 'subscribe', 'overlay-watch', 'grep', 'read', 'tile-frame', 'status']);
+export const READ_OPS: ReadonlySet<string> = new Set(['ping', 'auth', 'ls', 'where', 'subscribe', 'overlay-watch', 'grep', 'read', 'tile-frame', 'status']);
 /** `child` actions that mutate the tree; tree and summary are reads. */
 const MUTATING_CHILD_ACTIONS: ReadonlySet<string> = new Set(['start', 'end', 'pin', 'unpin', 'dismiss', 'progress', 'status']);
 
@@ -46,6 +46,11 @@ export type SpawnParent = { readonly kind: 'op' } | { readonly kind: 'hand'; rea
 // Role object provenance is server-side only: a pane name can never confer owner authority.
 const ownerRoles = new WeakSet<ServerRole>();
 export const isServerOwnerRole = (role: ServerRole): boolean => ownerRoles.has(role);
+/** OWNER-STAYS-OWNER (대표 12-06 16:03): a role that REPLACES the server-owner role on the same connection (the door lifting the
+ *  person's owner terminal to the OP seat it sits at) keeps the owner's standing — the person's keys stay the person's
+ *  (ESC sequences · mouse reports · bracketed paste · decision keys), never the guarded machine lane. Only a role the
+ *  ledger itself classified as owner can pass this on. */
+export const carryServerOwner = (from: ServerRole, to: ServerRole): void => { if (ownerRoles.has(from)) ownerRoles.add(to); };
 
 /** The server's own ledger: token → pane record. Tokens are minted at spawn, never chosen by clients. */
 export class PaneRegistry {
@@ -347,6 +352,8 @@ export interface TabCloseScope {
   readonly ownerSeats: readonly (string | null)[];
   /** ELS-OP-CLOSE-TAB: the tab holds the OP coordinator's own pane (registered OP pane or a pane seated OP). */
   readonly opTab?: boolean;
+  /** SEAT-TUI-SINGLETON-PASSIVE — every pane of the tab is seated OP in the server journal (a duplicate OP seat tab). */
+  readonly opSeatOnly?: boolean;
   /** For the close log: the tab's label and pane count. */
   readonly label?: string;
   readonly paneCount?: number;
@@ -371,7 +378,8 @@ export function resolveTabCloseScope(
   });
   const opTab = rows.some((row) => row.seat === 'OP'
     || registrations.some((entry) => entry.pane === row.pane && (entry.role === 'op' || entry.seat === 'OP')));
-  return { tabId: tab.id, workspace, ownerSeats, opTab, ...(tab.label ? { label: tab.label } : {}), paneCount: rows.length };
+  const opSeatOnly = rows.length > 0 && rows.every((row) => row.seat === 'OP') && ownerSeats.every((seat) => seat === null || seat === 'OP');
+  return { tabId: tab.id, workspace, ownerSeats, opTab, opSeatOnly, ...(tab.label ? { label: tab.label } : {}), paneCount: rows.length };
 }
 
 // Payload fields (text/pattern/from) ride along so callers pass real op shapes; the door itself never reads them.
@@ -403,6 +411,7 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   const actingOp = acting && (role.kind === 'hand' || role.kind === 'peer');
   // A server-minted OP pane may attempt registration only with a runtime claim;
   // registerSeatRuntime independently verifies the actual OS ancestry and publishes its token.
+  if (request.op === 'popup-terminal') return { allow: true }; // evaluated by the popup door with the verified socket role
   if (request.op === 'seat-set') {
     // TRUST-RELAX (대표 11-23 ⊕ 12-01 11:2x «els 컨트롤도 못하는 OP 가 말이 안 된다» · live 11:07 els-pane:pa13aa4fc seat-set denied ×3):
     // registering the OP seat is not destructive — the server-minted OP pane (with or without a runtime claim) and the same-uid
@@ -430,8 +439,8 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
     && !tabScope?.ownerSeats.some((seat) => seat))
     return { allow: false, reason: 'els: close-tab denied — a tab no seat owns closes only with confirm:true (a person\'s confirmation)' };
   if (role.kind === 'outsider' || role.kind === 'owner') return { allow: true };
-  if (request.op === 'move-tab') return role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp
-    ? { allow: true } : { allow: false, reason: 'els: move-tab denied — OP authority required' };
+  if (request.op === 'move-tab' || request.op === 'side-panel') return role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp
+    ? { allow: true } : { allow: false, reason: `els: ${request.op} denied — OP authority required` };
   // Coordinator assignment is global, never delegated by a workspace allow-list.
   if (request.op === 'coordinator' || request.op === 'coordinator-unset' || request.op === 'hq-coordinator') {
     return role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp
@@ -472,7 +481,11 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
     if (request.confirmed !== true && !coordinator) return { allow: false, reason: 'els: close-tab denied — close needs confirm:true (human confirmation)' };
     if (!tabScope || tabScope.tabId !== request.tab || tabScope.workspace !== workspace || !tabScope.workspace)
       return { allow: false, reason: 'els: close-tab denied — tab identity or workspace changed before authorization' };
-    if (!coordinator && (role.kind === 'hand' || role.kind === 'peer')
+    // SEAT-TUI-SINGLETON-PASSIVE (12-06 · `els tab close tfe364aa2 --yes` refused ×2): the help promises «--yes … a duplicate OP
+    // tab». A pane seated OP (server-minted registration — e.g. the Claude OP pane) closes, with confirm:true, a tab whose every
+    // pane the journal seats OP even when a person spawned that pane unregistered (owner null). Other seats keep the rule.
+    const duplicateOpTab = request.confirmed === true && role.kind === 'hand' && role.seat === 'OP' && tabScope.opSeatOnly === true;
+    if (!coordinator && !duplicateOpTab && (role.kind === 'hand' || role.kind === 'peer')
       && (!tabScope.ownerSeats.length || tabScope.ownerSeats.some((seat) => seat !== role.seat)))
       return { allow: false, reason: 'els: close-tab denied — tab contains another or unverified seat owner' };
   }

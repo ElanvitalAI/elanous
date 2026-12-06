@@ -1,0 +1,41 @@
+# REVIEW-WAIVER-OWN-TICK (대표 12-06 10:5x «리뷰 면제 틱은 중요 장치 · 면제 틱만 떼서 빠르게») — the review waiver's own short tick.
+# 12-06: the waiver ran inline at the head of the land steward tick → one decision per land tick (~35 min) · 90 min unnoticed.
+# Now: its own trigger · FAIL-reviewed PRs only (collect prefilter) · its own lock · the land tick reads its result
+# (src/land-graph/review-waiver-tick.ts). Cadence = graphs/policies/review-waiver-delegation.yaml run.tick_every_min (max_wait_min
+# mirrors it · contract test in src/land-graph/review-waiver-tick.test.ts). No shadow mode.
+graph_id: review-waiver
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 리뷰 면제 틱 — FAIL 리뷰 PR 만 · 위임 자동 면제 · 보안 4종 = 카드 · 근거 없으면 AI 근거 초안 뒤 정책 시간 후 면제 (owner train-manager)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Runs graphs/land/review-waiver.yaml once (eln land review-waiver tick): collect (only PRs with a FAIL in the review ledger) →
+    settle decision-card answers → judge each FAIL against the standing delegation (auto-waive · AI-drafted rationale when none ·
+    owner repair · security-4 card) → digest. Wakes on a new review result or pregate receipt, and every run.tick_every_min at the
+    latest (rationale comments live on GitHub, so the clock is the floor). Done-when = land-graph/review-waiver-tick.json
+    rewritten. The land tick only reads it (inline fallback while stale · run.land_tick_fallback).
+  owner: TC # org duty «landing» — failure cards (goal deadline) go here
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/stage-ledger/review.jsonl' }, { file: '{seatState}/RES/evidence/PREGATE-GREEN' }] }
+      cooldown_min: 1
+      max_wait_min: 5
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/review-waiver-tick.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: tick, kind: agent, recipe: 'cmd:review-waiver-tick', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -44,6 +44,7 @@ import { spawn } from 'node:child_process';
 import { debug } from '../../debug/log.js';
 import { registerOwnedChildPid } from '../../tui/defunct-reaper.js';
 import { harnessCommandWriteReject, notifyHarnessCommandStart } from '../../harness/harness-write-boundary.js';
+import { massKillRefusal, massKillTrap } from '../../shell-primitive/mass-kill-trap.js';
 import {
   SHELL_DEFAULT_TIMEOUT_MS, SHELL_KILL_GRACE_MS, SHELL_MAX_TIMEOUT_MS, SHELL_MIN_TIMEOUT_MS,
   createShellWatchdog, reportShellWatchdog, resolveShellStallMs, type ShellWatchdogResult,
@@ -213,6 +214,10 @@ export async function dispatchBash(
   }
   const boundaryReject = harnessCommandWriteReject(command, opts.cwd, 'bash');
   if (boundaryReject) return rejectedResult(boundaryReject);
+  // MASS-KILL-TRAP (12-06 15:15 outage): a pattern kill that can reach els pane holders / server / nexus never runs — every
+  // surface (seat TUI · ACP brain · daemon tools) dispatches through here, OP included; exact-PID kill is the safe form.
+  const killTrap = massKillTrap(command);
+  if (killTrap) return rejectedResult(massKillRefusal(killTrap));
 
   const shell = opts.shell && ALLOWED_SHELLS.has(opts.shell) ? opts.shell : DEFAULTS.shell;
   const defaultTimeout = clamp(opts.defaultTimeoutMs ?? DEFAULTS.defaultTimeoutMs, SHELL_MIN_TIMEOUT_MS, DEFAULTS.maxTimeoutMs);

@@ -43,10 +43,18 @@ env:
     - CLAUDE_CONFIG_DIR
     - ELANOUS_HOME
     - ELANOUS_NEST_DEPTH
+    # a policy marker, never a credential (src/agent/identity-env.ts carries it too): on a remote host whose codex login is the HQ
+    # mirror (guardian host-baseline sets it in ~/.zshenv), a body without it refreshes the mirrored token itself → Codex API 401.
+    # 12-06 msb1 live (WORKER-HETERO H-6): 3/3 fleet-batch document capsules «the maker wrote no document» in 3 s — eln agent 401.
+    - ELANOUS_REMOTE_CODEX_ACCESS_ONLY
     # SPOT-IMPLEMENT-ROLE: the brain a fleet placement chose for this host (fleet-conductor placement.account.preemptible) — a provider
     # name and a model id, never a credential (the key is an `eln secret lease`). An organ's own brain still overwrites the model.
     - ELANOUS_LLM_PROVIDER
     - ELANOUS_LLM_MODEL
+    # HQ-ACP-RELAY: where the relayed brain lives and the brain a refused / failed relayed turn falls back to — an address and a
+    # model id, never a credential (the relay token is an `eln secret lease brain-relay`, read from the key cache).
+    - ELANOUS_BRAIN_RELAY_URL
+    - ELANOUS_BRAIN_RELAY_FALLBACK_MODEL
   # Names the contract itself writes (the validator allows these on top of `keep`). PATH is rebuilt (shim dir first).
   contract_vars:
     - PATH

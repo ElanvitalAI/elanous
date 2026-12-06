@@ -5,7 +5,7 @@
 import { fitAnsi } from './attach-view.js';
 
 import type { PaneMenuAction, PaneMenuItem } from './pane-menu-items.js';
-export { paneMenuItems, type PaneMenuAction, type PaneMenuContext, type PaneMenuItem } from './pane-menu-items.js';
+export { paneMenuItems, tabMenuItems, type PaneMenuAction, type PaneMenuContext, type PaneMenuItem, type TabMenuContext } from './pane-menu-items.js';
 
 export interface PaneMenuState {
   readonly items: readonly PaneMenuItem[];

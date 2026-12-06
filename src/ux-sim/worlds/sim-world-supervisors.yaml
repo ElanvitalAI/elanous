@@ -4,6 +4,7 @@
 schema: 1
 world: supervisors
 scenarios:
+  - { id: AGY-HQ-HOME, module: src/ux-sim/sim-world/supervisors/agy-hq-home.ts }
   - { id: SUP-WORKER-STALL-RESTART, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-WORKER-ORPHAN-STOP, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-WORKER-APPROVAL-CARD, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }

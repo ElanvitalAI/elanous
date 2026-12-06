@@ -28,7 +28,7 @@ export interface Case {
     // JUDGE-STANDARD-ONE-YAML: a JUD refusal stricter than evidence_standard without a policy key → dispute ⊕ sign ⊕ FU request
     | 'standard-dispute'
     // JUDGE-BUTLER-RIGHTS: an act of the declared rights table (handoff accept · owner transfer · return · disposition)
-    | 'rights';
+    | 'rights' | 'evidence-command-return';
   readonly subject: string;
   readonly why: string;
   readonly refs?: readonly string[];

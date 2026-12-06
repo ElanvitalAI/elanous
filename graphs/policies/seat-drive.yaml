@@ -1,0 +1,13 @@
+# SEAT-TUI-SINGLETON-PASSIVE — one eln TUI drives a seat; a second one on the same seat starts passive.
+# S: 12-06 11:22 KST a bare `elanous` in the OP seat folder came up as seat=OP with AUTO and the steward loop next to the
+#    real eln OP (pane pfa69b181) — the same pregate requests for six PR heads were mailed twice (04:19Z · 04:21Z).
+# A: src/seat/seat-drive-lease.ts reads these numbers (clamped there); no second copy in TS.
+schema: 1
+# The owner rewrites its lease this often.
+beat_seconds: 15
+# A holder whose last beat is older than this is stale even when its pid still answers (hung event loop).
+live_seconds: 90
+# A lock directory older than this is a crashed acquirer's leftover and is broken.
+lock_stale_seconds: 10
+# How long a booting TUI waits for the lock before it starts passive (fail closed: never two drivers).
+lock_wait_ms: 3000

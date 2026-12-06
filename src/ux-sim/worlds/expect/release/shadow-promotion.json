@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-GRAPH-SHADOW-WOULDRUN-STUCK": {
+      "expect": "green",
+      "reason": "The first live tick reopens the shadow run and starts eligible steps. Real prerequisites hold downstream steps until they finish.",
+      "greenSince": "2026-12-07 RELEASE-GRAPH-SHADOW-WOULDRUN-STUCK"
+    }
+  }
+}

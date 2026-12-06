@@ -256,7 +256,7 @@ export function SessionPill(props: SessionPillProps = {}) {
                 disabled={!sid}
                 className="shrink-0 rounded p-1 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
                 title={dropdownCopied ? '복사됨' : '대화 ID 전체 복사'}
-                aria-label="대화 ID 복사"
+                aria-label="Copy chat ID"
                 data-elanous-action="session-id-copy-dropdown"
               >
                 {dropdownCopied

@@ -1,0 +1,23 @@
+# Elan pack — scale-out capsule (ELAN-CAPSULE-TASK). The domain: run one door command at one head, read nothing into it.
+version: 1
+domain: scale-capsule
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "캡슐의 결과는 문이 남긴 같은 head 영수(pregate GREEN/RED 디렉터리 · review-results/pr-<n>-<head12>.json)다"
+  - "명령을 바꾸지 않는다 — --host 는 배치 문이 정한 값 그대로"
+  - "PREGATE_PR_NOT_OPEN · 없는 칸 · r5 상한 초과 · already-reviewing 은 다시 돌려도 같다 — 마지막 줄을 그대로 남기고 끝낸다"
+recipes:
+  - id: run-door-once
+    when: [capsule, pregate, review]
+    steps: ["run the exact command in the goal once from the repository root", "do not edit, commit or push", "finish with the command's last output lines verbatim"]
+    rung: child-harness
+verbs:
+  execute: door-once
+capabilities: []
+tools: [git]
+judges:
+  door-ran:
+    describe: "the organ ran the door command once and finished (the capsule's OUTCOME is the same-head receipt the runner reads — not this check)"
+examples:
+  - { goal: "Capsule judge-butler-cap-1 (judge-candidate): pregate PR 1234 at head abcdef012345. Run exactly this command once …", done_when: ["probe:door-ran"] }

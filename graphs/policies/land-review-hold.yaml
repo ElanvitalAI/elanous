@@ -29,6 +29,12 @@ clear_verdicts: [pass, warn]
 fail_verdicts: [fail]
 # true = one FAIL on a head blocks it even when a later review of the same head clears (no reviewer shopping on one head).
 fail_blocks_head: true
+# REVIEW-FAIL-SECURITY-ONLY (대표 standing «Terra 지적은 보안4 실결함만 구속 · 나머지는 알아서 진행» · 12-06 16:3x: of the last 40
+# review results nearly all were Terra FAIL with securityFindings 0 — must 1~7 all non-security — and they held the land entry).
+# true = a FAIL whose review counted 0 security-4 findings does NOT block the head: it clears like a WARN (its must stays on the
+# review ledger as FU · the admission line says «non-blocking · must N → FU»). Blocks remain: a FAIL with ≥1 security-4 finding,
+# a FAIL whose finding count is unknown (fail closed), no review / a review that failed (review-required).
+fail_blocks_security_only: true
 
 # LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46 «스마트 영수증 바로»): every land receipt keys on the PR-own diff, not the head sha.
 # Reader: src/kit/receipt-identity (one kit · land graph decide · train intake/review · pregate GREEN reuse · `eln self review`).
@@ -43,6 +49,11 @@ identity:
   # the PR's hunk changes the stable patch-id (it hashes context) but not the PR's change (the 11-28 carryProof rule).
   own_change_lines_equal: true
   main_ref: origin/main
+  # RECEIPT-IDENTITY-NO-MERGE-BASE (12-06): a shallow land repo whose main history is cut (HQ repo.git starts 12-05 11:50) gave
+  # every older head «no merge-base with main» → receipt voided → re-pregate / re-review. The kit deepens main back this many days
+  # with ONE fetch (only when the repo is shallow and the head is inside the window); still unreadable → the receipt's recorded
+  # patch-id (pregate `patchId`, --stable) decides.
+  shallow_deepen_days: 30
   # Which receipts carry to a head of equal identity. FAIL carries symmetrically with PASS (a main merge never clears a FAIL).
   carry:
     review_clear: true

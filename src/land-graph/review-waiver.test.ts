@@ -1,8 +1,10 @@
 import { readLedger } from './land-graph.js';
+import { parse as parseYaml } from 'yaml';
+import { landTickWaiverLine, readReviewWaiverAttempt, readReviewWaiverTick, REVIEW_WAIVER_TICK_FILE, reviewWaiverDecisionAgeMin, runReviewWaiverTick, watchReviewWaiver } from './review-waiver-tick.js';
 // LAND-REVIEW-WAIVER-DELEGATION (0.4.6 P0 · 12-05 15:31 · 15:52) — literal scenes of every path in a test universe: temp state roots ·
 // a real decision ledger · a fake PR ledger state · fake Telegram callbacks through the real card service. No real Telegram.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
@@ -13,7 +15,7 @@ import {
 import type { PrInfo } from './land-graph.js';
 import { loadReviewHoldPolicy, parseReviewHoldPolicy, readReviewWaivers, reviewAdmission, writeReviewWaiver, type ReviewAdmission, type ReviewHoldFacts } from './review-hold.js';
 import {
-  classifyFindings, draftAiReason, judgeWaiver, resolveWaiverReason, loadReviewWaiverPolicy, parseReviewWaiverPolicy, readAudit, reviewWaiverLine, reviewWaiverRef, runReviewWaiver, tryLoadReviewWaiverPolicy,
+  classifyFindings, draftAiReason, judgeWaiver, pickRationale, resolveWaiverReason, loadReviewWaiverPolicy, parseReviewWaiverPolicy, readAudit, reviewWaiverLine, reviewWaiverRef, runReviewWaiver, tryLoadReviewWaiverPolicy,
   type PregateFact, type PrState, type RationaleFact, type ReviewFact, type ReviewWaiverPorts, type WaiverFacts,
 } from './review-waiver.js';
 
@@ -40,6 +42,7 @@ require:
   rationale_grace_min: 30
   rationale_min_chars: 12
   rationale_authors: [claude-op, joosung80]
+  auto_rationale: { enabled: false, after_min: 30, marker: '[review-waiver:auto-rationale]' }
 ai: { brain: brain-base, timeout_ms: 2000, reason_chars: 240 }
 classes: { over-strict: Overly strict, out-of-scope: Out of scope, test-already-exists: Test already exists, design-preference: Design preference }
 unclassified_label: Unclassified
@@ -60,6 +63,7 @@ card:
   kind: review-waiver
 audit: { ledger: land-graph/review-waiver-audit.jsonl, state: land-graph/review-waiver-state.json }
 digest: { hour_kst: 9, kind: op-report, send_when_empty: false }
+run: { slow_after_sec: 120, lock_stale_min: 90, tick_every_min: 5, stale_alarm_min: 30, land_tick_fallback: true, budget_sec: 120, admission_cache_min: 30 }
 `;
 const POLICY = parseReviewWaiverPolicy(POLICY_TEXT);
 const HOLD = parseReviewHoldPolicy(`
@@ -708,5 +712,367 @@ describe('LAND-REVIEW-WAIVER-DELEGATION · Telegram HITL', () => {
     w.set(new Date(later + 60_000)); await w.service.tick();
     expect(w.transport.sent.length).toBe(sentBefore + 1);
     expect(nonceOf(w, id)).not.toBe(nonceBefore);
+  });
+});
+
+// REVIEW-WAIVER-COLLECT-PREFILTER (12-06 · 대표 «리뷰 면제 틱은 중요 장치»): the live collect measured the admission (receipt identity =
+// git per head) of every open PR — 219 PRs · 49 with any FAIL · collect 5m → 15m+ — while the land tick (which runs the waiver first)
+// waited. Rationale comments written at 00:45Z were not read for 90 minutes.
+describe('REVIEW-WAIVER-COLLECT-PREFILTER · collect measures only PRs with a FAIL', () => {
+  const many = (w: World, n: number) => { w.prs = [pr(42901), ...Array.from({ length: n }, (_, i) => pr(50000 + i))]; };
+  const counting = (w: World): number[] => {
+    const seen: number[] = [];
+    const inner = w.ports.admission;
+    w.ports = { ...w.ports, admission: (p) => { seen.push(p.number); return inner(p); } };
+    return seen;
+  };
+
+  test('218 PRs without a FAIL skip the admission · the FAIL PR with a rationale is still auto-waived in the same run', async () => {
+    const w = world();
+    many(w, 218);
+    w.ports = { ...w.ports, hasFail: (n) => n === 42901 };
+    const seen = counting(w);
+    const r = await run(w);
+    expect([...new Set(seen)]).toEqual([42901]);
+    expect(r.waived.map(x => x.pr)).toEqual([42901]);
+    expect(r.timing).toMatchObject({ prs: 219, measured: 1 });
+    expect(typeof r.timing!.totalMs).toBe('number');
+  });
+
+  test('a FAIL PR without a rationale comment → repair to its owner (no card) · the others are not measured', async () => {
+    const w = world({ comments: () => [] });
+    many(w, 20);
+    w.ports = { ...w.ports, hasFail: (n) => n === 42901 };
+    const seen = counting(w);
+    const r = await run(w);
+    expect([...new Set(seen)]).toEqual([42901]);
+    expect(r.waived).toEqual([]);
+    expect(r.repair.map(x => x.pr)).toEqual([42901]);
+    expect(w.ledger.list({ status: 'all' })).toHaveLength(0);
+  });
+
+  test('the head moved while the reason was drafted → no waiver for the old head (auto-waive-skipped) · judged again next run', async () => {
+    const w = world();
+    w.ports = { ...w.ports, hasFail: () => true, prNow: async (n) => (n === 42901 ? pr(42901, H2) : null) };
+    const r = await run(w);
+    expect(r.waived).toEqual([]);
+    expect(readAudit(w.stateRoot, POLICY).map(x => x.outcome)).toContain('auto-waive-skipped');
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toEqual([]);
+  });
+
+  test('a PR whose old head FAILed and whose new head PASSed is still measured (hasFail = any head) · admitted, never waived or repaired', async () => {
+    const w = world();
+    w.prs = [pr(42901, H2), pr(50000)];
+    w.ports = { ...w.ports, hasFail: (n) => n === 42901,
+      // Real admission: FAIL on H1, PASS on the current head H2 (different PR-own diff).
+      admission: (p) => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
+        pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 2 },
+        reviews: p.number === 42901 ? [{ head: H1, verdict: 'FAIL', reviewer: 'gpt-6.1-terra', at: FAIL_AT }, { head: H2, verdict: 'PASS', reviewer: 'gpt-6.1-terra', at: '2026-12-05T06:30:00Z' }] : [],
+        waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'PR-own diff changed' }) }, HOLD) };
+    const seen = counting(w);
+    const r = await run(w);
+    expect([...new Set(seen)]).toEqual([42901]);
+    expect(w.ports.admission(w.prs[0]!)).toMatchObject({ admit: true });
+    expect(r.waived).toEqual([]);
+    expect(r.repair).toEqual([]);
+  });
+
+  test('a security-4 FAIL is still measured and never auto-waived under the prefilter (one card instead)', async () => {
+    const w = world({ review: SEC });
+    many(w, 30);
+    w.ports = { ...w.ports, hasFail: (n) => n === 42901 };
+    const seen = counting(w);
+    const r = await run(w);
+    expect([...new Set(seen)]).toEqual([42901]);
+    expect(r.waived).toEqual([]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toEqual([]);
+    expect(r.escalated.map(x => x.pr)).toEqual([42901]);
+  });
+
+  test('fail-open: an unreadable FAIL index (throws) or no port at all measures the admission as before', async () => {
+    const w = world();
+    many(w, 3);
+    w.ports = { ...w.ports, hasFail: () => { throw new Error('index unreadable'); } };
+    const seen = counting(w);
+    await run(w);
+    expect([...new Set(seen)].sort()).toEqual([42901, 50000, 50001, 50002]);
+    const w2 = world();
+    many(w2, 3);
+    const seen2 = counting(w2);
+    await run(w2);
+    expect(new Set(seen2).size).toBe(4);
+  });
+
+  test('a run stuck behind the lock is named in the tick line (holder pid ⊕ minutes) · a slow run is named too', async () => {
+    const w = world();
+    const lock = join(w.stateRoot, dirname(POLICY.statePath), 'review-waiver.lock');
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, String(process.pid));
+    const held = new Date(Date.now() - 17 * 60_000);
+    utimesSync(lock, held, held);
+    w.set(new Date());
+    const r = await run(w);
+    expect(r.status).toBe('locked');
+    expect(r.lockHeld).toEqual({ pid: process.pid, ageMin: 17 });
+    expect(reviewWaiverLine(r)).toContain(`pid ${process.pid} · 17m`);
+    const slow = { ...r, status: 'done', lockHeld: undefined, timing: { prs: 219, measured: 219, collectMs: 900_000, totalMs: 960_000, slow: true } };
+    expect(reviewWaiverLine(slow)).toContain('slow 16m (collect 900s · 219/219 PRs measured)');
+    expect(reviewWaiverLine({ ...slow, timing: { prs: 219, measured: 49, collectMs: 20_000, totalMs: 30_000, slow: false } })).toBe('');
+  });
+});
+
+// REVIEW-WAIVER-OWN-TICK (대표 12-06 10:5x) — ② the own tick ⊕ stale watch ⊕ the land tick reads only · ③ AI-drafted rationale.
+const AUTO_POLICY = parseReviewWaiverPolicy(POLICY_TEXT.replace('auto_rationale: { enabled: false', 'auto_rationale: { enabled: true'));
+describe('REVIEW-WAIVER-OWN-TICK · ③ no rationale → AI-drafted rationale → delegation waiver after the policy time', () => {
+  test('first run posts one AI-drafted rationale (marker) and waits · +29 min waits · +30 min waives under the delegation', async () => {
+    const w = world({ comments: () => [] });
+    const r1 = await run(w, AUTO_POLICY);
+    expect(r1.waived).toEqual([]);
+    expect(r1.repair).toEqual([]);
+    expect(w.comments).toHaveLength(1);
+    expect(w.comments[0]!.body).toContain('[review-waiver:auto-rationale]');
+    expect(w.comments[0]!.body).toContain('Security findings are never waived this way');
+    expect(readAudit(w.stateRoot, AUTO_POLICY).map(a => a.outcome)).toEqual(['auto-rationale-posted']);
+    w.set(new Date(NOW.getTime() + 29 * 60_000));
+    const r2 = await run(w, AUTO_POLICY);
+    expect(r2.waived).toEqual([]);
+    expect(w.comments).toHaveLength(1); // posted once
+    w.set(new Date(NOW.getTime() + 30 * 60_000));
+    const r3 = await run(w, AUTO_POLICY);
+    expect(r3.waived.map(x => x.pr)).toEqual([42901]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toMatchObject([{ head: H1, by: 'DELEGATION:CROWN-TEST-OVER-STRICT' }]);
+    expect(readAudit(w.stateRoot, AUTO_POLICY).at(-1)).toMatchObject({ outcome: 'auto-waived', why: expect.stringContaining('근거 auto-rationale') });
+  });
+
+  test('the posted draft never counts as a human rationale (same account · marker excluded)', () => {
+    const draftComment: RationaleFact = { at: '2026-12-05T06:40:00Z', author: 'claude-op', text: '[review-waiver:auto-rationale] [review-over-strict] 1. [over-strict] edge-case test only — no runtime path' };
+    expect(pickRationale([draftComment], FAIL_AT, AUTO_POLICY)).toBeNull();
+    expect(pickRationale([{ ...draftComment, text: draftComment.text.replace('[review-waiver:auto-rationale] ', '') }], FAIL_AT, AUTO_POLICY)).not.toBeNull();
+  });
+
+  test('a security-4 FAIL never gets a draft or a waiver — one card', async () => {
+    const w = world({ comments: () => [], review: SEC });
+    const r = await run(w, AUTO_POLICY);
+    w.set(new Date(NOW.getTime() + 60 * 60_000));
+    const r2 = await run(w, AUTO_POLICY);
+    expect(w.comments.filter(c => c.body.includes('[review-waiver:auto-rationale]'))).toEqual([]);
+    expect([...r.waived, ...r2.waived]).toEqual([]);
+    expect(r.escalated.map(x => x.pr)).toEqual([42901]);
+  });
+
+  test('a failed comment post records nothing and is retried next run', async () => {
+    const w = world({ comments: () => [] });
+    w.commentOk = false;
+    const r = await run(w, AUTO_POLICY);
+    expect(r.waiting.some(x => x.why.includes('could not be posted'))).toBe(true);
+    w.commentOk = true;
+    await run(w, AUTO_POLICY);
+    expect(w.comments).toHaveLength(1);
+  });
+
+  test('a FAIL still inside the rationale grace waits (no draft yet)', async () => {
+    const w = world({ comments: () => [] });
+    w.set(new Date(Date.parse(FAIL_AT) + 10 * 60_000));
+    const r = await run(w, AUTO_POLICY);
+    expect(w.comments).toEqual([]);
+    expect(r.waiting.some(x => x.why.startsWith('Waiting for a rationale comment'))).toBe(true);
+  });
+});
+
+describe('REVIEW-WAIVER-OWN-TICK · ② own tick ⊕ stale watch ⊕ land tick reads only', () => {
+  const tickRoot = (w: World) => join(w.stateRoot, 'graph-state-tick');
+  test('the own tick records each completed run · decides while a land tick holds the land lock', async () => {
+    const w = world();
+    // A heavy land tick is running (its own lock): the waiver has its own lock and decides anyway.
+    mkdirSync(join(w.stateRoot, 'land-graph'), { recursive: true });
+    writeFileSync(join(w.stateRoot, 'land-graph', 'land.lk'), String(process.pid));
+    const { result, row } = await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    expect(result.waived.map(x => x.pr)).toEqual([42901]);
+    expect(row).toMatchObject({ status: 'done', by: 'own-tick', counts: { waived: 1 } });
+    expect(readReviewWaiverTick(w.stateRoot)?.completedAt).toBe(NOW.toISOString());
+    expect(reviewWaiverDecisionAgeMin(w.stateRoot, new Date(NOW.getTime() + 4 * 60_000))).toBe(4);
+  });
+
+  test('stale watch: one channel line per stale episode · none while fresh · one recovery line', async () => {
+    const w = world();
+    const lines: string[] = [];
+    const ch = (l: string) => { lines.push(l); };
+    expect(watchReviewWaiver(w.stateRoot, POLICY, NOW, ch)).toMatchObject({ stale: true, ageMin: null, alarmed: true }); // never ran
+    await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    expect(watchReviewWaiver(w.stateRoot, POLICY, new Date(NOW.getTime() + 10 * 60_000), ch)).toMatchObject({ stale: false, recovered: true });
+    expect(watchReviewWaiver(w.stateRoot, POLICY, new Date(NOW.getTime() + 29 * 60_000), ch)).toMatchObject({ stale: false, alarmed: false, recovered: false });
+    expect(watchReviewWaiver(w.stateRoot, POLICY, new Date(NOW.getTime() + 30 * 60_000), ch)).toMatchObject({ stale: true, ageMin: 30, alarmed: true });
+    expect(watchReviewWaiver(w.stateRoot, POLICY, new Date(NOW.getTime() + 45 * 60_000), ch)).toMatchObject({ stale: true, alarmed: false });
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toContain('[기차 매니저 · 리뷰 면제 정지] 마지막 면제 판정 30분 전 (기준 30분)');
+  });
+
+  test('the land tick reads the fresh result without running the waiver · runs it inline only while stale (fallback) · never when fallback is off', async () => {
+    const w = world();
+    let runs = 0;
+    const ports = () => { runs++; return w.ports; };
+    await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    const fresh = await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 3 * 60_000), ports, { policy: POLICY });
+    expect(runs).toBe(0);
+    expect(fresh).toContain('auto-waived #42901');
+    expect(fresh).toContain('3m ago');
+    const off = parseReviewWaiverPolicy(POLICY_TEXT.replace('land_tick_fallback: true', 'land_tick_fallback: false'));
+    expect(await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 40 * 60_000), ports, { policy: off })).toContain('stale (40m)');
+    expect(runs).toBe(0);
+    w.set(new Date(NOW.getTime() + 40 * 60_000));
+    const fb = await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 40 * 60_000), ports, { policy: POLICY });
+    expect(runs).toBe(1);
+    expect(fb).toContain('land-tick fallback');
+    expect(readReviewWaiverTick(w.stateRoot)).toMatchObject({ by: 'land-tick' });
+  });
+
+  test('a locked run is not a decision: the row is not rewritten (a stuck holder ages into the alarm)', async () => {
+    const w = world();
+    await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    const before = readReviewWaiverTick(w.stateRoot);
+    const lock = join(w.stateRoot, dirname(POLICY.statePath), 'review-waiver.lock');
+    writeFileSync(lock, String(process.pid));
+    w.set(new Date(NOW.getTime() + 60_000));
+    const { result, row } = await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    expect(result.status).toBe('locked');
+    expect(row).toBeNull();
+    expect(readReviewWaiverTick(w.stateRoot)).toEqual(before);
+  });
+
+  test('a failed run is not a decision (the row stays · it ages into the alarm) · a completed run after an alarm posts the one recovery line', async () => {
+    const w = world();
+    const lines: string[] = [];
+    const ch = (l: string) => { lines.push(l); };
+    await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
+    const before = readReviewWaiverTick(w.stateRoot);
+    const failing = { ...w.ports, listPrs: async () => { throw new Error('gh down'); } };
+    w.set(new Date(NOW.getTime() + 31 * 60_000));
+    const f = await runReviewWaiverTick(failing, { policy: POLICY, root: join(w.stateRoot, 'graph-state-fail'), channel: ch });
+    expect(f.result.status).not.toBe('done');
+    expect(f.row).toBeNull();
+    expect(readReviewWaiverTick(w.stateRoot)).toEqual(before);
+    expect(watchReviewWaiver(w.stateRoot, POLICY, new Date(NOW.getTime() + 31 * 60_000), ch)).toMatchObject({ stale: true, alarmed: true });
+    const ok = await runReviewWaiverTick(w.ports, { policy: POLICY, root: join(w.stateRoot, 'graph-state-ok'), channel: ch });
+    expect(ok.row).not.toBeNull();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('리뷰 면제 회복');
+  });
+
+  test('contract: the triggers and the KPI mirror the policy (one source · run.tick_every_min · run.stale_alarm_min)', () => {
+    const shipped = loadReviewWaiverPolicy();
+    const read = (p: string) => readFileSync(join(import.meta.dir, '../..', p), 'utf8');
+    const tick = parseYaml(read('graphs/triggers/review-waiver.yaml')) as { loop: { trigger: { condition: { max_wait_min: number } } } };
+    const absent = parseYaml(read('graphs/triggers/review-waiver-stale-absent.yaml')) as { loop: { trigger: { condition: { predicate: { within_min: number; source: { file: string } } } } } };
+    const agent = parseYaml(read('graphs/loop-agents/train-manager/agent.yaml')) as { policies: Record<string, number>; kpis: { name: string }[] };
+    expect(tick.loop.trigger.condition.max_wait_min).toBe(shipped.run.tickEveryMin);
+    expect(absent.loop.trigger.condition.predicate.within_min).toBe(shipped.run.staleAlarmMin);
+    expect(absent.loop.trigger.condition.predicate.source.file).toBe(`{stateRoot}/${REVIEW_WAIVER_TICK_FILE}`);
+    expect(agent.policies.review_waiver_decision_age_max_min).toBe(shipped.run.staleAlarmMin);
+    expect(agent.kpis.map(k => k.name)).toContain('review_waiver_decision_age_min');
+    expect(read('graphs/policies/liaison-map.yaml')).toContain('review_waiver_decision_age_min: at_most');
+    expect(shipped.autoRationale.enabled).toBe(true);
+  });
+});
+
+// REVIEW-WAIVER-BUDGET (12-06 02:36Z): the first own-tick run measured 57 FAIL PRs at 3–12 s each and hit the 15-min recipe timeout
+// in `waive` — no tick row. Scenes: a run never outlives its budget · deferred PRs go first next run · an unchanged admission is
+// reused · a lock-blocked attempt is recorded at once.
+describe('REVIEW-WAIVER-BUDGET · bounded run · fair order · admission cache · blocked attempt', () => {
+  /** n FAIL PRs whose admission «costs» `costMs` on a fake wall clock · admission calls counted per PR. */
+  const slow = (n: number, costMs: number, key: (p: PrInfo) => string | null = p => `${p.head}|k`) => {
+    const w = world();
+    w.prs = Array.from({ length: n }, (_, i) => pr(42901 + i));
+    let wall = 0;
+    const calls: number[] = [];
+    const inner = w.ports.admission;
+    w.ports = { ...w.ports, hasFail: () => true, clock: () => wall, admissionKey: key, admission: (p) => { calls.push(p.number); wall += costMs; return inner(p); } };
+    return { w, calls, advance: (ms: number) => { wall += ms; } };
+  };
+
+  test('collect stops measuring at budget_sec · the deferred PRs are measured first next run · cached ones are not re-measured', async () => {
+    const { w, calls } = slow(15, 10_000); // 15 PRs × 10 s · collect gets half of 120 s → 6 per run
+    const r1 = await run(w);
+    expect(r1.timing).toMatchObject({ measured: 6, cached: 0, deferred: { measure: 9 } });
+    expect(reviewWaiverLine(r1)).toContain('budget: deferred measure 9');
+    calls.splice(0);
+    const r2 = await run(w);
+    expect(r2.timing).toMatchObject({ measured: 6, cached: 6, deferred: { measure: 3 } }); // the deferred went first · the measured were reused
+    const r3 = await run(w);
+    expect(r3.timing).toMatchObject({ measured: 3, cached: 12, deferred: { measure: 0 } });
+  });
+
+  test('the cache holds only while the key is unchanged and younger than admission_cache_min', async () => {
+    let k = 'a';
+    const { w, calls } = slow(1, 0, () => k);
+    expect((await run(w)).timing).toMatchObject({ measured: 1, cached: 0 });
+    expect((await run(w)).timing).toMatchObject({ measured: 0, cached: 1 }); // same key → reused (settle/waive still read live)
+    calls.splice(0);
+    k = 'b'; // a new review or waiver changes the fingerprint
+    const r = await run(w);
+    expect(r.timing).toMatchObject({ measured: 1, cached: 0 });
+    calls.splice(0);
+    w.set(new Date(NOW.getTime() + 31 * 60_000));
+    expect((await run(w)).timing).toMatchObject({ measured: 1, cached: 0 }); // too old → measured again
+  });
+
+  test('no key (port absent or null) → never cached (old behaviour)', async () => {
+    const { w } = slow(2, 0, () => null);
+    await run(w);
+    expect((await run(w)).timing).toMatchObject({ measured: 2, cached: 0 });
+  });
+
+  test('judge stops at the budget too · the unjudged go first next run', async () => {
+    const w = world();
+    w.prs = Array.from({ length: 5 }, (_, i) => pr(42901 + i));
+    let wall = 0;
+    const judged: number[] = [];
+    w.ports = { ...w.ports, hasFail: () => true, clock: () => wall, comments: async (n) => { judged.push(n); wall += 50_000; return []; } };
+    const r1 = await run(w);
+    expect(r1.timing!.deferred!.judge).toBe(2); // 3 judged (50 s each) before 120 s
+    const firstRound = judged.splice(0);
+    await run(w);
+    expect(judged.slice(0, 2).every(n => !firstRound.includes(n))).toBe(true);
+  });
+
+  test('collect spending its whole share never starves judge: every run judges ≥ 1 · re-measuring after the TTL still decides (multi-tick)', async () => {
+    const { w, advance } = slow(40, 30_000); // 40 FAIL PRs × 30 s: collect alone could eat any budget
+    const decided = new Set<number>();
+    for (let tick = 0; tick < 24; tick++) {
+      w.set(new Date(NOW.getTime() + tick * 5 * 60_000)); // a run every 5 min · the 30-min cache TTL expires on the way
+      const r = await run(w);
+      for (const x of r.waived) decided.add(x.pr);
+      advance(1);
+    }
+    expect(decided.size).toBe(40); // every FAIL PR reached its decision
+  }, 120_000);
+
+  test('completed ticks append run rows and preserve the latest snapshot', async () => {
+    const w = world();
+    for (let i = 0; i < 3; i++) {
+      w.set(new Date(NOW.getTime() + i * 5 * 60_000));
+      await runReviewWaiverTick(w.ports, { policy: POLICY, root: join(w.stateRoot, `g${i}`) });
+    }
+    const rows = readFileSync(join(w.stateRoot, 'land-graph/review-waiver-ticks.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.map(row => [row.kind, row.status, row.at])).toEqual([
+      ['run', 'done', '2026-12-05T07:00:00.000Z'],
+      ['run', 'done', '2026-12-05T07:05:00.000Z'],
+      ['run', 'done', '2026-12-05T07:10:00.000Z'],
+    ]);
+    const { kind: _kind, ...last } = rows[2];
+    expect(readReviewWaiverTick(w.stateRoot)).toEqual(last);
+  });
+
+  test('a lock-blocked tick records a «blocked» attempt at once and leaves the tick row alone', async () => {
+    const w = world();
+    const lock = join(w.stateRoot, dirname(POLICY.statePath), 'review-waiver.lock');
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, String(process.pid));
+    w.set(new Date());
+    const { result, row } = await runReviewWaiverTick(w.ports, { policy: POLICY, root: join(w.stateRoot, 'g') });
+    expect(result.status).toBe('locked');
+    expect(row).toBeNull();
+    expect(readReviewWaiverTick(w.stateRoot)).toBeNull();
+    expect(readReviewWaiverAttempt(w.stateRoot)).toMatchObject({ status: 'blocked', holder: { pid: process.pid } });
+    expect(readReviewWaiverAttempt(w.stateRoot)!.why).toContain(`pid ${process.pid}`);
   });
 });

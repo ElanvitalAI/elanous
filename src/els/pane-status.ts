@@ -12,6 +12,8 @@ import { lastPromptText, screenRulesFor } from './runtime-adapters/index.js';
 // STUCK-HAND-DETECTION ② + STUCK-HAND-REPROMPT: `blocked` = the agent stopped and waits on someone (a ✋ line · «a person is
 // needed» · an approval screen · a turn that ended asking to be re-prompted · a turn that ended on a question). Read only when
 // no working row is on screen (working wins).
+export const UNRECOGNISED_PROMPT = 'no working row and no prompt recognised on screen';
+
 export type PaneActivity = 'working' | 'blocked' | 'idle' | 'exited' | 'unknown';
 
 export interface RepromptRules {
@@ -87,7 +89,7 @@ export function paneStatus(input: PaneStatusInput): PaneStatus {
   const blocked = blockedScreenLine(lines, rules.prompt, repromptRules);
   if (blocked !== undefined) return { ...base, state: 'blocked', reason: `screen: ${blocked.trim().slice(0, 120)}`, inputEmpty, tool: null, waitsFor: blockedKind(lines, rules.prompt, repromptRules) ?? 'hand' };
   if (prompt !== undefined) return { ...base, state: 'idle', reason: 'prompt shown, no working row', inputEmpty, tool: null };
-  return { ...base, state: 'unknown', reason: 'no working row and no prompt recognised on screen', inputEmpty, tool: null };
+  return { ...base, state: 'unknown', reason: UNRECOGNISED_PROMPT, inputEmpty, tool: null };
 }
 
 /** STUCK-HAND-DETECTION ② — the approval screens of the agent CLIs (Claude Code «Do you want to proceed?» · codex «Would you
@@ -96,13 +98,29 @@ export function paneStatus(input: PaneStatusInput): PaneStatus {
 const HAND_WORDS: readonly RegExp[] = [/✋/u, /\ba person is needed\b/iu];
 const APPROVAL_SCREENS: readonly RegExp[] = [/\bDo you want to (?:proceed|make this edit|create|allow|run)\b/u,
   /\bWould you like to (?:run|make|apply) the following\b/u, /\bAllow (?:this )?command\?/iu, /\bwaiting for (?:your )?approval\b/iu];
+// DESKTOP-STATUS-VOCAB (대표 12-06 12:5x): a first-run menu waits for the person too — Claude Code's folder trust / security
+// menu ends with «Enter to confirm · Esc to cancel» (a menu: never typed into by a machine → approval). Only while that footer
+// is the screen's LAST text line: answered, the menu is gone or other output follows it.
+const MENU_FOOTERS: readonly RegExp[] = [/\bEnter to confirm\b.{0,40}\bEsc to cancel\b/u];
+const menuFooterLine = (lines: readonly string[]): string | undefined => {
+  const last = [...lines].reverse().find((line) => line.trim().length > 0);
+  return last !== undefined && MENU_FOOTERS.some((re) => re.test(last)) ? last : undefined;
+};
+/** First-run setup questions answered with a typed choice (Elanous «Choose setup: … Choice [2]:») → question — only while
+ *  the question is the screen's LAST text line (answered and back at a prompt = not waiting any more). */
+const SETUP_QUESTIONS: readonly RegExp[] = [/^\s*Choice \[[^\]]*\]:\s*$/u];
 const BLOCKED_ANYWHERE: readonly RegExp[] = [...HAND_WORDS, ...APPROVAL_SCREENS];
+const setupQuestionLine = (lines: readonly string[]): string | undefined => {
+  const last = [...lines].reverse().find((line) => line.trim().length > 0);
+  return last !== undefined && SETUP_QUESTIONS.some((re) => re.test(last)) ? last : undefined;
+};
 
 /** What a blocked screen waits for (an approval menu must never get typed text or Enter from a machine). */
 export function blockedKind(lines: readonly string[], prompt?: RegExp, repromptRules: RepromptRules = readRepromptRules()): 'hand' | 'approval' | 'reprompt' | 'question' | undefined {
   const tail = lines.filter((line) => line.trim().length > 0).slice(-BLOCKED_TAIL_LINES).slice(-HAND_TAIL_LINES);
-  if (tail.some((line) => APPROVAL_SCREENS.some((re) => re.test(line)))) return 'approval';
+  if (tail.some((line) => APPROVAL_SCREENS.some((re) => re.test(line))) || menuFooterLine(lines) !== undefined) return 'approval';
   if (tail.some((line) => HAND_WORDS.some((re) => re.test(line)))) return 'hand';
+  if (setupQuestionLine(lines) !== undefined) return 'question';
   if (turnRepromptLine(lines, prompt, repromptRules) !== undefined) return 'reprompt';
   return turnQuestionLine(lines, prompt) !== undefined ? 'question' : undefined;
 }
@@ -121,6 +139,10 @@ export function blockedScreenLine(lines: readonly string[], prompt?: RegExp, rep
   // this hand stopping; the approval screens are menus at the bottom anyway
   const hit = tail.slice(-HAND_TAIL_LINES).find((line) => BLOCKED_ANYWHERE.some((re) => re.test(line)));
   if (hit !== undefined) return hit;
+  const footer = menuFooterLine(lines);
+  if (footer !== undefined) return footer;
+  const setup = setupQuestionLine(lines);
+  if (setup !== undefined) return setup;
   const reprompt = turnRepromptLine(tail, prompt, repromptRules);
   if (reprompt !== undefined) return reprompt;
   return turnQuestionLine(tail, prompt);
@@ -175,7 +197,14 @@ export function turnQuestionLine(lines: readonly string[], prompt?: RegExp): str
 }
 
 /** One line for a person: `ws/pane working · Bash 1m 05s · input empty · last output 3s ago`. */
-export function formatPaneStatus(status: PaneStatus): string {
+export function formatPaneStatus(status: PaneStatus, screen?: string): string {
+  if (status.reason === UNRECOGNISED_PROMPT && screen?.trim()) {
+    const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/els-pane-status.yaml'), 'utf8')) as { screen_tail_lines?: unknown };
+    const lines = policy.screen_tail_lines;
+    if (typeof lines !== 'number' || !Number.isSafeInteger(lines) || lines < 1) throw new Error('els status: screen_tail_lines must be a positive integer');
+    const tail = screen.trimEnd().split('\n').slice(-lines).join('\n');
+    return `${status.pane} · Recent screen output\n${tail}`;
+  }
   const parts = [`${status.pane} ${status.state}`];
   if (status.tool) parts.push(`${status.tool.name} ${status.tool.elapsed}`);
   parts.push(status.inputEmpty === 'unknown' ? 'input unknown' : status.inputEmpty ? 'input empty' : 'input has text');

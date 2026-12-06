@@ -89,21 +89,25 @@ export function buildContinuationAgentTools(opts?: {
     dispatchByName.set('web_search', runWebSearch); // alias — models sometimes emit snake_case
   }
   const plannerState = sr.createSearchPlannerState({ maxAutoNarrowCandidates: 2 });
+  const registry = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
   const dispatch = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
     try {
-      const direct = dispatchByName.get(name);
-      if (direct) return await direct(args, signal);
-      return await sr.dispatchSessionRuntimeTool(name, args, {
-        signal,
-        userText: '',
-        modelFamily: undefined,
-        searchPlannerState: plannerState,
-        turnIndex: undefined,
-        ptyDashboardOn: false,
-        getToolRuntime: () => undefined,
-        dispatchToolRuntime: async (n: string) => ({ error: `runtime tool unavailable: ${n}` }),
-        dispatchPluginTool: async (n: string) => ({ ok: false as const, error: `plugin tool unavailable: ${n}` }),
-        ...(opts?.pathPolicy ? { pathPolicy: opts.pathPolicy } : {}), // Phase 4b — 서피스 트러스트 정책 전파
+      // ONE-TOOL-DISPATCH (WORKER-UNIFY §2-4) — the continuation agent's calls enter the same registry door as the REPL
+      // and the skills runner (one audit line per call · one unknown-tool answer); a registered ToolRuntime runs through
+      // dispatchToolByName (was `getToolRuntime: () => undefined`).
+      return await registry.dispatchThroughToolDoor({ scope: 'continuation', surface: 'chat', table: dispatchByName, name, args,
+        ...(signal ? { signal } : {}),
+        fallback: async () => sr.dispatchSessionRuntimeTool(name, args, {
+          signal,
+          userText: '',
+          modelFamily: undefined,
+          searchPlannerState: plannerState,
+          turnIndex: undefined,
+          ptyDashboardOn: false,
+          ...registry.registryRuntimeDeps('chat', () => signal),
+          dispatchPluginTool: async (n: string) => ({ ok: false as const, ...registry.unknownToolError(n, 'continuation', specs.map((s) => s.name)) }),
+          ...(opts?.pathPolicy ? { pathPolicy: opts.pathPolicy } : {}), // Phase 4b — 서피스 트러스트 정책 전파
+        }),
       });
     } catch (err) {
       return { error: `dispatch failed: ${err instanceof Error ? err.message : String(err)}` };

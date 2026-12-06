@@ -15,6 +15,7 @@ import { organAggregateHandler } from '../kit/elan-organ/aggregate.js';
 import { runRecoverHandler } from './run-recover-handler.js';
 import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
 import { bodyHandler } from './body-handler.js';
+import { verbOnHandTabHandler } from './verb-on-hand-tab.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
@@ -324,6 +325,7 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'map-reduce-decide': mapReduceDecideHandler,
     // HETERO-M2-BODY-HANDLER — a node picks its body (codex · claude · agy · claude-acp · child-harness · elanous) through one door
     body: bodyHandler,
+    'verb-on-hand-tab': verbOnHandTabHandler,
   };
 }
 

@@ -81,6 +81,24 @@ describe('loop-tabs reconciler plan: «↻ loops (N)» ⊕ «⏱ triggers (M)» 
     expect(plan).toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 4, space: 'SUP' }], close: [{ tab: 'a', id: 'loops' }, { tab: 'b', id: 'loops' }] });
   });
 
+  test('SCENE 12-06 15:15: the holders died — exited «↻ loops» ⊕ «⏱ triggers (153)» ⊕ a bare «⏱ triggers» close, both reopen (loops first)', () => {
+    const plan = planLoopTabs({ loops: 17, triggers: 158 }, [
+      { tab: 'tt', title: '⏱ triggers', workspace: 'SUP', address: 'els:wsup1/tt/p0', state: 'exited' },
+      { tab: 'tl', title: '↻ loops (17)', workspace: 'SUP', address: 'els:wsup1/tl/p1', state: 'exited' },
+      { tab: 'tg', title: '⏱ triggers (153)', workspace: 'SUP', address: 'els:wsup1/tg/p2', state: 'exited' },
+    ], SUP);
+    expect(plan.close.map((c) => c.tab).sort()).toEqual(['tg', 'tl', 'tt']);
+    expect(plan.open).toEqual([{ ws: 'wsup1', kind: 'loops', count: 17, space: 'SUP' }, { ws: 'wsup1', kind: 'triggers', count: 158, space: 'SUP' }]);
+    expect(plan.rename).toBeUndefined();
+  });
+
+  test('a live list tab beside its dead copy: the dead one closes, the live one is kept (no reopen)', () => {
+    expect(planLoopTabs(four(), [
+      { tab: 'dead', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/dead/p1', state: 'exited' },
+      { tab: 'live', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/live/p2', state: 'idle' },
+    ], SUP)).toEqual({ open: [], close: [{ tab: 'dead', id: 'loops' }] });
+  });
+
   test('a list tab in a wrong space: one close · one open into SUP', () => {
     expect(planLoopTabs(four(), [{ tab: 'x', title: '↻ loops (4)', workspace: 'OP', address: 'els:wop/x/p1' }], SUP))
       .toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });

@@ -17,6 +17,7 @@ identity:
   whitespace_counts: ${ws}
   own_change_lines_equal: true
   main_ref: main
+  shallow_deepen_days: 30
   carry: { review_clear: true, review_fail: true, waiver: true, pregate_green: true }
 `;
 const POLICY = parseReceiptIdentityPolicy(IDENTITY_YAML());

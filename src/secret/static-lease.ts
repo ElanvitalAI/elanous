@@ -111,7 +111,12 @@ export interface StaticLeaseDeps {
 // ── 항목 ────────────────────────────────────────────────────────────────────
 
 /** 카탈로그 밖이지만 소비자가 확인된 정적 키 — `src/llm/zai-coding-plan.ts:68` 가 `keyFromCacheOrEnv('ZAI_API_KEY')` 로 읽는다. */
-const STATIC_LEASE_EXTRA_ITEMS: readonly { id: string; envName: string }[] = [{ id: 'zai', envName: 'ZAI_API_KEY' }];
+const STATIC_LEASE_EXTRA_ITEMS: readonly { id: string; envName: string }[] = [
+  { id: 'zai', envName: 'ZAI_API_KEY' },
+  // HQ-ACP-RELAY — the bearer a spot capsule shows HQ's brain relay (`src/llm/brain-relay/client.ts` reads
+  //   `keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN')`). A relay token, never a vendor login: revoking it cuts the host off the relay.
+  { id: 'brain-relay', envName: 'ELANOUS_BRAIN_RELAY_TOKEN' },
+];
 
 /** `<id>` = 카탈로그 id · 환경 변수 이름 · `cred:` 슬롯 ID 중 하나. 결과는 키 캐시 파일 하나로 떨어져야 한다. */
 export function resolveStaticLeaseItem(raw: string): StaticLeaseItem | { refused: StaticLeaseRefusalReason; detail: string } {

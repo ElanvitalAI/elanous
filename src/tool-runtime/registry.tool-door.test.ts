@@ -38,7 +38,8 @@ describe('dispatchThroughToolDoor', () => {
     expect(fb.result).toEqual({ via: 'session-runtime' });
     expect(fb.rows.map(r => r.route)).toEqual(['fallback']);
     const miss = await capture(() => dispatchThroughToolDoor({ scope: 'repl', surface: 'tui-next', table, name: 'Nope', args: {} }));
-    expect(miss.result).toEqual({ error: "No tool 'Nope' in repl" });
+    // ONE-TOOL-DISPATCH (§2-4) — the one unknown-tool answer (was «No tool 'Nope' in repl»).
+    expect(miss.result).toEqual({ error: "Tool 'Nope' not available in repl.", code: 'UNKNOWN_TOOL', tool: 'Nope' });
     expect(miss.rows.map(r => r.route)).toEqual(['missing']);
   });
 

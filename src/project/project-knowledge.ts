@@ -330,6 +330,30 @@ export class ProjectKnowledge {
     return this.addEntry(projectId, { name: basename(source), source, type, origin: 'path' });
   }
 
+  /**
+   * DESKTOP-PROJECT-CONTEXT — register an existing folder/file (already authorized by the caller) WITHOUT indexing now: the turn
+   * builder is synchronous, so the receptor registers the project's `context/` folder here and the next sync indexes it.
+   * Idempotent: an entry for the same source is returned as it is.
+   */
+  ensurePath(projectId: string, absPath: string): KnowledgeEntry {
+    if (!isAbsolute(absPath)) throw new Error('Path must be absolute.');
+    const source = realpathSync(absPath);
+    const existing = this.list(projectId).find((e) => e.source === source);
+    if (existing) return existing;
+    const type = statSync(source).isDirectory() ? 'folder' : 'file';
+    const manifest = this.readManifest(projectId);
+    const entry: KnowledgeEntry = {
+      name: basename(source), source, type, origin: 'path',
+      id: createHash('sha256').update(`${projectId}\0${source}`).digest('hex').slice(0, 12),
+      addedAt: this.now().toISOString(),
+      status: 'pending', bytes: 0, chunks: 0, files: 0, fileStates: {},
+    };
+    manifest.entries = [...manifest.entries.filter((e) => e.id !== entry.id), entry];
+    this.writeManifest(projectId, manifest);
+    debug.log('project.knowledge', 'added', { type: entry.type, origin: entry.origin, via: 'context-folder' });
+    return entry;
+  }
+
   private async addEntry(projectId: string, base: Pick<KnowledgeEntry, 'name' | 'source' | 'type' | 'origin'>): Promise<KnowledgeEntry> {
     const manifest = this.readManifest(projectId);
     const entry: KnowledgeEntry = {
@@ -368,7 +392,10 @@ export class ProjectKnowledge {
   }
 
   private async indexFile(projectId: string, entry: KnowledgeEntry, file: string, fileKey: string, displayName: string): Promise<number> {
-    const segments = await extractKnowledgeSegments(file);
+    return this.indexSegments(projectId, entry, file, fileKey, displayName, await extractKnowledgeSegments(file));
+  }
+
+  private indexSegments(projectId: string, entry: KnowledgeEntry, file: string, fileKey: string, displayName: string, segments: readonly KnowledgeSegment[]): number {
     const chunks = segments.flatMap((s) => chunkSegment(s, this.policy.chunkChars));
     const db = this.database();
     const ts = this.now().toISOString();
@@ -408,6 +435,60 @@ export class ProjectKnowledge {
     };
     walk(folder);
     return out;
+  }
+
+  /**
+   * DESKTOP-PROJECT-CONTEXT — index the plain-text files of ONE entry that are new or changed, synchronously, so the very turn that
+   * reads them finds them (the turn builder cannot await); a removed file loses its passages. PDF / Word / Excel stay with the async
+   * sync. Answers files indexed or removed now.
+   */
+  indexTextNow(projectId: string, entryId: string): number {
+    const manifest = this.readManifest(projectId);
+    const entry = manifest.entries.find((e) => e.id === entryId);
+    if (!entry) return 0;
+    let st;
+    try { st = statSync(entry.source); } catch { return 0; }
+    const isFolder = st.isDirectory();
+    const files = isFolder ? this.listFolderFiles(entry.source) : [entry.source];
+    let indexed = 0;
+    // a file removed since the last index loses its passages before this read searches
+    const present = new Set(files.map((f) => (isFolder ? relative(entry.source, f).split(sep).join('/') : basename(f))));
+    for (const key of Object.keys(entry.fileStates)) {
+      if (present.has(key)) continue;
+      this.deleteChunks(projectId, entry.id, key);
+      const { [key]: _gone, ...rest } = entry.fileStates;
+      entry.fileStates = rest;
+      indexed++;
+    }
+    for (const file of files) {
+      if (BINARY_DOC_EXTENSIONS.has(extname(file).toLowerCase())) continue;
+      const fileKey = isFolder ? relative(entry.source, file).split(sep).join('/') : basename(file);
+      let fst;
+      try { fst = statSync(file); } catch { continue; }
+      const prev = entry.fileStates[fileKey];
+      if (fst.size > this.policy.maxFileBytes) {
+        // grew past the limit: its old passages must not be cited as if current
+        if (prev) { this.deleteChunks(projectId, entry.id, fileKey); const { [fileKey]: _big, ...rest } = entry.fileStates; entry.fileStates = rest; indexed++; }
+        continue;
+      }
+      if (prev && prev.mtimeMs === fst.mtimeMs && prev.size === fst.size) continue;
+      try {
+        const chunks = this.indexSegments(projectId, entry, file, fileKey, isFolder ? `${entry.name}/${fileKey}` : entry.name, [{ text: readFileSync(file, 'utf8'), locator: null }]);
+        entry.fileStates = { ...entry.fileStates, [fileKey]: { mtimeMs: fst.mtimeMs, size: fst.size, chunks } };
+        indexed++;
+      } catch { /* the async sync records the error */ }
+    }
+    if (indexed === 0) return 0;
+    entry.files = Object.keys(entry.fileStates).length;
+    entry.chunks = Object.values(entry.fileStates).reduce((n, f) => n + f.chunks, 0);
+    entry.bytes = Object.values(entry.fileStates).reduce((n, f) => n + f.size, 0);
+    entry.status = 'indexed';
+    entry.indexedAt = this.now().toISOString();
+    const current = this.readManifest(projectId);
+    current.entries = current.entries.map((e) => (e.id === entry.id ? entry : e));
+    this.writeManifest(projectId, current);
+    debug.log('project.knowledge', 'indexed-now', { indexed });
+    return indexed;
   }
 
   /** Incremental sync: unchanged files cost one stat; changed files are re-chunked; removed files lose their chunks. */

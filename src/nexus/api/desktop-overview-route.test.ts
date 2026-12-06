@@ -66,3 +66,24 @@ test('POST pane opens a policy launcher in the project folder; the command never
   expect((await post({ launcher: 'codex', projectId: 'nope' })).status).toBe(404);
   expect(spawned).toEqual([{ cwd: '/home/u/plain-folder', command: 'eln' }, { cwd: '/home/u', command: '' }]);
 });
+
+test('DESKTOP-FIRST-SCREEN: Resume continues the CLI\'s last session · a first prompt goes in shell-quoted · a CLI without either just starts', async () => {
+  const spawned: Array<{ cwd: string; command: string }> = [];
+  const deps = {
+    authorize: () => true, policy: () => policy, projectFolder: async () => '/w/a', defaultFolder: () => '/home/u',
+    spawnPane: async (o: { cwd: string; command: string }) => { spawned.push(o); return 'split-x'; },
+  };
+  const post = (body: unknown) => handleDesktopOverviewPane(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }), deps);
+  await post({ launcher: 'claude', projectId: 'p1', resume: true });
+  await post({ launcher: 'codex', projectId: 'p1', resume: true });
+  await post({ launcher: 'claude', prompt: "fix the login bug; it's $(urgent)\nnow" });
+  await post({ launcher: 'eln', resume: true, prompt: 'hello' });
+  await post({ launcher: 'shell', resume: true });
+  expect(spawned.map((s) => s.command)).toEqual([
+    'claude --continue',
+    'codex resume --last',
+    "claude 'fix the login bug; it'\\''s $(urgent) now'",
+    'eln',
+    '',
+  ]);
+});

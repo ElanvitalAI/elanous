@@ -9,6 +9,9 @@
 //   POST /v1/copilot/runs/<run>/cancel        stops a run this daemon started
 //   GET  /v1/copilot/practice                 the Practice tracks (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS)
 //   POST /v1/copilot/runs {practice, dir}     seeds that track's files into the folder (never overwrites) and runs it with its checks
+//   POST /v1/copilot/draft {goal, projectId?|dir?}  COPILOT-ABSORB — the conductor's clarify once, no run: {kind:'goal', doneWhen,
+//                                             deliverable, questions} or {kind:'chat', why} (the entry line is a chat line)
+//   POST /v1/copilot/runs {goal, projectId|dir, doneWhen, deliverable?}  runs the goal with the checks the person accepted (a preset)
 // Answering a Needs-you card is the existing decision door: POST /v1/decisions/<card>/decide {choice:"answer", note} — the
 // conductor's live port polls that card (live.ts askHuman), so there is one answer path for the PWA, Telegram and the CLI.
 //
@@ -21,15 +24,22 @@ import { debug } from '../../debug/log.js';
 import { daemonFolderFromInput } from '../../copilot/folder.js';
 import { copilotEventsPath, readCopilotEvents, type CopilotCheck, type CopilotEvent } from '../../copilot/events.js';
 import { loadCopilotPractice, seedPractice, type CopilotPracticeTrack } from '../../copilot/practice.js';
+import type { DraftAnswer } from '../../copilot/entry.js';
+import { draftDoneWhen, noFolderWorld } from '../../copilot/entry-draft.js';
+import { parseCheck } from '../../copilot/goal.js';
+import type { OrganEventStore } from '../../work-canvas/organ-event-store.js';
 import { jsonResponse } from './json-response.js';
 
 export const COPILOT_RUNS_PATH = '/v1/copilot/runs';
 export const COPILOT_PRACTICE_PATH = '/v1/copilot/practice';
+export const COPILOT_DRAFT_PATH = '/v1/copilot/draft';
 const RUN_ID = /^copilot-[\w-]{1,80}$/;
 
 export interface CopilotStartInput {
   readonly runId: string; readonly goal: string; readonly workdir: string; readonly mode: string;
   readonly preset?: { readonly doneWhen: readonly CopilotCheck[]; readonly deliverable: string };
+  /** The project the goal runs for (COPILOT-ABSORB · the chat's project — the Elan stage of that chat shows the run). */
+  readonly project?: string;
 }
 
 export interface CopilotRouteDeps {
@@ -42,6 +52,10 @@ export interface CopilotRouteDeps {
   readonly newRunId?: () => string;
   /** The Practice tracks (default: graphs/policies/copilot-practice.yaml). */
   readonly practice?: () => readonly CopilotPracticeTrack[];
+  /** COPILOT-ABSORB — the project's folder on this computer (null = unknown project). */
+  readonly projectFolder?: (projectId: string) => string | null;
+  /** COPILOT-ABSORB — the conductor's clarify once (default: the live brain on the folder, or on «no folder yet»). */
+  readonly draft?: (goal: string, workdir: string | null) => Promise<DraftAnswer>;
 }
 
 /** Runs this daemon process started: abort handle ⊕ the error a run died with. */
@@ -57,8 +71,50 @@ export function liveCopilotStart(stateRoot: string): CopilotRouteDeps['start'] {
     const [{ loadCopilotPolicy }, { liveCopilotPorts }, { runCopilotGoal }] = await Promise.all([
       import('../../copilot/goal.js'), import('../../copilot/live.js'), import('../../copilot/graph.js')]);
     const policy = loadCopilotPolicy();
+    // COPILOT-ABSORB ② — the run is one Elan organ: its lines go to the daemon's organ store (the chat's Elan stage · Work view).
+    const onEvent = await copilotOrganSink(stateRoot, input);
     return runCopilotGoal({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.preset ? { preset: input.preset } : {}) }, liveCopilotPorts({ policy, stateRoot, signal }),
-      { stateRoot, runId: input.runId, signal });
+      { stateRoot, runId: input.runId, signal, onEvent });
+  };
+}
+
+/** COPILOT-ABSORB ② — copilot events → organ-event@1 lines in the daemon's organ store (organ id = run id · project = the chat's).
+ *  A failed append is logged; the run never stops for its view. */
+export async function copilotOrganSink(stateRoot: string, input: Pick<CopilotStartInput, 'runId' | 'workdir' | 'project'>,
+  store?: Pick<OrganEventStore, 'append'>): Promise<(e: CopilotEvent) => void> {
+  const [{ organLinesOf, newOrganBridgeMemo }, runtime] = await Promise.all([
+    import('../../copilot/organ-bridge.js'),
+    store ? Promise.resolve(null) : import('../../work-canvas/index.js').then((m) => m.workCanvasRuntime(stateRoot)),
+  ]);
+  const sink = store ?? runtime!.store;
+  const memo = newOrganBridgeMemo();
+  let first = true;
+  // lines not written yet, in order: a refused or throwing append keeps them and the next copilot line sends them first, so no
+  // organ line (the checklist, a verify round, the end) is ever lost while the store comes back — and none is written twice
+  let waiting: Record<string, unknown>[] = [];
+  return (e) => {
+    const batch = [...waiting, ...organLinesOf(e, memo)];
+    if (!batch.length) return;
+    // the organ is tied to the project and the run's folder by the first append that SUCCEEDS
+    try {
+      const r = sink.append(input.runId, batch, first ? { root: input.workdir, project: input.project ?? null, reset: true } : {});
+      if ('error' in r) { waiting = batch; debug.log('copilot.api', 'organ-append-failed', { run: input.runId, type: e.type, waiting: batch.length, error: r.error }); return; }
+      first = false;
+      waiting = [];
+    } catch (error) {
+      waiting = batch;
+      debug.log('copilot.api', 'organ-append-failed', { run: input.runId, type: e.type, waiting: batch.length, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+}
+
+/** The live draft: the conductor's own brain port and world receptors (copilot/live.ts), no run, no events. */
+export function liveCopilotDraft(stateRoot: string): NonNullable<CopilotRouteDeps['draft']> {
+  return async (goal, workdir) => {
+    const [{ loadCopilotPolicy }, { liveCopilotPorts }] = await Promise.all([import('../../copilot/goal.js'), import('../../copilot/live.js')]);
+    const policy = loadCopilotPolicy();
+    const ports = liveCopilotPorts({ policy, stateRoot, signal: new AbortController().signal });
+    return draftDoneWhen(goal, { policy, llm: ports.llm, world: workdir ? ports.world(workdir) : noFolderWorld() });
   };
 }
 
@@ -119,16 +175,32 @@ export async function handleCopilot(req: Request, deps: CopilotRouteDeps): Promi
     return jsonResponse({ tracks });
   }
 
+  if (pathname === COPILOT_DRAFT_PATH && req.method === 'POST') {
+    const body = await readBody(req);
+    const goal = typeof body?.goal === 'string' ? body.goal.trim() : '';
+    if (!goal) return jsonResponse({ error: 'goal-required', message: 'Type a goal first.' }, 400);
+    const projectId = typeof body?.projectId === 'string' ? body.projectId : '';
+    const typed = typeof body?.dir === 'string' && body.dir ? daemonFolderFromInput(body.dir) : '';
+    const folder = projectId ? deps.projectFolder?.(projectId) ?? null : typed || null;
+    const workdir = folder && isAbsolute(folder) && existsSync(folder) ? folder : null;
+    if (!deps.draft) return jsonResponse({ error: 'not-implemented' }, 501);
+    const answer = await deps.draft(goal, workdir);
+    debug.log('copilot.api', 'draft', { kind: answer.kind, checks: answer.kind === 'goal' ? answer.doneWhen.length : 0, folder: workdir !== null, ...(answer.kind === 'chat' ? { why: answer.why } : {}) });
+    return jsonResponse(answer);
+  }
+
   if (pathname === COPILOT_RUNS_PATH && req.method === 'POST') {
     const body = await readBody(req);
+    const projectId = typeof body?.projectId === 'string' ? body.projectId : '';
     const practiceId = typeof body?.practice === 'string' ? body.practice : '';
     const track = practiceId ? (deps.practice ?? loadCopilotPractice)().find((t) => t.id === practiceId) ?? null : null;
     if (practiceId && !track) return jsonResponse({ error: 'unknown-practice', message: `No practice goal named ${practiceId}.` }, 400);
     const goal = track ? track.goal : typeof body?.goal === 'string' ? body.goal.trim() : '';
     // a Windows path typed into the goal box (C:\… · \\wsl.localhost\…) is the same folder seen from the WSL daemon
-    const dir = typeof body?.dir === 'string' ? daemonFolderFromInput(body.dir) : '';
+    const dir = projectId ? deps.projectFolder?.(projectId) ?? '' : typeof body?.dir === 'string' ? daemonFolderFromInput(body.dir) : '';
     const mode = typeof body?.mode === 'string' && body.mode ? body.mode : 'auto';
     if (!goal) return jsonResponse({ error: 'goal-required', message: 'Type a goal first.' }, 400);
+    if (projectId && !dir) return jsonResponse({ error: 'project-folder-unknown', message: 'This project has no folder on this computer. Open its folder first.' }, 404);
     if (!dir || !isAbsolute(dir)) return jsonResponse({ error: 'folder-required', message: 'Choose the folder the goal works in.' }, 400);
     let workdir: string;
     try {
@@ -145,13 +217,18 @@ export async function handleCopilot(req: Request, deps: CopilotRouteDeps): Promi
         return jsonResponse({ error: 'practice-seed-failed', message: `The practice files could not be written in ${dir}: ${error instanceof Error ? error.message : String(error)}` }, 409);
       }
       preset = { doneWhen: track.doneWhen, deliverable: track.deliverable };
+    } else if (Array.isArray(body?.doneWhen)) {
+      // COPILOT-ABSORB — the checks the person accepted on the draft (⏎): the conductor takes them as is (no second ask).
+      const checks = body.doneWhen.map((c, i) => parseCheck(c, i));
+      if (!checks.length || checks.some((c) => c === null)) return jsonResponse({ error: 'bad-checks', message: 'The checks could not be read. Draft them again.' }, 400);
+      preset = { doneWhen: checks as CopilotCheck[], deliverable: typeof body.deliverable === 'string' ? body.deliverable : '' };
     }
     const runId = (deps.newRunId ?? newCopilotRunId)();
     const controller = new AbortController();
     const state = { controller, error: null as string | null, active: true };
     live.set(runId, state);
-    debug.log('copilot.api', 'start', { run: runId, mode, workdir });
-    void deps.start({ runId, goal, workdir, mode, ...(preset ? { preset } : {}) }, controller.signal)
+    debug.log('copilot.api', 'start', { run: runId, mode, workdir, project: projectId || null, accepted: preset ? preset.doneWhen.length : 0 });
+    void deps.start({ runId, goal, workdir, mode, ...(preset ? { preset } : {}), ...(projectId ? { project: projectId } : {}) }, controller.signal)
       .then(() => { debug.log('copilot.api', 'end', { run: runId }); })
       .catch((error: unknown) => {
         state.error = error instanceof Error ? error.message : String(error);

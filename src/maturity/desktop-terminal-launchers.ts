@@ -22,6 +22,8 @@ export interface DesktopTerminalLaunchers {
     readonly storageKey: string;
     readonly runningMs: number;
   };
+  /** DESKTOP-SPLIT-AGENT-PICK — how long the daemon reuses one «signed in?» answer (detection runs `claude auth status`). */
+  readonly signIn: { readonly cacheMs: number };
 }
 
 const fail = (field: string, why: string): never => {
@@ -65,6 +67,7 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
   });
   if (!launchers.some((launcher) => launcher.command === '')) fail('launchers', 'must include a plain shell (command: \'\')');
   const panes = record(doc.panes, 'panes');
+  const signIn = record(doc.sign_in, 'sign_in');
   return {
     launchers,
     panes: {
@@ -74,12 +77,18 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
       storageKey: text(panes.storage_key, 'panes.storage_key'),
       runningMs: positive(panes.running_seconds, 'panes.running_seconds') * 1000,
     },
+    signIn: { cacheMs: positive(signIn.cache_seconds, 'sign_in.cache_seconds') * 1000 },
   };
 }
 
 /** What the daemon answers for one launcher: found on the shell's PATH or not. */
 export interface DesktopTerminalLauncherStatus extends DesktopTerminalLauncher {
   readonly installed: boolean;
+  /**
+   * DESKTOP-SPLIT-AGENT-PICK (DESKTOP-SHELL-REDESIGN §4b «미설치/미로그인은 회색 + Fix»): signed in to its subscription —
+   * true · false (the CLI says not signed in: the pane opens on its sign-in) · null/absent = not known or not applicable.
+   */
+  readonly signedIn?: boolean | null;
 }
 
 export const DESKTOP_TERMINAL_LAUNCHERS_PATH = '/v1/desktop/terminal-launchers';
@@ -93,7 +102,45 @@ export interface DesktopTerminalLiveness {
   readonly lastOutputAt: number;
 }
 
+/** The sign-in facts the daemon's provider detection gives (src/llm/provider-detect.ts DetectedProvider, the fields read). */
+export interface LauncherSignInFact {
+  readonly provider: string;
+  readonly available: boolean;
+  readonly agent?: { readonly loggedIn: boolean | null };
+}
+
+/**
+ * Launcher id → signed in, from provider detection: claude = Claude Code's own `auth status` · agy = Antigravity's answer
+ * (null today: no status command) · codex = a ChatGPT/Codex sign-in found (absent = not known, never «signed out» — an API
+ * key or a sign-in elsewhere still works). eln and the shell sign nothing in.
+ */
+export function launcherSignIn(facts: readonly LauncherSignInFact[]): Readonly<Record<string, boolean | null>> {
+  const by = (provider: string) => facts.find((fact) => fact.provider === provider);
+  const claude = by('claude-code');
+  const agy = by('antigravity');
+  return {
+    claude: claude?.agent ? claude.agent.loggedIn : null,
+    agy: agy?.agent ? agy.agent.loggedIn : null,
+    codex: by('openai-codex')?.available === true ? true : null,
+  };
+}
+
+/** The picker's line for a launcher that cannot open yet: not installed → the install line · signed out → how to sign in. */
+export function launcherFixLine(status: DesktopTerminalLauncherStatus): string | null {
+  if (!status.installed) return status.install ? `Not installed — ${status.install}` : 'Not installed';
+  if (status.signedIn === false) return `Not signed in — opens on ${status.label}'s sign-in`;
+  return null;
+}
+
 /** Each launcher with its found/not-found answer; the plain shell is always there. */
-export function launcherStatuses(policy: DesktopTerminalLaunchers, found: (command: string) => boolean): DesktopTerminalLauncherStatus[] {
-  return policy.launchers.map((launcher) => ({ ...launcher, installed: launcher.command === '' || found(launcher.command) }));
+export function launcherStatuses(
+  policy: DesktopTerminalLaunchers,
+  found: (command: string) => boolean,
+  signIn: Readonly<Record<string, boolean | null>> = {},
+): DesktopTerminalLauncherStatus[] {
+  return policy.launchers.map((launcher) => {
+    const installed = launcher.command === '' || found(launcher.command);
+    const signedIn = installed ? signIn[launcher.id] ?? null : null;
+    return { ...launcher, installed, signedIn };
+  });
 }

@@ -14,7 +14,7 @@ describe('createGitLabels (cached · debounced · off the request path)', () => 
   test('a cold label read never starts git', () => {
     let calls = 0;
     const run: GitLabelRunner = async () => { calls += 1; await tick(50); return { branch: 'main', ahead: 0, behind: 0, dirty: false, root: null }; };
-    const labels = createGitLabels(run);
+    const labels = createGitLabels(run, undefined, (cwd) => cwd);
     expect(labels.labelFor('/repo')).toBeUndefined();   // unknown — and no git was even started
     expect(calls).toBe(0);
   });
@@ -23,7 +23,7 @@ describe('createGitLabels (cached · debounced · off the request path)', () => 
     let calls = 0;
     const run: GitLabelRunner = async (cwd: string) => { calls += 1; return { branch: `b-${cwd}`, ahead: 0, behind: 0, dirty: false, root: null }; };
     let at = 1_000;
-    const labels = createGitLabels(run, () => at);
+    const labels = createGitLabels(run, () => at, (cwd) => cwd);
     labels.refresh(['/a', '/a', '/b']);
     labels.refresh(['/a']);
     await tick(10);
@@ -32,37 +32,68 @@ describe('createGitLabels (cached · debounced · off the request path)', () => 
     labels.refresh(['/a']);
     await tick(10);
     expect(calls).toBe(2);                              // inside the window the cached label is served, no new ask
-    at += 6_000;
+    at += 30_000;
     labels.refresh(['/a']);
     await tick(10);
     expect(calls).toBe(3);                              // after the window the repo is asked again (주기 갱신)
   });
 
-  test('a slow git answer never blocks a label read (판정식 ④ — busy git off the request stack, <50ms)', async () => {
-    const run: GitLabelRunner = async () => { await tick(300); return { branch: 'slow', ahead: 0, behind: 0, dirty: false, root: null }; };
-    const labels = createGitLabels(run);
-    const started = Date.now();
+  test('3-second renders make three calls per worktree in 60 seconds and pick up a staged edit once', async () => {
+    let at = 0;
+    const calls: Array<[string, number]> = [];
+    let indexDirty = false;
+    const labels = createGitLabels(async (root) => {
+      calls.push([root, at]);
+      return { branch: 'main', root, ahead: 0, behind: 0, dirty: root === '/a' && indexDirty };
+    }, () => at, (cwd) => cwd.startsWith('/a/') ? '/a' : cwd);
+    for (; at <= 60_000; at += 3_000) {
+      if (at === 27_000) indexDirty = true;
+      labels.refresh(['/a', '/a/subdir', '/b']);
+      await tick(0);
+      expect(labels.labelFor('/a/subdir')?.dirty).toBe(at >= 30_000);
+      expect(labels.labelFor('/b')?.dirty).toBe(false);
+    }
+    for (const root of ['/a', '/b']) {
+      expect(calls.filter(([cwd]) => cwd === root).map(([, time]) => time)).toEqual([0, 30_000, 60_000]);
+    }
+  });
+
+  test('a running probe stays single-flight after the floor, even through a new cwd alias', async () => {
+    let calls = 0;
+    let at = 0;
+    const label = { branch: 'slow', ahead: 0, behind: 0, dirty: false, root: '/repo' };
+    const { promise, resolve } = Promise.withResolvers<typeof label>();
+    const labels = createGitLabels(() => {
+      calls += 1;
+      return promise;
+    }, () => at, () => '/repo');
     labels.refresh(['/repo']);
-    const reads = Array.from({ length: 50 }, () => labels.labelFor('/repo'));
-    const elapsed = Date.now() - started;
-    expect(reads.every((value) => value === undefined)).toBe(true);   // unknown while git is busy — never a wait
-    expect(elapsed).toBeLessThan(50);                                  // 50 reads must not queue behind the 300ms answer
-    await tick(320);
-    expect(labels.labelFor('/repo')?.branch).toBe('slow');            // the answer lands on its own macrotask
+    await tick(0);
+    at = 60_000;
+    labels.refresh(['/repo', '/repo/new-pane']);
+    await tick(0);
+    expect(calls).toBe(1);
+    expect(labels.labelFor('/repo/new-pane')).toBeUndefined();
+    resolve(label);
+    await promise;
+    expect(labels.labelFor('/repo/new-pane')).toEqual(label);
+    labels.refresh(['/repo/new-pane']);
+    await tick(0);
+    expect(calls).toBe(2);
   });
 
   test('a git that fails answers unknown and is retried only after the window', async () => {
     let calls = 0;
     const run: GitLabelRunner = async () => { calls += 1; return null; };
     let at = 1_000;
-    const labels = createGitLabels(run, () => at);
+    const labels = createGitLabels(run, () => at, (cwd) => cwd);
     labels.refresh(['/repo']);
     await tick(10);
     expect(labels.labelFor('/repo')).toBeUndefined();
     labels.refresh(['/repo']);
     await tick(10);
     expect(calls).toBe(1);                              // failure kept: no hammering a repo git could not read
-    at += 6_000;
+    at += 30_000;
     labels.refresh(['/repo']);
     await tick(10);
     expect(calls).toBe(2);                              // retried once the window has passed
@@ -98,7 +129,9 @@ describe('gitLabelRunner (accuracy against a real synthetic repo — 판정식 �
       expect(clean?.dirty).toBe(false);
       expect(clean?.ahead).toBe(0);
       expect(clean?.root).toBe(realpathSync(work));   // macOS: git answers the resolved /private/tmp path
-      writeFileSync(join(work, 'dirty.txt'), 'x');
+      writeFileSync(join(work, 'untracked.txt'), 'x');
+      expect((await gitLabelRunner(work))?.dirty).toBe(false);
+      writeFileSync(join(work, 'seed.txt'), 'changed');
       const dirty = await gitLabelRunner(work);
       expect(dirty?.branch).toBe('herdr-probe');
       expect(dirty?.dirty).toBe(true);

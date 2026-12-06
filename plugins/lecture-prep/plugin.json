@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "lecture-prep",
+  "name": "Lecture prep organ",
+  "version": "0.1.0",
+  "description": "One lecture in, one checked teaching package out — outline, lab sheet, slides and notice Elans, one consistency check, one sign-off",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "organs": [
+        {
+          "id": "lecture-prep",
+          "organ": "graphs/loop-agents/_organs/lecture-prep/organ.yaml",
+          "templates": [
+            "lecture-outliner",
+            "lab-sheet-maker",
+            "slide-drafter",
+            "notice-writer"
+          ]
+        }
+      ]
+    }
+  }
+}

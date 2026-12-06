@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SIDE-PANEL-WORK": {
+      "expect": "green",
+      "reason": "A chat with no project still reads the organs list on the desktop: organ A forming on the real organ-event store → a «live» line → the side panel (Browser · Files) switches to Work with the «Organ live» dot; the person picks Files and repeated lives keep Files; organ B (while A runs) switches once again; B ending first keeps «Organ live» (A runs); A ending → «Artifacts ready» once and the Work page hears each run's end once (a repeated dissolve line is dropped); opening Work clears it; A running again (gen 2) switches and emphasises again.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

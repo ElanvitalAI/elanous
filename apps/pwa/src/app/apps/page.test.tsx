@@ -6,7 +6,7 @@ import type { DaemonClient } from '@/lib/daemon-client';
 import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
 import type { NexusClient } from '@/nexus/client';
 import type { NexusEvent } from '@/nexus/types';
-import AppsPage from './page';
+import { AppStudio as AppsPage } from './AppStudio';
 
 const app = { slug: 'voice-notes', name: '음성 메모', description: '회의를 기록합니다.',
   simulation: { status: 'passed', receipt: 'receipt-demo-1114',

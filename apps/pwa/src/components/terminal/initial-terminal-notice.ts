@@ -43,3 +43,25 @@ export function initialTerminalNotice(
       : null,
   };
 }
+
+/** DESKTOP-TERM-RAIL-FREEZE (대표 12-06 17:0x «터미널 화면에 들어가면 왼쪽 레일이 안 눌린다») —
+ *  the next initial-terminal state, keeping the CURRENT object when the incoming one says the same thing.
+ *  ⛔ Why: TerminalTabs reports `ready · local · restored-tab` from an effect that depends on the parent's
+ *  `onActiveChange`, which TerminalPanel passes inline (a new function every render). A new-but-equal object
+ *  re-rendered TerminalPanel → new callback → the effect ran again → another new object: an endless urgent
+ *  render loop (mba CDP: ~8,700 DOM mutations/s on /term). A Next.js route change is a transition, so it
+ *  never got to commit — every rail click and router.push stayed on /term.
+ *  Returning `current` lets React bail out, which breaks the loop at its one state write. */
+export function nextInitialTerminalState(
+  current: InitialTerminalState,
+  incoming: InitialTerminalState,
+): InitialTerminalState {
+  if (current.status !== incoming.status) return incoming;
+  if (current.status === 'pending' && incoming.status === 'pending') {
+    return Boolean(current.slow) === Boolean(incoming.slow) ? current : incoming;
+  }
+  if (current.status === 'ready' && incoming.status === 'ready') {
+    return current.issuedBy === incoming.issuedBy && current.fallbackReason === incoming.fallbackReason ? current : incoming;
+  }
+  return incoming;
+}

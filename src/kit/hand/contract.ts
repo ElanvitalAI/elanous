@@ -1,7 +1,10 @@
 // HAND-CONTRACT-SPEC (내부 문서 `HAND-CONTRACT` §1d) — provider-independent hand
 // event contract and single-turn lifecycle validator. Zero provider-name branching.
 import Ajv2020 from 'ajv/dist/2020.js';
-import eventSchema from '../../../graphs/hands/hand-event.schema.json';
+import { readFileSync } from 'node:fs';
+
+// Read at load (not a JSON module import): graphs/ sits outside the src type roots.
+const eventSchema = JSON.parse(readFileSync(new URL('../../../graphs/hands/hand-event.schema.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 
 /** Closed set of hand contract event kinds (HAND-CONTRACT.md §1d). */
 export const HAND_EVENT_TYPES = [
@@ -40,6 +43,7 @@ export type HandTerminalDisposition = typeof HAND_TERMINAL_DISPOSITIONS[number];
 /** Closed set of structured failure classes when turn.terminal.status === 'failed'. */
 export const HAND_FAILURE_CLASSES = [
   'usage_limit',
+  'gatekeeper',
   'auth',
   'protocol',
   'crash',
@@ -158,13 +162,14 @@ export function validateHandTurn(events: unknown): asserts events is HandEvent[]
     } else if (event.type === 'session.updated' && !started) {
       continue;
     } else if (!started) {
+      if (event.type === 'turn.terminal' && event.status === 'failed' && isRecord(event.failure) && event.failure.class === 'gatekeeper') { terminal = true; continue; }
       throw new Error(`turn[${i}]: event before start`);
     }
     if (event.type === 'turn.terminal') {
       terminal = true;
     }
   }
-  if (!started || !terminal) {
+  if (!terminal || (!started && !(events.length === 1 && isRecord(events[0]) && isRecord(events[0].failure) && events[0].failure.class === 'gatekeeper'))) {
     throw new Error('turn: missing start or terminal');
   }
 }

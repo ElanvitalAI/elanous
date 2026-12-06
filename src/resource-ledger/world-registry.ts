@@ -69,7 +69,7 @@ export interface SweepRecord { scope: string; at: string; ok: boolean; error: st
 
 export interface WorldView { actors: WorldActor[]; sweeps: SweepRecord[] }
 
-type FoldedWorldEvent = Exclude<WorldLedgerEvent, { event: 'world-host-proposal' }>;
+type FoldedWorldEvent = Exclude<WorldLedgerEvent, { event: 'world-host-proposal' | 'world-host-change' | 'world-host-cognition' }>;
 const isWorld = (e: ResourceLedgerEvent | WorldLedgerEvent): e is FoldedWorldEvent => e.event === 'world-actor' || e.event === 'world-sweep' || e.event === 'world-control';
 
 /** Pure: fold the lease ledger into the world (state judged against `now`). */

@@ -22,6 +22,7 @@
 //              peer advertises steering; goals are set through `acpLlmSteer`.
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { firstAgyBinCandidate } from '../../acp/agy-bin-policy.js';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm/types.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
@@ -212,6 +213,16 @@ function takeParked(backend: AcpLlmBackendId, messages: readonly LLMMessage[]): 
   return { turn, results, after };
 }
 
+/** HQ-ACP-RELAY — one ender per provider instance: end every parked turn of one eln session (a relayed capsule closed or went
+ *  silent). Returns how many turns were ended. */
+// One per backend (the latest provider instance's): instances are cached per backend (route.ts `inners`), so nothing accumulates.
+const parkedEnders = new Map<AcpLlmBackendId, (elnSessionId: string, reason: string) => number>();
+export function endAcpParkedForSession(elnSessionId: string, reason: string): number {
+  let n = 0;
+  for (const end of parkedEnders.values()) n += end(elnSessionId, reason);
+  return n;
+}
+
 /** Parked turns of one eln session that a new, unrelated call of that session has left behind. */
 function parkedOf(backend: AcpLlmBackendId, elnSessionId: string): LiveTurn[] {
   const out = new Set<LiveTurn>();
@@ -222,6 +233,22 @@ function parkedOf(backend: AcpLlmBackendId, elnSessionId: string): LiveTurn[] {
 function peerCaps(agent: PoolAgent): PeerPromptCaps {
   const p = agent.getCapabilities()?.prompt;
   return { image: p?.image === true, audio: p?.audio === true, embeddedContext: p?.embeddedContext === true };
+}
+
+/** True when `session/new` failed because the peer rejected `mcpServers` (not auth, quota, timeout, or process exit). */
+function isMcpServersUnsupportedError(error: unknown): boolean {
+  if (error instanceof AcpLlmError && (error.routeAway || error.kind === 'timeout' || error.kind === 'aborted')) return false;
+  const inner = error instanceof AcpLlmError && error.cause !== undefined ? error.cause : error;
+  if ((inner as { name?: unknown })?.name === 'AcpAuthRequiredError') return false;
+  const code = typeof (inner as { code?: unknown })?.code === 'number' ? (inner as { code: number }).code : null;
+  const base = inner instanceof Error ? inner.message
+    : inner && typeof inner === 'object' ? JSON.stringify(inner) : String(inner);
+  const raw = error instanceof AcpLlmError ? error.raw : '';
+  const data = inner && typeof inner === 'object' ? (inner as { data?: unknown }).data : undefined;
+  const msg = [base, raw, data !== undefined ? (typeof data === 'string' ? data : JSON.stringify(data)) : ''].filter(Boolean).join(' ');
+  if (/not found|ENOENT|exited|timeout|auth|oauth|quota|rate.?limit/i.test(msg) && !/mcp/i.test(msg)) return false;
+  if (/mcpServers|mcp.?not.?supported|unsupported.?mcp/i.test(msg)) return true;
+  return code === -32602 || code === -32601;
 }
 
 /** Transport for our MCP server on this peer: the backend's preference filtered by what the peer takes; null = emulate. */
@@ -354,7 +381,13 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
   }
 
   /** End a parked turn now: its open calls get an error, the vendor turn is cancelled, the worker goes back. */
-  function endParked(turn: LiveTurn, event: 'tool-wait-expired' | 'parked-superseded', reason: string): void {
+  parkedEnders.set(backend, (elnSessionId, reason) => {
+    const stale = parkedOf(backend, elnSessionId);
+    for (const t of stale) endParked(t, 'relay-session-closed', reason);
+    return stale.length;
+  });
+
+  function endParked(turn: LiveTurn, event: 'tool-wait-expired' | 'parked-superseded' | 'relay-session-closed', reason: string): void {
     if (turn.parkTimer) clearTimeout(turn.parkTimer);
     delete turn.parkTimer;
     for (const id of turn.pending.keys()) parked.delete(id);
@@ -446,7 +479,22 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       const continued = !!sessionId;
       for (let tries = 0; !sessionId; tries++) {
         route = await newRoute();
-        const opened = await lease.openSession(meta, hashKey(model, meta), route ? [route.entry(transport!)] : []);
+        let opened: { sessionId: string; warmSession: boolean };
+        try {
+          opened = await lease.openSession(meta, hashKey(model, meta), route ? [route.entry(transport!)] : []);
+        } catch (error) {
+          if (route && isMcpServersUnsupportedError(error)) {
+            route.close('mcpServers not supported by peer'); route = null;
+            transport = null; toolsKey = ''; metrics.tools = 'emulated';
+            meta = buildSessionMeta(profile, system, undefined);
+            debug.log('llm.acp', 'mcp-tools-emulated', {
+              backend, reason: 'session-new-rejected',
+              message: redactSecretText(error instanceof Error ? error.message : String(error)).slice(0, 200),
+            }, { level: 'warn' });
+            continue;
+          }
+          throw error;
+        }
         if (!(await toolsAttached(route, opened.sessionId, 'fresh'))) {
           // The vendor started this session without our server: never prompt it (every call would be «No such tool»).
           route?.close('tools were not attached'); route = null;
@@ -479,9 +527,9 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       const effort = effortOptionValue(profile, opts.reasoningEffort);
       if (effort && profile.effortOption) {
         // A local failure (SDK method gone, link dead) throws out of here; only a peer refusal returns false.
-        const ok = await lease.agent.setSessionConfigOption(sessionId, profile.effortOption.configId, effort);
-        metrics.effort = { asked: effort, applied: ok };
-        if (!ok) debug.log('llm.acp', 'effort-not-applied', { backend, effort, model: model ?? null }, { level: 'warn' });
+        const applied = await lease.agent.setSessionConfigOption(sessionId, profile.effortOption.configId, effort);
+        metrics.effort = { asked: effort, applied };
+        if (!applied) debug.log('llm.acp', 'effort-not-applied', { backend, effort, model: model ?? null }, { level: 'warn' });
       }
       metrics.session = how;
       metrics.model = model ?? null;
@@ -546,8 +594,9 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     let outcome = 'not-running';
     if (turn.promptInFlight) {
       try {
+        // `urgency: 'urgent'` — a v1 peer behind the shim cancels and resends in the same session; a v2 peer inserts.
         const r = await turn.lease.agent.extRequest(ACP_STEERING_METHOD, {
-          sessionId: turn.sessionId, prompt: [{ type: 'text', text }], _meta: { steering: { idleBehavior: 'promptRequired' } },
+          sessionId: turn.sessionId, prompt: [{ type: 'text', text }], _meta: { steering: { idleBehavior: 'promptRequired', urgency: 'urgent' } },
         });
         outcome = r?.outcome === 'injected' ? 'injected' : 'not-running';
       } catch (error) { outcome = `failed: ${(error as Error).message}`; }
@@ -592,6 +641,9 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
           Object.assign(metrics, { model: turn.model ?? null, warmProcess: true, warmSession: true, session: 'parked', tools: turn.transport ?? 'none' });
           for (const [id, call] of turn.pending) {
             const r = resumed.results.get(id) ?? { text: 'The caller returned no result for this call.', isError: true };
+            if (call.settled) {
+              debug.log('llm.acp', 'mcp-result-write-failed', { backend, callId: id, sessionId: turn.sessionId }, { level: 'warn' });
+            }
             call.answer(r);
           }
           turn.pending.clear();
@@ -813,7 +865,7 @@ export function acpLlmCapabilities(backend: AcpLlmBackendId, pool: AcpLlmPool = 
  *  Read only: polling, forecasting and allocation belong to the guardian (SUB-QUOTA-SENSE). */
 export async function readAcpSubscriptionUsage(
   backend: AcpLlmBackendId,
-  deps: { run?: (command: string, args: readonly string[]) => Promise<string>; now?: () => Date } = {},
+  deps: { run?: (command: string, args: readonly string[]) => Promise<string>; now?: () => Date; timeoutMs?: number; command?: string } = {},
 ): Promise<{ backend: AcpLlmBackendId; pools: SubscriptionWindow[]; raw: string }> {
   const profile = ACP_LLM_BACKENDS[backend];
   const run = deps.run ?? (async (command: string, args: readonly string[]) => {
@@ -823,11 +875,14 @@ export async function readAcpSubscriptionUsage(
     // Subscription view only: an API key in the env would make the CLI report API billing instead.
     for (const key of [...(agyBackend.scrubEnv ?? []), ...(claudeBackend.scrubEnv ?? [])]) delete env[key];
     return await new Promise<string>((resolve, reject) => {
-      execFile(command, [...args], { env, cwd: tmpdir(), timeout: 60_000, maxBuffer: 1 << 20 }, (error, stdout) => {
-        if (error && !stdout) reject(error); else resolve(String(stdout));
+      execFile(command, [...args], { env, cwd: tmpdir(), timeout: deps.timeoutMs ?? 60_000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 }, (error, stdout) => {
+        // A killed (timed-out) probe fails even with partial output — a cut-off table must not read as usage.
+        if (error && (!stdout || error.killed || error.signal)) reject(error); else resolve(String(stdout));
       });
     });
   });
-  const raw = await run(profile.usage.command, profile.usage.args);
+  // agy: the vendor build first (a Gatekeeper-held brew copy on PATH would hang the probe — AGY-BIN-GATEKEEPER).
+  const command = deps.command ?? (backend === 'agy' ? firstAgyBinCandidate() ?? profile.usage.command : profile.usage.command);
+  const raw = await run(command, profile.usage.args);
   return { backend, pools: profile.usage.parse(raw, (deps.now ?? (() => new Date()))()), raw: redactSecretText(raw).slice(0, 4000) };
 }

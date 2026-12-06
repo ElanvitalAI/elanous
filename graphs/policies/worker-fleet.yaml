@@ -101,6 +101,8 @@ drivers:
       graph: { pr-opened: pr, merge-ready: pr, merged: pr }   # terminal → artifact (worktree-completed · no-changes need none)
       agent: pr                                              # an agent-engine «done» must name a PR (#N or …/pull/N)
       runtime: { work-graph: envelope }                      # a non-code body's «done» = ≥1 valid elan-artifact@1 envelope (no PR)
+    # names under a plain body's artifacts dir never handed over (handoff@1) — the body's state and debug dirs are not deliverables
+    handoff_exclude: [.elanous, .git, node_modules]
     collect_tail_lines: 40
     # capsule worktrees and salvage patches live under the repo (shared read-only base = its object store · write layer = the worktree).
     workspace_dir: .worktrees/capsule
@@ -282,7 +284,15 @@ batch:
   test_peak_mb: 3100         # one capsule's bun test peak on top of the process
   os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to capsules
   cpu_per_capsule: 1
+  # FLEET-GATE-RESERVE (대표 12-06 13:26 «msb1 게이트 슬롯 4 예약»): on a gate-class host (≥ min_cpus cores) these cores never go to
+  # capsules — pregate · ratchet · tsc keep them. msb1 hit load 108–128/32 while 16 nested decompose batches each computed «cores −
+  # load» before the load rose. A small single machine (< min_cpus) keeps every core.
+  gate_reserve: { min_cpus: 16, cpus: 4 }
   max_parallel: 8
   poll_ms: 2000              # how often the batch collects a running capsule
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
+  # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
+  # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test
+  # and spends no local core — the load never gates it; RAM and max_parallel still do.
+  light_bodies: { kinds: [document, data, media], capsule_rss_mb: 450 }
   refuse_local_on_hq: true

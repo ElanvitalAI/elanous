@@ -17,7 +17,7 @@ test('the repo policy file carries the batch block with the measured numbers', (
   const { policy, errors } = parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8'));
   expect(errors).toEqual([]);
   // 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · test peak / reserve ported from #42118
-  expect(policy).toMatchObject({ capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, maxParallel: 8, refuseLocalOnHq: true });
+  expect(policy).toMatchObject({ capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, gateReserve: { minCpus: 16, cpus: 4 }, maxParallel: 8, refuseLocalOnHq: true });
 });
 
 test('a policy without the batch block is refused with the missing key named', () => {
@@ -35,6 +35,30 @@ test('RAM slots: 16 GiB → 3 · 32 GiB → 8 · low available RAM and a busy CP
   expect(batchSlots(host(32, { cpus: 8, load1: 6.5 }), POLICY)).toMatchObject({ slots: 1, cpuSlots: 1, limitedBy: 'cpu' });
   expect(batchSlots(host(32), POLICY, 2)).toMatchObject({ slots: 2, llmSlots: 2, limitedBy: 'llm' });
   expect(batchSlots(host(4), POLICY)).toMatchObject({ slots: 0, ramSlots: 0 });
+});
+
+test('FLEET-GATE-RESERVE: a gate-class host keeps 4 cores for gates — 32 cores at load 20 → 8 · at load 28 → 0 · an 8-core machine keeps all', () => {
+  // the shipped reserve (worker-fleet.yaml batch.gate_reserve) — not a literal here
+  const p = { ...POLICY, gateReserve: parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8')).policy!.gateReserve };
+  expect(batchSlots(host(64, { cpus: 32, load1: 20 }), p)).toMatchObject({ cpuSlots: 8 });
+  expect(batchSlots(host(64, { cpus: 32, load1: 28 }), p)).toMatchObject({ slots: 0, cpuSlots: 0, limitedBy: 'cpu' });
+  expect(batchSlots(host(64, { cpus: 32, load1: 28 }), POLICY)).toMatchObject({ cpuSlots: 4 });
+  expect(batchSlots(host(32, { cpus: 8, load1: 2 }), p)).toMatchObject({ cpuSlots: 6 });
+  expect(parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8').replace('gate_reserve: { min_cpus: 16, cpus: 4 }', 'gate_reserve: { min_cpus: 16, cpus: -1 }')).errors).toEqual(['batch.gate_reserve.cpus: a number ≥ 0 is required']);
+});
+
+test('ELAN-LIGHT-BODY-SLOTS: a document Elan on a loaded HQ (load 88 on 18 cores) still gets slots — RAM and max_parallel gate it, the load does not', () => {
+  // the shipped light block (worker-fleet.yaml batch.light_bodies) — not a literal here
+  const shipped = parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8')).policy!;
+  expect(shipped.lightBodies?.kinds).toEqual(['document', 'data', 'media']);
+  const hq = host(64, { cpus: 18, load1: 88 }); // 출처: 12-06 17:16 mshq uptime (load 88.53 · 18 cores) — the lecture-prep refusal
+  expect(batchSlots(hq, shipped)).toMatchObject({ slots: 0, limitedBy: 'cpu' });           // a code capsule: refused as before
+  expect(batchSlots(hq, shipped, null, 'code')).toMatchObject({ slots: 0, limitedBy: 'cpu' });
+  expect(batchSlots(hq, shipped, null, 'document')).toMatchObject({ slots: 8, limitedBy: 'max_parallel', perCapsuleMb: shipped.lightBodies!.capsuleRssMb });
+  expect(batchSlots(host(64, { cpus: 18, load1: 88, freeRamMb: 900 }), shipped, null, 'data')).toMatchObject({ slots: 2, limitedBy: 'ram' });
+  expect(batchSlots(hq, POLICY, null, 'document')).toMatchObject({ slots: 0, limitedBy: 'cpu' }); // no light block = every body is a capsule
+  expect(parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8').replace('light_bodies: { kinds: [document, data, media], capsule_rss_mb: 450 }', 'light_bodies: { kinds: [], capsule_rss_mb: 0 }')).errors)
+    .toEqual(['batch.light_bodies.kinds: a non-empty list of deliverable kinds is required', 'batch.light_bodies.capsule_rss_mb: a positive integer is required']);
 });
 
 test('only confirmed output PRs count, not references or repeated output mentions', () => {

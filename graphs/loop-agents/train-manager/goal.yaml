@@ -81,6 +81,10 @@ policies:
   land_merge_lock_wait_sec: 600
   lands_per_hour_min: 20
   landing_heal_stall_max_min: 60
+  land_refusal_top1_cleared_1h_min: 1
+  land_regate_same_identity_max: 0
+  land_ready_but_zero_ticks_max: 3
+  review_waiver_decision_age_max_min: 30
 authority:
   executes:
     - apply-pin

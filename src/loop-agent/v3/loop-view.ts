@@ -351,7 +351,11 @@ export function planLoopViewTabs(decls: readonly LoopViewTabDecl[], listing: Els
   for (const d of decls) {
     const title = known.get(d.agent);
     if (!title) continue;
-    const panes = (listing.panes ?? []).filter(p => p.state !== 'exited' && loopViewPaneAgent(p.command) === d.agent);
+    const mine = (listing.panes ?? []).filter(p => loopViewPaneAgent(p.command) === d.agent);
+    // ELS-RESTART-NO-DEAD-TABS (12-06 15:15): a view whose holder died stays as an «exited» tab; reopening beside it left a dead
+    // duplicate per agent. An exited view tab is garbage — closed in the same pass that opens the live one.
+    for (const p of mine) if (p.state === 'exited') closeTab(p, d.agent);
+    const panes = mine.filter(p => p.state !== 'exited');
     const here = panes.filter(p => p.workspace === d.ws || wsName(/^(?:[^:]+:)?([^/]+)\//u.exec(p.address ?? '')?.[1]) === d.ws);
     const keep = here.find(p => !stale(p));
     for (const p of panes) if (p !== keep) closeTab(p, d.agent);

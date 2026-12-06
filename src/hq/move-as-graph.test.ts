@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { decideAcquire, decideRelease, fileLeaseStore, parseLease, serializeLease } from './lease.js';
-import { formatHqMoveResult, resolveHqMoveGraphPath, runHqMoveGraph, type HqMovePorts } from './promote.js';
+import { defaultHqMovePorts, formatHqMoveResult, resolveHqMoveGraphPath, runHqMoveGraph, type HqMovePorts } from './promote.js';
 
 const temps: string[] = [];
 afterEach(() => {
@@ -26,6 +26,26 @@ interface SimHostState {
 }
 
 describe('HQ-MOVE-AS-GRAPH', () => {
+  test('production ports reject unreachable target at A0 and refuse handback without promoting', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-move-guard-'));
+    temps.push(dir);
+    const calls: string[] = [];
+    let reachable = false;
+    const ports = defaultHqMovePorts({
+      lease: () => ({ holder: PRIMARY_HOST, generation: 1, expired: false }),
+      run: (host, script) => { calls.push(`${host}:${script}`); return { status: reachable ? 0 : 255, stdout: '', stderr: reachable ? '' : 'offline' }; },
+    });
+    const offline = await runHqMoveGraph({ to: STANDBY_HOST, dryRun: true, runsRoot: join(dir, 'offline'), ports });
+    expect(offline.ok).toBe(false);
+    expect(offline.receipts[0]?.nodeId).toBe('a0-preflight');
+    expect(offline.receipts[0]?.measurement).toContain('unreachable');
+    reachable = true;
+    calls.length = 0;
+    const handback = await runHqMoveGraph({ to: PRIMARY_HOST, direction: 'handback', apply: true, runsRoot: join(dir, 'handback'), ports });
+    expect(handback.ok).toBe(false);
+    expect(handback.receipts[0]?.measurement).toContain('promote --planned');
+    expect(calls).toEqual([`${PRIMARY_HOST}:true`]);
+  });
   test('graphs/hq/move.yaml parses cleanly as a v1 GraphTemplateSpec', () => {
     const graphPath = resolveHqMoveGraphPath();
     const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'), graphPath);

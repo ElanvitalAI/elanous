@@ -5,6 +5,8 @@
 //   gh api repos/<o>/<r>/compare/<A>...<B> --jq .merge_base_commit.sha → git merge-base <A> <B>
 //   eln gh prs                                                  → the shared open-PR snapshot (JSON array · one GraphQL refresher)
 //   eln gh pr <N>                                               → that PR's snapshot row (JSON) · not open → exit 1
+//   gh pr view <N> --json <snapshot fields> [--jq .<f>] [-R o/r] → the snapshot row (fresh: any field · stale: stable fields
+//                                                                  only) ⊕ head / base tip from git ls-remote (GH-PRVIEW-LOCAL-1206)
 // Every case needs the cwd to be a git checkout whose origin is the asked repository; anything else (other flags, other repo,
 // an object git cannot fetch) answers null and the call goes to GitHub as before. git protocol traffic (ls-remote · fetch) costs
 // no REST/GraphQL quota.
@@ -59,7 +61,83 @@ export const snapshotFileOpenPrs = (stateRoot: string, nowMs: number, maxAgeMs: 
   return f && nowMs - f.fetchedAt <= maxAgeMs ? f.prs : null;
 };
 
-export interface LocalAnswerDeps { readonly git?: LocalGit; readonly openPrs?: LocalOpenPrs }
+// ── gh pr view <N> --json … from the snapshot (GH-PRVIEW-LOCAL-1206 · 대표 12-06 13:0x «GitHub API 는 로컬에서 대부분 · 캐시») ──
+// 12-06 12:26 KST: `pr view` was 960 of 1,334 GraphQL calls in one hour (governor ledger) — the Claude OP pane hit its own
+// 400/h actor cap and light pregates HELD rc 75 while GitHub's own counter still had 4,683/5,000. Every field those readers ask
+// (state · head · base · title · body · draft) is already in the shared open-PR snapshot; the head is re-read from git (API 0).
+
+/** `--json` fields a snapshot row answers exactly. `files` is not one (the snapshot keeps paths only — gh adds additions/deletions). */
+export const PR_VIEW_SNAPSHOT_FIELDS: ReadonlySet<string> = new Set([
+  'number', 'state', 'isDraft', 'headRefOid', 'headRefName', 'baseRefName', 'baseRefOid', 'title', 'body', 'author', 'labels',
+  'isCrossRepository', 'createdAt', 'updatedAt',
+]);
+/** Fields a STALE snapshot (its refresh refused or failed) may still answer: fixed at PR creation, or re-read from git (head). */
+export const PR_VIEW_STABLE_FIELDS: ReadonlySet<string> = new Set(['number', 'headRefName', 'headRefOid', 'isCrossRepository', 'author', 'createdAt']);
+
+export type ViewPrRow = { readonly number: number; readonly headRefOid?: string; readonly baseRefName?: string } & Readonly<Record<string, unknown>>;
+/** The snapshot rows a `pr view` may answer from · fresh = inside ttl or just refreshed (false = a stale file kept after a refused /
+ *  failed refresh) · null = no usable snapshot. */
+export type LocalViewPrs = (cwd: string, slug: string | null) => { readonly rows: readonly ViewPrRow[]; readonly fresh: boolean } | null;
+
+const SIMPLE_JQ = /^\.([A-Za-z][A-Za-z0-9]*)$/;
+
+/** `gh pr view <N> --json <fields> [--jq|-q .<field>] [-R|--repo o/r]` answered from the snapshot · null = ask GitHub. */
+function localPrView(args: readonly string[], cwd: string, git: LocalGit, viewPrs: LocalViewPrs): LocalAnswer | null {
+  let repo: string | null = null; let json: string | null = null; let jq: string | null = null; const positional: string[] = [];
+  const rest = args.slice(2);
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    const eq = a.indexOf('=');
+    const [flag, inline] = a.startsWith('--') && eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : [a, undefined];
+    const value = (): string | null => inline ?? rest[++i] ?? null;
+    if (flag === '-R' || flag === '--repo') { repo = value(); continue; }
+    if (flag === '--json') { json = value(); continue; }
+    if (flag === '--jq' || flag === '-q') { jq = value(); continue; }
+    if (a.startsWith('-')) return null;
+    positional.push(a);
+  }
+  if (positional.length !== 1 || !/^\d+$/.test(positional[0]!) || !json) return null;
+  const fields = [...new Set(json.split(',').map(f => f.trim()).filter(Boolean))];
+  if (fields.length === 0 || !fields.every(f => PR_VIEW_SNAPSHOT_FIELDS.has(f))) return null;
+  const jqField = jq === null ? null : SIMPLE_JQ.exec(jq)?.[1] ?? '';
+  if (jqField === '' || (jqField !== null && !fields.includes(jqField))) return null;
+  const cwdSlug = originSlug(cwd, git);
+  const slug = repo ?? cwdSlug;
+  if (!slug || !SLUG.test(slug)) return null;
+  const snap = viewPrs(cwd, slug);
+  if (!snap) return null;
+  if (!snap.fresh && !fields.every(f => PR_VIEW_STABLE_FIELDS.has(f))) return null;
+  const n = Number(positional[0]);
+  const row = snap.rows.find(r => r.number === n);
+  if (!row) return null; // not in the open set (merged · closed · just opened · skipped) → GitHub knows
+  const out: Record<string, unknown> = {};
+  for (const f of fields) if (f !== 'headRefOid' && f !== 'baseRefOid') out[f] = row[f];
+  if (fields.some(f => f !== 'headRefOid' && f !== 'baseRefOid' && row[f] === undefined)) return null;
+  if (fields.includes('headRefOid') || fields.includes('baseRefOid')) {
+    // The head (and the base tip) come from git — the snapshot may be up to ttl old; git ls-remote is GitHub's own ref, API 0.
+    // Never a guessed oid: no git answer → GitHub (a force-push since the snapshot must not reach a land decision); an unknown
+    // base name never defaults to main.
+    const base = typeof row.baseRefName === 'string' ? row.baseRefName : '';
+    if (fields.includes('baseRefOid') && !base) return null;
+    const canGit = !!cwdSlug && cwdSlug.toLowerCase() === slug.toLowerCase();
+    if (!canGit) return null;
+    const ls = git(cwd, ['ls-remote', 'origin', `refs/pull/${n}/head`, ...(base ? [`refs/heads/${base}`] : [])], 60_000);
+    if (ls.status !== 0) return null;
+    const refs = new Map(ls.stdout.trim().split('\n').map(l => l.split('\t')).map(([sha, ref]) => [ref ?? '', sha ?? '']));
+    const head = refs.get(`refs/pull/${n}/head`) ?? ''; const tip = base ? refs.get(`refs/heads/${base}`) ?? '' : '';
+    if (fields.includes('headRefOid')) { if (!SHA.test(head)) return null; out.headRefOid = head; }
+    if (fields.includes('baseRefOid')) { if (!SHA.test(tip)) return null; out.baseRefOid = tip; }
+  }
+  if (jqField !== null) {
+    const v = out[jqField];
+    if (v !== null && typeof v === 'object') return null; // gojq's object/array layout is not ours to imitate
+    return { status: 0, stdout: Buffer.from(`${typeof v === 'string' ? v : JSON.stringify(v ?? null)}\n`), label: snap.fresh ? 'local pr view' : 'local pr view stale' };
+  }
+  const sorted = Object.fromEntries(Object.keys(out).sort().map(k => [k, out[k]])); // gh prints the asked fields sorted, compact
+  return { status: 0, stdout: Buffer.from(`${JSON.stringify(sorted)}\n`), label: snap.fresh ? 'local pr view' : 'local pr view stale' };
+}
+
+export interface LocalAnswerDeps { readonly git?: LocalGit; readonly openPrs?: LocalOpenPrs; readonly viewPrs?: LocalViewPrs }
 
 /** The local answer for one gh argv run in `cwd` · null = ask GitHub. */
 export function localGhAnswer(args: readonly string[], cwd: string, d: LocalAnswerDeps = {}): LocalAnswer | null {
@@ -78,6 +156,7 @@ export function localGhAnswer(args: readonly string[], cwd: string, d: LocalAnsw
         ? { status: 0, stdout: Buffer.from(`${JSON.stringify(row)}\n`), label: 'local pr' }
         : { status: 1, stdout: Buffer.from(`${JSON.stringify({ number: Number(args[1]), open: false, note: 'not in the open-PR snapshot (merged · closed · or not yet listed)' })}\n`), label: 'local pr' };
     }
+    if (args[0] === 'pr' && args[1] === 'view' && d.viewPrs) return localPrView(args, cwd, git, d.viewPrs);
     if (args[0] === 'pr' && args[1] === 'diff') {
       const sp = splitRepo(args.slice(2), new Set(['--name-only']));
       if (!sp || sp.positional.length !== 1 || !/^\d+$/.test(sp.positional[0]!)) return null;

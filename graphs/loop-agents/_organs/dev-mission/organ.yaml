@@ -8,7 +8,7 @@ apiVersion: elanous/elan-organ@1
 id: dev-mission
 title: "개발 미션 기관 — 엘란 하나가 감당 못 할 독립 부분이 많을 때만 · 부분마다 엘란 하나 · 캡틴이 병합·교차 확인·충돌 해소"
 goal: "미션의 모든 부분이 하니스 그래프 done ⊕ 캡틴 취합(aggregate@1) done"
-level: shadow                  # shadow = decide and record only · the A/B (ELAN-SINGLE-VS-ORGAN-KPI) runs it in the sim world
+level: live                    # 대표 12-06 10:5x «바로 실전 투입» (was shadow) · live = launch task Elans (src/kit/elan-organ/live.ts) · shadow · off
 priority: $policies.priority
 members:
   - { role: convener, kind: resident, agent: dsp, duty: "에스컬레이션 기록을 받아 소집 · 해산 판정" }

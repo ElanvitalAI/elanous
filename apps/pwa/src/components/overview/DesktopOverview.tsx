@@ -8,12 +8,21 @@
 // Room left for 0.4.6 (no fake features here): each tile carries data-elanous-slot="handoff" (pane → pane arrows ·
 // DESKTOP-PANE-HANDOFF) and "receipt" (done receipt · same-file notice · DESKTOP-PANE-RECEIPTS); the grid carries
 // data-elanous-slot="select" for «promote these panes to an Elan organ» (DESKTOP-PROMOTE-TO-ORGAN).
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
-import { DESKTOP_OVERVIEW } from '@/lib/desktop-overview';
+import { DESKTOP_MENU_TREE, isDesktopUserAgent, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { NewProjectButton } from '@/components/chat/NewProjectButton';
+import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraftCard';
+import { draftGoal, markGoalStarted, startGoal } from '@/lib/goal-entry';
+import { generateSessionId } from '@/lib/daemon-session';
+import { startInProject } from '@/lib/new-project';
+import type { DraftAnswer } from '../../../../../src/copilot/entry';
+import { takeWorkbenchHint, WORKBENCH_HINT } from '@/lib/workbench-hint';
+import { DESKTOP_OVERVIEW, launchersFromMemory } from '@/lib/desktop-overview';
+import { forkSession } from '@/lib/daemon-session';
+import { writeSharePrefill } from '@/lib/share-prefill';
 import { STATUS_COLOR } from '@/lib/desktop-home';
-import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
+import { cellLayoutPolicy, requestOpenTerminal } from '@/lib/cell-layout';
 import { PickerSupplyHint } from './PickerSupplyHint';
 import { OverviewUtilities } from './OverviewUtilities';
 import {
@@ -22,14 +31,17 @@ import {
   DESKTOP_OVERVIEW_PATH,
   PANE_STATE_DOT,
   PANE_STATE_LABEL,
+  continueCards,
   needsYouStrip,
   overviewGroups,
   projectForFolder,
+  type ContinueCard,
   type OverviewChat,
   type OverviewPane,
   type OverviewProject,
 } from '../../../../../src/maturity/desktop-overview';
-import { pickerSupply, type UsageRowFacts } from '../../../../../src/maturity/desktop-picker-supply';
+import { pickerChoiceForKey, pickerChoices, pickerSupply, type UsageRowFacts } from '../../../../../src/maturity/desktop-picker-supply';
+import { DESKTOP_TERMINAL_LAUNCHERS_PATH, type DesktopTerminalLauncherStatus } from '../../../../../src/maturity/desktop-terminal-launchers';
 import { isOperationalSession } from '../../../../../src/maturity/desktop-menu-tree';
 
 interface OverviewBody {
@@ -46,6 +58,7 @@ function Dot({ state }: { state: OverviewPane['state'] }) {
 
 export function DesktopOverview() {
   const { client, setSessionId } = useDaemon();
+  const shell = useDesktopShell();
   const [body, setBody] = useState<OverviewBody | null>(null);
   const [projects, setProjects] = useState<OverviewProject[]>([]);
   const [chats, setChats] = useState<OverviewChat[]>([]);
@@ -55,6 +68,22 @@ export function DesktopOverview() {
   const [busy, setBusy] = useState(false);
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
+  // DESKTOP-FIRST-SCREEN — the one main action and the «Continue where you left off» cards.
+  const [ask, setAsk] = useState('');
+  // COPILOT-ABSORB ① — a goal typed here gets the conductor's draft checks and one project pick (GoalDraftCard).
+  const [goalDraft, setGoalDraft] = useState<{ text: string; draft: Extract<DraftAnswer, { kind: 'goal' }> } | null>(null);
+  const [goalError, setGoalError] = useState('');
+  const [askLauncher, setAskLauncher] = useState(DESKTOP_OVERVIEW.firstScreen.askDefault);
+  const [showOlder, setShowOlder] = useState(false);
+  // DESKTOP-SIDE-PANEL-WORK — «Centre = your workbench · Right = tools and work status», once per install, in the desktop app.
+  const [workbenchHint, setWorkbenchHint] = useState(false);
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !isDesktopUserAgent(navigator.userAgent)) return;
+    setWorkbenchHint(takeWorkbenchHint(typeof localStorage === 'undefined' ? null : localStorage));
+  }, []);
+  const [showAll, setShowAll] = useState(false);
+  const [launcherOf, setLauncherOf] = useState<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => { try { setLauncherOf(launchersFromMemory(window.localStorage)); } catch { /* no memory: badges from the panes */ } }, []);
 
   const load = useCallback(async () => {
     const [o, p, s] = await Promise.allSettled([
@@ -80,8 +109,21 @@ export function DesktopOverview() {
     return () => { clearInterval(timer); window.removeEventListener('focus', onFocus); };
   }, [load]);
 
+  // 'loading' = asked, no answer yet (nothing can be picked) · 'failed' = the daemon could not say (all pickable, said so).
+  const [launcherStatus, setLauncherStatus] = useState<DesktopTerminalLauncherStatus[] | 'loading' | 'failed'>('loading');
+  const launcherAsk = useRef(0);
+  const chooserRef = useRef<HTMLDivElement>(null);
+  const chooserOpen = chooser !== null;
+  useEffect(() => { if (chooserOpen) chooserRef.current?.focus?.(); }, [chooserOpen]);
   const openChooser = (projectId: string | null) => {
     setChooser({ projectId });
+    // DESKTOP-SPLIT-AGENT-PICK — the same installed / signed-in facts as the split picker (one list everywhere · §4b).
+    // Each opening asks again; only the latest answer counts (a late answer to an earlier opening is dropped).
+    const ask = ++launcherAsk.current;
+    setLauncherStatus('loading');
+    void client.fetchJson<{ launchers?: DesktopTerminalLauncherStatus[] }>(DESKTOP_TERMINAL_LAUNCHERS_PATH)
+      .then((b) => { if (ask === launcherAsk.current) setLauncherStatus(Array.isArray(b.launchers) ? b.launchers : 'failed'); })
+      .catch(() => { if (ask === launcherAsk.current) setLauncherStatus('failed'); });
     void client.fetchJson<{ ok?: boolean; rows?: UsageRowFacts[] }>('/v1/usage')
       .then((u) => setUsage(u.ok === false ? [] : u.rows ?? []))
       .catch(() => setUsage([]));
@@ -90,19 +132,16 @@ export function DesktopOverview() {
   const panes = body?.panes ?? [];
   const strip = useMemo(() => needsYouStrip(panes, DESKTOP_OVERVIEW), [panes]);
   const groups = useMemo(() => overviewGroups(panes, chats, projects, DESKTOP_OVERVIEW), [panes, chats, projects]);
-  const supply = useMemo(() => pickerSupply(usage, DESKTOP_OVERVIEW), [usage]);
+  const supply = useMemo(() => pickerChoices(pickerSupply(usage, DESKTOP_OVERVIEW), launcherStatus === 'loading' ? null : launcherStatus), [usage, launcherStatus]);
+  const pickBlocked = busy || launcherStatus === 'loading';
   const running = panes.filter((p) => p.state === 'running').length;
+  const { cards, older } = useMemo(() => continueCards({ panes, chats, projects, launcherOf, now: Date.now() }, DESKTOP_OVERVIEW), [panes, chats, projects, launcherOf]);
 
-  /** Show a pane in its project's chat page: the center split opens on that shell (the page adopts it by id). */
-  const openPane = (pane: OverviewPane) => {
-    const project = projectForFolder(pane.cwd, projects);
-    try {
-      const policy = centerTerminalPolicy();
-      const storage = window.localStorage;
-      const state = loadCenterTerminalState(storage, policy, project?.id ?? null);
-      saveCenterTerminalState(storage, policy, project?.id ?? null, { ...state, open: true, terminalId: pane.terminalId });
-    } catch { /* the page still opens; only the split is not pre-opened */ }
-    window.location.assign(project ? `/app/chat/?project=${encodeURIComponent(project.id)}` : '/app/chat/');
+  /** Show a pane in its project's chat page: that page shows the PTY as its focus cell (adopted by id · DESKTOP-CHAT-AS-CELL). */
+  const openPane = (pane: OverviewPane) => showTerminal(pane.terminalId, projectForFolder(pane.cwd, projects)?.id ?? null);
+  const showTerminal = (terminalId: string, projectId: string | null) => {
+    try { requestOpenTerminal(window.localStorage, cellLayoutPolicy(), projectId, terminalId); } catch { /* the page still opens on its own focus */ }
+    window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
   };
   const openChat = (chat: OverviewChat) => {
     setSessionId(chat.id);
@@ -123,13 +162,86 @@ export function DesktopOverview() {
     if (!chooser) return;
     setBusy(true);
     try {
-      await client.fetchJson(DESKTOP_OVERVIEW_PANE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launcher, ...(chooser.projectId ? { projectId: chooser.projectId } : {}) }) });
+      const opened = await client.fetchJson<{ terminalId?: unknown }>(DESKTOP_OVERVIEW_PANE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launcher, ...(chooser.projectId ? { projectId: chooser.projectId } : {}) }) });
       setChooser(null);
+      // DESKTOP-SPLIT-AGENT-PICK — the picked agent opens in front of the person (was: a tile on Overview, one more click).
+      if (typeof opened?.terminalId === 'string') { showTerminal(opened.terminalId, chooser.projectId); return; }
       void load();
     } catch {
       setNotice('The pane could not be opened.');
     } finally { setBusy(false); }
   };
+
+  /** Start a pane (a launcher in a project's folder): resume = continue the CLI's last session there · prompt = its first line. */
+  const startPane = async (launcher: string, projectId: string | null, opts: { resume?: boolean; prompt?: string; fromPane?: string }) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const opened = await client.fetchJson<{ terminalId?: unknown }>(DESKTOP_OVERVIEW_PANE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ launcher, ...(projectId ? { projectId } : {}), ...(opts.resume ? { resume: true } : {}), ...(opts.prompt ? { prompt: opts.prompt } : {}), ...(opts.fromPane ? { fromPane: opts.fromPane } : {}) }) });
+      if (typeof opened?.terminalId === 'string') { showTerminal(opened.terminalId, projectId); return; }
+      setNotice('The agent could not be started.');
+    } catch {
+      setNotice(opts.resume ? 'That session\'s folder is no longer known, so it cannot be resumed. Start a new one instead.' : 'The agent could not be started.');
+    } finally { setBusy(false); }
+  };
+  /** «What do you want to do?» — Elanous answers in a new chat (the line waits in its box); a CLI that takes a prompt starts with it. */
+  const toChat = (text: string) => {
+    writeSharePrefill(text);
+    setSessionId(forkSession());
+    window.location.assign('/app/chat/');
+  };
+  const submitAsk = async () => {
+    const text = ask.trim();
+    // one goal at a time: while a draft card is open (or being drafted) the line waits in its box
+    if (!text || busy || goalDraft) return;
+    const launcher = DESKTOP_OVERVIEW.picker.launchers.find((l) => l.id === askLauncher);
+    if (!launcher || !launcher.promptArg) {
+      // COPILOT-ABSORB ① — Elanous: the conductor drafts checks; a line it cannot check is a chat line (as before).
+      setBusy(true); setGoalError('');
+      const draft = await draftGoal(client, text, null);
+      setBusy(false);
+      if (draft.kind === 'goal') { setGoalDraft({ text, draft }); return; }
+      toChat(text);
+      return;
+    }
+    void startPane(launcher.id, null, { prompt: text });
+  };
+  /** ⏎ on the draft: the run starts in the picked project, and its chat opens (the Elan stage blooms there). */
+  const acceptGoal = async (goal: { text: string; draft: Extract<DraftAnswer, { kind: 'goal' }> }, accepted: GoalDraftAccept) => {
+    setBusy(true); setGoalError('');
+    const started = await startGoal(client, { goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable });
+    if (!started.ok) { setBusy(false); setGoalError(`Not started: ${started.message}`); return; }
+    const known = projects.find((p) => p.id === accepted.projectId);
+    const project = { id: accepted.projectId, name: known?.name ?? accepted.projectId };
+    let storage: Storage | null = null;
+    try { storage = window.localStorage; } catch { storage = null; }
+    // the project's fresh chat is where the goal runs: its next lines are chat (talk to the running work), not a new goal
+    await startInProject(client, project, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); return id; }, go: (url) => window.location.assign(url) });
+  };
+  const continueCard = (card: ContinueCard) => {
+    if (card.action === 'open') { openChat({ id: card.id, title: card.line, updatedAt: '', ...(card.projectId ? { projectId: card.projectId } : {}) }); return; }
+    if (card.action === 'focus') { showTerminal(card.id, card.projectId); return; }
+    // Resume / start again in the pane's own folder (the daemon looks it up by the pane id).
+    void startPane(card.badge === 'sh' || card.badge === 'unknown' ? 'shell' : card.badge, card.projectId, { resume: card.action === 'resume', fromPane: card.id });
+  };
+  const ago = (at: number): string => {
+    const min = Math.max(0, Math.round((Date.now() - at) / 60_000));
+    return min < 1 ? 'just now' : min < 60 ? `${min}m ago` : min < 48 * 60 ? `${Math.round(min / 60)}h ago` : `${Math.round(min / 1440)}d ago`;
+  };
+  const cardButton = (card: ContinueCard) => (card.action === 'focus' ? 'Open' : card.action === 'resume' ? 'Resume' : card.action === 'restart' ? 'Start again' : 'Open');
+  const renderCard = (card: ContinueCard) => (
+    <li key={`${card.kind}-${card.id}`} data-elanous-continue-card={card.id} data-continue-action={card.action} data-continue-needs-you={card.needsYou ? 'true' : undefined}
+      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${card.needsYou ? 'border-amber-500 bg-amber-500/10' : 'border-border'}`}>
+      {card.needsYou && <span aria-label="Needs you" className="font-semibold text-amber-600">⚠</span>}
+      <span className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-body-badge={card.badge}>{card.badge}</span>
+      <span className="shrink-0 text-xs font-medium">{card.projectName}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={card.line}>{card.line || ' '}</span>
+      <span className="shrink-0 text-xs text-muted-foreground">{card.at ? ago(card.at) : ''}</span>
+      {/* An ended pane whose CLI is not known offers nothing (no guess dressed up as «continue»). */}
+      {card.badge !== 'unknown' && <button type="button" disabled={busy} onClick={() => continueCard(card)} className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-40">{cardButton(card)}</button>}
+    </li>
+  );
 
   const projectName = (pane: OverviewPane) => projectForFolder(pane.cwd, projects)?.name ?? 'No project';
 
@@ -144,6 +256,41 @@ export function DesktopOverview() {
           New pane
         </button>
       </header>
+      <form data-elanous-ask onSubmit={(e) => { e.preventDefault(); void submitAsk(); }} className="flex items-center gap-2 rounded-lg border border-border p-2">
+        <input value={ask} onChange={(e) => setAsk(e.target.value)} autoFocus aria-label="What do you want to do?" placeholder="What do you want to do?"
+          className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-base outline-none" />
+        <select aria-label="Agent" value={askLauncher} onChange={(e) => setAskLauncher(e.target.value)} className="rounded border border-border bg-background px-2 py-1 text-xs">
+          {/* Elanous (a chat) and the CLIs that take a first prompt — the line always reaches the agent picked. */}
+          {DESKTOP_OVERVIEW.picker.launchers.filter((l) => l.id === 'eln' || l.promptArg).map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+        </select>
+        <button type="submit" disabled={!ask.trim() || busy || !!goalDraft} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40">Start</button>
+      </form>
+      {workbenchHint && (
+        <p role="note" data-elanous-workbench-hint className="-mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1">{WORKBENCH_HINT}</span>
+          <button type="button" onClick={() => setWorkbenchHint(false)} aria-label="Dismiss the hint" className="shrink-0 rounded px-1.5 hover:bg-muted">Got it</button>
+        </p>
+      )}
+      {goalDraft && (
+        <GoalDraftCard goal={goalDraft.text} draft={goalDraft.draft.doneWhen} deliverable={goalDraft.draft.deliverable} projectId={null}
+          projects={projects} desktop={shell.desktop} busy={busy} error={goalError}
+          onAccept={(accepted) => void acceptGoal(goalDraft, accepted)} onChat={() => { const text = goalDraft.text; setGoalDraft(null); toChat(text); }} />
+      )}
+      {/* DESKTOP-NEW-PROJECT (§5g) — a project in one step: open a folder, or type a name and Elanous makes the folder. */}
+      <div className="flex items-center gap-2" data-elanous-first-screen-new-project={projects.length === 0 ? 'no-project-yet' : 'has-projects'}>
+        <NewProjectButton desktop={shell.desktop} variant="inline" />
+        {projects.length === 0 && <span className="text-xs text-muted-foreground">No project yet — a project keeps its chats, files and agents together.</span>}
+      </div>
+      <section aria-label="Continue where you left off" data-elanous-continue={cards.length} data-elanous-continue-older={older.length}>
+        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Continue where you left off</h2>
+        {cards.length === 0 ? <p className="text-sm text-muted-foreground">Nothing recent. Type above to start.</p> : <ul className="flex flex-col gap-1.5">{cards.map(renderCard)}</ul>}
+        {older.length > 0 && (
+          <button type="button" onClick={() => setShowOlder((v) => !v)} className="mt-2 text-xs text-muted-foreground hover:underline" data-elanous-show-older>
+            {showOlder ? 'Hide older' : `Show ${older.length} older`}
+          </button>
+        )}
+        {showOlder && <ul className="mt-1.5 flex flex-col gap-1.5 opacity-80">{older.map(renderCard)}</ul>}
+      </section>
       {error && <p role="status" className="text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="text-sm text-muted-foreground" data-elanous-overview-notice>{notice}</p>}
 
@@ -177,7 +324,10 @@ export function DesktopOverview() {
         )}
       </section>
 
-      <div data-elanous-slot="select" className="flex flex-col gap-5">
+      <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-xs text-muted-foreground hover:underline" data-elanous-show-all>
+        {showAll ? 'Hide all panes and chats' : `All panes and chats by project (${panes.length} · ${chats.length})`}
+      </button>
+      {showAll && <div data-elanous-slot="select" className="flex flex-col gap-5">
         {groups.length === 0 && <p className="text-sm text-muted-foreground">Open a folder as a project, then start a pane or a chat in it.</p>}
         {groups.map((group) => (
           <section key={group.project?.id ?? 'none'} aria-label={group.label} data-elanous-overview-group={group.project?.id ?? 'none'}>
@@ -217,7 +367,7 @@ export function DesktopOverview() {
             </div>
           </section>
         ))}
-      </div>
+      </div>}
 
       <section aria-label="Elans" data-elanous-overview-elans={body?.elans.items.length ?? 0} className="border-t border-border pt-4">
         <h2 className="mb-2 text-sm font-semibold">Elans</h2>
@@ -239,7 +389,16 @@ export function DesktopOverview() {
 
       {chooser && (
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[12vh]" onMouseDown={(e) => { if (e.target === e.currentTarget) setChooser(null); }}>
-          <div role="dialog" aria-modal="true" aria-label="New pane" className="w-full max-w-lg rounded-lg border border-border bg-background p-4 shadow-xl" data-elanous-new-pane-dialog>
+          <div role="dialog" aria-modal="true" aria-label="New pane" tabIndex={-1} ref={chooserRef}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { setChooser(null); return; }
+              if (e.metaKey || e.ctrlKey || e.altKey || pickBlocked || (e.target as HTMLElement | null)?.tagName === 'SELECT') return;
+              // Enter on a focused launcher button presses that button; Enter on the dialog itself = the recommended one.
+              if (e.key === 'Enter' && e.target !== e.currentTarget) return;
+              const id = pickerChoiceForKey(supply, e.key);
+              if (id) { e.preventDefault(); void newPane(id); }
+            }}
+            className="w-full max-w-lg rounded-lg border border-border bg-background p-4 shadow-xl outline-none" data-elanous-new-pane-dialog>
             <div className="mb-3 flex items-center gap-2">
               <h2 className="text-sm font-semibold">New pane</h2>
               <select aria-label="Project" value={chooser.projectId ?? ''} onChange={(e) => setChooser({ projectId: e.target.value || null })} className="ml-auto rounded border border-border bg-background px-2 py-1 text-xs">
@@ -247,8 +406,10 @@ export function DesktopOverview() {
                 {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </div>
-            <PickerSupplyHint items={supply} onPick={(id) => void newPane(id)} busy={busy} />
-            <p className="mt-3 text-[11px] text-muted-foreground">The pane starts in the project&apos;s folder. Any folder works — git is not needed.</p>
+            <PickerSupplyHint items={supply} onPick={(id) => void newPane(id)} busy={pickBlocked} />
+            {launcherStatus === 'loading' && <p className="mt-2 text-[11px] text-muted-foreground" data-elanous-picker-checking>Checking which agents are installed…</p>}
+            {launcherStatus === 'failed' && <p className="mt-2 text-[11px] text-amber-600" data-elanous-picker-unchecked>Could not check which agents are installed — only Shell can open. Close and open this chooser to try again.</p>}
+            <p className="mt-3 text-[11px] text-muted-foreground">The pane starts in the project&apos;s folder. Any folder works — git is not needed. Press a number to pick, Enter for the recommended one.</p>
           </div>
         </div>
       )}

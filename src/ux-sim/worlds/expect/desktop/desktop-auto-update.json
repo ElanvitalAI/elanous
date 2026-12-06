@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-AUTO-UPDATE": {
+      "expect": "green",
+      "reason": "macOS ZIP (darwin) and Windows NSIS (win32) auto-updates are wired through electron-updater in apps/desktop/src/auto-update.ts and apps/desktop/src/main.ts: GitHub release feed configured, startup and periodic checks enabled, silent background download (autoDownload=true) logging update-downloaded, restart application (autoInstallOnAppQuit=true / quitAndInstall) logging applied on N+1 relaunch, and macOS signing/notarization prerequisites verified.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

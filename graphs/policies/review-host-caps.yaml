@@ -16,8 +16,9 @@ sync_timeout_sec: 60
 route_purpose: pregate
 bounds:
   min_cap: 1
-  # heavy-slot.py refuses a cap above 16 (K-EAST/tools/heavy-slot.py «invalid heavy slot cap»).
-  max_cap: 16
+  # Official review gate (seat-state/RES/tools/pregate.py OFFICIAL_REVIEW_CAP_NOT_1_TO_8 / stage-slots.yaml stages.review.ceiling)
+  # accepts 1–8; even though heavy-slot.py permits up to 16, raising any host above 8 turns every pregate on that host RED.
+  max_cap: 8
   # One concurrent review/pregate heavy slot per this many cores and this much RAM — a host's bound = min(max_cap, ⌊ncpu ÷
   # cores_per_slot⌋, ⌊ramGiB ÷ ram_gib_per_slot⌋). A host whose cores or RAM are unknown gets no raise (never guessed).
   cores_per_slot: 2
@@ -29,3 +30,22 @@ hosts_per_tick_max: 2
 # = the guardian's host_load_per_cpu_max). A host with no measured load is not raised.
 idle_load_per_cpu_max: 0.5
 busy_load_per_cpu_min: 1.0
+# REVIEW-REMOTE-PLACEMENT (대표 12-06 19:0x «리뷰를 다 원격으로»): `eln self review` picks where its body runs, whoever calls it.
+# The review_cap in POOL-CAPS (pool_caps_file above) is the one switch: a host whose cap is 0 (mshq) never runs a review body —
+# the call goes over ssh to the routable hosts (route_purpose) whose cap > 0, the least loaded (load1 ÷ ncpu) first, and only the
+# result comes back (stdout ⊕ the saved review file). No host reachable → the caller waits here (no review body runs) and polls.
+placement:
+  remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
+  remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
+  # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)
+  ssh_connect_timeout_sec: 5
+  hosts_tried_max: 3            # one review tries at most this many hosts per round (load order) before it waits
+  wait_poll_sec: 60             # every host refused / unreachable → re-read the hosts after this long
+  wait_max_min: 30              # past this the call ends with exit 75 (EX_TEMPFAIL) — its caller retries, nothing ran on HQ
+# REVIEW-REMOTE-OUTBOX (대표 12-06 «정본 하나 · 쓰는 문 하나»): a placed review body never writes the review host's ledgers. Its rows
+# (stage-ledger review request·assign·start·result · waiver issue/consume · hot-record review rows) go to a per-call outbox the
+# caller seeded with its own rows for those PRs; they travel back and the caller appends them to ITS ledgers (exact-row dedupe =
+# retry-safe). A JUD-signed save is signed and saved by the caller (its key · its seat).
+# Reviewer mix split (documented here · not yet code): the ACCOUNT choice (which Claude home / codex account runs the turn) is the
+# EXECUTION host's — its own sign-ins · the FAILURE / BLOCK state (review-mix recordReviewerFailure · gemini block · failing
+# window) is the caller's (HQ) ledger — a placed body will return its failure rows through the same outbox.

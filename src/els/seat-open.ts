@@ -177,6 +177,8 @@ export interface OpenSeatOptions extends SeatLaunchOptions {
   readonly ws?: string;
   readonly expectedRuntime?: string;
   readonly expectedCwd?: string;
+  readonly title?: string;
+  readonly declaration?: Pick<SeatConfig, 'provider' | 'model' | 'profile' | 'role'>;
   readonly supplyModel?: (seat: string, root: string) => { readonly provider: string; readonly model: string } | null;
   /** First-turn readback probe run after opening a codex tab; on failure/error the pane is closed and close errors are surfaced. */
   readonly readback?: (info: { readonly seat: string; readonly pane: string; readonly command: readonly string[]; readonly cwd: string }) =>
@@ -281,7 +283,7 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
       const existing = panes.filter(p => p.seat === seat && p.state !== 'exited' && !!p.ptyId && !!p.pane);
       if (existing.length > 1) return await failWithLazyLog(`els seat: multiple live tabs for ${seat}; choose one explicitly`);
 
-      let declared: SeatConfig | undefined;
+      let declared = options?.declaration;
       let declarationError: string | undefined;
       try {
         const declaration = readWorkspaceFile(dirname(stateRoot), homedir());
@@ -289,7 +291,7 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
         if (invalid) {
           declarationError = declaration.errors.join('\n') || 'els seat: invalid workspace declaration';
         } else {
-          declared = Object.values(declaration.config!.seats).find(entry => entry.id.toUpperCase() === seat);
+          declared ??= Object.values(declaration.config!.seats).find(entry => entry.id.toUpperCase() === seat);
           ws ??= Object.entries(declaration.config!.spaces).find(([, spec]) => spec.seats.some(id => id.toUpperCase() === seat))?.[0]
             ?? (workspaces.some(space => space.name === seat) ? seat : 'HQ');
         }
@@ -338,14 +340,21 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
       }
       const requireCodexProfile = options?.requireCodexProfile
         ?? (command === 'codex' && (isHandRole(declared?.role) || declared?.profile !== undefined || seat.startsWith('HAND-')));
-      const launch = seatLaunchCommand(command, launchDeclared, {
+      const declaredModel = options?.declaration?.model;
+      // Keep Codex profile validation and sandbox selection in the existing seat launch path.
+      const modelAfterValidation = command === 'codex' || command === 'claude' ? declaredModel : undefined;
+      const { model: _model, ...profileDeclaration } = launchDeclared ?? {};
+      const launch = seatLaunchCommand(command, modelAfterValidation ? profileDeclaration : launchDeclared, {
         requireCodexProfile,
         ...(options?.codexHome ? { codexHome: options.codexHome } : {}),
       });
       if ('error' in launch) return await failWithLazyLog(`els seat: ${seat}: ${launch.error}`);
+      const argv = modelAfterValidation
+        ? [...launch.command, command === 'codex' ? '-m' : '--model', modelAfterValidation]
+        : launch.command;
 
       const performOpen = async (): Promise<ElsResult> => {
-        const created = await request({ op: 'new', ws: ws ?? 'HQ', cwd, title: seat, command: launch.command, uniqueSeat: seat });
+        const created = await request({ op: 'new', ws: ws ?? 'HQ', cwd, title: options?.title ?? seat, command: argv, uniqueSeat: seat });
         if (created.exitCode !== 0) return created;
         let result: { pane?: unknown; existing?: unknown; [key: string]: unknown };
         try {
@@ -355,7 +364,7 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
         const pane = result.pane;
         const existingPane = result.existing === true;
         if (options?.readback && command === 'codex' && !existingPane) {
-          const checked = await runCodexReadbackOrClose(seat, stateRoot, pane, launch.command, cwd, request, options.readback);
+          const checked = await runCodexReadbackOrClose(seat, stateRoot, pane, argv, cwd, request, options.readback);
           if (!checked.ok) return { exitCode: 1, message: checked.message };
           return { exitCode: 0, message: JSON.stringify({ ...result, existing: false, readback: { rc: checked.rc, permissionDenied: false } }) };
         }
