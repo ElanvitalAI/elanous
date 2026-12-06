@@ -1463,7 +1463,7 @@ elanous loop activity
 
 ## Agent definitions and auditing
 
-Some loop agents are packaged as plugins. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` uses its `loopAgent` pointer to name its `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. The example auditor tracks `watch_only_agents` and `audit_age_min`; these are measures of its configured fleet, not guarantees about an unrelated installation. Review its permissions and configuration before installing it. See [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](/using-elanous/build-a-loop-agent#inspect-a-yaml-agent-definition).
+Some loop agents are packaged as plugins. A `plugin.yaml` manifest uses a `loopAgent` pointer to name an `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. Measures listed under `kpis` describe the fleet that definition is configured to watch, not another installation. This checkout does not include `plugins/supervisor-auditor/plugin.yaml`, so that path is not an install example. Review the manifest and definition that are in your checkout before installing. See [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](/using-elanous/build-a-loop-agent#inspect-a-yaml-agent-definition).
 
 ## For developers — build your own
 
@@ -1565,6 +1565,19 @@ elanous def show graphs/loop-agents/memory-steward/agent.yaml
 
 `schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.3-dev.0 build checked on 2026-12-03, that command exited 0, while `def lint` and `def show` both exited 1 for the memory-steward file and reported unknown keys `rights`, `space`, `memory_steward`, and `card`. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
 
+## Package the loop as a plugin
+
+The graph above is the loop. To let someone else install it, package it as a plugin. The manifest is `plugin.yaml`. A `loopAgent` pointer in that file names the loop's `agent.yaml` v3 definition. That definition declares the schedule, policies and measures. An audit plugin uses those measures to watch a fleet you configure. In the agent file the measures are listed under `kpis`. They are numbers for that installation, not a guarantee about another one.
+
+Review the manifest, then install or remove it:
+
+```bash
+elanous plugin add <plugin>@<market>
+elanous plugin remove <name>
+```
+
+`plugin add` installs by name. `plugin remove` retires that install. See [Plugins](/using-elanous/plugins) and [Build a plugin](/using-elanous/build-a-plugin).
+
 ## 5. Going further
 
 - **Decide, don't just run** — a `judge` step can send a round back (for example "the report is empty → collect again") within `max_visits`.
@@ -1636,24 +1649,24 @@ For the git form, the URL must end in `.git` and `<commit>` must be the full 40-
 
 ### A loop-agent plugin from a source checkout
 
-Some plugins package a loop agent rather than a collection of skills. For example, the `supervisor-auditor` plugin in the elanous source checkout points to its agent definition instead of duplicating it:
+Some plugins package a loop agent rather than a collection of skills. The manifest points at the agent definition instead of duplicating it:
 
 ```yaml
 apiVersion: elanous.dev/plugin/v2
-loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+loopAgent: ../../graphs/loop-agents/<agent>/agent.yaml
 trust: builtin
 capabilities: [proc:elanous]
 ```
 
-From the checkout root, review the manifest and the agent definition before installing:
+This checkout does not include `plugins/supervisor-auditor/plugin.yaml`. Review the manifest and the agent definition that are actually in your checkout, then install or remove by those names:
 
 ```bash
-elanous plugin add plugins/supervisor-auditor
+elanous plugin add <path-or-name>
 elanous plugin list
-elanous plugin remove supervisor-auditor
+elanous plugin remove <name>
 ```
 
-Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These paths refer to a source checkout, not a marketplace package. See [Build a loop agent](/using-elanous/build-a-loop-agent) for agent definitions.
+Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These commands refer to a source checkout or an installed name, not a marketplace package by themselves. See [Build a loop agent](/using-elanous/build-a-loop-agent) for agent definitions.
 
 ### Install in the web app
 
@@ -1784,16 +1797,16 @@ This walks through the plugin format and the publishing tool, using a real packa
 
 ## Loop-agent plugins
 
-A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` contains:
+A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. The manifest is `plugin.yaml`. A `loopAgent` pointer names that definition:
 
 ```yaml
 apiVersion: elanous.dev/plugin/v2
-loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+loopAgent: ../../graphs/loop-agents/<agent>/agent.yaml
 trust: builtin
 capabilities: [proc:elanous]
 ```
 
-The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
+This checkout does not include `plugins/supervisor-auditor/plugin.yaml`. Do not install that path. The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
 
 ## 1. The folder
 
@@ -3556,7 +3569,7 @@ From Live, open a run and click **Trace 로 →** to land on that run at L2. **�
 
 Source: https://docs.elanous.ai/els/overview/
 
-**Elanous Side (`els`)** is the terminal workspace screen for shells, coding agents, and read-only operational views. It organizes terminal panes into tabs and workspaces on one screen — locally and across registered remote hosts.
+**Elanous Side (`els`)** is the terminal workspace screen for shells, coding agents, and read-only operational views. It organizes terminal panes into tabs and workspaces on one screen — locally and across registered remote hosts — with a **right side panel** (Shell, Files, and Obsidian notes) beside the active tab.
 
 ![ELS overview screen with side list, workspace tabs, active shell pane, and status footer](/img/els/01-overview.svg)
 
@@ -3565,6 +3578,7 @@ Source: https://docs.elanous.ai/els/overview/
 - **Server & journal** — A single background `els` server owns pane PTYs and writes workspace metadata to its journal. Attaching gives you a live terminal view of those panes without tying their lifetime to your terminal window.
 - **Workspaces** — Group related project tabs (for example, one workspace per repository or team task).
 - **Tabs & panes** — Each tab holds a pane running a shell, an Elanous chat session, a viewer (`files` or `obsidian`), or a read-only board widget.
+- **Right side panel** — Shell, Files, and Obsidian notes beside the active tab. Show or collapse it with **ctrl+b e**. The [layout tour](/els/layout) lists the view, width, folder, and attach keys.
 - **Detach vs. close** — Leaving the screen with **ctrl+b q** detaches while every process keeps running in the background. Closing a tab (**ctrl+b x**) or quitting a workspace (**ctrl+b Q**) stops the running pane(s). Always check the [keyboard shortcuts](/els/shortcuts) before closing active work.
 
 ## Command entry points
@@ -3584,7 +3598,7 @@ els --list
 ## Where to go next
 
 1. [Install & first run](/els/install) — Verify a fresh Elanous installation and open your first workspace.
-2. [Layout tour](/els/layout) — Side list, tabs, tile grid, popup terminal, file browser, Obsidian viewer, and voice command bar.
+2. [Layout tour](/els/layout) — Side list, tabs, tile grid, right side panel, popup terminal, file browser, Obsidian viewer, and voice command bar.
 3. [Keyboard shortcuts](/els/shortcuts) — Full key reference generated directly from the live key-binding table.
 4. [Remote hosts & seats](/els/remote) — Inspect and attach across registered hosts, seat tabs, and control boundaries.
 5. [Widgets & boards](/els/widgets) — Open read-only status boards and viewers as workspace tabs.
@@ -3666,9 +3680,9 @@ els new --ws api --cwd ./services/api --title dev-server -- npm run dev
 
 Source: https://docs.elanous.ai/els/layout/
 
-ELS combines a persistent workspace shell with composable views: a collapsible **side list**, **tabs**, a live **tile grid**, a **popup terminal**, a **file browser**, an **Obsidian notes viewer**, and a **voice/command bar**. Every key mentioned below comes from the generated [keyboard shortcuts](/els/shortcuts) table.
+ELS combines a persistent workspace shell with composable views: a collapsible **side list**, **tabs**, a live **tile grid**, a **right side panel** (Shell, Files, and Obsidian notes), a **popup terminal**, a **file browser**, an **Obsidian notes viewer**, and a **voice/command bar**. Every key mentioned below comes from the generated [keyboard shortcuts](/els/shortcuts) table.
 
-![ELS layout tour showing side list, tabs, tile grid, popup terminal, file browser, Obsidian notes, and voice command bar](/img/els/03-layout-tour.svg)
+![ELS layout tour showing side list, tabs, tile grid, right side panel, popup terminal, file browser, Obsidian notes, and voice command bar](/img/els/03-layout-tour.svg)
 
 ## Side list
 
@@ -3679,6 +3693,20 @@ The side list organizes workspaces and their tabs along the left edge.
 - Fold or unfold the selected group with **ctrl+b Space** (or **Enter**), and expand or collapse every group with **ctrl+b +** / **ctrl+b -**.
 - Filter down to working tabs only with **ctrl+b A**.
 - Page the side list without leaving your pane using **ctrl+b PgUp**, **ctrl+b PgDn**, **ctrl+b Home**, and **ctrl+b End**.
+
+## Right side panel
+
+The right side panel stays beside the active tab. It has three views: **Shell**, **Files**, and **Obsidian notes**.
+
+- Show or collapse it with **ctrl+b e**.
+- Cycle to the next view with **ctrl+b E**.
+- Open a view directly: **ctrl+b T** (Shell), **ctrl+b F** (Files), or **ctrl+b O** (Obsidian notes).
+- Widen with **ctrl+b <** and narrow with **ctrl+b >**. Repeat either key, or drag the border.
+- Go to the active tab's folder with **ctrl+b .**.
+- Send the selection or the last output into the Elanous chat with **ctrl+b y**. Send the whole shell screen with **ctrl+b Y**.
+- Approve a held line with **ctrl+b v**, or reject it with **ctrl+b d**.
+
+The panel hides when the terminal cannot keep the main pane at 60 columns, whatever you asked. Widen the window to bring it back. **ctrl+b >** only narrows a panel that is already showing.
 
 ## Tabs and workspaces
 
@@ -3732,7 +3760,7 @@ els overlay open files
 els files ./src
 ```
 
-- Inside ELS, press **ctrl+b f** to open the file browser.
+- Inside ELS, press **ctrl+b f** to open the file browser as an overlay. The same browser is also a view in the right side panel (**ctrl+b F**).
 - Navigate with `j`/`k`, open folders or preview files with `Enter` (using `$PAGER` in full-pane mode), go up with Backspace, and close with `q`. The browser is read-only for navigation and preview.
 
 ## Obsidian notes
@@ -3745,7 +3773,7 @@ els obsidian
 els obsidian --file ./README.md
 ```
 
-- Inside ELS, press **ctrl+b o** to open the Obsidian viewer.
+- Inside ELS, press **ctrl+b o** to open the Obsidian viewer as an overlay. The same viewer is also a view in the right side panel (**ctrl+b O**).
 - Browse notes and read rendered markdown previews; use `n` when you explicitly want to create a new note in the configured vault. Because `n` writes a new note, treat the viewer as read-only for browsing with an explicit note-creation action.
 
 ## Voice, side chat, memo pad, and workbench
@@ -4060,6 +4088,13 @@ els new --ws api --title tests -- npm test
 - Run `els widget ls` to see the exact readiness reason for each widget.
 - For `obsidian`, confirm `obsidian.vault` is configured.
 - For `fed-board`, confirm the host-specific board script is installed on that machine.
+
+### The right side panel does not appear
+
+- The panel stays hidden when the terminal cannot keep the main pane at 60 columns, even if you asked to show it.
+- Widen the terminal window. The panel returns when there is room.
+- **ctrl+b e** shows or collapses the panel once the window is wide enough.
+- **ctrl+b >** narrows a panel that is already showing. It does not reveal a panel hidden by a narrow window.
 
 ### A shortcut behaves differently than expected
 
@@ -6507,6 +6542,52 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 - The web app's Terminal shows each driven terminal side by side with a strip of what elanous just did and why; you can take over with the keyboard or mouse.
 
 - On a credit policy, the hourly limit alert adds up the credits across your Codex accounts and their combined burn rate, and says when they will run out.
+
+---
+
+# 0.4.6
+
+Source: https://docs.elanous.ai/releases/0-4-6/
+
+## Feat
+
+- Plugins: Hangul Docs (HWP · HWPX) — a free plugin that reads `.hwp`/`.hwpx` into Markdown with tables as JSON and CSV, creates HWPX or HWP in Korean official layouts, fills existing forms keeping their formatting, and converts HWP ⇄ HWPX. It replaces the retired `elanous-hwp`.
+- Desktop: macOS joins the same release train as Windows — signed, notarized DMG builds alongside signed Windows x64 builds with auto-update.
+- Desktop: member apps install into the Windows shell with Start Menu shortcuts, single-instance launch, and update sync.
+- Desktop: project-folder agent terminal tabs (eln/agy/codex/claude over els PTY and PowerShell ConPTY) with restart snapshot restore.
+- Desktop & PWA: Agents list with live status badges, /app/agents route (Cmd+2), and one approval card answered once from TUI, desktop, or Telegram with a human auth key.
+- PWA: /term rebuilt on the libghostty core — canvas-frame rendering, program queries answered over the live PTY, and visible Hangul IME composition in Chrome, Safari, and Firefox.
+- Windows: one-line lab setup kit to WSL2+Ubuntu+tools+Elanous (Microsoft-signed tools only), overwrite-upgrade hang fixed, incomplete WSL setups detected, and existing Linux user passwords kept.
+- ELS: side-panel Obsidian view with mark files attachable to an eln tab, and eln SideShell drives the right-panel shell with results flowing back into the input.
+- ELS & TUI: `eln input` API — attach · paste · draft · state from one CLI, person-first output, one side shell per eln tab, and command output piped straight into the tab (`eln input paste --as file`).
+- CLI: `eln llm pick` — one judgement of account, CODEX_HOME, and model per use/host, with LKG merging new policy keys.
+- Hands: `eln hand spawn | stop` — one line opens or closes a checked remote hand tab, and the guardian converges hand tabs to the decided count with a chosen runtime.
+- Members: managed provider key proxy with BYOK precedence and a SQLite credit deduction ledger.
+- MCP: read-only Aside MCP mode scoped per workspace and pane.
+- Graphs: publish with an active pointer and SHA-verified rollback ledger; file-reference code nodes run sandboxed with Ed25519 bundle verification and Dify/n8n import.
+- Schedules & triggers: eln schedule jobs, crontab lines, loop crons, and session crons all run on the graph runner now; webhooks and MCP enter as first-class triggers through one signed door.
+- Voices: claude-acp (opus) joins loop voice providers, and voice grades follow subscription windows and credits.
+- Members: multi-slot personal app space driven by the plan's apps.max, with app permission tiers, version re-consent, and a verified badge gate.
+- Memory: encrypted memory backup restore, verified with five-query recall parity.
+- Speech: new stt.transcribe@1 capability provider brings audio transcription into graph runs.
+
+## Perf
+
+- ELS: the els server restarts only when the installed version changes, not on every sync.
+
+## Fix
+
+- Session: sessions auto-title on rewrite and blank first turns; legacy picker reads no longer surface stale titles.
+- Onboarding: stale model/baseUrl cleared on in-place Codex CLI login, verified with a 3-turn PWA default-model flow.
+- Research: distinct Grok notes sharing the same URL are preserved.
+- App builds: approval resume survives session expiry when the same app reconnects.
+- TUI: single-turn multi-tool loop requests compact correctly at the 400k boundary with mandatory instructions preserved.
+
+## Security
+
+- Members: member-vault secrets are isolated in a shared secret door with provider/backend match enforced and a zero-plaintext receipt.
+- ELS: webhook principals now require explicit pane grants.
+- RunShell: cross-seat mail reads are audited and member mail reads are held for owner verification.
 
 ---
 
