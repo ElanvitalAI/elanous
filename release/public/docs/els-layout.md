@@ -1,8 +1,8 @@
 # Layout tour
 
-ELS combines a persistent workspace shell with composable views: a collapsible **side list**, **tabs**, a live **tile grid**, a **popup terminal**, a **file browser**, an **Obsidian notes viewer**, and a **voice/command bar**. Every key mentioned below comes from the generated [keyboard shortcuts](els-shortcuts.md) table.
+ELS combines a persistent workspace shell with composable views: a collapsible **side list**, **tabs**, a live **tile grid**, a **right side panel** (Shell, Files, and Obsidian notes), a **popup terminal**, a **file browser**, an **Obsidian notes viewer**, and a **voice/command bar**. Every key mentioned below comes from the generated [keyboard shortcuts](els-shortcuts.md) table.
 
-![ELS layout tour showing side list, tabs, tile grid, popup terminal, file browser, Obsidian notes, and voice command bar](/img/els/03-layout-tour.svg)
+![ELS layout tour showing side list, tabs, tile grid, right side panel, popup terminal, file browser, Obsidian notes, and voice command bar](/img/els/03-layout-tour.svg)
 
 ## Side list
 
@@ -13,6 +13,20 @@ The side list organizes workspaces and their tabs along the left edge.
 - Fold or unfold the selected group with **ctrl+b Space** (or **Enter**), and expand or collapse every group with **ctrl+b +** / **ctrl+b -**.
 - Filter down to working tabs only with **ctrl+b A**.
 - Page the side list without leaving your pane using **ctrl+b PgUp**, **ctrl+b PgDn**, **ctrl+b Home**, and **ctrl+b End**.
+
+## Right side panel
+
+The right side panel stays beside the active tab. It has three views: **Shell**, **Files**, and **Obsidian notes**.
+
+- Show or collapse it with **ctrl+b e**.
+- Cycle to the next view with **ctrl+b E**.
+- Open a view directly: **ctrl+b T** (Shell), **ctrl+b F** (Files), or **ctrl+b O** (Obsidian notes).
+- Widen with **ctrl+b <** and narrow with **ctrl+b >**. Repeat either key, or drag the border.
+- Go to the active tab's folder with **ctrl+b .**.
+- Send the selection or the last output into the Elanous chat with **ctrl+b y**. Send the whole shell screen with **ctrl+b Y**.
+- Approve a held line with **ctrl+b v**, or reject it with **ctrl+b d**.
+
+The panel hides when the terminal cannot keep the main pane at 60 columns, whatever you asked. Widen the window to bring it back. **ctrl+b >** only narrows a panel that is already showing.
 
 ## Tabs and workspaces
 
@@ -66,7 +80,7 @@ els overlay open files
 els files ./src
 ```
 
-- Inside ELS, press **ctrl+b f** to open the file browser.
+- Inside ELS, press **ctrl+b f** to open the file browser as an overlay. The same browser is also a view in the right side panel (**ctrl+b F**).
 - Navigate with `j`/`k`, open folders or preview files with `Enter` (using `$PAGER` in full-pane mode), go up with Backspace, and close with `q`. The browser is read-only for navigation and preview.
 
 ## Obsidian notes
@@ -79,7 +93,7 @@ els obsidian
 els obsidian --file ./README.md
 ```
 
-- Inside ELS, press **ctrl+b o** to open the Obsidian viewer.
+- Inside ELS, press **ctrl+b o** to open the Obsidian viewer as an overlay. The same viewer is also a view in the right side panel (**ctrl+b O**).
 - Browse notes and read rendered markdown previews; use `n` when you explicitly want to create a new note in the configured vault. Because `n` writes a new note, treat the viewer as read-only for browsing with an explicit note-creation action.
 
 ## Voice, side chat, memo pad, and workbench

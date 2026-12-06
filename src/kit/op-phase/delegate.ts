@@ -10,7 +10,7 @@
 //    floor → auto revert + decision card · outside the caps → one decision mail (intent decision · deadline) · unanswered past the
 //    deadline → CEO card (decisions raise).
 import type { ActivePhase, CalibrationRow, DesiredRow, PhasePolicy, PhaseRow, PlanResult, ResourcePlanRow, SignatureRow } from './index.js';
-import { signedResourcePlan } from './index.js';
+import { isResourceKnob, signedResourcePlan } from './index.js';
 import type { VerdictRow } from './calibrate.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
@@ -88,8 +88,10 @@ export function routeCalibration(rec: CalibrationRow, rows: readonly PhaseRow[],
   if (age > policy.resource.staleAfterMin) return { kind: 'op', why: `서명 계획 ${signed.id} ${age}분 전 > ${policy.resource.staleAfterMin}분 — 상한 낡음` };
   const outside: string[] = [];
   for (const d of diffs) {
-    const cap = policy.resource.actors.includes(d.a) ? signed.plans[rec.phase]?.[d.a]?.[d.k] : signed.simCaps?.[rec.phase]?.[d.a]?.[d.k];
+    const min = policy.simKnobs.find(k => k.owner === d.a && k.knob === d.k)?.min;
+    const cap = isResourceKnob(policy, d.a, d.k) ? signed.plans[rec.phase]?.[d.a]?.[d.k] : signed.simCaps?.[rec.phase]?.[d.a]?.[d.k];
     if (typeof cap !== 'number') outside.push(`${d.a}.${d.k} 상한 없음(서명 계획)`);
+    else if (min !== undefined && d.to < min) outside.push(`${d.a}.${d.k} ${d.to} < 하한 ${min}`);
     else if (d.to > cap) outside.push(`${d.a}.${d.k} ${d.to} > 상한 ${cap}`);
   }
   if (outside.length) return { kind: 'op', why: `서명 상한 밖 — ${outside.join(' · ')}` };

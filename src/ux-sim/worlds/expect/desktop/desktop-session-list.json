@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SESSION-LIST": {
+      "expect": "green",
+      "greenSince": "2026-12-06 DESKTOP-SESSION-LIST",
+      "reason": "Two projects each show a chat and a live terminal in activity order with badges and status. Unassigned chats remain visible and operational sessions are hidden."
+    }
+  }
+}

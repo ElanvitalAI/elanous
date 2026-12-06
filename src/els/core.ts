@@ -1,9 +1,9 @@
+import { POPUP_WS } from './popup-workspace.js';
 import { buildAge, desiredSha, gitAncestor } from './build-badge.js';
-// ELS-GIT-AWARENESS-HERDR (OP #139752): the server's git label store — cached per cwd, debounced, refreshed by
+// ELS-GIT-AWARENESS-HERDR (OP #139752): the server's git label store — cached per worktree, rate-limited, refreshed by
 // async child processes. A listing reads the cache only; the request path never runs or waits for git (#39546).
-import { gitLabelsOf } from './git-label.js';
+import { gitLabelsOf, type GitLabels } from './git-label.js';
 
-const gitLabels = gitLabelsOf();
 // els core — the single owner of the journal and of the pane PTYs (one server process; src/els/server.ts hosts it).
 // The journal in memory is the truth; every change is saved by this module and nothing else writes the file.
 // Rules that keep it correct without a lock:
@@ -65,6 +65,7 @@ export interface ElsResult {
     | { readonly outcome: 'unknown'; readonly reason: 'timeout' | 'disconnect' | 'malformed' };
   /** Accepted into an in-memory queue, not delivered; lost if the owner or pane exits. */
   readonly queued?: number;
+  readonly screenState?: 'running' | 'exited' | 'unavailable';
 }
 
 /** A pane PTY as the owner sees it (src/pty-shell/registry.ts PtyHandle in the server). */
@@ -112,6 +113,7 @@ export interface ElsPty {
 }
 
 export interface ElsCoreDeps {
+  readonly gitLabels?: GitLabels;
   readonly load: () => SpaceJournal;
   readonly save: (journal: SpaceJournal) => void;
   /** `env` carries ELANOUS_ELS_WS (the server adds ELANOUS_ELS_SOCKET) so an eln started in the pane can report its children here. */
@@ -244,6 +246,7 @@ export function paneExitTail(screen: string): string[] {
 }
 
 export function createElsCore(deps: ElsCoreDeps) {
+  const gitLabels = deps.gitLabels ?? gitLabelsOf();
   const randomId = deps.randomId ?? ((prefix: string) => `${prefix}${randomBytes(4).toString('hex')}`);
   let journal: SpaceJournal = emptyJournal();
   const ptys = new Map<string, ElsPty>();
@@ -309,6 +312,8 @@ export function createElsCore(deps: ElsCoreDeps) {
   // attach). `status` reports both clocks, so a program in the pane (the loop-agent view) can tell a person's Enter from a
   // machine's before it speaks for the person. Memory only: a restart starts both at «never».
   const personKeyAt = new Map<string, number>();
+  const popupControllers = new Map<string, string>();
+  const popupInputRefused: ElsResult = { exitCode: 1, message: 'Use els term send to prepare popup terminal input, or take control to type.' };
   const machineInputAt = new Map<string, number>();
   const markMachine = (paneId: string): void => { machineInputAt.set(paneId, now()); };
   // A screen can change while the final authorization performs asynchronous OS checks.
@@ -620,6 +625,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     if (ptys.get(paneId) !== pty) return false;
     cwdSubscriptions.get(paneId)?.end();
     ptys.delete(paneId);
+    popupControllers.delete(paneId);
     dropTileCache(paneId);
     builds.delete(paneId);
     discardQueue(paneId, 'pane exited');
@@ -647,6 +653,12 @@ export function createElsCore(deps: ElsCoreDeps) {
   const livePty = (pane: Pane): ElsPty | undefined => {
     const pty = ptys.get(pane.id);
     return pty && pane.state !== 'exited' && pane.ptyId === pty.id && pty.isAlive() ? pty : undefined;
+  };
+
+  const readPaneScreen = async (pane: Pane, pty: ElsPty | undefined, ansi: boolean): Promise<ElsResult> => {
+    if (!pty) return { exitCode: 0, message: unavailableScreen(pane), screenState: pane.state === 'exited' ? 'exited' : 'unavailable' };
+    try { return { exitCode: 0, message: await pty.renderScreen(ansi ? { ansi: true } : undefined), screenState: 'running' }; }
+    catch (error) { return { exitCode: 1, message: `els read: cannot render ${pane.id}: ${message(error)}` }; }
   };
 
   const resolve = (ref: string): { pane: Pane; tab: Tab; ws: Workspace } | undefined => {
@@ -1186,6 +1198,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           ...(elnReport?.seat ? { reported: elnReport.seat } : {}), ...(elnReport?.waitingInput ? { legacyWaitingInput: true } : {}),
           ...(unavailableReason ? { unavailable: true } : {}) }));
         return [{ build, lastEventAtMs, badge: badge.state, badgeLabel: badge.label, stalled: badge.stalled, status, ...(observedModel ? { model: observedModel } : {}), address: paneAddress(ws, tab, pane), workspace: ws.name, tab: tab.id, pane: pane.id, title: pane.title, kind: pane.kind,
+          ...(ws.name === POPUP_WS ? { inputHolder: popupControllers.get(pane.id)?.split(':', 1)[0] ?? null } : {}),
           cwd, ...(git ? { git } : {}), command: pane.command, state: listedState, activityState, ...(unavailableReason ? { unavailableReason } : {}),
           size: sizes.get(pane.id) ?? { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS },
           ptyId: live ? pane.ptyId : '', ...(live?.pid ? { pid: live.pid } : {}), restore: pane.restore, seat, unreadMail,
@@ -1272,6 +1285,8 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (input.kind !== 'workspace' && input.kind !== 'tab') return { exitCode: 2, message: 'els rename: kind must be workspace or tab' };
       if (typeof input.id !== 'string' || typeof input.name !== 'string' || !input.name.trim()) return { exitCode: 2, message: 'els rename: id and a non-empty name are required' };
       if (input.kind === 'workspace') {
+        if (findWorkspace(journal, input.id)?.name === POPUP_WS || input.name.trim() === POPUP_WS)
+          return { exitCode: 1, message: 'The popup terminal workspace is reserved.' };
         // Server authorization pins an exact id; never let another workspace's name shadow it.
         const ws = journal.workspaces.find(row => row.id === input.id) ?? findWorkspace(journal, input.id);
         if (!ws) return { exitCode: 1, message: `els rename: unknown workspace ${input.id}` };
@@ -1300,6 +1315,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         unavailableCwds.delete(pane.id);
         ptys.delete(pane.id);
         queues.delete(pane.id);
+        popupControllers.delete(pane.id);
         if (pty) { try { pty.kill(); } catch { /* already gone */ } }
         deps.onPaneClosed?.(pane.id); // OP #128343: 발급 토큰 회수
         if (pane.kind === 'harness-child') {
@@ -1316,11 +1332,12 @@ export function createElsCore(deps: ElsCoreDeps) {
 
     /** A person typing in an attached view: raw bytes to the pane's PTY, no queue and no «⇢» line. The settle clock starts,
      *  so a queued `do` waits for the person to stop typing instead of landing in the middle of a word. */
-    input(ref: string, bytes: string): ElsResult {
+    input(ref: string, bytes: string, person = false): ElsResult {
       if (typeof bytes !== 'string') return { exitCode: 2, message: 'els input: bytes must be a string' };
       if (Buffer.byteLength(bytes, 'utf8') > MAX_INPUT_BYTES) return { exitCode: 2, message: `els input: more than ${MAX_INPUT_BYTES} bytes at once` };
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els input: unknown pane ${ref}` };
+      if (!person && hit.ws.name === POPUP_WS) return popupInputRefused;
       const pty = livePty(hit.pane);
       if (!pty) return { exitCode: 1, message: `els input: ${hit.pane.id} is not running` };
       try { pty.write(bytes); } catch (error) { return { exitCode: 1, message: `els input: ${message(error)}` }; }
@@ -1334,10 +1351,68 @@ export function createElsCore(deps: ElsCoreDeps) {
      *  the same write as `input`, but the pane's newest bytes are then the person's (`status` personKeyAt). Only the server's
      *  owner-attach branch calls this; every other caller of `input` is a machine lane. */
     personInput(ref: string, bytes: string): ElsResult {
-      const done = this.input(ref, bytes);
+      const done = this.input(ref, bytes, true);
       const paneId = done.exitCode === 0 ? resolve(ref)?.pane.id : undefined;
       if (paneId) { personKeyAt.set(paneId, now()); machineInputAt.delete(paneId); }
       return done;
+    },
+
+    takePopupInput(pane: string, controller: string): ElsResult {
+      if (resolve(pane)?.ws.name !== POPUP_WS || !this.paneIsLive(pane))
+        return { exitCode: 1, message: 'Popup terminal is closed.' };
+      if (popupControllers.get(pane) !== controller) {
+        popupControllers.set(pane, controller);
+        rawInputVersion.set(pane, (rawInputVersion.get(pane) ?? 0) + 1);
+        notifyChange();
+      }
+      return { exitCode: 0, message: '' };
+    },
+
+    releasePopupInput(pane: string, controller: string): void {
+      if (popupControllers.get(pane) === controller) {
+        popupControllers.delete(pane);
+        notifyChange();
+      }
+    },
+
+    typePopupInput(pane: string, controller: string, text?: string, enter?: boolean): ElsResult {
+      if (resolve(pane)?.ws.name !== POPUP_WS || popupControllers.get(pane) !== controller)
+        return { exitCode: 1, message: 'Take control of the popup terminal before typing.' };
+      if (typeof text !== 'string' || SEND_TEXT_CONTROL.test(text) || typeof enter !== 'boolean')
+        return { exitCode: 2, message: 'Type a single line of text.' };
+      return this.personInput(pane, text + (enter ? '\r' : ''));
+    },
+
+    popupInputVersion(pane: string): number { return rawInputVersion.get(pane) ?? 0; },
+
+    async popupKeys(pane: string, bytes: string, grant: () => boolean): Promise<ElsResult> {
+      return serialized(pane, async () => {
+        const hit = resolve(pane);
+        const pty = hit && livePty(hit.pane);
+        if (!hit || hit.ws.name !== POPUP_WS || !pty) return { exitCode: 1, message: 'Popup terminal is closed.' };
+        if (Buffer.byteLength(bytes) > MAX_INPUT_BYTES) return { exitCode: 2, message: 'Terminal input is too long.' };
+        if (await machineInputRefusal(hit.pane, pty) || !grant() || livePty(hit.pane) !== pty)
+          return { exitCode: 1, message: 'These keys are not permitted for this popup terminal.' };
+        try { pty.write(bytes); }
+        catch { return { exitCode: 1, message: 'Could not send terminal keys.' }; }
+        rawInputVersion.set(pane, (rawInputVersion.get(pane) ?? 0) + 1);
+        markMachine(pane);
+        return { exitCode: 0, message: '' };
+      });
+    },
+
+    async readPopup(pane: string, lines?: number): Promise<ElsResult> {
+      const hit = resolve(pane);
+      if (hit?.ws.name !== POPUP_WS) return { exitCode: 1, message: 'Popup terminal not found.' };
+      const pty = livePty(hit.pane);
+      try {
+        const screen = pty ? await pty.renderScreen() : unavailableScreen(hit.pane);
+        if (lines === undefined) return { exitCode: 0, message: screen };
+        const content = screen.replace(/^\[screen [^\]]*\]\n/, '').trimEnd();
+        return { exitCode: 0, message: content.split('\n').slice(-lines).join('\n') };
+      } catch (error) {
+        return { exitCode: 1, message: `Could not read popup terminal: ${message(error)}` };
+      }
     },
 
     /** The attached client's terminal size → the pane's PTY (the last client to ask wins; stage 2 has one view). */
@@ -1475,9 +1550,18 @@ export function createElsCore(deps: ElsCoreDeps) {
 
     /** #38608 REVIEW must ① — the journal's answer to «which workspace holds this pane». A caller's workspace
      *  is a claim the executor checks against this truth; never the other way round. */
+    tabOf(ref: string): string | undefined { return resolve(ref)?.tab.id; },
+
     workspaceOf(ref: string): { readonly id: string; readonly name: string } | undefined {
       const hit = resolve(ref);
       return hit ? { id: hit.ws.id, name: hit.ws.name } : undefined;
+    },
+
+    /** Render the owner's screen without changing pane activity or journal history. */
+    readScreen(ref: string, ansi = false): Promise<ElsResult> {
+      const hit = resolve(ref);
+      if (!hit) return Promise.resolve({ exitCode: 1, message: `els read: unknown pane ${ref}` });
+      return readPaneScreen(hit.pane, livePty(hit.pane), ansi);
     },
 
     async read(ref: string): Promise<ElsResult> {
@@ -1485,12 +1569,11 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (!hit) return { exitCode: 1, message: `els read: unknown pane ${ref}` };
       const pty = livePty(hit.pane);
       if (!pty) return { exitCode: 0, message: unavailableScreen(hit.pane) };
-      let screen: string;
-      try { screen = await pty.renderScreen(); }
-      catch (error) { return { exitCode: 1, message: `els read: cannot render ${hit.pane.id}: ${message(error)}` }; }
-      const saveError = patchLive(hit.pane.id, pty.id, { scrollback: screen, state: 'idle' });
+      const screen = await readPaneScreen(hit.pane, pty, false);
+      if (screen.exitCode !== 0) return screen;
+      const saveError = patchLive(hit.pane.id, pty.id, { scrollback: screen.message, state: 'idle' });
       if (saveError) process.stderr.write(`els read: screen not saved: ${saveError}\n`);
-      return { exitCode: 0, message: screen };
+      return { exitCode: 0, message: screen.message };
     },
 
     /**
@@ -1620,6 +1703,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (!text || text.includes('\x1b') || text.includes('\x00')) return { exitCode: 2, message: 'els send: empty text or unsupported control character; not sent' };
       const first = resolve(ref);
       if (!first) return { exitCode: 1, message: `els send: unknown pane ${ref}` };
+      if (first.ws.name === POPUP_WS) return popupInputRefused;
       return serialized(first.pane.id, async () => {
         const hit = resolve(first.pane.id);
         const pty = hit && livePty(hit.pane);
@@ -1671,8 +1755,9 @@ export function createElsCore(deps: ElsCoreDeps) {
       });
     },
 
-    async send(ref: string, rawText: string): Promise<ElsResult> {
+    async send(ref: string, rawText: string, popup?: { enter: boolean; grant: () => boolean; requireUnchanged?: number }): Promise<ElsResult> {
       if (typeof rawText !== 'string' || SEND_TEXT_CONTROL.test(rawText)) return { exitCode: 2, message: 'els send: control byte refused; nothing sent' };
+      if (popup && Buffer.byteLength(rawText) > MAX_INPUT_BYTES) return { exitCode: 2, message: 'Terminal input is too long.' };
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els send: unknown pane ${ref}` };
       return serialized(hit.pane.id, async () => {
@@ -1682,9 +1767,20 @@ export function createElsCore(deps: ElsCoreDeps) {
         const refusal = await machineInputRefusal(current.pane, pty, true);
         if (refusal) return { exitCode: 1, message: `els send: ${refusal}; nothing sent` };
         if (livePty(current.pane) !== pty) return { exitCode: 1, message: 'els send: pane changed; nothing sent' };
-        const text = clean(rawText);
-        try { pty.write(machinePaste(current.pane, pty, text, false)); }
+        if (popup?.requireUnchanged !== undefined && (this.popupInputVersion(hit.pane.id) !== popup.requireUnchanged || popupControllers.has(hit.pane.id)))
+          return { exitCode: 1, message: 'Input changed or a person has control. Check the popup terminal before retrying.' };
+        if (popup && (current.ws.name !== POPUP_WS || !popup.grant()))
+          return { exitCode: 1, message: 'Enter is not permitted for this popup terminal. Use --no-enter to prepare input.' };
+        const text = popup ? rawText : clean(rawText);
+        try {
+          const paste = machinePaste(current.pane, pty, text, popup?.enter === true);
+          if (popup?.requireUnchanged !== undefined && pty.bracketedPasteEnabled?.() !== true)
+            return { exitCode: 1, message: 'The popup terminal is not accepting shell input. Type the command directly.' };
+          // A checked command replaces any previous draft before Enter.
+          pty.write((popup?.requireUnchanged === undefined ? '' : '\x05\x15') + paste);
+        }
         catch (error) { return { exitCode: 1, message: `els send: ${message(error)}` }; }
+        if (current.ws.name === POPUP_WS) rawInputVersion.set(current.pane.id, (rawInputVersion.get(current.pane.id) ?? 0) + 1);
         markMachine(current.pane.id);
         const saveError = patchLive(current.pane.id, pty.id, { state: 'working' });
         return { exitCode: 0, message: `els send: ${current.pane.id} ${text.length} chars${saveError ? ` (state not saved: ${saveError})` : ''}` };
@@ -1707,6 +1803,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (SEND_TEXT_CONTROL.test(plain) || /[yY]/.test(plain)) return { redirectToGuard: true };
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els input: unknown pane ${ref}` };
+      if (hit.ws.name === POPUP_WS) return popupInputRefused;
       const pty = livePty(hit.pane);
       if (!pty) return { exitCode: 1, message: `els input: ${hit.pane.id} is not running` };
       try { pty.write(bytes); } catch (error) { return { exitCode: 1, message: `els input: ${message(error)}` }; }
@@ -1721,6 +1818,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (typeof bytes !== 'string') return { exitCode: 2, message: 'els input: bytes must be a string' };
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els input: unknown pane ${ref}` };
+      if (hit.ws.name === POPUP_WS) return popupInputRefused;
       return serialized(hit.pane.id, async () => {
         const current = resolve(hit.pane.id);
         const pty = current && livePty(current.pane);
@@ -1758,6 +1856,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (text.length > MAX_DO_CHARS) return { exitCode: 2, message: `els do: text is longer than ${MAX_DO_CHARS} chars` };
       const first = resolve(ref);
       if (!first) return { exitCode: 1, message: `els do: unknown pane ${ref}` };
+      if (first.ws.name === POPUP_WS) return popupInputRefused;
       // Concurrent `do` to one pane run one after another: the first may deliver, the next sees it and queues behind it.
       return serialized(first.pane.id, async () => {
         const hit = resolve(first.pane.id);
@@ -1842,6 +1941,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (text.length > MAX_DO_CHARS) return { exitCode: 2, message: `els input: text is longer than ${MAX_DO_CHARS} chars` };
       const first = resolve(ref);
       if (!first) return { exitCode: 1, message: `els input: unknown pane ${ref}` };
+      if (first.ws.name === POPUP_WS) return popupInputRefused;
       return serialized(first.pane.id, async () => {
         const hit = resolve(first.pane.id);
         if (!hit) return { exitCode: 1, message: `els input: unknown pane ${ref}` };
@@ -1927,6 +2027,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els close: unknown pane ${ref}` };
       const paneId = hit.pane.id;
+      popupControllers.delete(paneId);
       const pty = ptys.get(paneId);
       unwatchCwd(paneId);
       unavailableCwds.delete(paneId);
@@ -2067,6 +2168,19 @@ export function createElsCore(deps: ElsCoreDeps) {
 }
 
 export type ElsCore = ReturnType<typeof createElsCore>;
+
+/** Return an existing seat pane or a refusal before opening a unique seat in the owner process. */
+export function checkUniqueSeat(core: Pick<ElsCore, 'list'>, seat: string, cwd: string): ElsResult | undefined {
+  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat) || !cwd.endsWith(`/seats/${seat}`)) {
+    return { exitCode: 2, message: 'els seat: invalid unique seat' };
+  }
+  const listed = core.list();
+  if (listed.exitCode !== 0) return listed;
+  const panes = (JSON.parse(listed.message) as { panes: { seat: string | null; state: string; ptyId: string; pane: string; address: string }[] }).panes;
+  const existing = panes.filter(p => p.seat === seat && p.state !== 'exited' && p.ptyId && p.pane);
+  if (existing.length > 1) return { exitCode: 1, message: `els seat: multiple live tabs for ${seat}; choose one explicitly` };
+  if (existing.length === 1) return { exitCode: 0, message: JSON.stringify({ pane: existing[0]!.pane, address: existing[0]!.address, existing: true }) };
+}
 
 /** ELS-NEW-SEAT-MAIL-ROUTE-FU: infer only agent panes in a seat directory; shells and worker children are never seats. */
 function inferredNewPaneSeat(input: ElsNewInput): string | undefined {

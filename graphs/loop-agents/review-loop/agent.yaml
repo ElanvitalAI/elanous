@@ -54,6 +54,7 @@ card:
     - review
     - settle
     - waiver-card
+    - over-cap-note
   wake_events:
     - 착지 그래프 원장이 바뀌면 (review-required 행)
     - 5분마다 (max_wait 5분 · 진행 중 리뷰 정리·슬롯 하트비트)
@@ -66,6 +67,10 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   no_result_min: 15           # 결과 없는 리뷰 15분 → 그 실행 정지 ⊕ 재시도
   retry_max: 1                # 결과 없는 리뷰 재시도 1회 → 또 없으면 사건(L0)
   review_waiting_max: 0       # KPI: 리뷰가 돌지도 결과도 없는 review-required PR
+  # TRAIN-REVIEW-SELF-DISPATCH (12-06 · «security-4 review gave no verdict» 14×/h · Claude OP ran `self review` by hand): the land
+  # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request
+  # first asked longer ago than this is no longer served (the train re-reads its holds every backoff; a forgotten head draws nothing).
+  train_request_max_age_min: 720
   max_per_tick: 8
   cooldown_min: 1             # targets carry PR@head — the run ledger is the real once-only guard
   escalate_after_min: 60
@@ -80,6 +85,20 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   scale_lease_ttl_min: 2
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): capsule success over the last contract capsule.success_window receipts
   capsule_success_ratio_min: 0.8
+  # SCALE-POISON-PARK (12-06 · success 0.02/0 over 50 · the same 12 failing shards re-leased >1100 times while the rest waited):
+  # a failed capsule's item goes to the back behind a back-off · after retry_max failures of the same item (cell/PR@head) it is
+  # parked for park_min (a new head = a new item) · the success-ratio min above now opens a breaker (one probe capsule per wake).
+  scale_retry_max: 2
+  scale_retry_backoff_min: 10
+  scale_park_min: 240
+  # ELAN-JUDGE-REVIEW (대표 12-06 13:3x «리뷰 캡슐은 엘란이긴 한 거죠?»): the resident Elan organs (elan: below · kit/elan-resident)
+  self_check_after_min: 30          # «breach, nothing acted» this long = a self-check breach
+  brain_per_hour_max: 2             # judge turns per hour — breach only
+  brain_timeout_sec: 90
+  brain_picks_max: 1
+  contract_silence_bus_every_min: 60
+  activation_grace_min: 30          # a deploy this process does not run after this long = one repair card
+  elan_kpi_max_age_min: 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
 # OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): reviews started per tick and the scale-out ceiling follow the phase
 # (kit/op-phase overlay · scale.max_parallel through loop-agent/v3/scale-dispatch phaseScale · per_host never above it ·
 # the guardian's review slot cap stays the binding bound under it · observed ⊕ capacity rows · YAML only).
@@ -95,12 +114,34 @@ phase:
     running:       { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [capsules] }
     executed:      { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [executed] }
     failed:        { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [failed] }
+# ELAN-JUDGE-REVIEW — the review loop is a resident Elan (ELAN.md §0k «엘란 구성 기준»). Its body ticks through supervisorTick, so the
+# shared organs wrap it (kit/elan-resident withDeclaredOrgans ⊕ withElanOrgans): review_waiting is served by the body's own actions ·
+# the capsule ratio by the scale-out dispatch's graph organ (organs/capsule-scale.json — signed = act, else the decline names the top
+# receipt failure classes, e.g. 12-06 «r5 상한 초과» ×23 · «already-reviewing» ×15) — a breach is an act or a named gap, never silence.
+elan:
+  self_check: { after_min: $policies.self_check_after_min }
+  brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
+  contract:
+    organs:
+      review_waiting: [review, settle, waiver-card, over-cap-note]
+      review_capsule_success_ratio: [capsule-scale]
+    graph_organs:
+      capsule-scale: { graph: review-loop-agent, file: organs/capsule-scale.json }
+    silence_bus_every_min: $policies.contract_silence_bus_every_min
+    activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 scale:
   queue_age_target_min: $policies.scale_queue_age_target_min
   max_parallel: $policies.scale_max_parallel
   per_host: $policies.scale_per_host
   shard_by: pr+head
   lease_ttl_min: $policies.scale_lease_ttl_min
+  retry_max: $policies.scale_retry_max
+  retry_backoff_min: $policies.scale_retry_backoff_min
+  park_min: $policies.scale_park_min
+  # ELAN-CAPSULE-TASK (대표 12-06 «캡슐은 엘란이긴 한 거죠?»): each leased capsule of these kinds is a task Elan (_templates/scale-capsule-task ·
+  # startElan through the one assignment door · its own lease · body · memory) · outcome = the door's same-head evidence · signing ·
+  # retry · park · reap stay the executor's (kit/loop-scale-out/elan-runner) · a PR-less E4 cell run stays the plain door. No shadow mode.
+  elan: { template: scale-capsule-task, kinds: [security-review] }
 kpis:
   - { name: review_waiting, at_most: $policies.review_waiting_max, unit: "건", from: { file: review-loop.json, path: kpi.review_waiting } }   # PIPELINE-RNR: 리뷰 단계 KPI 측정(상황판 reviewWaiting 과 같은 원장)
   - { name: review_capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
@@ -140,16 +181,19 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
-    # REVIEW-SCALE-OUT (대표 12-01 17:4x): the scale-out dispatch after finish — observe ok and observe error both reach it (finish → scale)
-    - { node_id: scale, kind: loop-scale-out.dispatch, max_visits: 1 }
+    # REVIEW-LOOP-NO-INLINE-SCALE (12-07 03:0x P0 · measured): the scale-out node ran its capsules INSIDE the tick (await
+    # executeLeasedCapsules) — 2 capsule reviews held the 02:53 tick open 10+ min while the 10 reviews the act node had started
+    # finished at ~02:58 and waited, slots held, for the next tick to settle them (one tick at a time). The act node already
+    # dispatches every waiting head inside the slot cap through the review door, which places the body on a remote host (#43111 ·
+    # spread #43218) — the capsule path is a second, slower dispatcher of the same heads (success 0.28 · fail streak 16 on 12-07 00:3x).
+    # The tick ends at finish; the scale: block stays declared for the day the capsule path is detached from the tick.
     - { node_id: done, kind: gate }
   edges:
     - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: scale } }
-    - { from: scale, on: outcome, map: { ok: done, error: done } }
+    - { from: finish, on: outcome, map: { ok: done } }
 voice:   # «리뷰 뭐 밀렸어?» — one LLM turn when spoken to · facts = PR ids and counts only
   channel: loop:review-loop
   speak_on: [kpi-breach, kpi-recovered, subject-lost]

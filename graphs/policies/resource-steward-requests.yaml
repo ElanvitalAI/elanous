@@ -1,0 +1,11 @@
+# RESOURCE-STEWARD-REQUEST-DEDUPE — the resource steward's routine request mail (src/resource-opt/steward-live.ts).
+# S: 12-06 04:19Z and 04:21Z the same «[steward] pregate #N on its current head H» went out twice for six PR heads
+#    (#36898 #40474 #40905 #41899 #41927 #41935): a second eln OP ran its own steward, and each steward only remembers
+#    what IT sent (an in-memory set — a restart forgets it too).
+# A: before mailing, the steward reads the mail ledger: the same request (same sender · same PR + same head, or same
+#    judge cell) inside the window below is not sent again. Read by src/resource-opt/steward-live.ts; change it here.
+schema: 1
+# A pregate request for one PR head is not repeated within this many minutes (a new head is a new request).
+pregate_same_head_window_min: 120
+# A judge request for one cell is not repeated within this many minutes.
+judge_same_cell_window_min: 60

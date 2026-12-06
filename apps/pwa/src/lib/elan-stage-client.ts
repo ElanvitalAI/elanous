@@ -24,6 +24,27 @@ export function organForChat(organs: readonly OrganSummary[], project: string | 
   return organs.filter((o) => o.project === project && !o.dissolved).sort((a, b) => ((a.lastAt ?? '') < (b.lastAt ?? '') ? 1 : -1))[0] ?? null;
 }
 
+/**
+ * DESKTOP-SIDE-PANEL-WORK — organ starts and ends seen on the organs list (the real organ-event@1 store), for the desktop's side
+ * panel. `seen` = organ → dissolved on the last read (null = the first read: everything already there is the past, not a start).
+ * started = an organ that appears not dissolved, or comes back from dissolved (a new gen) · dissolved = one seen live, now ended.
+ * Why the list and not only the bloom: the stage blooms only for its own project's organ, and a chat with no project (the first
+ * screen's «What do you want to do?» opens one) never bloomed at all — so the side panel never heard «live» (대표 12-06 18:0x).
+ */
+export function organMoves(seen: ReadonlyMap<string, boolean> | null, organs: readonly OrganSummary[]): { started: string[]; dissolved: string[]; seen: Map<string, boolean> } {
+  const next = new Map<string, boolean>();
+  const started: string[] = [];
+  const dissolved: string[] = [];
+  for (const o of organs) {
+    next.set(o.organ, o.dissolved);
+    if (!seen) continue;
+    const was = seen.get(o.organ);
+    if (!o.dissolved && (was === undefined || was === true)) started.push(o.organ);
+    else if (o.dissolved && was === false) dissolved.push(o.organ);
+  }
+  return { started, dissolved, seen: next };
+}
+
 export type StageKey = { kind: 'focus'; index: number } | { kind: 'toggle' } | null;
 
 /** Pure: ⌘1…⌘9 (Ctrl on Windows/Linux) focus a tile (1 = captain) · ⌘⇧T folds/unfolds the stage. */

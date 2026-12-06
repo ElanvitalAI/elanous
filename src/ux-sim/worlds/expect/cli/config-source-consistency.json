@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/CLI-CHAT-AGENT-ASK-CONFIG-DRIFT": {
+      "expect": "green",
+      "reason": "The three registered CLI actions pass the selected provider, model, and tool deny list to the turn.",
+      "greenSince": "2026-12-06 CLI-CHAT-AGENT-ASK-CONFIG-DRIFT"
+    }
+  }
+}

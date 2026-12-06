@@ -1,0 +1,18 @@
+# DESKTOP-PROJECT-CONTEXT (대표 12-06 19:0x «프로젝트 기능도 완성하고, 그 프로젝트 안에 맥락 자료를 넣어 두고») — what a project's
+# context is: its instruction files, its context folder and the pinned knowledge files. Every chat turn and every Elan organ that
+# works in the project reads it through ONE receptor (src/project/project-context.ts) and leaves «Read: <file>» evidence rows.
+# Numbers and names live here, nowhere else. Loader: parseProjectContextPolicy (a bad value fails closed).
+version: 1
+project_context:
+  # Instruction files read whole on every turn (paths relative to the project folder, in this order; a missing one is skipped).
+  instruction_files:
+    - AGENTS.md
+    - CLAUDE.md
+    - CONTEXT-INDEX.md
+    - context/CONTEXT-INDEX.md
+  # The project's context folder (relative). It is registered as project knowledge automatically: its files are retrieved per turn.
+  context_folder: context
+  # Characters at most from one instruction file (the rest is cut with a marker).
+  max_instruction_chars: 12000
+  # Evidence rows kept per project (<config>/projects/<id>/context-reads.jsonl) — the oldest are dropped past this.
+  max_read_rows: 500

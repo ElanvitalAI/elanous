@@ -2,14 +2,24 @@
 schema: 1
 world: worker
 scenarios:
+  - { id: CHILD-HARNESS-TOOLCAP-STILL-TURN1, module: src/ux-sim/sim-world/worker/child-harness-toolcap.ts }
   - { id: WORKER-STALL, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-DEATH, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-APPROVAL, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-CLI-APPROVAL, module: src/ux-sim/sim-world/worker/cli-worker-approval.ts }
   - { id: WORKER-REORDER, module: src/ux-sim/sim-world/worker/scenarios.ts }
+  - { id: STOP-FROM-TUI, module: src/ux-sim/sim-world/worker/one-stop-door.ts }
+  - { id: STOP-FROM-ELS, module: src/ux-sim/sim-world/worker/one-stop-door.ts }
+  - { id: STOP-FROM-TELEGRAM, module: src/ux-sim/sim-world/worker/one-stop-door.ts }
+  - { id: STOP-ALREADY-FINISHED, module: src/ux-sim/sim-world/worker/one-stop-door.ts }
   - { id: WORKER-FLOOD, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-MIXED, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-BINDINGS, module: src/ux-sim/sim-world/worker/scenarios.ts }
+  - { id: ONE-KILL-IGNORES-TERM, module: src/ux-sim/sim-world/worker/one-kill.ts }
+  - { id: ONE-KILL-GRANDCHILD, module: src/ux-sim/sim-world/worker/one-kill.ts }
+  - { id: ONE-KILL-ALREADY-DEAD, module: src/ux-sim/sim-world/worker/one-kill.ts }
+  - { id: ONE-KILL-WINDOWS, module: src/ux-sim/sim-world/worker/one-kill.ts }
+  - { id: ONE-KILL-POLICY, module: src/ux-sim/sim-world/worker/one-kill.ts }
   - { id: WORKER-WIRE-ACCEPT, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: WORKER-WIRE-REJECT, module: src/ux-sim/sim-world/worker/scenarios.ts }
   - { id: KIT-AUDIT-APPEND, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
@@ -30,6 +40,7 @@ scenarios:
   - { id: MAP-REDUCE-SHARD-FAILS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-DUPLICATE, module: src/ux-sim/sim-world/worker/map-reduce.ts }
   - { id: MAP-REDUCE-CANCEL, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: REMOTE-CHILD-TEST-UNIVERSE-5, module: src/ux-sim/sim-world/worker/remote-map-reduce.ts }
   - { id: RTU-SAME-SHA, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-SHA-FETCH, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-DIRTY-PATCH, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
@@ -44,6 +55,10 @@ scenarios:
   - { id: DECOMPOSE-INDIVISIBLE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-BOARD-UNREGISTERED, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-SUBCELL-FAILS-TWICE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-NEW-FILE-GOAL-LAUNCHES, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-SMALL-SKIPS, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-BIG-NEW-FILES-SPLIT, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-BATCH-SIXTEEN, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: FLEET-POOL-60-MIXED, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
   - { id: FLEET-POOL-ACCOUNT-PACING, module: src/ux-sim/sim-world/worker/fleet-pool.ts }
   - { id: FLEET-POOL-PARENT-CONTEXT, module: src/ux-sim/sim-world/worker/fleet-pool.ts }

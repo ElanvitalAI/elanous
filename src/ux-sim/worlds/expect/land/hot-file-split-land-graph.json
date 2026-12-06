@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-LAND-GRAPH-0D9AC6": {
+      "expect": "green",
+      "reason": "The production overlap recorder measures a seven-day drop from 42.15 to 1.8 for synthetic feature pairs after the split.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -186,6 +186,96 @@ function drawRing(ctx: FxCanvas, r: FxRect, t: number, color: string, spread: nu
   ctx.stroke();
 }
 
+/** The item of a handoff: a small document chip (folded corner) with its name. */
+function drawItem(ctx: FxCanvas, p: FxPoint, color: string, label: string, alpha: number): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = '500 11px ui-sans-serif, system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  const w = Math.min(200, ctx.measureText(label).width + 34);
+  const h = 22;
+  glow(ctx, p, 24, color, 0.25);
+  roundRect(ctx, p.x - w / 2, p.y - h / 2, w, h, 6);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = hexA(color, 0.8);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  // the document icon: a sheet with a folded corner
+  const ix = p.x - w / 2 + 7;
+  const iy = p.y - 7;
+  ctx.beginPath();
+  ctx.moveTo(ix, iy); ctx.lineTo(ix + 7, iy); ctx.lineTo(ix + 10, iy + 3); ctx.lineTo(ix + 10, iy + 14); ctx.lineTo(ix, iy + 14); ctx.closePath();
+  ctx.fillStyle = hexA(color, 0.9);
+  ctx.fill();
+  ctx.fillStyle = '#1b1f2e';
+  ctx.fillText(label, ix + 15, p.y, w - 26);
+  ctx.restore();
+}
+
+/** A one-line speech bubble (question · answer · reason) centred on p with a short tail towards `toward`. */
+export function drawBubble(ctx: FxCanvas, p: FxPoint, toward: FxPoint, color: string, label: string, alpha: number, red = false): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = '500 11px ui-sans-serif, system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  const w = Math.min(260, ctx.measureText(label).width + 18);
+  const h = 22;
+  const dx = toward.x - p.x;
+  const dy = toward.y - p.y;
+  const d = Math.hypot(dx, dy) || 1;
+  ctx.beginPath();
+  ctx.moveTo(p.x - 5, p.y);
+  ctx.lineTo(p.x + (dx / d) * (h / 2 + 8), p.y + (dy / d) * (h / 2 + 8));
+  ctx.lineTo(p.x + 5, p.y);
+  ctx.closePath();
+  ctx.fillStyle = red ? '#fff1f0' : '#ffffff';
+  ctx.fill();
+  roundRect(ctx, p.x - w / 2, p.y - h / 2, w, h, 11);
+  ctx.fillStyle = red ? '#fff1f0' : '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = hexA(color, 0.75);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = red ? color : '#1b1f2e';
+  ctx.fillText(label, p.x - w / 2 + 9, p.y, w - 16);
+  ctx.restore();
+}
+
+function strokePath(ctx: FxCanvas, P: [FxPoint, FxPoint, FxPoint, FxPoint], upTo: number, color: string, width: number, dash: number[] = []): void {
+  // The curve drawn from its start to `upTo` (0…1) as short segments (a growing line).
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  const steps = 24;
+  for (let k = 0; k <= steps; k += 1) {
+    const q = bez(...P, (k / steps) * Math.max(0, Math.min(1, upTo)));
+    if (k === 0) ctx.moveTo(q.x, q.y); else ctx.lineTo(q.x, q.y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+function arrowHead(ctx: FxCanvas, tip: FxPoint, from: FxPoint, color: string, size: number): void {
+  const a = Math.atan2(tip.y - from.y, tip.x - from.x);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(tip.x, tip.y);
+  ctx.lineTo(tip.x - size * Math.cos(a - 0.45), tip.y - size * Math.sin(a - 0.45));
+  ctx.lineTo(tip.x - size * Math.cos(a + 0.45), tip.y - size * Math.sin(a + 0.45));
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** The path between two tiles for an interaction (§8a), or a loop over one tile when from === to. */
+export function interactionPath(a: FxRect, b: FxRect | null, bend: number): [FxPoint, FxPoint, FxPoint, FxPoint] {
+  return b ? curve(edge(a, ctr(b)), edge(b, ctr(a)), bend, 1) : pulsePath(a, null, 1);
+}
+
 export function createStageFx(policy: StagePolicy): StageFx {
   const queue: Live[] = [];
   const seen = new Set<number>();
@@ -263,8 +353,104 @@ export function createStageFx(policy: StagePolicy): StageFx {
             const target = e.kind === 'shelf' ? layout.shelf : to;
             if (!from || !target) { ok = false; break; }
             const P = curve(ctr(from), ctr(target), 0.25, e.kind === 'shelf' ? -1 : 1);
+            // assign: one chip per task trails the card (ELAN-STAGE-UX §8 · grammar.assignChipsMax).
+            const chips = Math.min(e.chips ?? 1, policy.grammar.assignChipsMax);
+            for (let j = chips - 1; j >= 1; j -= 1) {
+              const q = bez(...P, Math.max(0, ease(Math.min(1, t)) - j * 0.06));
+              ctx.save();
+              ctx.globalAlpha = t > 0.9 ? Math.max(0, (1 - t) * 10) : 1;
+              roundRect(ctx, q.x - 7, q.y - 5, 14, 10, 4);
+              ctx.fillStyle = hexA(color, 0.85);
+              ctx.fill();
+              ctx.restore();
+            }
             const p = drawCard(ctx, P, t, color, e.label ?? '');
             countBadge(ctx, p, e.count, color);
+            break;
+          }
+          case 'handoff': {
+            // The item flies along a line of particles from the sender to the receiver; the receiver pulses when it lands.
+            if (!from || !to) { ok = false; break; }
+            const self = e.from === e.to;
+            const P = interactionPath(from, self ? null : to, 0.18);
+            const u = ease(Math.min(1, t / 0.85));
+            strokePath(ctx, P, 1, hexA(color, 0.55 * (1 - Math.max(0, t - 0.85) / 0.15)), 2, [2, 6]);
+            for (let k = 1; k <= 8; k += 1) {
+              const q = bez(...P, Math.max(0, u - k * 0.03));
+              ctx.fillStyle = hexA(color, 0.5 * (1 - k / 9));
+              ctx.beginPath();
+              ctx.arc(q.x, q.y, 2.4 * (1 - k / 12), 0, 7);
+              ctx.fill();
+            }
+            drawItem(ctx, bez(...P, u), color, e.label ?? '', t > 0.92 ? Math.max(0, (1 - t) / 0.08) : 1);
+            if (t > 0.8) drawRing(ctx, to, (t - 0.8) / 0.2, color, 10, 3); // the receive pulse
+            break;
+          }
+          case 'question': case 'answer': {
+            // A question: a one-line bubble rides a curve from the asker to the asked. An answer: a solid line grows back.
+            if (!from || !to) { ok = false; break; }
+            const P = interactionPath(from, to, 0.3);
+            const grow = eout(Math.min(1, t * 2));
+            const fade = t > 0.85 ? Math.max(0, (1 - t) / 0.15) : 1;
+            if (e.kind === 'question') strokePath(ctx, P, grow, hexA(color, 0.6 * fade), 1.5, [4, 4]);
+            else strokePath(ctx, P, grow, hexA(color, 0.85 * fade), 2.2);
+            const mid = bez(...P, 0.5);
+            if (grow > 0.5) drawBubble(ctx, { x: mid.x, y: mid.y - 16 }, mid, color, `${e.kind === 'question' ? '?' : '↩'} ${e.label ?? ''}`, fade);
+            break;
+          }
+          case 'reject': {
+            // The red return arrow from the reviewer to the maker, with the one-line reason on it.
+            if (!from || !to) { ok = false; break; }
+            const P = interactionPath(from, to, -0.25);
+            // the arrow reaches the maker at half its duration — the maker's tile shakes then (ElanStage tileMotions)
+            const grow = eout(Math.min(1, t * 2));
+            const fade = t > 0.85 ? Math.max(0, (1 - t) / 0.15) : 1;
+            strokePath(ctx, P, grow, hexA(color, 0.9 * fade), 2.6);
+            const tip = bez(...P, grow);
+            ctx.save();
+            ctx.globalAlpha = fade;
+            arrowHead(ctx, tip, bez(...P, Math.max(0, grow - 0.06)), color, 11);
+            ctx.restore();
+            const mid = bez(...P, 0.5);
+            if (grow > 0.4) drawBubble(ctx, { x: mid.x, y: mid.y + 18 }, mid, color, `✗ ${e.label ?? ''}`, fade, true);
+            break;
+          }
+          case 'wait': {
+            // A dependency: a dashed line draws in from the waiting Elan to the one it waits on (it then stands — ElanStage).
+            if (!from || !to) { ok = false; break; }
+            const P = interactionPath(from, to, 0.12);
+            strokePath(ctx, P, eout(Math.min(1, t * 1.4)), hexA(color, 0.8), 1.8, [6, 5]);
+            break;
+          }
+          case 'signal': {
+            // Radial lines from the sender to every live Elan, with the signal's name on a chip at the sender.
+            if (!from) { ok = false; break; }
+            const c = ctr(from);
+            const grow = eout(Math.min(1, t * 1.8));
+            const fade = t > 0.8 ? Math.max(0, (1 - t) / 0.2) : 1;
+            for (const id of e.ids ?? []) {
+              const r = layout.tile(id);
+              if (!r) continue;
+              const a = edge(from, ctr(r));
+              const b = edge(r, c);
+              strokePath(ctx, [a, a, b, b], grow, hexA(color, 0.6 * fade), 1.6);
+              if (grow >= 1) glow(ctx, b, 12, color, 0.4 * fade);
+            }
+            drawBubble(ctx, { x: c.x, y: from.y - 14 }, { x: c.x, y: from.y + 10 }, color, `◉ ${e.label ?? 'signal'}`, fade);
+            break;
+          }
+          case 'decision': {
+            // The captain's decision card rises over its tile (red while a failed check is open — its send-back follows).
+            if (!to) { ok = false; break; }
+            const x = to.x + to.w / 2;
+            const P: [FxPoint, FxPoint, FxPoint, FxPoint] = [{ x, y: to.y + 44 }, { x, y: to.y + 36 }, { x, y: to.y + 28 }, { x, y: to.y + 20 }];
+            const p = drawCard(ctx, P, Math.min(1, t * 2), color, `Decision · ${e.label ?? ''}`);
+            if (e.red) drawRing(ctx, { x: p.x - 4, y: p.y - 4, w: 8, h: 8 }, t, color, 18, 2);
+            break;
+          }
+          case 'shake': {
+            // The maker's tile itself shakes (components/chat/ElanStage.tsx · Web Animations); the canvas has nothing to draw.
+            if (!to) ok = false;
             break;
           }
           case 'ripple': {

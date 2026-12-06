@@ -1,0 +1,100 @@
+'use client';
+
+// DESKTOP-NEW-PROJECT (대표 12-06 16:5x · DESKTOP-SHELL-REDESIGN §5g) — «+ New project»: one control, two ways in.
+//   · Open a folder…  — the desktop shell's native picker (an existing folder; the same folder twice = the same project)
+//   · Name only       — the daemon makes the folder under the policy's place (graphs/policies/desktop-new-project.yaml)
+// Then the page switches to the project with a fresh chat (its New terminal / agent picker is right there).
+// Rules: lib/new-project.ts · src/maturity/desktop-new-project.ts.
+import { useState } from 'react';
+import { FolderOpen, FolderPlus, Plus } from 'lucide-react';
+import { useDaemon } from '@/components/providers/DaemonProvider';
+import { generateSessionId } from '@/lib/daemon-session';
+import { pickFolderFromShell } from '@/lib/desktop-utilities';
+import {
+  createProjectByName,
+  DESKTOP_NEW_PROJECT,
+  NEW_PROJECT_FOLDER_KEY,
+  openFolderAsProject,
+  openPickedFolder,
+  startInProject,
+  type NewProjectOutcome,
+} from '@/lib/new-project';
+
+/** `onProject` (COPILOT-ABSORB goal entry) = hand the project back instead of opening its chat. */
+export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProject }: { desktop: boolean; variant?: 'sidebar' | 'inline'; onDone?: () => void; onProject?: (project: { id: string; name: string; primaryFolder?: string }) => void }) {
+  const { client } = useDaemon();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ message: string; existingPath?: string } | null>(null);
+
+  const finish = async (outcome: NewProjectOutcome) => {
+    if (!outcome.ok) { setError({ message: outcome.message, ...(outcome.existingPath ? { existingPath: outcome.existingPath } : {}) }); return; }
+    let storage: Storage | null = null;
+    try { storage = window.localStorage; } catch { storage = null; }
+    onDone?.();
+    if (onProject) { setOpen(false); onProject(outcome.project); return; }
+    await startInProject(client, outcome.project, { storage, newSessionId: generateSessionId, go: (url) => window.location.assign(url) });
+  };
+  const run = async (work: () => Promise<NewProjectOutcome | null>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await work();
+      if (outcome) await finish(outcome); // null = the person cancelled the picker: nothing happens, nothing is said
+    } finally { setBusy(false); }
+  };
+  const pickFolder = () => run(() => openPickedFolder(client, () => pickFolderFromShell(NEW_PROJECT_FOLDER_KEY)));
+  const createByName = () => run(() => createProjectByName(client, name));
+  const close = () => { setOpen(false); setName(''); setError(null); };
+
+  const trigger = variant === 'inline'
+    ? 'inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-muted'
+    : 'flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted';
+  return (
+    <div className={variant === 'inline' ? 'relative inline-block' : 'relative'} data-elanous-new-project>
+      <button type="button" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} className={trigger}
+        title="New project — open a folder, or type a name and Elanous makes the folder">
+        <Plus className="h-4 w-4" aria-hidden="true" /> New project
+      </button>
+      {open && (
+        <div role="dialog" aria-label="New project" data-elanous-new-project-panel
+          className={`z-20 mt-1 space-y-2 rounded-lg border border-border bg-popover p-3 text-sm shadow-md ${variant === 'inline' ? 'absolute left-0 w-80' : ''}`}
+          onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); } }}>
+          {desktop && (
+            <button type="button" disabled={busy} onClick={() => void pickFolder()} data-elanous-new-project-open-folder
+              className="flex w-full items-center gap-2 rounded-md border border-border px-2 py-1.5 text-left hover:bg-muted disabled:opacity-50">
+              <FolderOpen className="h-4 w-4 shrink-0" aria-hidden="true" /> Open a folder…
+            </button>
+          )}
+          <form className="space-y-1" onSubmit={(event) => { event.preventDefault(); void createByName(); }}>
+            <label className="block text-xs text-muted-foreground" htmlFor="elanous-new-project-name">
+              {desktop ? 'Or start a new folder — just type a name' : 'Project name'}
+            </label>
+            <div className="flex gap-1.5">
+              <input id="elanous-new-project-name" autoFocus value={name} maxLength={DESKTOP_NEW_PROJECT.nameMax} placeholder="e.g. Shop website"
+                onChange={(event) => setName(event.target.value)} data-elanous-new-project-name
+                className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1" />
+              <button type="submit" disabled={busy || !name.trim()} data-elanous-new-project-create
+                className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-50">
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" /> Create
+              </button>
+            </div>
+            <p className="text-[11px] text-muted-foreground">Made in the «{DESKTOP_NEW_PROJECT.parent.split('/').join(' › ')}» folder of your projects place (your home folder unless set otherwise)</p>
+          </form>
+          {error && (
+            <div role="alert" className="space-y-1 text-xs text-rose-600" data-elanous-new-project-error>
+              <p>{error.message}</p>
+              {error.existingPath && (
+                <button type="button" disabled={busy} onClick={() => void run(() => openFolderAsProject(client, error.existingPath!))}
+                  className="rounded border border-border px-2 py-0.5 text-foreground hover:bg-muted">Open it</button>
+              )}
+            </div>
+          )}
+          <button type="button" onClick={close} className="text-xs text-muted-foreground hover:text-foreground">Cancel</button>
+        </div>
+      )}
+    </div>
+  );
+}

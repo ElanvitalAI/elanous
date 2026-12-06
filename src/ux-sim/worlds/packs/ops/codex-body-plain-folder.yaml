@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CODEX-BODY-PLAIN-FOLDER
+    module: src/ux-sim/sim-world/ops/codex-body-plain-folder.ts

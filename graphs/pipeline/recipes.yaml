@@ -1,0 +1,2 @@
+# Command recipes for graphs/pipeline/*.yaml — none: every node is an in-process handler (src/kit/pipeline-check/run.ts).
+{}

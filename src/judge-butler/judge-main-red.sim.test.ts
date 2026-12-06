@@ -85,6 +85,67 @@ describe('② main red the same way is no gap', () => {
     expect(gap([...red, ...runs(`main-${M1.slice(0, 12)}`, 'w', 'SCN-A', () => 'regression', () => 'other-reason')], () => true)).toBe(why);
     expect(gap([...red, ...runs(`main-${M1.slice(0, 12)}`, 'w', 'SCN-A', e => (e === 'graph' ? 'pass' : 'regression'), () => 'not-mirror-before')], () => true)).toBe(why);
   });
+  // SIM-RECEIPT-INFRA-ERROR-BLOCKS-SIGN: a runner failure (sandbox-failed · device not registered · recorder write failed) is verdict
+  // infra-error with observedReason null on both sides — the old rule read that as «same red as main». Not measured ≠ red the same way.
+  test('infra-error on the PR and on main (both reason null, even different causes) is never main red → still the gap', () => {
+    const infra = (prefix: string) => runs(prefix, 'w', 'SCN-A', () => 'infra-error', () => null);
+    const r = assessSimEvidence({ cellId: 'C', criterion: 'SCN-A', e4Line: null, prs }, { summaries: [...infra(`2-${H2.slice(0, 12)}`), ...infra(`main-${M0.slice(0, 12)}`)], index, policy, mainIndependent: () => true });
+    expect(r.need).toBe('missing');
+    // TC #299075: infrastructure failure is unmeasured, not a product regression.
+    expect(r.need === 'missing' && r.why).toBe('시뮬 인프라 오류(측정 없음) — 장면 SCN-A 인프라 오류 10 (infra-error@legacy·s1 infra-error@graph·s1 infra-error@legacy·s2) — 측정 없음 · 회귀 아님');
+    expect(r.need === 'missing' && r.infra).toEqual({ scenes: ['SCN-A'], records: 10 });
+    // a registered xfail on the same scene still is main red (only infra-error lost the free pass)
+    const x = assessSimEvidence({ cellId: 'C', criterion: 'SCN-A', e4Line: null, prs }, { summaries: runs(`2-${H2.slice(0, 12)}`, 'w', 'SCN-A', () => 'xfail', () => 'r'), index, policy });
+    expect(x.need).toBe('met');
+    // even a policy that lists infra-error as known red cannot launder it
+    const lax = { ...policy, mainRed: { ...policy.mainRed, knownRedVerdicts: ['xfail', 'infra-error'] } };
+    const l = assessSimEvidence({ cellId: 'C', criterion: 'SCN-A', e4Line: null, prs }, { summaries: infra(`2-${H2.slice(0, 12)}`), index, policy: lax });
+    expect(l.need).toBe('missing');
+  });
+  test('infra-only blocks signing and mixed results preserve the measured regression gap', () => {
+    const assess = (verdict: (e: Engine, s: number) => string) => assessSimEvidence(
+      { cellId: 'C', criterion: 'SCN-A', e4Line: null, prs },
+      { summaries: runs(`2-${H2.slice(0, 12)}`, 'w', 'SCN-A', verdict, () => null), index, policy },
+    );
+    const infra = assess(() => 'infra-error');
+    expect(infra.need).toBe('missing');
+    if (infra.need === 'missing') { expect(infra.why).toContain('인프라 오류 10'); expect(infra.why).not.toContain('regression'); expect(infra.infra).toEqual({ scenes: ['SCN-A'], records: 10 }); }
+    const mixed = assess((e, s) => s === 1 ? (e === 'legacy' ? 'infra-error' : 'regression') : 'pass');
+    expect(mixed.need).toBe('missing');
+    if (mixed.need === 'missing') { expect(mixed.why).toBe('시뮬 영수 미충족 — 장면 SCN-A regression 1 (regression@graph·s1)'); expect(mixed.infra).toBeUndefined(); }
+    expect(assess(() => 'pass').need).toBe('met');
+    const mainRedPlusOneInfra = assess((e, s) => e === 'legacy' && s === 1 ? 'infra-error' : 'xfail');
+    expect(mainRedPlusOneInfra.need).toBe('missing');
+    if (mainRedPlusOneInfra.need === 'missing') {
+      expect(mainRedPlusOneInfra.infra).toEqual({ scenes: ['SCN-A'], records: 1 });
+      expect(mainRedPlusOneInfra.why).not.toContain('main red');
+    }
+  });
+  test('known-red and passing measurements each clear the infra gap once the failed slot is retried', () => {
+    for (const verdict of ['xfail', 'pass']) {
+      const prefix = `2-${H2.slice(0, 12)}`;
+      const initial = runs(prefix, 'w', 'SCN-A', (engine, seed) => engine === 'graph' && seed === 1 ? 'infra-error' : verdict, () => null);
+      const input = { cellId: 'C', criterion: 'SCN-A', e4Line: null, prs };
+      const gap = assessSimEvidence(input, { summaries: initial, index, policy });
+      expect(gap.need === 'missing' && gap.infra).toEqual({ scenes: ['SCN-A'], records: 1 });
+      const retry = { runId: `${prefix}-retry`, summary: { scenarios: [rec('w', 'SCN-A', 'graph', 1, verdict, null)] } } as SimSummaryIn;
+      expect(assessSimEvidence(input, { summaries: [...initial, retry], index, policy }).need).toBe('met');
+    }
+  });
+  for (const seed of [1, 5]) for (const engine of ['legacy', 'graph'] as const) for (const main of [false, true]) {
+    test(`infra and regression at seed ${seed} ${engine} · main ${main}`, () => {
+      const other = engine === 'legacy' ? 'graph' : 'legacy';
+      const prRuns = runs(`2-${H2.slice(0, 12)}`, 'w', 'SCN-A', (e, s) => s === seed ? (e === engine ? 'infra-error' : 'regression') : 'pass', () => null);
+      const baseline = main ? runs(`main-${M0.slice(0, 12)}`, 'w', 'SCN-A', () => 'infra-error', () => null) : [];
+      const r = assessSimEvidence({ cellId: 'C', criterion: 'SCN-A', e4Line: null, prs }, { summaries: [...prRuns, ...baseline], index, policy, mainIndependent: () => true });
+      expect(r.need).toBe('missing');
+      if (r.need === 'missing') {
+        expect(r.why).toBe(`시뮬 영수 미충족 — 장면 SCN-A regression 1 (regression@${other}·s${seed})`);
+        expect(r.infra).toBeUndefined();
+        expect(r.runs?.scenes).toEqual([{ world: 'w', scene: 'SCN-A' }]);
+      }
+    });
+  }
 });
 
 describe('③ a sim world summary in a PR comment', () => {

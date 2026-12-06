@@ -245,8 +245,9 @@ export function registerResCommands(program: Command): void {
     .option('--ttl <dur>', 'lease length: 4h · 90m', '4h').option('--budget <usd>', 'stop when spend reaches this (USD)')
     .option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP').option('--root <dir>', 'state root (tests)')
     .action(async (host: string, opts: { reason: string; ttl: string; budget?: string; requester: string; root?: string }) => {
-      const { requestLease, BURST_HOSTS } = await import('../res-graphs/burst.js');
-      if (!(BURST_HOSTS as readonly string[]).includes(host)) throw new Error(`host must be one of ${BURST_HOSTS.join(' ')}`);
+      const { requestLease, burstPoolHosts } = await import('../res-graphs/burst.js');
+      const pool = burstPoolHosts();
+      if (!pool.includes(host)) throw new Error(`host must be a registry burst host (role burst · active): ${pool.join(' ') || 'none registered'}`);
       const l = requestLease(await leaseRoot(opts), { host, ttlMin: parseTtl(opts.ttl), budgetUsd: opts.budget === undefined ? null : Number(opts.budget),
         reason: opts.reason, requester: opts.requester }, new Date());
       console.log(`lease ${l.id} requested · ${l.host} ttl ${l.ttlMin}m — res-burst-lease activates it on the next trigger tick`);

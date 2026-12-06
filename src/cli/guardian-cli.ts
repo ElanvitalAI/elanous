@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import type { GuardianPlan } from '../domains/guardian-tick.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { writeStdoutJson } from './stdout-json.js';
+import { registerHostChangeCommands } from '../resource-ledger/host-change-cli.js';
 
 // Domain modules (schedules.db · schedule-runner → node-cron) load lazily inside the actions,
 // so registering `guardian` adds no static dependency to the CLI boot path.
@@ -78,6 +79,10 @@ export function registerGuardianCommands(program: Command): void {
         await writeStdoutJson(JSON.stringify(result, null, 2) + '\n');
       } finally { db.close(); }
     });
+  // HOST-CHANGE-RECORD (대표 12-06 18:0x): machine changes in the guardian's namespace — the same actions as `eln world host record ·
+  // changes · react · reconcile` (src/resource-ledger/host-change-cli.ts · its domain modules load lazily inside each action).
+  const vm = guardian.command('vm').description('Machine change ledger: record (any machine · any person/agent) · changes · react · reconcile');
+  registerHostChangeCommands(vm, { reconcile: true });
   guardian.command('compare').description('하루의 예정 발화와 기록된 실제 발화 비교')
     .requiredOption('--day <YYYY-MM-DD>', '비교할 달력 날짜')
     .option('--json', 'JSON 출력')

@@ -13,6 +13,7 @@
  * frame protocol so the / page keeps working unchanged.
  */
 
+import { SPACE_HOME_PATH } from '../../../../src/nexus/members/space-home-contract';
 import { reportAuthRequired } from './auth-required';
 import { buildAcpWsUrl, buildVoiceWsUrl, surfaceForwards, type DaemonConfig } from './daemon-config';
 import { debugLog } from './debug';
@@ -438,7 +439,8 @@ export class DaemonClient {
       ...init,
       headers: { ...this.authHeaders(), ...(init?.headers ?? {}) },
     });
-    if (res.status === 401) reportAuthRequired(path);
+    // Space Home handles an absent member session with its Personal Space fallback.
+    if (res.status === 401 && path !== SPACE_HOME_PATH) reportAuthRequired(path);
     return res;
   }
 

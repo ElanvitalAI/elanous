@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { psProcessStartMs } from '../harness/harness-stop.js';
 import { createBody, type WatchersCheckDeps } from '../loop-agent/bodies/watchers-check.js';
-import { finishLaunch, launchAlive, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, pinRoot, runLaunchChild, stopLaunch, triggerLagRows,
+import { finishLaunch, launchAlive, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, pinRoot, runLaunchChild, runTimeoutSec, stopLaunch, triggerLagRows,
   type LaunchRow, type RunTimeoutPolicy } from './trigger-launch.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type TickEvent, type TriggerDecl, type TriggerLauncher,
   type TriggerTickDeps } from './trigger-registry.js';
@@ -52,6 +52,16 @@ test('shipped pack: run_timeout block reads default 1200 s · land-graph 2700 s 
   expect([p.defaultSec, p.perGraph['land-graph'], p.perGraph['gate-desk'], p.lagWarnSec, p.deferSec]).toEqual([1200, 2700, 300, 120, 30]);
   expect(() => parseRunTimeoutPolicy('version: 1\nrun_timeout: { default_sec: 0, lag_warn_sec: 1, defer_sec: 1 }\n')).toThrow('run_timeout.default_sec must be a positive number');
   expect(() => parseRunTimeoutPolicy('version: 1\n')).toThrow('run_timeout block is required');
+});
+
+test('run cap follows the graph\'s own goal deadline: per_graph listed wins · unlisted deadline 70 → 4200 s · unlisted deadline 5 → default 1200 s (TRIGGER-RUN-CAP-DEADLINE)', () => {
+  const p = loadRunTimeoutPolicy();
+  expect(runTimeoutSec(p, 'gate-desk', 70)).toBe(300);
+  expect(runTimeoutSec(p, 'land-graph', 90)).toBe(2700);
+  expect(runTimeoutSec(p, 'landing-heal', 70)).toBe(4200);
+  expect(runTimeoutSec(p, 'pr-triage', 5)).toBe(1200);
+  expect(runTimeoutSec(p, 'pr-triage')).toBe(1200);
+  expect(runTimeoutSec(p, 'pr-triage', Number.NaN)).toBe(1200);
 });
 
 test('pinRoot: a symlinked install resolves to versions/<sha>; a dangling link (rail swap mid-flight) is null, never a throw', () => {

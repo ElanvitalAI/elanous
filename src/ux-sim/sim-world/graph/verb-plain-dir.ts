@@ -75,11 +75,11 @@ export async function verbPlainDir(): Promise<R> {
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 }
 
-async function verifyUnit(name: string, handoffIn: string | null, f: ReturnType<typeof folder>, reviewerCalls: { n: number }) {
+async function verifyUnit(name: string, handoffIn: string | null, f: ReturnType<typeof folder>, reviewerCalls: { n: number }, handoffRef?: unknown) {
   const brain: PlainBrain = async () => { reviewerCalls.n += 1; return { ok: true, reply: '{"verdict":"pass","must-fix":[],"summary":"x"}' }; };
   const seen: string[] = [];
   const run = await runGraph(join(REPO, 'graphs/units/verbs/verify.yaml'), {
-    input: { ask: `Check the ${name} brief`, context: { workdir: f.workdir, artifacts: f.artifacts, ...(handoffIn ? { handoff_in: handoffIn } : {}) }, prior: {} },
+    input: { ask: `Check the ${name} brief`, context: { workdir: f.workdir, artifacts: f.artifacts, ...(handoffIn ? { handoff_in: handoffIn, handoff_ref: handoffRef } : {}) }, prior: {} },
     deps: { root: f.state, runBash: recipes(brain, seen) },
   });
   const done = run.nodes.map((n) => { try { return JSON.parse(String(n.output).trim().split('\n').at(-1) ?? '') as Record<string, unknown>; } catch { return {}; } });
@@ -106,9 +106,10 @@ export async function verbPlainDirChanged(): Promise<R> {
     const maker = unit.nodes.find((n) => n.kind === 'agent')!.node_id;
     const ctx: PlainContext = { graphId: unit.graph_id, runId: 'sim', nodeId: maker, input: { ask: 'x', context: { workdir: f.workdir, artifacts: f.artifacts } }, outputs: {} };
     const made = await plainDraft(ctx, 'Write it', { brain: async (_p, cwd) => { writeFileSync(join(cwd, 'notes.md'), '# Notes\n'); return { ok: true, reply: 'ok' }; } });
-    const manifest = String((made.evidence as Record<string, unknown>).handoff);
+    const evidence = made.evidence as Record<string, unknown>;
+    const manifest = String(evidence.handoff);
     appendFileSync(join(manifest, '..', 'files', 'notes.md'), 'edited after handover\n');
-    const v = await verifyUnit('changed', manifest, f, calls);
+    const v = await verifyUnit('changed', manifest, f, calls, evidence.handoff_ref);
     const observed = { made: made.outcome, ...v, reviewerCalls: calls.n, contract: loadHeteroBodyContract().salvage.partialOutcome };
     if (v.path.at(-1) !== 'rework' || !v.gateLog.includes('notes.md') || !v.gateLog.includes('changed')) return { ok: false, reason: `a changed handoff was not sent back: ${v.path.join('>')} ${v.gateLog}`, observed };
     if (calls.n) return { ok: false, reason: 'the reviewer was asked on a changed handoff', observed };

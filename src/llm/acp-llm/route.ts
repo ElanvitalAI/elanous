@@ -60,6 +60,17 @@ function lazyProvider(backend: AcpLlmBackendId, ref: string): LLMProvider {
 
 /** The provider for an ACP model ref, or null when `model` is not one (`agy:gemini-4-neon-high` · `claude:claude-opus-5-5` · `agy:`). */
 export function acpLlmProviderForModel(model: string | undefined): LLMProvider | null {
+  // HQ-ACP-RELAY — `hq:<backend>` = this capsule's brain is HQ's session for that backend (tools still run here). Same rule as an
+  //   ACP ref: the ref is the route, whatever provider the session names (the relay client falls back by itself).
+  if (typeof model === 'string' && /^hq:[a-z][a-z0-9-]{0,31}$/.test(model)) {
+    let relay = cache.get(model);
+    if (!relay) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      relay = (require('../brain-relay/client.js') as typeof import('../brain-relay/client.js')).makeHqRelayProvider(model.slice(3));
+      cache.set(model, relay);
+    }
+    return relay;
+  }
   const ref = parseAcpModelRef(model);
   if (!ref) return null;
   const key = `${ref.backend}:${ref.model ?? ''}`;

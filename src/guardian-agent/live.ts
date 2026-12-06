@@ -10,6 +10,7 @@ import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView, type HandIn } from './body.js';
 import { probeHost, type HostProbe } from './hosts.js';
 import { pulseProbeHosts, resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
+import { reachableForSweep } from '../kit/resource-facts/route.js';
 import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
 export const routePath = (stateRoot: string): string => join(stateRoot, 'res', 'route.json');
@@ -25,15 +26,19 @@ export function readRoute(stateRoot: string = effectiveInstanceRoot(), nowMs = D
 
 export interface GuardianLive { readonly view: GuardianView; readonly ports: GuardianPorts; readonly store: MsgStore; readonly stateRoot: string; close(): void }
 
-export function guardianLive(now: Date = new Date()): GuardianLive {
+/** `pulseProbes` = the probes the pulse already took this tick (GUARDIAN-PULSE-BUDGET: reused, not re-probed · their unreachable
+ *  hosts are never ssh'd by the sanitize sweep) · absent = probe here (the `tick` door). */
+export function guardianLive(now: Date = new Date(), pulseProbes?: readonly HostProbe[]): GuardianLive {
   const stateRoot = effectiveInstanceRoot();
   const me = hostname().split('.')[0]!.toLowerCase();
   // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
   const facts = resourceFacts().hosts;
-  const probes: HostProbe[] = pulseProbeHosts(facts).map(h => probeHost(h));
+  const probes: HostProbe[] = pulseProbes ? [...pulseProbes] : pulseProbeHosts(facts).map(h => probeHost(h));
   const procs = new Map<string, readonly Proc[] | null>();
   const registry = new Map<string, readonly Registration[]>();
-  for (const h of sanitizeHosts(facts)) {
+  const sweep = reachableForSweep(sanitizeHosts(facts), probes);
+  for (const h of sweep.skipped) procs.set(h, null); // unreachable this pulse = unknown (never «no orphans»)
+  for (const h of sweep.hosts) {
     procs.set(h, listProcs(h));
     registry.set(h, h === me ? readLocalRegistry(stateRoot) : remoteRegistry(h));
   }

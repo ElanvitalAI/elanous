@@ -1,0 +1,35 @@
+# Providers bind registered tool IDs to quote, start, poll, cancel and gallery actions.
+# Templates resolve against $.input, $.jobId and $.assetId. Result paths use $.field.
+# A provider can declare statuses to translate its job states, mediaHosts to permit
+# specific HTTPS asset hosts, and topUpUrl to link to its own credits page.
+approvalCredits: 45
+pollMs: 1500
+timeoutMs: 1200000
+requestTimeoutMs: 30000
+jobDirectory: creative-widgets
+assetDirectory: assets
+providers:
+  preview:
+    mode: thumbnail
+    start: {tool: preview.start, args: {prompt: $.input.prompt, model: $.input.model}}
+    quote:
+      tool: preview.quote
+      args: {model: $.input.model}
+      estimate: $.estimated
+      balance: $.balance
+    poll: {tool: preview.poll, args: {id: $.jobId, started: $.started}}
+    job: {id: $.id, status: $.status, queue: $.queue, progress: $.progress, credits: $.credits}
+    media: {items: $.results, id: $.id, url: $.url, type: $.type}
+    cancel: {tool: preview.cancel, args: {id: $.jobId}}
+    actions:
+      variant: {tool: preview.start, args: {prompt: $.input.prompt, model: $.input.model, variant: $.assetId}}
+      upscale: {tool: preview.start, args: {prompt: $.input.prompt, model: $.input.model, upscale: $.assetId}}
+      regenerate: {tool: preview.start, args: {prompt: $.input.prompt, model: $.input.model, regenerate: $.jobId}}
+      rerun: {tool: preview.start, args: {prompt: $.input.prompt, model: $.input.model}}
+    preview:
+      queueMs: 1500
+      runMs: 4500
+      costs: {default: 4, batch: 45, unavailable: 120}
+      balance: 100
+      actualCredits: 3
+      imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII='

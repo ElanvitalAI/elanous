@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR": {
+      "expect": "green",
+      "reason": "The agent previews a target in a closed shadow root, pauses for confirmation, and hands off without leaving the cursor visible.",
+      "greenSince": "2026-12-05"
+    }
+  }
+}

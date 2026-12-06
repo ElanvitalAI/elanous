@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENT-MARKET-SERVE
+    module: src/ux-sim/sim-world/enterprise/ent-market-serve.ts

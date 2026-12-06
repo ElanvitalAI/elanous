@@ -1,0 +1,18 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: lab-sheet-maker
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "실습 과제마다 한 행(번호·직무·과제·도구·분·완성 기준). 실습 분 합계는 단위 목표가 준 실습 비중을 따른다."
+recipes:
+  - id: make-artifact
+    when: ["실습 시트 작성"]
+    steps: ["단위 목표의 강의 사실 확인", "lab.sheet (sheet, facts: lecture_date, duration_min, participants, exercise_count) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1", envelopes: true }
+examples: []

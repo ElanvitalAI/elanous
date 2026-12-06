@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ROOMS-AUTHZ-REVIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-06 (ROOMS-AUTHZ-REVIEW)",
+      "reason": "Post-landing review of Rooms #42319 enforces --as operator-only, 404 across cross-org/suspended/DM rooms, policy-scoped agent invites with fixed DM participants, and rate/dup plus 2- and 3-agent ping-pong stops."
+    }
+  }
+}

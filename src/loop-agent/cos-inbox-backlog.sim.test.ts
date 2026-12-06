@@ -254,12 +254,12 @@ test('COS backlog (420 mixed rows) drains to <=50 via runOwnInboxPass, writes ì²
     expect(store.explicitAck('COS', clockDupIds[0]!)).toBe('acked');
     expect(store.explicitAck('COS', closedHandId)).toBe('acked');
 
-    // Voice ONLY answered direct actionable requests (5 per tick cap from the 6 unique direct requests)
-    expect(voicedIds.length).toBe(5);
-    expect(voicedIds.every(id => uniqueDirectIds.includes(id))).toBe(true);
+    // DSP-INBOX-BACKLOG-38: the 6 direct requests are one sender (TC) â€” one bundled voice turn, all six seen
+    expect(voicedIds).toEqual([uniqueDirectIds[0]]);
+    expect(uniqueDirectIds.every(id => store.explicitAck('COS', id) === 'acked')).toBe(true);
 
-    // Final unacked count after disposition + 5 answered = 6 (well below 50)
-    expect(unackedInboxCount(store, ['COS', 'STEWARD-MAIL'])).toBe(6);
+    // Final unacked count after disposition + 6 bundled answers = 5 (well below 50)
+    expect(unackedInboxCount(store, ['COS', 'STEWARD-MAIL'])).toBe(5);
 
     // Disposition ledger JSONL persisted & bus status written
     const ledger = readDispositionLedger(ledgerFile);
@@ -280,7 +280,7 @@ test('COS backlog (420 mixed rows) drains to <=50 via runOwnInboxPass, writes ì²
     const undone = undoInboxDisposition(store, ent.run);
     expect(undone).toEqual({ receipts: 818, acks: 409 });
     expect(store.explicitAck('COS', dspDupIds[0]!)).toBe(null);
-    expect(unackedInboxCount(store, ['COS', 'STEWARD-MAIL'])).toBe(415); // 420 - 5 answered by voice
+    expect(unackedInboxCount(store, ['COS', 'STEWARD-MAIL'])).toBe(414); // 420 - 6 answered by the bundled voice
   } finally { store.close(); }
 });
 

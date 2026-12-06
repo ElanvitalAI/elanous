@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CELL-LAYOUT-POLICY": {
+      "expect": "green",
+      "reason": "Every cell (chat · terminal · browser · files) is placed by one policy file: one focus cell plus a status strip (a tab bar at 1024), ⚠ cells float to the top and keep their preview, an empty browser makes no cell, its first page takes the focus slot (dual focus at 2560), a driving agent pins beside it and the focus goes back after, pop-out removes the cell, ⌘⇧G is 3×2 at 2560 and 2×2 at 1440, dragged sizes clamp and a restart restores the layout.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

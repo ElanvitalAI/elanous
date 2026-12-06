@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { CopilotBodyId, CopilotCheck, CopilotPart, CopilotVia } from './events.js';
 import { COPILOT_BODIES } from './events.js';
+import { unsafePath } from './entry.js';
 
 export const COPILOT_GOAL_GRAPH_PATH = resolve(import.meta.dir, '../../graphs/work/copilot-goal.yaml');
 export const COPILOT_GOAL_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/copilot-goal.yaml');
@@ -173,7 +174,7 @@ export function parseClarified(text: string, policy: CopilotPolicy): Clarified |
 }
 
 /** A relative path that stays inside the folder. */
-export const unsafePath = (p: string): boolean => p.startsWith('/') || p.split(/[\\/]/).includes('..');
+export { unsafePath };
 
 // ---------- plan ----------
 

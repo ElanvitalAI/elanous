@@ -26,9 +26,26 @@ export interface CopilotPlanRow {
   readonly checks: readonly string[];
 }
 /** One body as a copilot member — also the badge DESKTOP-STAGE-ON-PANES draws over its pane. */
+export interface CopilotMemberMessage {
+  readonly seq: number;
+  readonly part: string;
+  readonly direction: 'to' | 'from';
+  readonly kind: 'brief' | 'handoff' | 'steer' | 'progress' | 'tool' | 'reply';
+  readonly text: string;
+}
 export interface CopilotMember {
-  readonly body: CopilotBodyId; readonly via: CopilotVia; readonly parts: readonly string[];
-  readonly state: CopilotMemberState; readonly lastLine: string | null; readonly seq: number;
+  readonly body: CopilotBodyId; readonly via: CopilotVia; readonly role?: string; readonly brain?: string;
+  readonly parts: readonly string[]; readonly state: CopilotMemberState;
+  readonly lastLine: string | null; readonly lastMessage?: CopilotMemberMessage | null; readonly seq: number;
+}
+export interface CopilotHandoff {
+  readonly seq: number;
+  readonly at: string;
+  readonly part: string;
+  readonly fromBody: CopilotBodyId | null;
+  readonly toBody: CopilotBodyId;
+  readonly kind: 'brief' | 'handoff' | 'steer' | 'reassign';
+  readonly text: string;
 }
 export interface CopilotTimelineRow {
   readonly seq: number; readonly at: string; readonly part: string; readonly body: CopilotBodyId;
@@ -47,6 +64,8 @@ export interface CopilotView {
   readonly members: readonly CopilotMember[];
   /** Newest first. */
   readonly timeline: readonly CopilotTimelineRow[];
+  /** Newest first · briefs, handoffs, steers, and reassignments between bodies/panes. */
+  readonly handoffs?: readonly CopilotHandoff[];
   /** Newest first · one row per path (the latest landing wins). */
   readonly shelf: readonly CopilotShelfItem[];
   /** Open asks (no `answered` for the card yet), oldest first. */
@@ -61,7 +80,7 @@ export interface CopilotView {
 }
 
 export const EMPTY_COPILOT_VIEW: CopilotView = {
-  run: null, goal: null, deliverable: null, doneWhen: [], plan: [], members: [], timeline: [], shelf: [], needsYou: [], notes: [],
+  run: null, goal: null, deliverable: null, doneWhen: [], plan: [], members: [], timeline: [], handoffs: [], shelf: [], needsYou: [], notes: [],
   progress: { done: 0, total: 0 }, finished: null, lastSeq: 0, counts: { folded: 0, invalid: 0 },
 };
 
@@ -98,14 +117,16 @@ export function copilotView(lines: readonly unknown[]): CopilotView {
   const partOrder: string[] = [];
   const assigned = new Map<string, { body: CopilotBodyId; via: CopilotVia; attempt: number }>();
   const partStatus = new Map<string, CopilotPartStatus>();
-  const members = new Map<CopilotBodyId, { via: CopilotVia; parts: string[]; state: CopilotMemberState; lastLine: string | null; seq: number }>();
+  const members = new Map<CopilotBodyId, { via: CopilotVia; role: string; brain: string; parts: string[]; state: CopilotMemberState; lastLine: string | null; lastMessage: CopilotMemberMessage | null; seq: number }>();
   const timeline: CopilotTimelineRow[] = [];
+  const handoffs: CopilotHandoff[] = [];
   const shelf = new Map<string, CopilotShelfItem>();
   const asks = new Map<string, CopilotAsk>();
   const notes: CopilotNote[] = [];
   const lastEnded = new Map<CopilotBodyId, string>();
   let finished: CopilotView['finished'] = null;
   const askKey = (card: string | null, seq: number): string => card ?? `seq:${seq}`;
+  const brainFor = (via: CopilotVia): string => (via === 'native' ? 'native' : via === 'pty' ? 'screen' : 'structured');
 
   for (const e of events) {
     switch (e.type) {
@@ -121,16 +142,51 @@ export function copilotView(lines: readonly unknown[]): CopilotView {
         }
         break;
       case 'part-assigned': {
+        const prev = assigned.get(e.part);
         assigned.set(e.part, { body: e.body, via: e.via, attempt: e.attempt });
         partStatus.set(e.part, 'running');
+        const p = parts.get(e.part);
+        const role = p?.kind || 'member';
+        const brain = brainFor(e.via);
         const m = members.get(e.body);
-        members.set(e.body, { via: e.via, parts: m ? [...new Set([...m.parts, e.part])] : [e.part], state: 'running', lastLine: m?.lastLine ?? null, seq: e.seq });
+        members.set(e.body, {
+          via: e.via, role, brain,
+          parts: m ? [...new Set([...m.parts, e.part])] : [e.part],
+          state: 'running', lastLine: m?.lastLine ?? null, lastMessage: m?.lastMessage ?? null, seq: e.seq,
+        });
+        if (prev && prev.body !== e.body) {
+          handoffs.push({ seq: e.seq, at: e.at, part: e.part, fromBody: prev.body, toBody: e.body, kind: 'reassign', text: e.reason || `Reassigned ${e.part}` });
+        } else if (p && p.dependsOn.length > 0) {
+          for (const dep of p.dependsOn) {
+            const fromBody = assigned.get(dep)?.body;
+            if (fromBody && fromBody !== e.body) {
+              handoffs.push({ seq: e.seq, at: e.at, part: e.part, fromBody, toBody: e.body, kind: 'handoff', text: `${dep} → ${e.part}: ${p.title}` });
+            }
+          }
+        }
         break;
       }
       case 'pane-message': {
         timeline.push({ seq: e.seq, at: e.at, part: e.part, body: e.body, direction: e.direction, kind: e.kind, text: e.text });
         const m = members.get(e.body);
-        if (m && e.direction === 'from') members.set(e.body, { ...m, lastLine: e.text, seq: e.seq });
+        if (m) {
+          members.set(e.body, {
+            ...m,
+            lastLine: e.direction === 'from' ? e.text : m.lastLine,
+            lastMessage: { seq: e.seq, part: e.part, direction: e.direction, kind: e.kind, text: e.text },
+            seq: e.seq,
+          });
+        }
+        if (e.kind === 'handoff') {
+          const deps = parts.get(e.part)?.dependsOn ?? [];
+          const fromBody = deps.map((d) => assigned.get(d)?.body).find((b): b is CopilotBodyId => !!b && b !== e.body) ?? null;
+          const existingIdx = handoffs.findIndex((h) => h.part === e.part && h.toBody === e.body && h.kind === 'handoff' && h.fromBody === fromBody);
+          const next: CopilotHandoff = { seq: e.seq, at: e.at, part: e.part, fromBody, toBody: e.body, kind: 'handoff', text: e.text };
+          if (existingIdx >= 0) handoffs[existingIdx] = next;
+          else handoffs.push(next);
+        } else if (e.kind === 'brief' || e.kind === 'steer') {
+          handoffs.push({ seq: e.seq, at: e.at, part: e.part, fromBody: null, toBody: e.body, kind: e.kind, text: e.text });
+        }
         break;
       }
       case 'artifact-landed': shelf.set(e.artifact.path, { seq: e.seq, at: e.at, part: e.part, body: e.body, artifact: e.artifact }); break;
@@ -187,6 +243,7 @@ export function copilotView(lines: readonly unknown[]): CopilotView {
     }),
     members: [...members.entries()].map(([body, m]) => ({ body, ...m })),
     timeline: timeline.reverse(),
+    handoffs: [...handoffs].sort((a, b) => b.seq - a.seq),
     shelf: [...shelf.values()].sort((a, b) => b.seq - a.seq),
     needsYou: finished?.verdict === 'done' ? [] : open,
     notes: notes.reverse(),
@@ -200,6 +257,18 @@ export function copilotView(lines: readonly unknown[]): CopilotView {
 /** Member label as the person reads it: «Codex · structured». Elanous runs natively, so its way is not shown. */
 export function memberLabel(m: Pick<CopilotMember, 'body' | 'via'>): string {
   return m.via === 'native' ? BODY_LABEL[m.body] : `${BODY_LABEL[m.body]} · ${m.via === 'pty' ? 'screen' : 'structured'}`;
+}
+
+/** Map a TerminalPaneGrid launcher id (`eln`, `codex`, `claude`, `agy`, `shell`) to a copilot body id. */
+export function launcherToCopilotBody(launcher: string | null | undefined): CopilotBodyId | null {
+  if (launcher === 'eln' || launcher === 'elanous') return 'elanous';
+  if (launcher === 'codex' || launcher === 'claude' || launcher === 'agy') return launcher;
+  return null;
+}
+
+/** Map a copilot body id (`elanous`, `codex`, `claude`, `agy`) to a TerminalPaneGrid launcher id. */
+export function copilotBodyToLauncher(body: CopilotBodyId): 'eln' | 'codex' | 'claude' | 'agy' {
+  return body === 'elanous' ? 'eln' : body;
 }
 
 /** The note a decision card takes: one answer per line, in question order (the conductor's live port reads it that way). */

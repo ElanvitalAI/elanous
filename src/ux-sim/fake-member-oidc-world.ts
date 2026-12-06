@@ -10,6 +10,7 @@ const CLIENT_ID = 'fake-member-oidc-world-client';
 const REDIRECT_URI = 'https://members.example.test/v1/members/oauth/google/callback';
 
 export interface FakeMemberOidcWorldOptions {
+  readonly memberDbPath?: string;
   readonly now?: () => number;
   readonly identity?: FakeGoogleIdentity | ((authorizationUrl: URL, sequence: number) => FakeGoogleIdentity);
   readonly successRedirectUri?: string;
@@ -42,7 +43,7 @@ export interface FakeMemberOidcWorld {
 /** Fake only the Google/network edge; signup, member keys, app slots and lifecycle use production stores and handlers. */
 export function createFakeMemberOidcWorld(options: FakeMemberOidcWorldOptions = {}): FakeMemberOidcWorld {
   const now = options.now ?? Date.now;
-  const memberStore = createMemberStore({ path: ':memory:', now,
+  const memberStore = createMemberStore({ path: options.memberDbPath ?? ':memory:', now,
     ...(options.reservedJoosungGoogleEmailSha256 ? { reservedJoosungGoogleEmailSha256: options.reservedJoosungGoogleEmailSha256 } : {}) });
   const appLifecycle = createAppLifecycleStore(':memory:');
   const identity = options.identity ?? ((_url: URL, sequence: number) => ({
@@ -73,6 +74,7 @@ export function createFakeMemberOidcWorld(options: FakeMemberOidcWorldOptions = 
   };
   const membersApi = createMembersApi({
     store: memberStore,
+    enterpriseDbPath: options.memberDbPath,
     google,
     successRedirectUri: options.successRedirectUri ?? 'https://app.example.test/signup/complete',
     ...(options.kcbSuccessRedirectUri ? { kcbSuccessRedirectUri: options.kcbSuccessRedirectUri } : {}),

@@ -11,7 +11,15 @@ import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { pickFolderFromShell } from '@/lib/desktop-utilities';
 import { liveCopilotSource, readCopilotFolder, writeCopilotFolder, type CopilotPracticeRow, type CopilotRunRow, type CopilotSource } from '@/lib/copilot-source';
 import {
-  answerNote, copilotView, memberLabel, BODY_LABEL, EMPTY_COPILOT_VIEW,
+  StageMemberBadge,
+  StageNeedsYouCard,
+  StageProgressMeter,
+  memberBadgeTone,
+  memberStateWord,
+  memberStatusTone,
+} from '@/components/stage/StageShared';
+import {
+  copilotView, memberLabel, BODY_LABEL, EMPTY_COPILOT_VIEW,
   type CopilotAsk, type CopilotMember, type CopilotPartStatus, type CopilotShelfItem, type CopilotTimelineRow,
 } from '../../../../../src/copilot/copilot-view';
 
@@ -198,23 +206,7 @@ export function CopilotView({ source: injected }: { source?: CopilotSource }) {
 
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
             <div className="flex min-w-0 flex-col gap-4">
-              <section aria-label="Done when" data-elanous-copilot-donewhen>
-                <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-sm font-medium">Done when</h2>
-                  <span className="text-xs text-muted-foreground" data-elanous-copilot-progress>{view.progress.done} of {view.progress.total} checks pass</span>
-                </div>
-                <div className="mb-2 h-1.5 overflow-hidden rounded bg-muted" aria-hidden>
-                  <div className="h-full transition-all" style={{ width: `${view.progress.total ? (100 * view.progress.done) / view.progress.total : 0}%`, background: 'var(--status-ok)' }} />
-                </div>
-                <ul className="space-y-1 text-sm">
-                  {view.doneWhen.map((d) => (
-                    <li key={d.id} className="flex gap-2" data-elanous-copilot-check={d.ok === null ? 'open' : d.ok ? 'pass' : 'fail'}>
-                      <span aria-hidden className="w-4 shrink-0" style={{ color: d.ok === false ? 'var(--status-need)' : d.ok ? 'var(--status-ok)' : undefined }}>{d.ok === null ? '○' : d.ok ? '✓' : '✗'}</span>
-                      <span className="min-w-0 flex-1">{d.label}{d.ok === false && d.detail && <span className="block text-xs text-muted-foreground">{d.detail}</span>}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+              <StageProgressMeter doneWhen={view.doneWhen} progress={view.progress} />
 
               <section aria-label="Plan" data-elanous-copilot-plan>
                 <h2 className="mb-2 text-sm font-medium">Plan</h2>
@@ -287,52 +279,25 @@ function NeedsYou({ asks, source, onSent, onError }: { asks: readonly CopilotAsk
   return (
     <section aria-label="Needs you" data-elanous-copilot-needs className="rounded-lg border p-3" style={{ borderColor: 'var(--status-need)' }}>
       <h2 className="mb-2 text-sm font-medium">Needs you</h2>
-      {asks.map((a) => <AskCard key={a.card ?? a.seq} ask={a} source={source} onSent={onSent} onError={onError} />)}
+      {asks.map((a) => <StageNeedsYouCard key={a.card ?? a.seq} ask={a} source={source} onSent={onSent} onError={onError} />)}
     </section>
-  );
-}
-
-function AskCard({ ask, source, onSent, onError }: { ask: CopilotAsk; source: CopilotSource; onSent: () => void; onError: (m: string) => void }) {
-  const [answers, setAnswers] = useState<string[]>(() => ask.questions.map(() => ''));
-  const [sent, setSent] = useState(false);
-  const send = async () => {
-    if (!ask.card) return;
-    const got = await source.answer(ask.card, answerNote(answers));
-    if (got.kind === 'ok') { setSent(true); onSent(); } else onError(`Your answer was not sent (${got.kind === 'error' ? got.message : 'unavailable'}).`);
-  };
-  const later = async () => {
-    if (!ask.card) return;
-    const got = await source.notNow(ask.card);
-    if (got.kind === 'ok') { setSent(true); onSent(); } else onError(`Could not set it aside (${got.kind === 'error' ? got.message : 'unavailable'}).`);
-  };
-  return (
-    <div className="space-y-2 text-sm" data-elanous-copilot-ask={ask.card ?? 'none'}>
-      <p className="text-muted-foreground">{ask.why}</p>
-      {ask.questions.map((q, i) => (
-        <label key={q} className="block">
-          <span className="mb-1 block">{q}</span>
-          <input value={answers[i] ?? ''} disabled={sent || !ask.card} onChange={(e) => setAnswers((prev) => prev.map((x, j) => (j === i ? e.target.value : x)))}
-            className="w-full rounded border border-border bg-background px-2 py-1" />
-        </label>
-      ))}
-      {ask.card && !sent && (
-        <div className="flex gap-2">
-          <button type="button" disabled={answers.some((x) => !x.trim())} onClick={() => void send()} className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-50">Send answers</button>
-          <button type="button" onClick={() => void later()} className="rounded border border-border px-3 py-1 hover:bg-muted">Not now</button>
-        </div>
-      )}
-      {sent && <p className="text-xs text-muted-foreground">Sent. Copilot picks it up within a few seconds.</p>}
-    </div>
   );
 }
 
 function MemberCard({ member }: { member: CopilotMember }) {
   return (
     <li className="rounded-lg border border-border p-2 text-sm" data-elanous-copilot-member={member.body} data-state={member.state}>
-      <div className="flex items-center gap-2">
-        <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: STATUS_TOKEN[member.state] }} />
+      <div className="flex flex-wrap items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate font-medium">{memberLabel(member)}</span>
-        <span className="text-xs text-muted-foreground">{member.state === 'needs-you' ? 'needs you' : member.state}</span>
+        <StageMemberBadge
+          body={member.body}
+          role={member.role ?? 'member'}
+          brain={member.brain ?? (member.via === 'native' ? 'native' : member.via === 'pty' ? 'screen' : 'structured')}
+          state={member.state}
+          stateLabel={memberStateWord(member.state)}
+          dotStatus={memberStatusTone(member.state)}
+          badgeTone={memberBadgeTone(member.state)}
+        />
       </div>
       <p className="mt-1 text-xs text-muted-foreground">Parts {member.parts.join(', ')}</p>
       {member.lastLine && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{member.lastLine}</p>}

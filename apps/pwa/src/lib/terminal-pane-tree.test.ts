@@ -225,8 +225,8 @@ test('sidebar rows: started panes of a project with body badge and status; ended
   ]);
   expect(projectTerminalRows(layout, policy.launchers, known, 100_000, 10_000)).toEqual({
     rows: [
-      { paneId: 'p1', terminalId: 'split-t1', launcher: 'claude', badge: 'claude', label: 'Claude Code', status: 'running' },
-      { paneId: 'p2', terminalId: 'split-t2', launcher: 'codex', badge: 'codex', label: 'Codex', status: 'idle' },
+      { paneId: 'p1', terminalId: 'split-t1', launcher: 'claude', badge: 'claude', label: 'Claude Code', status: 'running', lastOutputAt: 95_000 },
+      { paneId: 'p2', terminalId: 'split-t2', launcher: 'codex', badge: 'codex', label: 'Codex', status: 'idle', lastOutputAt: 10_000 },
     ],
     ended: 1,
   });

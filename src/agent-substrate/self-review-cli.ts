@@ -14,7 +14,7 @@
 //
 // index.ts 의 액션은 옵션 파싱과 실제 의존 배선만 남는다(얇은 껍데기).
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
@@ -484,7 +484,11 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
       return { error: 'saved-review-head-not-ancestor', headCommit: before.value };
     }
   } catch { return { error: 'compare-response-invalid', headCommit: before.value }; }
-  const diff = deps.gh(['api', comparePath, '-H', 'Accept: application/vnd.github.diff'], 25_000);
+  // REVIEW-DELTA-LOCAL-DIFF (12-06 · 72 scale-out capsules «delta-diff-unavailable» on HQ and spot alike): the compare diff
+  // endpoint refuses large / slow diffs (406 · timeout) and spends the shared GitHub budget — the same two commits answer locally
+  // (fetch once when absent, like the delta-merge path below). GitHub compare stays the fallback.
+  const local = localDeltaDiff(base, before.value, deps);
+  const diff = local ?? deps.gh(['api', comparePath, '-H', 'Accept: application/vnd.github.diff'], 25_000);
   if (diff.status !== 0 || !diff.stdout.trim()) return { error: 'delta-diff-unavailable', headCommit: before.value };
   const after = prHeadCommit(pr, deps);
   if (after.state !== 'known' || after.value !== before.value) return { error: 'current-pr-head-moved', headCommit: before.value };
@@ -497,6 +501,19 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
     currentHeadCommitState: 'known', stale: false, refetched: false, source: 'sha-pinned', baseCommit: base.toLowerCase(),
     ...(authoredDelta.diff === undefined ? {} : { diff: { ...diff, stdout: authoredDelta.diff } }),
     excludedMainMergeFiles: authoredDelta.excludedFiles } };
+}
+
+/** The delta `base..head` from the review repository (both commits fetched once when absent) · null = no git / unavailable. */
+function localDeltaDiff(base: string, head: string, deps: SelfReviewCliDeps): { status: number | null; stdout: string; stderr: string } | null {
+  if (!deps.git) return null;
+  const repository = deps.reviewRepositoryPath ? resolve(deps.reviewRepositoryPath) : undefined;
+  const git = (args: string[], timeoutMs = 15_000) => deps.git!(repository ? ['-C', repository, ...args] : args, timeoutMs);
+  for (const commit of [base, head]) {
+    if (git(['rev-parse', '--verify', `${commit}^{commit}`]).status === 0) continue;
+    if (git(['fetch', 'origin', commit], 30_000).status !== 0 || git(['rev-parse', '--verify', `${commit}^{commit}`]).status !== 0) return null;
+  }
+  const d = git(['diff', '--no-color', '--no-ext-diff', base, head], 30_000);
+  return d.status === 0 && d.stdout.trim() ? d : null;
 }
 
 function ownDiffSectionsByFile(diff: string): Map<string, string> {
@@ -1302,23 +1319,72 @@ function claimCapOverride(pr: string, head: string, reason: string, now: number)
   }
 }
 
-/** OP owns this list. Missing, unreadable, or malformed traffic never grants a review exception. */
-function opAllowsReviewOverCap(pr: string): boolean {
-  const path = process.env.ELANOUS_TRAFFIC_SIGNAL ?? join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'traffic.json');
+/** OP's review over-cap allowlist (traffic.json reviewOverCapAllow) · null = missing, unreadable or malformed (never a grant). */
+export function readOpReviewOverCapAllow(env: NodeJS.ProcessEnv = process.env): number[] | null {
+  const path = env.ELANOUS_TRAFFIC_SIGNAL ?? join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'traffic.json');
   try {
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const allow = (value as Record<string, unknown>).reviewOverCapAllow;
-    return Array.isArray(allow) && allow.every((number) => Number.isSafeInteger(number) && number > 0)
-      && allow.includes(Number(pr));
-  } catch { return false; }
+    return Array.isArray(allow) && allow.every((number) => Number.isSafeInteger(number) && number > 0) ? allow as number[] : null;
+  } catch { return null; }
+}
+
+/** REVIEW-REMOTE-HQ-VERDICTS: the HQ's grant for a placed review — the caller host read its own traffic.json and passed the PRs
+ *  it allows (csv · empty = none). A placed body never reads the review host's seat-state (one canonical list: the HQ's). */
+export const REVIEW_OVERCAP_ALLOW_ENV = 'ELANOUS_REVIEW_OVERCAP_ALLOW';
+
+/** OP owns this list. Missing, unreadable, or malformed traffic never grants a review exception. */
+export function opAllowsReviewOverCap(pr: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.ELANOUS_REVIEW_PLACED === '1') {
+    const passed = env[REVIEW_OVERCAP_ALLOW_ENV];
+    return typeof passed === 'string' && passed.split(',').map(t => t.trim()).filter(Boolean).map(Number).includes(Number(pr));
+  }
+  return readOpReviewOverCapAllow(env)?.includes(Number(pr)) ?? false;
+}
+
+/** REVIEW-REMOTE-OUTBOX (대표 12-06 «정본 하나 · 쓰는 문 하나»): a placed review body (ELANOUS_REVIEW_PLACED=1) never writes the
+ *  review host's ledgers. Its ledger rows (stage-ledger review rows · waiver events · hot-record review rows) go under the
+ *  per-call outbox the caller host seeded (ELANOUS_REVIEW_OUTBOX) and travel back; the caller appends them to ITS ledgers
+ *  (review-placement.ts mergeOutbox · exact-row dedupe = retry-safe). A JUD-signed save is not signed there either: the row
+ *  goes to review-outbox/jud-sign.jsonl and the caller signs with its own key and seat (applyJudSignOutbox). */
+export const REVIEW_OUTBOX_ENV = 'ELANOUS_REVIEW_OUTBOX';
+export const JUD_SIGN_OUTBOX_FILE = 'review-outbox/jud-sign.jsonl';
+export function placedReviewOutbox(env: NodeJS.ProcessEnv = process.env): string | null {
+  const o = env[REVIEW_OUTBOX_ENV]?.trim();
+  return env.ELANOUS_REVIEW_PLACED === '1' && o ? o : null;
+}
+/** Where this review body writes its ledger rows: the placed call's outbox, else this host's instance root. */
+export function reviewLedgerRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return placedReviewOutbox(env) ?? effectiveInstanceRoot();
+}
+
+export interface JudSignOutboxRow {
+  readonly v: 1; readonly save: string; readonly pr: string; readonly head: string; readonly seat: string;
+  readonly lessonSignal: boolean; readonly count: number; readonly result: Record<string, unknown>;
+}
+
+/** The caller host signs and saves the JUD verdicts a placed body returned (its key · its seat · its review-results). */
+export async function applyJudSignOutbox(rows: readonly JudSignOutboxRow[], o: { stateRoot: string; callerSeat: string }): Promise<Array<{ pr: string; ok: boolean; error?: string }>> {
+  const { signJudVerdict } = await import('../kit/verdict-sign/index.js');
+  const out: Array<{ pr: string; ok: boolean; error?: string }> = [];
+  for (const row of rows) {
+    try {
+      const signed = signJudVerdict(row.result as Parameters<typeof signJudVerdict>[0], { seat: row.seat, callerSeat: o.callerSeat, stateRoot: o.stateRoot });
+      await persistReviewedResult({ enriched: signed as unknown as Record<string, unknown>, pinnedHead: row.head, pr: row.pr,
+        canonicalResultPath: join(o.stateRoot, 'review-results', `${row.save}-${row.pr}-${row.head.slice(0, 12)}.json`),
+        normalized: { result: signed as unknown as Record<string, unknown>, count: row.count }, lessonSignal: row.lessonSignal });
+      out.push({ pr: row.pr, ok: true });
+    } catch (error) { out.push({ pr: row.pr, ok: false, error: error instanceof Error ? error.message : String(error) }); }
+  }
+  return out;
 }
 
 /** Persist the OP allowlist grant and spend its one review-cap use at the pinned PR head. */
 function recordReviewCapWaiverEvents(pr: string, head: string, reason: string, now: number, claimPath: string): Array<Record<string, unknown>> {
   const target = `pr:${pr}`;
   const evidence = [`traffic-allowlist:${pr}`, `review-cap-claim:${claimPath}`, `reason:${reason}`];
-  const path = join(effectiveInstanceRoot(), 'review-results', 'waiver-events.jsonl');
+  const path = join(reviewLedgerRoot(), 'review-results', 'waiver-events.jsonl'); // REVIEW-REMOTE-OUTBOX
   const observations: Array<Record<string, unknown>> = [];
   const pendingEvents: Array<ReturnType<typeof issueOpWaiverEvent>> = [];
   const events = readWaiverEvents(path);
@@ -2680,7 +2746,7 @@ export async function persistReviewedResult(input: {
   // semantic = one (non-binding) finding for the author · auto = a line. A PR with no record gets nothing. Never fails a save.
   try {
     const { liveReviewForecast } = await import('../kit/feature-overlap/hot-record-live.js');
-    const f = liveReviewForecast(effectiveInstanceRoot(), process.cwd(), Number(pr), pinnedHead);
+    const f = liveReviewForecast(reviewLedgerRoot(), process.cwd(), Number(pr), pinnedHead); // REVIEW-REMOTE-OUTBOX
     if (f) {
       output.smartMergeForecast = f.forecast;
       if (f.finding) output.findings = [...(Array.isArray(output.findings) ? output.findings : []), f.finding];
@@ -4271,7 +4337,7 @@ async function runSelfReviewCliCommandPinned(
         try {
           const { liveReviewIo, liveReviewSlotPort } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
           const { recordReviewResult, requestReview, assignReview, startReviewRun } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
-          const rio = liveReviewIo(effectiveInstanceRoot());
+          const rio = liveReviewIo(reviewLedgerRoot()); // REVIEW-REMOTE-OUTBOX: a placed body writes its rows to the call outbox
           const prNum = Number(pr);
           if (rio && Number.isInteger(prNum) && prNum > 0) {
             const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
@@ -4340,6 +4406,15 @@ async function runSelfReviewCliCommandPinned(
           if (!rawResult || typeof rawResult !== 'object') throw new Error('--save 저장할 리뷰 결과 원본이 없습니다');
           let saveNormalized = normalized;
           const requiredJudSeat = judSeatForSavePrefix(opts.save);
+          const outbox = requiredJudSeat ? placedReviewOutbox() : null;
+          if (requiredJudSeat && outbox) {
+            // REVIEW-REMOTE-OUTBOX: the caller host signs (its key · its seat) and saves — nothing is signed or saved here
+            const row: JudSignOutboxRow = { v: 1, save: opts.save, pr, head: diffRead.headCommit, seat: requiredJudSeat,
+              lessonSignal: !opts.reviewerMixPrimaryLane, count: normalized.count,
+              result: { ...normalized.result, pr: Number(pr), headCommit: diffRead.headCommit, reviewer: requiredJudSeat } };
+            mkdirSync(dirname(join(outbox, JUD_SIGN_OUTBOX_FILE)), { recursive: true });
+            appendFileSync(join(outbox, JUD_SIGN_OUTBOX_FILE), `${JSON.stringify(row)}\n`);
+          } else {
           if (requiredJudSeat) {
             const callerSeat = (process.env.ELANOUS_SEAT ?? process.env.ELANOUS_TRACK ?? '').trim();
             const prNum = Number(pr);
@@ -4354,6 +4429,7 @@ async function runSelfReviewCliCommandPinned(
           await persistReviewedResult({ enriched: saveNormalized.result, pinnedHead: diffRead.headCommit, pr,
             canonicalResultPath: path, normalized: saveNormalized, lessonSignal: !opts.reviewerMixPrimaryLane,
             ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
+          }
           if (normalized.count > 0) deps.log('mustfix-normalized', { pr, head: diffRead.headCommit, count: normalized.count });
         } catch (error) {
           failed += 1;

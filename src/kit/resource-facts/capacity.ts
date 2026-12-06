@@ -78,7 +78,11 @@ export function rankHostsByCapacity(facts: readonly CapacityFact[], pol: Capacit
   }
   measured.sort((a, b) => b.free - a.free || a.lpc - b.lpc || a.host.localeCompare(b.host));
   const ordered = [...measured.map(m => m.host), ...unmeasured];
-  if (ordered.length === 0 && nonHq.length > 0) return { ordered: nonHq.map(f => f.host), skipped: [...skipped, { host: '*', why: 'all-busy: ledger order' }] };
+  // LAND-REFUSAL-PATTERN (대표 12-06 09:3x «머신 원장을 보고 결정»): the never-empty fallback keeps only hosts the ledger did not rule out
+  // (unhealthy · reserved stay out) — all-busy falls back to busy or unknown hosts, never to one the ledger ruled out (an unreadable
+  // ledger = every default host `unknown` · those stay so a land never loses its check hosts).
+  const alive = nonHq.filter(f => f.health !== 'unhealthy' && f.health !== 'reserved');
+  if (ordered.length === 0 && alive.length > 0) return { ordered: alive.map(f => f.host), skipped: [...skipped, { host: '*', why: 'all-busy: ledger order' }] };
   return { ordered, skipped };
 }
 

@@ -351,12 +351,15 @@ export function decideStageCapacity(c: PipelineContract, board: PipelineBoard, s
 
 export interface CapsuleHealth { readonly successRatio: number | null; readonly window: number; readonly failStreak: number; readonly lastError: string | null }
 /** Pure: over the newest `window` receipts (oldest first in) — ok share · the consecutive failures at the end · the newest failure's summary. */
-export function capsuleHealth(receipts: readonly { readonly doorOutcome?: { readonly ok?: unknown; readonly summary?: unknown } | null }[], window: number): CapsuleHealth {
-  const last = receipts.slice(-window);
-  const ok = last.filter(r => r.doorOutcome?.ok === true).length;
+export function capsuleHealth(receipts: readonly { readonly doorOutcome?: { readonly ok?: unknown; readonly summary?: unknown; readonly outcomeClass?: unknown } | null }[], window: number): CapsuleHealth {
+  // CAPSULE-OUTCOME-CLASS: an infra refusal (busy slot · host refused) says nothing about the work — left out of the window
+  const last = receipts.filter(r => r.doorOutcome?.outcomeClass !== 'infra').slice(-window);
+  // a judged «no» (pregate RED · pinned review verdict) is the capsule doing its job — it counts as success
+  const done = (r: (typeof last)[number]): boolean => r.doorOutcome?.ok === true || r.doorOutcome?.outcomeClass === 'judged';
+  const ok = last.filter(done).length;
   let streak = 0;
-  for (let i = last.length - 1; i >= 0 && last[i]!.doorOutcome?.ok !== true; i--) streak++;
-  const err = [...last].reverse().find(r => r.doorOutcome?.ok !== true)?.doorOutcome?.summary;
+  for (let i = last.length - 1; i >= 0 && !done(last[i]!); i--) streak++;
+  const err = [...last].reverse().find(r => !done(r))?.doorOutcome?.summary;
   return { successRatio: last.length ? r2(ok / last.length) : null, window: last.length, failStreak: streak, lastError: typeof err === 'string' ? err.slice(0, 160) : null };
 }
 

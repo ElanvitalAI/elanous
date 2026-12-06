@@ -1,5 +1,6 @@
 // Exercise actual els socket ownership in the isolated universe, not the host service.
-import { openSync, closeSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { shortSocketDir } from '../../world.js';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { startElsServer } from '../../../els/server.js';
@@ -13,8 +14,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Prove safe live socket ownership, stale recovery, and no restart loop',
   async run(ctx) {
     // Keep Unix socket paths short without creating anything outside the universe.
-    const fd = openSync(ctx.universeRoot, 'r');
-    const root = `/proc/${process.pid}/fd/${fd}/els-test`;
+    const short = shortSocketDir(ctx.universeRoot, 'els');
+    const root = join(short.dir, 'els-test');
     mkdirSync(root, { recursive: true });
     const socket = join(root, 'els', 'els.sock');
     const servers: Array<{ close(): Promise<void> }> = [];
@@ -45,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: true };
     } finally {
       for (const server of servers.reverse()) await server.close();
-      closeSync(fd);
+      short.close();
     }
   },
 }];

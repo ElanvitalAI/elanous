@@ -16,7 +16,7 @@ test('engine settings: a bad engine name, a missing graph block and a path-like 
     'drivers.child-harness.graph_engine.goal_file: a bare file name is required',
   ]);
   const ok = parseChildHarnessEngineSettings({ engines: { graph: 'graph' }, graph_engine: { graph: 'g.yaml', entrance: 'e', goal_file: 'goal.md' } });
-  expect(ok.settings).toEqual({ engines: { graph: 'graph' }, graph: 'g.yaml', entrance: 'e', goalFile: 'goal.md', doneArtifact: { graph: {}, agent: null, runtime: {} }, deliverableRuntime: {} });
+  expect(ok.settings).toEqual({ engines: { graph: 'graph' }, graph: 'g.yaml', entrance: 'e', goalFile: 'goal.md', doneArtifact: { graph: {}, agent: null, runtime: {} }, deliverableRuntime: {}, handoffExclude: [] });
   expect(childHarnessEngineFor(ok.settings!, 'graph')).toBe('graph');
   expect(childHarnessEngineFor(ok.settings!, 'sh')).toBe('agent');
 });
@@ -37,7 +37,7 @@ test('judge: done terminal → done · failed terminal → blocked · unknown st
   const end = (stage: string | null) => ({ stage, ok: true, runId: 'r', prUrl: null, prNumber: null, branch: null, detail: null, engine: 'graph', graphRunId: null });
   expect(judgeGraphRunEnd(end('pr-opened'), 0, TERMINALS, null)).toEqual({ state: 'done', turns: 1, sessionId: 'r', reply: 'graph pr-opened · engine graph · run r', reason: 'terminal pr-opened (done)' });
   expect(judgeGraphRunEnd(end('gate-failed'), 0, TERMINALS, null).reason).toBe('terminal gate-failed (failed)');
-  expect(judgeGraphRunEnd(end('error'), 1, TERMINALS, null)).toMatchObject({ state: 'blocked', reason: 'stage error is not a terminal of the graph' });
+  expect(judgeGraphRunEnd(end('error'), 1, TERMINALS, null)).toMatchObject({ state: 'blocked', reason: 'graph runner aborted (failure detail unavailable)' });
   expect(judgeGraphRunEnd(end(null), null, TERMINALS, null).reason).toBe('graph run printed no terminal (exit signal)');
   expect(judgeGraphRunEnd(end('pr-opened'), 0, TERMINALS, 'timeout')).toMatchObject({ state: 'blocked', reason: 'stopped: timeout' });
 });

@@ -88,7 +88,7 @@ test('/chat keeps desktop column and moves the mobile drawer button into the sta
   expect(root.findByType(ChatLayout).props.mobileSimple).toBe(true);
   expect(root.findAllByProps({ 'data-elanous-chat-compact-header': '' })).toHaveLength(0);
   await act(async () => status.findByProps({ 'aria-label': '채팅 메뉴' }).props.onClick());
-  expect(root.findByProps({ id: 'chat-mobile-menu' }).findAllByProps({ 'aria-label': '대화 목록' })).toHaveLength(1);
+  expect(root.findByProps({ id: 'chat-mobile-menu' }).findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(1);
   expect(root.findAllByType('button').filter((b) => b.props['aria-controls'] === 'chat-conversation-drawer')).toHaveLength(1);
   const toggle = root.findByProps({ 'aria-controls': 'chat-conversation-drawer' });
   expect(toggle.props.className).toBeTruthy();

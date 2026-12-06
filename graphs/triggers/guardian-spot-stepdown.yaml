@@ -20,7 +20,7 @@ loop:
     cron: '7,22,37,52 * * * *'
   goal:
     kind: file-mtime
-    path: '{seatState}/RES/graph-state/spot-workers/stepdown.json'
+    path: '{seatState}/RES/graph-state/spot-workers/stepdown-tick.json'   # per-tick receipt (every outcome · SPOT-STEPDOWN-NOOP-GOAL) — stepdown.json is the plan in force and goes still once the plan ends
   failure:
     goal_deadline_min: 30
     max_attempts: 1

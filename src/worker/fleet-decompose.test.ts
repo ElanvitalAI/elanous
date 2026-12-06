@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   childResultPr, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
-  runLane, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
+  runLane, sizeGoal, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
 } from './fleet-decompose.js';
 
 const policy = loadFleetDecomposePolicy();
@@ -147,7 +147,30 @@ describe('scout ⊕ path grounding', () => {
       .toEqual(['P-2: src/enterprise/orgs.ts does not exist and neither does src/enterprise/ — pick files from the candidate list']);
     expect(verifyPlan({ subcells: [s('P-1', ['src/a.ts']), s('P-2', ['src/b.ts'])] }, policy, state).ok).toBe(true);
   });
+  test('FLEET-BATCH-NO-REFUSE: a new file the goal lists (or a sibling in its new directory) is never «does not exist»', () => {
+    const state = (p: string): 'file' | 'dir' | 'missing' => (p === 'src/a.ts' ? 'file' : p === 'src' ? 'dir' : 'missing');
+    const declared = ['src/sim/browser/x.ts', 'src/sim/browser/x.sim.test.ts'];
+    expect(verifyPlan({ subcells: [s('P-1', ['src/sim/browser/x.ts']), s('P-2', ['src/sim/browser/y.ts'])] }, policy, state, declared).ok).toBe(true);
+    expect(verifyPlan({ subcells: [s('P-1', ['src/sim/browser/x.ts']), s('P-2', ['src/enterprise/orgs.ts'])] }, policy, state, declared).reasons)
+      .toEqual(['P-2: src/enterprise/orgs.ts does not exist and neither does src/enterprise/ — pick files from the candidate list']);
+  });
   test('«and» inside one done-when is one clause', () => {
     expect(countDoneWhenClauses('settings and vault pages render English')).toBe(1);
+  });
+});
+
+describe('FLEET-BATCH-NO-REFUSE size', () => {
+  const text = 'Add a device to src/sim/browser/x.ts (+ .sim.test.ts): tabs, history, find, zoom, downloads, bookmarks. Done when: test passes.';
+  test('a goal listing 2 files is as is (small) though its title lists 7 items and it failed 4 times', () => {
+    const v = sizeGoal({ goal: { id: 'g', goal: text, files: ['src/sim/browser/x.ts', 'src/sim/browser/x.sim.test.ts'] }, parsed: parseCellText(text, policy), files: [], radiusFiles: 0, pastFailures: 4 }, policy);
+    expect([v.size_class, v.as_is, v.listed_files, v.reasons]).toEqual(['small', true, 2, []]);
+  });
+  test('no listed files → the bounds decide (big on title items)', () => {
+    const v = sizeGoal({ goal: { id: 'g', goal: text }, parsed: parseCellText(text, policy), files: [], radiusFiles: 0, pastFailures: 0 }, policy);
+    expect([v.size_class, v.as_is]).toEqual(['big', false]);
+  });
+  test('4 listed files > as_is_max_listed_files 3 → the bounds decide', () => {
+    const v = sizeGoal({ goal: { id: 'g', goal: text, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] }, parsed: parseCellText(text, policy), files: [], radiusFiles: 0, pastFailures: 0 }, policy);
+    expect([v.size_class, v.as_is, v.listed_files]).toEqual(['big', false, 4]);
   });
 });

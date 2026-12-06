@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { agyBinPolicy } from '../../acp/agy-bin-policy.js';
 import type { AcpBackendSpec } from '../../acp/backend-registry.js';
 import { catalogRouteModelId } from '../../kit/resource-facts/llm-catalog.js';
 
@@ -159,7 +160,7 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
     id: 'agy',
     product: 'Antigravity',
     loginHint: 'run `agy` once in a terminal and sign in with Google',
-    bin: { command: 'agy', extra: ['/opt/homebrew/bin/agy', '/usr/local/bin/agy'] },
+    bin: { command: 'agy', extra: agyBinPolicy().candidates },
     spec: async () => ((await import(ACP_HAND_RUNNER_MODULE)) as { AGY_ACP_HAND_SPEC: AcpBackendSpec }).AGY_ACP_HAND_SPEC,
     systemPrompt: { path: ['antigravity', 'systemPrompt', 'append'], mode: 'append' },
     sessionMeta: {},

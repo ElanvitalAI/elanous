@@ -1,8 +1,15 @@
 // Project listing, creation, and the root-confined remote folder picker.
 import { isAbsolute, join, dirname, relative } from "node:path";
 import { homedir } from "node:os";
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { createProject, listProjects } from "../../project/project-store.js";
+import {
+  checkFolderName,
+  parseDesktopNewProjectPolicy,
+  type DesktopNewProjectPolicy,
+} from "../../maturity/desktop-new-project.js";
 import { debug } from "../../debug/log.js";
 import { jsonResponse } from "./json-response.js";
 
@@ -134,9 +141,14 @@ export async function handleProjectsPost(
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return jsonResponse({ error: "invalid_name" }, 400);
   }
-  const { name, primaryFolder } = body as Record<string, unknown>;
+  const { name, primaryFolder, newFolder } = body as Record<string, unknown>;
   if (typeof name !== "string" || !name.trim() || name.length > 80) {
     return jsonResponse({ error: "invalid_name" }, 400);
+  }
+  if (newFolder !== undefined) {
+    if (newFolder !== true || primaryFolder !== undefined)
+      return jsonResponse({ error: "invalid_new_folder" }, 400);
+    return createProjectWithNewFolder(name, roots, newProjectPolicy());
   }
   if (
     primaryFolder !== undefined &&
@@ -161,12 +173,114 @@ export async function handleProjectsPost(
       return jsonResponse({ error: resolved.error }, resolved.status);
     }
   }
+  // DESKTOP-NEW-PROJECT — the same folder (by its real path: a symlink or a trailing slash too) = the same project.
+  if (typeof primaryFolder === "string") {
+    const existing = projectForRealFolder(primaryFolder);
+    if (existing) return jsonResponse({ project: existing, created: false }, 200);
+  }
   return jsonResponse(
     {
       project: createProject({
         name,
         ...(primaryFolder !== undefined ? { primaryFolder } : {}),
       }),
+      created: true,
+    },
+    201,
+  );
+}
+
+function realOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** The registered project whose folder resolves to the same real folder, or null. */
+function projectForRealFolder(folder: string) {
+  const real = realOrNull(folder);
+  if (!real) return null;
+  return (
+    listProjects().find(
+      (p) => typeof p.primaryFolder === "string" && realOrNull(p.primaryFolder) === real,
+    ) ?? null
+  );
+}
+
+/** graphs/policies/desktop-new-project.yaml — read when a folder is made (a malformed pack names its field). */
+export const DESKTOP_NEW_PROJECT_POLICY = fileURLToPath(
+  new URL("../../../graphs/policies/desktop-new-project.yaml", import.meta.url),
+);
+let newProjectPolicyOverride: DesktopNewProjectPolicy | null = null;
+/** Tests / sim scenes hand their own policy (null = the pack on disk). */
+export function setNewProjectPolicyForTest(
+  policy: DesktopNewProjectPolicy | null,
+): void {
+  newProjectPolicyOverride = policy;
+}
+function newProjectPolicy(): DesktopNewProjectPolicy {
+  return (
+    newProjectPolicyOverride ??
+    parseDesktopNewProjectPolicy(
+      parse(readFileSync(DESKTOP_NEW_PROJECT_POLICY, "utf8")),
+    )
+  );
+}
+
+/**
+ * DESKTOP-NEW-PROJECT (§5g) — «+ New project» with only a name: the daemon makes `<first root>/<policy parent>/<name>` and
+ * registers it as the project's folder. The parent is made when missing and must resolve (realpath) inside the roots; the
+ * project folder itself must not exist yet — an existing one is answered 409 `folder_exists` with its path, so the page
+ * offers «Open it» instead of silently adopting someone's folder.
+ */
+function createProjectWithNewFolder(
+  typed: string,
+  roots: string[],
+  policy: DesktopNewProjectPolicy,
+): Response {
+  const checked = checkFolderName(typed, policy);
+  if (!checked.ok) return jsonResponse({ error: "invalid_name" }, 400);
+  const allowed = resolveFolderRoots(roots);
+  if (allowed.length === 0)
+    return jsonResponse({ error: "folder_unavailable" }, 404);
+  // Walk the parent one level at a time from the root: each existing step must resolve (realpath) inside the roots
+  // BEFORE anything is made under it, so a symlinked step can never make a folder outside the roots.
+  let parentPath = allowed[0]!;
+  for (const step of policy.parent.split("/")) {
+    const next = join(parentPath, step);
+    try {
+      mkdirSync(next, { mode: 0o755 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        debug.log("nexus.projects", "new-folder-unavailable", { reason: "parent" });
+        return jsonResponse({ error: "folder_unavailable" }, 404);
+      }
+    }
+    const resolved = resolveWithinFolderRoots(next, allowed);
+    if (!resolved.ok) {
+      debug.log("nexus.projects", "new-folder-refused", { reason: resolved.error });
+      return jsonResponse({ error: resolved.error }, resolved.status);
+    }
+    parentPath = resolved.path;
+  }
+  const folder = join(parentPath, checked.name);
+  try {
+    mkdirSync(folder, { mode: 0o755 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      debug.log("nexus.projects", "new-folder-exists", {});
+      return jsonResponse({ error: "folder_exists", path: folder }, 409);
+    }
+    debug.log("nexus.projects", "new-folder-unavailable", { reason: "mkdir" });
+    return jsonResponse({ error: "folder_unavailable" }, 404);
+  }
+  debug.log("nexus.projects", "new-folder-created", {});
+  return jsonResponse(
+    {
+      project: createProject({ name: checked.name, primaryFolder: folder }),
+      created: true,
     },
     201,
   );

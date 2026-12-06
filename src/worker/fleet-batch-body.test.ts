@@ -1,0 +1,85 @@
+// FLEET-BATCH-GOAL-DELIVERABLE — a batch goal names what it delivers; the capsule params carry it. Expected values are literals.
+import { expect, test } from 'bun:test';
+import { parseGoalsText } from '../cli/fleet-cli.js';
+import { loadBatchBodyKinds, resolveBatchGoalBody, runFleetBatch, type BatchBodyKinds, type RunFleetBatchInput } from './fleet-batch.js';
+import { decomposeBatchGoals } from './fleet-decompose-batch.js';
+
+// a fixture shaped like the live policies (task-hand COMPLETION_KINDS · hetero-body.yaml · worker-fleet.yaml deliverable_runtime)
+const KINDS: BatchBodyKinds = {
+  completions: ['code-pr', 'artifact', 'research-report', 'content'],
+  codeCompletions: ['code-pr'],
+  deliverableCompletion: { document: 'content', data: 'artifact', media: 'artifact' },
+  deliverables: { code: false, document: true, data: true, media: true },
+};
+
+test('no kind named → a code body with no params (today)', () => {
+  expect(resolveBatchGoalBody({}, KINDS)).toEqual({ ok: true, code: true, params: {} });
+  expect(resolveBatchGoalBody({}, null)).toEqual({ ok: true, code: true, params: {} });
+});
+
+test('a document deliverable → plain body · a completion alone picks its plain deliverable', () => {
+  expect(resolveBatchGoalBody({ deliverable: 'document' }, KINDS)).toEqual({ ok: true, code: false, params: { deliverable: 'document' } });
+  expect(resolveBatchGoalBody({ completion: 'artifact' }, KINDS)).toEqual({ ok: true, code: false, params: { deliverable: 'data', completion: 'artifact' } });
+  expect(resolveBatchGoalBody({ completion: 'research-report' }, KINDS)).toEqual({ ok: true, code: false, params: { deliverable: 'document', completion: 'research-report' } });
+  expect(resolveBatchGoalBody({ completion: 'code-pr' }, KINDS)).toEqual({ ok: true, code: true, params: { completion: 'code-pr' } });
+});
+
+test('unknown kinds and a code/plain contradiction are refused, never guessed', () => {
+  const r = (g: { deliverable?: string; completion?: string }, k: BatchBodyKinds | null = KINDS) => { const b = resolveBatchGoalBody(g, k); return b.ok ? 'ok' : b.refused; };
+  expect(r({ completion: 'poem' })).toContain('unknown completion poem');
+  expect(r({ deliverable: 'hologram' })).toContain('unknown deliverable hologram');
+  expect(r({ deliverable: 'document', completion: 'code-pr' })).toContain('contradicts');
+  expect(r({ deliverable: 'code', completion: 'content' })).toContain('contradicts');
+  expect(r({ deliverable: 'document' }, null)).toContain('knows no deliverable/completion kinds');
+  expect(r({ deliverable: 'toString' })).toContain('unknown deliverable toString');
+  expect(r({ deliverable: 'constructor', completion: 'content' })).toContain('unknown deliverable constructor');
+});
+
+test('the live kinds come from the policies: document is plain, code is not, content is a completion', async () => {
+  const k = await loadBatchBodyKinds();
+  expect(k.deliverables.document).toBe(true);
+  expect(k.deliverables.code).toBe(false);
+  expect(k.completions).toContain('content');
+  expect(k.codeCompletions).toContain('code-pr');
+});
+
+test('parseGoalsText reads deliverable and completion', () => {
+  expect(parseGoalsText(JSON.stringify([{ goal: 'brief', deliverable: ' document ', completion: 'content' }, { goal: 'fix' }])))
+    .toEqual([{ goal: 'brief', deliverable: 'document', completion: 'content' }, { goal: 'fix' }]);
+  // a named but invalid kind is refused before any claim or spawn — never silently run as a code goal
+  expect(() => parseGoalsText(JSON.stringify([{ goal: 'fix', deliverable: '' }]))).toThrow('deliverable');
+  expect(() => parseGoalsText(JSON.stringify([{ goal: 'fix', completion: 123 }]))).toThrow('completion');
+  expect(() => parseGoalsText(JSON.stringify([{ goal: 'fix', deliverable: null }]))).toThrow('deliverable');
+});
+
+// 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · same fixture as fleet-batch.test.ts
+const POLICY = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true };
+const HOST = { hostname: 'laptop', totalRamMb: 32768, freeRamMb: 32768, cpus: 16, load1: 0 };
+
+test('runFleetBatch: the body params ride the spawn · a refused goal never spawns', async () => {
+  const seen: Record<string, unknown>[] = [];
+  const fleet: RunFleetBatchInput['fleet'] = {
+    async spawn(req) { seen.push({ goal: req.goal, ...(req.params ?? {}) }); return { ok: true, workerId: `w${seen.length}`, driver: 'child-harness', selection: null }; },
+    async collect(id) { return { workerId: id, state: 'done', final: true, result: { ok: true, summary: 'done' }, tail: null, cleanup: { salvaged: [], removed: [], left: [] } }; },
+    async stop() { return { ok: true, detail: 'stopped' }; },
+  };
+  const out = await runFleetBatch({ goals: [{ id: 'doc', goal: 'brief', deliverable: 'document' }, { id: 'code', goal: 'fix' }, { id: 'bad', goal: 'x', completion: 'poem' }],
+    kind: 'child-harness', fleet, host: HOST, policy: POLICY, params: { repo: '/r' }, bodyKinds: KINDS });
+  expect(out.envelopes.map((e) => e.state)).toEqual(['done', 'done', 'refused']);
+  expect(out.envelopes[2]!.summary).toContain('unknown completion poem');
+  expect(seen).toEqual([{ goal: 'brief', repo: '/r', deliverable: 'document' }, { goal: 'fix', repo: '/r' }]);
+  const dry = await runFleetBatch({ goals: [{ goal: 'brief', completion: 'content' }, { goal: 'x', deliverable: 'hologram' }], kind: 'child-harness', fleet, host: HOST, policy: POLICY, bodyKinds: KINDS, dryRun: true });
+  expect(dry.envelopes.map((e) => e.state)).toEqual(['planned', 'refused']);
+  expect(dry.envelopes[0]!.summary).toContain('document body · completion content');
+});
+
+test('decompose: a goal asIs answers true for is launched without a walk', async () => {
+  const walked: string[] = [];
+  const split = decomposeBatchGoals([{ goal: 'brief', deliverable: 'document' }, { goal: 'fix' }], async (g) => {
+    walked.push(g.goal);
+    return { goal: g.id, terminal: 'launch', runId: 'r', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'small' };
+  }, (g) => { const b = resolveBatchGoalBody(g, KINDS); return !b.ok || !b.code; });
+  expect((await split.launch).map((g) => g.goal)).toEqual(['brief', 'fix']);
+  expect(walked).toEqual(['fix']);
+  expect((await split.done).handled).toEqual([]);
+});

@@ -699,6 +699,43 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       return { ok: true };
     }),
   },
+  {
+    // GIT-OCCAM ③ (대표 12-06 19:3x «git 작업 감사»): the triage loop paid a worktree add/remove of the whole repo per candidate.
+    id: 'SM-CLEAN-MERGE-NO-WORKTREE',
+    title: 'a clean main merge is made in the object store (merge-tree + commit-tree · 0 worktree) and pushed · a conflict still takes the worktree ladder once',
+    devices: [DEVICE],
+    run: (ctx) => withDevice(ctx, async (d) => {
+      const t = tagOf(ctx);
+      const w = d.world({ 'src/a.ts': 'export const a = 0;\n', 'src/b.ts': 'export const b = 0;\n', 'cfg/x.json': '{ "a": 1 }\n' });
+      const calls: string[] = [];
+      const counting = (cwd: string): GitRun => {
+        const g = w.landRun;
+        return cwd === w.land ? (args, o) => { calls.push(args.find(a => !a.startsWith('-') && !a.includes('=')) ?? ''); return g(args, o); }
+          : (args, o) => { calls.push(`wt:${args[0]}`); return g(['-C', cwd, ...args], o); };
+      };
+      const h = w.onBranch('pr', { 'src/a.ts': `export const a = '${t}';\n`, 'cfg/x.json': `{ "a": 1, "t": "${t}" }\n` }, 'pr', 'main');
+      const mainTip = w.onMain({ 'src/b.ts': 'export const b = 1;\n' });
+      const r = refresh(w, 1, h, 'pr', { gitFor: counting });
+      const wtCalls = calls.filter(c => c === 'worktree' || c.startsWith('wt:'));
+      const pushed = w.remoteHead('pr');
+      const parents = w.l(['rev-list', '--parents', '-n', '1', pushed]).split(' ').slice(1);
+      ctx.recorder.event('smart-merge:clean-merge-no-worktree', { seed: ctx.seed, result: r.result, worktreeCalls: wtCalls.length, gitCalls: calls.length });
+      if (r.result !== 'merged' || !('pushed' in r) || !r.pushed) return fail('clean-not-merged', res(r));
+      if (wtCalls.length !== 0) return fail('clean-used-worktree', JSON.stringify(calls));
+      if (leftoverWorktrees(w) !== 0) return fail('leftover-worktree', String(leftoverWorktrees(w)));
+      if (!same(parents, [h, mainTip])) return fail('merge-parents', JSON.stringify({ parents, h, mainTip }));
+      if (w.show('pr', 'src/a.ts') !== `export const a = '${t}';` || w.show('pr', 'src/b.ts') !== 'export const b = 1;') return fail('merge-content', w.show('pr', 'src/a.ts'));
+      if (!w.l(['log', '-1', '--format=%B', pushed]).includes(`${'Smart-Merge'}: merge`)) return fail('trailer', w.l(['log', '-1', '--format=%B', pushed]));
+      // a real conflict → the worktree ladder (one add · one remove), exactly as before
+      calls.length = 0;
+      const h2 = w.onBranch('pr2', { 'src/b.ts': `export const b = '${t}';\n` }, 'pr2', 'main~1');
+      const r2 = refresh(w, 2, h2, 'pr2', { gitFor: counting });
+      const adds = calls.filter(c => c === 'worktree').length;
+      if (r2.result !== 'needs-llm' || adds !== 2) return fail('conflict-ladder', `${res(r2)} · worktree calls ${adds}`);
+      if (leftoverWorktrees(w) !== 0) return fail('leftover-worktree-2', String(leftoverWorktrees(w)));
+      return { ok: true };
+    }),
+  },
   // GH-BUDGET-GOVERNOR (0.3.39 P0): the one gh door — shared open-PR snapshot · global cooldown · per-seat budget.
   ...ghGovernorScenarios,
   // GH-QUOTA-BURN-1204 (0.4.5 P0): REST quota 0 → git / snapshot reads · HOLD writes until GitHub's reset · never red.

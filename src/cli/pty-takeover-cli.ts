@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { runGitCommand } from '../git-fs/runner.js';
+import { parseAddress } from '../els/address.js';
+import type { ElsResult } from '../els/core.js';
 import { debug } from '../debug/log.js';
 import { getPty, listPty, renamePty, requestPtyTakeover, startPty, type StartOpts } from '../pty-shell/registry.js';
 import { describePtyRunState, describeTurnCell, formatTurnCell, judgeTurnProgress, ptyTurnViewOfRow, readCheckoutHead, readCurrentInstallRecord, shortSha, UNKNOWN_TURN_CELL, type InstalledRecord, type PtyRunStateView, type PtyTurnCell, type TurnProgressJudgment } from '../pty-shell/tui-run-state.js';
@@ -408,6 +410,7 @@ export interface PtyTakeoverCommandDeps {
   startPty?(opts: StartOpts): PtyHandle;
   requestPtyTakeover(id: string, actor: 'human'): boolean;
   requestRemote(id: string, action: PtyControlAction, payload?: PtyControlPayload, options?: PtyControlRequestOptions): Promise<PtyControlResult>;
+  readElsScreen?(ref: string, ansi: boolean): Promise<ElsResult>;
   /** Local (same-process) rename; default = registry renamePty. */
   renameLocal?(id: string, nickname: string): boolean;
   readManifestFrame?(id: string): { readonly frame: string; readonly frameAt: number } | null;
@@ -543,6 +546,7 @@ export function readLivePtyAddressBook(): PtyAddressBook {
 const liveDeps: PtyTakeoverCommandDeps = {
   getPty, requestPtyTakeover, requestRemote: requestRemotePtyControl, readManifestFrame: readPtyManifestFrame,
   readManifestRow: getPtyManifest,
+  readElsScreen: async (ref, ansi) => (await import('../els/federation-client.js')).federation().read(ref, ansi),
   readInstalledBuild: () => readCurrentInstallRecord(),
   readCheckoutHead,
   // `find`/`retire` must prove before removal: this reader never invokes any reaper.
@@ -636,7 +640,7 @@ function deadPtyRef(ref: string, addressBook: PtyAddressBook): DeadPtyRef | null
   const resolved = resolvePtyRef(ref, addressBook.deadRefs);
   return (resolved.match as DeadPtyRef | null) ?? null;
 }
-function resolveId(ref: string, action: string, deps: PtyTakeoverCommandDeps): string | PtyTakeoverCommandResult {
+function resolveId(ref: string, action: string, deps: PtyTakeoverCommandDeps, missing?: { value: boolean }): string | PtyTakeoverCommandResult {
   const addressBook = addressBookFor(ref, deps);
   const resolved = resolvePtyRef(ref, addressBook.refs);
   if (resolved.match) return resolved.match.id;
@@ -645,6 +649,7 @@ function resolveId(ref: string, action: string, deps: PtyTakeoverCommandDeps): s
   if (dead) return { exitCode: 1, message: deadPtyMessage(action, ref, dead) };
   if (ref.startsWith('agent:')) return { exitCode: 1, message: `pty: ${ref} is a participant without a PTY and cannot be controlled by this command; inspect it via the observatory list or elanous logs` };
   const count = addressBook.refs.length;
+  if (missing) missing.value = true;
   return { exitCode: 1, message: `pty: ${ref} was not found in the current instance address book (${count} live PTY ref${count === 1 ? '' : 's'}); inspect all registered instances with elanous pty list --all --include-test` };
 }
 function unreachableMessage(action: string, ptyId: string, deps: PtyTakeoverCommandDeps): PtyTakeoverCommandResult {
@@ -2124,12 +2129,25 @@ async function inject(ref: string, action: 'input-text' | 'input-key', chars: st
 interface PtyScreenAcquisition {
   readonly id: string;
   readonly control: PtyControlResult;
-  readonly status: 'running' | 'exited';
+  readonly status: 'running' | 'exited' | 'unavailable' | 'unknown';
   readonly local: boolean;
+  readonly els?: true;
 }
 
 async function acquirePtyScreen(ref: string, deps: PtyTakeoverCommandDeps, ansi = false): Promise<PtyScreenAcquisition | PtyTakeoverCommandResult> {
-  const refResult = resolveId(ref, 'snapshot', deps); if (typeof refResult !== 'string') return refResult;
+  const missing = { value: false };
+  const address = deps.readElsScreen && parseAddress(ref);
+  const refResult = address ? undefined : resolveId(ref, 'snapshot', deps, missing);
+  if (typeof refResult !== 'string') {
+    if (!deps.readElsScreen || (!address && !missing.value)) return refResult!;
+    const read = await deps.readElsScreen(ref, ansi);
+    if (read.exitCode !== 0) {
+      // With no local els socket, retain the original lookup error for a bare PTY ref.
+      if (refResult && !ref.startsWith('h:') && read.transport?.outcome === 'not-sent') return refResult;
+      return { exitCode: read.exitCode, message: read.message };
+    }
+    return { id: ref, control: { status: 'success', screen: read.message }, status: read.screenState ?? 'unknown', local: false, els: true };
+  }
   const id = refResult;
   const handle = deps.getPty(id);
   if (!handle) return { id, control: snapshotWithFallback(id, await deps.requestRemote(id, 'snapshot', ansi ? { ansi: true } : undefined), deps), status: 'running', local: false };
@@ -2148,6 +2166,10 @@ export async function runPtySnapshot(ref: string, deps: PtyTakeoverCommandDeps =
   const { id, control } = acquired;
   if (control.status !== 'success') return { exitCode: 1, message: formatSnapshotResult(id, control) };
   const screen = control.screen ?? '';
+  if (acquired.els) {
+    deps.log('snapshot', { ptyId: id, action: 'snapshot', source: 'els', ...screenMetadata(screen) });
+    return { exitCode: 0, message: `PtyShellSnapshot process_id=${id} status=${acquired.status} source=els\n${screen}` };
+  }
   const source = control.source ?? 'live';
   if (acquired.local) deps.log('snapshot', { ptyId: id, action: 'snapshot', source: 'live', ...(ansi ? { ansi: true } : {}), ...screenMetadata(screen) });
   else deps.log('snapshot', { ptyId: id, action: 'snapshot', source, ...(source === 'frame' ? { frameAt: control.frameAt ?? 0, fallback: control.diagnostic } : {}), ...screenMetadata(screen), from: control.from, to: control.to });
@@ -2160,7 +2182,7 @@ export async function runPtyState(ref: string, deps: PtyTakeoverCommandDeps = li
   const acquired = await acquirePtyScreen(ref, deps);
   if ('exitCode' in acquired) return acquired;
   // ⭐ `state` 는 화면 분류(추정)고 `turn` 은 TUI 가 스스로 적은 값이다 — 둘을 섞지 않는다.
-  const run = ptyRunStateFor(acquired.id, deps);
+  const run = acquired.els ? describePtyRunState(null) : ptyRunStateFor(acquired.id, deps);
   if (acquired.control.status !== 'success') {
     // 화면을 못 읽어도 기록된 턴·판은 낸다(state=unknown + 화면 실패 사유). 기록이 하나도 없으면 종전 실패 그대로.
     if (run.turn === 'unknown' && run.build === null) return { exitCode: 1, message: formatSnapshotResult(acquired.id, acquired.control) };

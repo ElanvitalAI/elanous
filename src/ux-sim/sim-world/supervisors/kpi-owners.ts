@@ -30,7 +30,6 @@ import { readCases } from '../../../kit/case-ledger/index.js';
 import { accountability } from '../../../kit/supervisor-index/owners.js';
 import { loadIncidentPolicy, raise as incidentRaise, readIncidents, resolve as incidentResolve, type IncidentIo } from '../../../kit/incident/index.js';
 import { runNode, type NodeContext, type NodeDeps } from '../../../res-graphs/res-nodes.js';
-import { BURST_HOSTS } from '../../../res-graphs/burst.js';
 import { lintSupervisor } from '../../../loop-agent/v3/supervisor.js';
 import { kpiReadings } from '../../../loop-agent/v3/listed.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -165,13 +164,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const guardian = lintSupervisor('guardian', join(REPO, 'graphs', 'loop-agents')).compiled!;
       const policy = loadIncidentPolicy().policy!;
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
-        const host = BURST_HOSTS[seed % BURST_HOSTS.length]!;   // the condition's burst list (the seed only picks one)
+        const host = `burst-sim-${seed}`;   // a sim universe burst host (the seed names it)
         const base = join(ctx.universeRoot, `burst-${seed}`); const seats = join(base, 'seat-state'); const state = join(base, 'state');
         const res = join(seats, 'RES', 'graph-state'); mkdirSync(join(res, 'runs'), { recursive: true });
         const T = Date.parse('2026-11-29T09:00:00Z'); let clock = T;
         const mails: string[] = [];
         const io: IncidentIo = { stateRoot: state, policy, notify: n => { mails.push(`${n.to}:${n.key}`); } };
-        const deps: NodeDeps = { now: () => new Date(clock), actuate: () => ({ status: 0, stdout: 'ok', stderr: '' }),
+        const deps: NodeDeps = { now: () => new Date(clock), burstHosts: () => [host], actuate: () => ({ status: 0, stdout: 'ok', stderr: '' }),
           incident: { raise: (i, now) => incidentRaise(io, i, now).outcome, resolve: (k, why, now) => (incidentResolve(io, k, { by: `graph:${graph.graph_id}`, why }, now) ? 'resolved' : 'none') } };
         const node = (id: string, cmd: string, runId: string): Record<string, unknown> => {
           writeFileSync(join(res, 'runs', `${runId}.json`), JSON.stringify({ host, leaseId: `lease-${runId}`, purpose: 'ready-pool' }));

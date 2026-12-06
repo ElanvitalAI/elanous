@@ -13,7 +13,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OrganSpec } from './spec.js';
-import type { LiveArtifact, LiveElanHandle, LiveOrganDeps } from './live.js';
+import type { LiveArtifact, LiveElanHandle, LiveOrganDeps, LiveUnit } from './live.js';
 import { elanBrain, liveRouteLookup, loadBrainFamilies } from './brain.js';
 import { appendOrganEvent, organDir, runOrganTick } from './store.js';
 import { readArtifactEnvelopes } from './artifact.js';
@@ -65,6 +65,43 @@ export function decisionAskPort(organ: string, log: (event: string, data: Record
   };
 }
 
+/** The Elan request's work items and done-when from the units it was handed (deduplicated · in unit order). */
+export function unitWork(units: readonly LiveUnit[]): { readonly items: string[]; readonly doneWhen: string[] } {
+  return { items: [...new Set(units.flatMap(u => u.items ?? []))], doneWhen: [...new Set(units.flatMap(u => u.doneWhen ?? []))] };
+}
+
+/** DESKTOP-PROJECT-CONTEXT — the live organ's receptor read: index the project's context now, then read it (null = no project). */
+export async function organContextReading(cwd: string, goal: string, organ: string): Promise<import('./live.js').OrganContextReading | null> {
+  const { organProjectContext, getProjectContextReceptor } = await import('../../project/project-context.js');
+  const receptor = getProjectContextReceptor();
+  const project = receptor.projectForFolder(cwd);
+  if (!project) return null;
+  try { await receptor.prepare(project.id); } catch { /* the read below uses what is indexed */ }
+  const r = organProjectContext(cwd, goal, organ, receptor);
+  return r ? { projectId: r.projectId, projectName: r.projectName, files: r.files, evidence: r.evidence, block: r.block } : null;
+}
+
+/** The goal an Elan starts with: its unit goal ⊕ the project context its organ read from the world (unchanged when there is none). */
+export function elanGoalWithContext(goal: string, context: string | undefined): string {
+  return context ? `${goal}\n\n${context}` : goal;
+}
+
+/** The live organ's `start`: open the template Elan with its unit work and the project context the organ read. `open` = the real
+ *  openTemplateElan (src/loop-agent/v5/elan-cli.ts) — a sim passes a stub to see exactly what an Elan is started with. */
+export function templateElanStart(open: (template: string, req: import('../../loop-agent/v5/elan-life.js').ElanRequest, o: { model?: string | null; cwd?: string; approval?: import('../../loop-agent/v5/elan-life.js').ApprovalPort }) => ReturnType<typeof import('../../loop-agent/v5/elan-cli.js').openTemplateElan>,
+  owner: string, cwd: string | undefined, log: (event: string, data: Record<string, unknown>) => void): LiveOrganDeps['start'] {
+  return async (req) => {
+    // the units' own work items and done-when (a land repair unit = its PR number ⊕ probe:pr-ready) — a template whose task block names
+    // no done-when (land-repair-task: «the caller names it») would otherwise refuse every part (12-06 live flip)
+    const { items, doneWhen } = unitWork(req.units);
+    const opened = await open(req.template, { goal: elanGoalWithContext(req.goal, req.context), doneWhen, ...(items.length ? { items } : {}), owner, parent: `${owner}:${req.lease}`, hints: [], lane: req.lane }, { model: req.brain.model, ...(cwd ? { cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
+    if ('refused' in opened) return opened;
+    const h = opened.handle;
+    return { elan: h.id, stop: (why: string) => h.stop(why),
+      done: h.done.then(r => ({ verdict: r.verdict, reason: r.reason, artifacts: runArtifacts(r.workdir?.runDir, log) })) };
+  };
+}
+
 export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void } = {}): Promise<LiveOrganDeps> {
   const { assignWork, goalCell, liveAssignParts } = await import('../../worker/assign.js');
   const { releaseLease } = await import('../../nexus/cell-writer-lease.js');
@@ -104,7 +141,40 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     return choice.ok ? { route: choice.id, why: choice.why, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) }
       : { refused: choice.refused, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) };
   };
-  const key = (lease: string): string => `organ:${spec.id}:${lease}`;
+  // ELAN-STAGE-LIVE-RUN: a slot's lease names this driver run — a stopped driver's leases (never released) wait out their silence on
+  // their own key, and the next run's slot-1… is not refused «lease-held» by them (12-06 run 5: 7 refusals in 2 ticks)
+  const key = (lease: string): string => `organ:${spec.id}:${runStamp}:${lease}`;
+  const worldBlockedAsk = (q: import('./live.js').OrganHumanAsk): { readonly id: string } | { readonly delegated: string } | { readonly refused: string } => {
+    const { askWorldBlocked, ORGAN_BLOCKED_KIND } = require('./blocked-route.js') as typeof import('./blocked-route.js');
+    const { routeDecisionLive } = require('../decision-routing/index.js') as typeof import('../decision-routing/index.js');
+    const choices = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
+    return askWorldBlocked(q, {
+      statePath: join(organDir(stateRoot, spec.id), 'blocked-asks.json'),
+      route: () => { const r = routeDecisionLive({ kind: ORGAN_BLOCKED_KIND, from: owner, fallback: 'OP' }); return { to: r.to, dueMin: r.dueMin, tier: r.tier }; },
+      cardStatus: (id) => decisions.list({ status: 'all' }).find(x => x.id === id)?.status ?? null,
+      mail: (to, ref, body) => {
+        try {
+          const live = require('../incident/live.js') as typeof import('../incident/live.js');
+          const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+          const store = m.openMsgStore(m.defaultMsgStorePath());
+          try { return live.postIncidentMail(store, { from: owner, key: ref, to, body, meta: { actionRequired: true } }).id; }
+          finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
+        } catch (e) { log('elan.organ.blocked-mail-failed', { organ: spec.id, to, why: e instanceof Error ? e.message : String(e) }); return null; }
+      },
+      raiseCard: (ref) => {
+        try {
+          const e = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: q.situation, c: q.problem }, options: choices,
+            recommendation: { skipped: true, reason: 'the owner did not clear the refusal within its deadline' }, raisedBy: { agent: owner },
+            refs: [ref, `decision-kind:${ORGAN_BLOCKED_KIND}`] }, ref);
+          letterOf.set(e.id, new Map(choices.map((o, i) => [o.key, q.choices[i]!.key])));
+          opts.print?.(`decision ${e.id} — ${q.title}: ${choices.map(o => `${o.key}=${o.label}`).join(' · ')}  (answer: eln decisions decide ${e.id} <letter> …)`);
+          return { id: e.id };
+        } catch (e) { return { refused: e instanceof Error ? e.message : String(e) }; }
+      },
+      now: () => Date.now(),
+      log,
+    });
+  };
   const log = (event: string, data: Record<string, unknown>): void => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loops.elan', event, data); } catch { /* logging never blocks */ } };
   return {
     door: {
@@ -124,13 +194,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
       },
       release(_organ, lease) { releaseLease(parts.store, { version: goalCell(key(lease)).version, cell: goalCell(key(lease)).id, seat: owner, nowMs: Date.now() }); },
     },
-    async start(req) {
-      const opened = await openTemplateElan(req.template, { goal: req.goal, doneWhen: [], owner, parent: `${owner}:${req.lease}`, hints: [], lane: req.lane }, { model: req.brain.model, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
-      if ('refused' in opened) return opened;
-      const h = opened.handle;
-      return { elan: h.id, stop: (why: string) => h.stop(why),
-        done: h.done.then(r => ({ verdict: r.verdict, reason: r.reason, artifacts: runArtifacts(r.workdir?.runDir, log) })) };
-    },
+    start: templateElanStart(openTemplateElan, owner, opts.cwd, log),
     brainOf: (need) => elanBrain({ member: need.brain ?? null, template: need.template ? brainOfTemplate(need.template) : null, agent: need.template ?? spec.id }, voice, routes, families, new Set(), chooser),
     brainReport: (brain, result) => {
       const c = door.policy().policy ? catalogCandidate(door.policy().policy!, brain.route) : null;
@@ -142,6 +206,11 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     },
     human: {
       ask(q) {
+        // ORGAN-BLOCKED-ROUTE: «the world refuses a part» is an operational failure — its owner (decision-routing.yaml
+        // organ-part-refused → RUN-DOCTOR) hears it once per reason across runs; a card only when the owner's deadline passes
+        if (q.node === 'world-blocked') {
+          try { return worldBlockedAsk(q); } catch (e) { return { refused: e instanceof Error ? e.message : String(e) }; }
+        }
         try {
           const options = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
           const e = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: q.situation, c: q.problem },
@@ -163,6 +232,8 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     tick: (facts, now, deps) => runOrganTick(spec, stateRoot, facts, now, deps),
     decide: (i) => elanDecide(i),
     aggregate: (i) => runAggregate({ ...i, root: organDir(stateRoot, spec.id), decide: (d) => elanDecide(d) }),
+    // DESKTOP-PROJECT-CONTEXT — the organ names only its working folder; the project registered for it answers (no hint)
+    context: () => organContextReading(opts.cwd ?? process.cwd(), spec.goal, spec.id),
     emit: (line) => { appendOrganEvent(stateRoot, line); opts.print?.(`${line.seq} ${line.type}${line.say ? ` — ${line.say}` : ''}`); },
     now: () => new Date(),
     sleep: (ms) => new Promise(r => setTimeout(r, ms)),

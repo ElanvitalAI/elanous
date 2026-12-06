@@ -4,7 +4,8 @@
 
 import { describe, expect, test } from 'bun:test';
 
-import { initialTerminalNotice } from './initial-terminal-notice';
+import { initialTerminalNotice, nextInitialTerminalState } from './initial-terminal-notice';
+import type { InitialTerminalState } from './TerminalTabs';
 
 describe('initialTerminalNotice', () => {
   test('이름을 기다리는 동안에는 준비 중 문면만 낸다 — 경고는 없다', () => {
@@ -50,5 +51,35 @@ describe('initialTerminalNotice', () => {
       false,
     );
     expect(notice.placeholder).toContain('response-without-terminal-id');
+  });
+});
+
+// DESKTOP-TERM-RAIL-FREEZE (대표 12-06 17:0x) — TerminalTabs re-reports `restored-tab` on every parent render.
+// A new-but-equal object must keep the current one (Object.is → React bails out), or the panel re-renders
+// forever and the rail's route change (a transition) never commits.
+describe('nextInitialTerminalState', () => {
+  test('an equal restored-tab report keeps the same object — the render loop has nothing to re-render', () => {
+    const current: InitialTerminalState = { status: 'ready', issuedBy: 'local', fallbackReason: 'restored-tab' };
+    let state = current;
+    for (let i = 0; i < 5; i += 1) {
+      state = nextInitialTerminalState(state, { status: 'ready', issuedBy: 'local', fallbackReason: 'restored-tab' });
+    }
+    expect(Object.is(state, current)).toBe(true);
+  });
+
+  test('an equal pending report keeps the same object · slow is a change', () => {
+    const pending: InitialTerminalState = { status: 'pending' };
+    expect(Object.is(nextInitialTerminalState(pending, { status: 'pending' }), pending)).toBe(true);
+    const slow = nextInitialTerminalState(pending, { status: 'pending', slow: true });
+    expect(slow).toEqual({ status: 'pending', slow: true });
+  });
+
+  test('a real change is taken — pending → ready, and a different reason', () => {
+    const ready: InitialTerminalState = { status: 'ready', issuedBy: 'daemon' };
+    expect(nextInitialTerminalState({ status: 'pending' }, ready)).toBe(ready);
+    const fallback: InitialTerminalState = { status: 'ready', issuedBy: 'local', fallbackReason: 'acp-not-open' };
+    expect(nextInitialTerminalState(ready, fallback)).toBe(fallback);
+    const restored: InitialTerminalState = { status: 'ready', issuedBy: 'local', fallbackReason: 'restored-tab' };
+    expect(nextInitialTerminalState(fallback, restored)).toBe(restored);
   });
 });

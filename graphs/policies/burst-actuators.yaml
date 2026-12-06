@@ -42,7 +42,8 @@ lanes:
     # row is bound to that host; msg-wake types into it. Which hosts: the world registry (kit/resource-facts hostsFor
     # 'hand-placement', HQ excluded, in its priority order) that els/hosts.json also registers — no host list here.
     # Source: 16 = the HQ hands on 11-29 16:3x (the CEO's cap) · 8 per remote host = half the HQ count on each, re-measure.
-    local_max: 16
+    # 대표 12-06 19:0x KST «리뷰를 다 원격으로 돌리고, 손탭 역시 원격으로 분산해주세요.» — mshq 는 OP·조율자만: 손은 로컬 0.
+    local_max: 0
     remote_max: 8
   vm:
     door: hosts-start          # eln hosts start <host> — only after planScale cleared it (local/LAN full · forecast misses · budget/card)

@@ -451,6 +451,9 @@ export interface TickReport {
   readonly budget?: { limitSec: number; usedSec: number; deferredRuns: number };
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
   readonly queue?: QueueRow[];
+  /** The capsule admission snapshot and command coverage among evidence-run candidates. */
+  readonly scaleQueue?: Array<QueueRow & { pr?: number; head?: string; evidenceCommandPresent?: true }>;
+  readonly capsuleEvidence?: { candidates: number; withCommand: number; blocked: number };
   /** JUD-LOOP-SIGN: queue size per lane ⊕ wait age (judge_queue_median_wait) ⊕ human judge wakes this tick. */
   readonly queueKpi?: QueueKpi;
   readonly woke?: string[];
@@ -1052,17 +1055,44 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   }
   if (qPolicy.error && !state.sent['judge-queue-policy']) { state.sent['judge-queue-policy'] = now.toISOString(); mem.appendCase(kase('verify-failed', 'judge-queue', qPolicy.error, now)); }
   state.judgeQueue = qPlan.ledger;
-  const scaleQueue = qPlan.rows.flatMap(row => {
-    const cell = view.cells.find(c => c.id === row.cell);
+  const capsuleEvidence = { candidates: 0, withCommand: 0, blocked: 0 };
+  const cellsById = new Map(view.cells.map(c => [c.id, c] as const));
+  const scaleQueue: NonNullable<TickReport['scaleQueue']> = qPlan.rows.flatMap(row => {
+    const cell = cellsById.get(row.cell);
+    let evidenceCommandPresent: true | undefined;
+    if (row.reason === 'missing') {
+      capsuleEvidence.candidates++;
+      if (!cell || !evidenceCommandOf(cell)) {
+        capsuleEvidence.blocked++;
+        const owner = cell?.owner?.split('/')[0]?.trim().toUpperCase();
+        const why = `Evidence command missing for ${row.cell}. Add a supported command to the cell title or done-when before capsule dispatch.`;
+        for (const to of new Set(['BRD', ...(owner ? [owner] : [])])) {
+          const key = `evidence-command-missing:${view.version ?? '?'}:${row.cell}:${to}`;
+          if (state.sent[key]) continue;
+          try {
+            const id = ports.post(key, to, why, 'request');
+            if (id === null) continue;
+            state.sent[key] = now.toISOString();
+            mem.appendCase(kase('evidence-command-return', row.cell, why, now, [`cell:${row.cell}`, `msg:${id}`], { to }));
+          } catch (e) {
+            mem.appendCase(kase('verify-failed', row.cell, `Evidence command return to ${to} failed: ${String(e)}`, now));
+          }
+        }
+        return [];
+      }
+      capsuleEvidence.withCommand++;
+      evidenceCommandPresent = true;
+    }
+    const eligible = evidenceCommandPresent ? { ...row, evidenceCommandPresent } : row;
     const refs = evidencePrRefs(cell?.evidence ?? '').filter(pr => view.prFacts.get(pr)?.merged);
     const prs = boundPrs(row.cell, refs, pr => view.prFacts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
     const bound = prs.flatMap(pr => {
       const head = view.prFacts.get(pr)?.landedHead;
-      return head ? [{ ...row, pr, head }] : [];
+      return head ? [{ ...eligible, pr, head }] : [];
     });
-    return bound.length ? bound : [row];
+    return bound.length ? bound : [eligible];
   });
-  Object.assign(r, { queue: qPlan.rows, scaleQueue, queueKpi: qPlan.kpi, woke });
+  Object.assign(r, { queue: qPlan.rows, scaleQueue, queueKpi: qPlan.kpi, capsuleEvidence, woke });
   state.frozenLast = Object.fromEntries(plan.frozen);
   // report: one OP digest per 30 min, only when something closed or stuck
   const moved = r.signed.length + r.expired.length + r.escalated.length + r.answered.length + r.proposed.length;

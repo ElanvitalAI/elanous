@@ -5,6 +5,12 @@ scenarios:
     module: src/ux-sim/sim-world/worker/body-parity.ts
   - id: BODY-FALLBACK
     module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-PROBE-WHY
+    module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-ENVELOPE-FALLBACK
+    module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: BODY-SHARED-FOLDER
+    module: src/ux-sim/sim-world/worker/body-parity.ts
   - id: BODY-HANDOFF-CHANGED
     module: src/ux-sim/sim-world/worker/body-parity.ts
   - id: BODY-OUTPUT-LINE

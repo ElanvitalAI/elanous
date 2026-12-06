@@ -20,10 +20,16 @@ import { SearchHitList } from './blocks/SearchHitList';
 import { ToolProgressCard } from './blocks/ToolProgressCard';
 import { PerfTickSparkline } from './blocks/PerfTickSparkline';
 import { McpAppBlock } from './blocks/McpAppBlock';
+import { CreativeWidgetCard } from './blocks/CreativeWidgetCard';
+import { AppCardWidget } from './blocks/AppCardWidget';
 import { ImageGallery, type GalleryImage } from './blocks/ImageGallery';
 import { SheetWidget } from './blocks/SheetWidget';
+import { GoogleSheetWidget, WorkbookWidget } from './blocks/WorkbookWidget';
+import { googleSheetLink } from '@/lib/workbook';
 import { extractLanguage, extractText } from '@/lib/code-block-preview';
 import { sheetSourceOfLanguage } from '@/lib/rich-widgets';
+import { browserWidget, durationWords, workedForMs } from '@/lib/browser-activity';
+import { BrowserWidget } from './BrowserWidget';
 
 // 근거 URL 인용은 새 탭으로 연다 — 같은 탭 이동이면 bare 웹채팅(대화 상태 메모리뿐)이 사라진다.
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
@@ -43,7 +49,20 @@ function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   if (typeof src !== 'string' || !src) return null;
   return <ImageGallery images={[{ src, mediaType: 'image/*', ...(alt ? { alt } : {}) }]} />;
 }
-const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage };
+/** DESKTOP-CHAT-RICH-WIDGETS round 2 — a paragraph that is only a Google Sheets link shows the sheet under the link (from
+ *  the answer's structure: the paragraph's one child is that link). A link inside a sentence stays a link. */
+interface HastNode { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HastNode[] }
+function RichParagraph({ node, children }: { node?: HastNode; children?: ReactNode }) {
+  const kids = (node?.children ?? []).filter((c) => !(c.type === 'text' && !(c.value ?? '').trim()));
+  const only = kids.length === 1 && kids[0]!.tagName === 'a' ? kids[0]! : null;
+  const href = typeof only?.properties?.href === 'string' ? only.properties.href : undefined;
+  if (only && googleSheetLink(href)) {
+    const label = (only.children ?? []).map((c) => c.value ?? '').join('').trim();
+    return <GoogleSheetWidget href={href!} {...(label && label !== href ? { label } : {})} />;
+  }
+  return <p>{children}</p>;
+}
+const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage, p: RichParagraph };
 
 interface Props {
   message: ChatMessageT;
@@ -259,9 +278,12 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
           const run = galleryAt.get(idx);
           return run ? <ImageGallery key={idx} images={run} /> : null;
         }
+        if (block.kind === 'creative_widget') return <CreativeWidgetCard key={block.id} id={block.id} />;
+        if (block.kind === 'app_card') return <AppCardWidget key={`app-${block.app.id}`} app={block.app} />;
         if (block.kind === 'sheet') {
           return <SheetWidget key={`sheet-${idx}`} text={block.text} source={block.source} name={block.name} />;
         }
+        if (block.kind === 'workbook') return <WorkbookWidget key={`workbook-${idx}`} name={block.name} data={block.data} />;
         if (block.kind === 'tool_use') {
           return (
             <div key={`${block.id}-${idx}`}>
@@ -320,10 +342,12 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
  * («3 steps»), with the tool running now while the answer streams. A message without tool steps keeps «자세히».
  * Display only — the blocks, the transcript and the TUI renderer are untouched.
  */
-function StepsSummary({ steps, running, streaming }: { steps: number; running?: string; streaming: boolean }) {
+function StepsSummary({ steps, running, streaming, workedMs = null }: { steps: number; running?: string; streaming: boolean; workedMs?: number | null }) {
   if (steps === 0) return <>Details</>;
+  // DESKTOP-SIMPLE-MODE — a finished turn reads «Worked for 57s · 3 steps ▸» (the steps unfold below).
   return <>
     <span aria-hidden="true" className={cn('mr-1 inline-block', !streaming && 'transition-transform group-open:rotate-90')}>{streaming ? '⋯' : '▸'}</span>
+    {!streaming && workedMs !== null && <span data-elanous-worked-for>{`Worked for ${durationWords(workedMs)} · `}</span>}
     {`${steps} ${steps === 1 ? 'step' : 'steps'}`}
     {running && <span className="ml-1 text-muted-foreground/80">· {running}</span>}
   </>;
@@ -344,7 +368,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const priorText = split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
   const visible = blocks.filter((block) =>
     block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'citation' || block.kind === 'sheet',
+    || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'creative_widget' || block.kind === 'app_card',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'
@@ -372,12 +396,16 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const hasDetails = hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete;
   const toolSteps = blocks.filter((block): block is Extract<ChatBlock, { kind: 'tool_use' }> => block.kind === 'tool_use');
   const running = message.streaming ? toolSteps.filter((block) => block.status === 'running').at(-1)?.name : undefined;
+  // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
+  const browser = browserWidget(blocks, !!message.streaming, Date.now());
+  const workedMs = completed ? workedForMs(blocks) : null;
   if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails) return null;
   return (
     <div className="flex flex-col gap-2">
       {message.incomplete && <span role="status" className="text-xs text-muted-foreground">
         {message.meta?.stopReason === 'aborted' ? '응답 중단됨' : '응답 오류'}
       </span>}
+      {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
       {finalText.trim() && <CardTextBody text={finalText} showCards />}
       {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} />}
       {cards.map((card, index) => <ElanousCard key={`stream-card-${index}`} card={card} />)}
@@ -385,7 +413,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
         {...(toolSteps.length > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(toolSteps.length) } : {})}>
         <summary className={cn('cursor-pointer select-none', toolSteps.length > 0
           && 'inline-flex w-fit list-none items-center rounded-full border border-border bg-muted/40 px-2 py-0.5 [&::-webkit-details-marker]:hidden')}>
-          <StepsSummary steps={toolSteps.length} {...(running ? { running } : {})} streaming={!!message.streaming} />
+          <StepsSummary steps={toolSteps.length} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />
         </summary>
         <div className="mt-2 flex flex-col gap-2">
           {message.incomplete && message.meta?.stopReason && <p>{message.meta.stopReason}</p>}
@@ -461,7 +489,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
             >
               {isError ? '⚠ Error' : 'Note'}
             </span>
-            <pre className="flex-1 whitespace-pre-wrap break-all">{isError ? '요청을 처리하지 못했습니다.' : message.text}</pre>
+            <pre className="flex-1 whitespace-pre-wrap break-all">{isError ? 'The request could not be completed.' : message.text}</pre>
           </div>
           {!isError && <div className="mt-1 text-[10px] text-muted-foreground/80">{time}</div>}
         </div>

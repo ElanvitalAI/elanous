@@ -80,20 +80,39 @@ function writeAtomic(path: string, text: string): void {
 
 const defaultAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
-function tryLock(d: SnapshotDeps, t: SnapshotTarget): (() => void) | null {
-  const p = lockPath(d.stateRoot, t);
-  mkdirSync(governorHome(d.stateRoot), { recursive: true });
-  const pid = d.pid ?? process.pid;
+/** One-holder lock file (`<pid> <at>`): a dead or older-than-staleMs holder is broken. null = another live holder has it. */
+function tryLockFile(p: string, o: { readonly nowMs: number; readonly staleMs: number; readonly pid: number; readonly alive: (pid: number) => boolean }): (() => void) | null {
+  mkdirSync(join(p, '..'), { recursive: true });
   try {
     if (existsSync(p)) {
       let holder = NaN;
       try { holder = Number(readFileSync(p, 'utf8').trim().split(' ')[0]); } catch { /* torn */ }
-      const old = d.now() - statSync(p).mtimeMs > d.policy.snapshot.lockStaleSec * 1000;
-      if (old || !Number.isInteger(holder) || !(d.alive ?? defaultAlive)(holder)) rmSync(p, { force: true });
+      const old = o.nowMs - statSync(p).mtimeMs > o.staleMs;
+      if (old || !Number.isInteger(holder) || !o.alive(holder)) rmSync(p, { force: true });
     }
-    const fd = openSync(p, 'wx'); writeFileSync(fd, `${pid} ${d.now()}`); closeSync(fd);
-    return () => { try { if (readFileSync(p, 'utf8').startsWith(`${pid} `)) rmSync(p, { force: true }); } catch { /* gone */ } };
+    const fd = openSync(p, 'wx'); writeFileSync(fd, `${o.pid} ${o.nowMs}`); closeSync(fd);
+    return () => { try { if (readFileSync(p, 'utf8').startsWith(`${o.pid} `)) rmSync(p, { force: true }); } catch { /* gone */ } };
   } catch { return null; }
+}
+
+function tryLock(d: SnapshotDeps, t: SnapshotTarget): (() => void) | null {
+  return tryLockFile(lockPath(d.stateRoot, t), {
+    nowMs: d.now(), staleMs: d.policy.snapshot.lockStaleSec * 1000, pid: d.pid ?? process.pid, alive: d.alive ?? defaultAlive,
+  });
+}
+
+/**
+ * SCALE-HEAD-GATE (12-06 · the review scale-out queue held 138 PR@head rows, 83 closed and 19 at an old head, 5.5 days old): the
+ * open set and each PR's head from the shared snapshot file alone — no refresh, no GitHub call. A PR the snapshot skipped (head
+ * moved mid-refresh) maps to null = open, head unknown. null = no snapshot or older than maxAgeMs (the caller must not judge).
+ */
+export function peekOpenPrHeads(stateRoot: string, t: SnapshotTarget, nowMs: number, maxAgeMs: number): Map<number, string | null> | null {
+  const f = readSnapshotFile(stateRoot, t);
+  if (!f || nowMs - f.fetchedAt > maxAgeMs) return null;
+  const m = new Map<number, string | null>();
+  for (const p of f.prs) if (Number.isInteger(p.number) && typeof p.headRefOid === 'string') m.set(p.number, p.headRefOid);
+  for (const k of f.skipped ?? []) if (!m.has(k.number)) m.set(k.number, null);
+  return m;
 }
 
 /** Drop the snapshot (a land / close changed the open set): the next reader refreshes. */
@@ -399,10 +418,13 @@ export interface LocalGitRefreshDeps {
   /** `prNumbers` is the whole open set (the tick's list): heads of PRs outside it are dropped. Otherwise (a single-PR
    *  re-read after a land · a reap prefetch) heads of PRs not named in this call are kept as they were. */
   readonly allOpen?: boolean;
+  /** Refresher lock identity (tests): the pid written into the lock and the liveness probe for a holder. */
+  readonly pid?: number;
+  readonly alive?: (pid: number) => boolean;
 }
 
 export type LocalGitRefreshResult =
-  | { readonly ok: true; readonly skipped?: 'fresh'; readonly recovered: boolean; readonly missingPrs: readonly number[]; readonly state: LocalGitLatestState }
+  | { readonly ok: true; readonly skipped?: 'fresh' | 'busy' | 'backoff'; readonly recovered: boolean; readonly missingPrs: readonly number[]; readonly state: LocalGitLatestState }
   | { readonly ok: false; readonly reason: string; readonly state: LocalGitLatestState };
 
 const isSha = (s: string): boolean => /^[0-9a-f]{40}$/i.test(s);
@@ -444,6 +466,38 @@ export function refreshLocalGitLatest(t: SnapshotTarget, d: LocalGitRefreshDeps)
   ) {
     return { ok: true, skipped: 'fresh', recovered: false, missingPrs: [], state: prev };
   }
+  const notHeld = (s: LocalGitLatestState) => uniqPrs.filter(n => typeof s.prHeads[String(n)] !== 'string');
+  // GIT-OCCAM ②: a batch that failed this interval (main fetched · heads kept) is retried once per refresh_interval_sec, not by
+  // every reader: the state still answers within stale_max_sec.
+  if (
+    !d.force && prev && prev.lastError === null && prev.lastOkAt !== null && prev.lastTryAt !== null &&
+    prev.lastFailure !== null && prev.lastFailure.at === prev.lastTryAt && prev.lastTryAt > prev.lastOkAt &&
+    now - prev.lastTryAt >= 0 && now - prev.lastTryAt < d.policy.localGitLatest.refreshIntervalSec * 1000
+  ) {
+    return { ok: true, skipped: 'backoff', recovered: false, missingPrs: notHeld(prev), state: prev };
+  }
+  // GIT-OCCAM ① (대표 12-06 19:3x): one refresher at a time. Every land reader (graph status · train-manager · repair · triage)
+  // refreshed at its own tick start; concurrent fetches into the same refs failed on «cannot lock ref», and each failure fell
+  // into a serial per-PR fetch of the whole open set (320 fetches · 1 h+ per process). A busy refresher = read the last state.
+  // A refresh runs at most three fetches (batch · main · batch retry), so a lock older than that is a dead holder.
+  const release = tryLockFile(`${localGitLatestPath(d.stateRoot, t)}.refresh.lock`, {
+    nowMs: now, staleMs: 3 * timeoutMs, pid: d.pid ?? process.pid, alive: d.alive ?? defaultAlive,
+  });
+  if (!release && prev) return { ok: true, skipped: 'busy', recovered: false, missingPrs: notHeld(prev), state: prev };
+  try {
+    return refreshLocalGitLatestLocked(t, d, { now, git, remote, mainBranch, mainRef, prRefPrefix, timeoutMs, uniqPrs, prev });
+  } finally { release?.(); }
+}
+
+function refreshLocalGitLatestLocked(
+  t: SnapshotTarget,
+  d: LocalGitRefreshDeps,
+  c: {
+    readonly now: number; readonly git: LocalGitRunner; readonly remote: string; readonly mainBranch: string; readonly mainRef: string;
+    readonly prRefPrefix: string; readonly timeoutMs: number; readonly uniqPrs: readonly number[]; readonly prev: LocalGitLatestState | null;
+  },
+): LocalGitRefreshResult {
+  const { now, git, remote, mainBranch, mainRef, prRefPrefix, timeoutMs, uniqPrs, prev } = c;
 
   const mainSpec = `+refs/heads/${mainBranch}:${mainRef}`;
   const prSpecs = uniqPrs.map(n => `+refs/pull/${n}/head:${localPrRef(n, prRefPrefix)}`);
@@ -474,12 +528,24 @@ export function refreshLocalGitLatest(t: SnapshotTarget, d: LocalGitRefreshDeps)
   const batch = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec, ...prSpecs], timeoutMs);
   if (batch.status !== 0) {
     if (uniqPrs.length === 0) return recordFail(batch.stderr || `git fetch rc=${batch.status ?? 'err'}`);
-    // Isolate whether origin/main itself failed (network/remote fault) vs one disappeared PR ref.
+    // Isolate whether origin/main itself failed (network/remote fault) vs a PR-ref fault.
     const mainOnly = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec], timeoutMs);
     if (mainOnly.status !== 0) return recordFail(mainOnly.stderr || batch.stderr || `git fetch main rc=${mainOnly.status ?? 'err'}`);
-    for (const n of uniqPrs) {
-      const one = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, `+refs/pull/${n}/head:${localPrRef(n, prRefPrefix)}`], timeoutMs);
-      if (one.status !== 0) missingPrs.push(n);
+    // GIT-OCCAM ②: one batch retry (a ref-lock race clears), never a per-PR fetch of the whole open set. Still failing →
+    // origin/main is fresh, the PR heads stay as the last good refresh left them (lastOkAt not advanced: readers judge them by
+    // stale_max_sec), the reason is recorded, and a reader that needs one PR not held fetches that one PR itself.
+    const retry = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec, ...prSpecs], timeoutMs);
+    if (retry.status !== 0) {
+      const rev = git(d.repo, ['rev-parse', '--verify', mainRef], timeoutMs);
+      const sha = rev.status === 0 ? rev.stdout.trim() : '';
+      if (!isSha(sha)) return recordFail(`rev-parse ${mainRef} failed: ${rev.stderr}`);
+      if (!prev || prev.lastOkAt === null) return recordFail(retry.stderr || batch.stderr || `git fetch prs rc=${retry.status ?? 'err'}`);
+      const reason = `batch PR fetch failed twice (heads kept from ${new Date(prev.lastOkAt).toISOString()}): ${(retry.stderr || batch.stderr).trim()}`.slice(0, 240);
+      const kept: LocalGitLatestState = {
+        ...prev, mainSha: sha, lastTryAt: now, lastError: null, lastFailure: { at: now, reason }, failures: prev.failures + 1,
+      };
+      writeAtomic(localGitLatestPath(d.stateRoot, t), `${JSON.stringify(kept)}\n`);
+      return { ok: true, recovered: false, missingPrs: uniqPrs.filter(n => typeof kept.prHeads[String(n)] !== 'string'), state: kept };
     }
   }
 

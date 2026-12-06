@@ -15,7 +15,7 @@ manifest:
     facts: []
   provides:
     agent: train-manager
-    kpis: [hot_file_churn_refusals]
+    kpis: [hot_file_churn_refusals, land_refusal_top1_cleared_1h, land_regate_same_identity, land_ready_but_zero_ticks]
     nodes: [train-manager.observe]   # tier ② — src/loop-agent/bodies/train-manager.ts (+ its tests · sim world supervisors)
 identity:
   id: train-manager
@@ -93,6 +93,10 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # job on an available host (launchKey pr ⊕ head · a second tick reuses it). New jobs per tick — 12-03 had 26 stranded heads; 4 a
   # tick re-gates them inside 7 ticks without flooding the pregate lane the authors' own pregates share.
   receipt_rehome_per_tick_max: 4
+  # RECEIPT-SOURCE-REGATE (12-06 12:4x · land refusal #1 «Receipt source could not be verified» 110–190/h): the same 12 heads were
+  # re-checked by every land tick, train intake and review-waiver run and each check appended one ledger row (one head = 22 rows/h).
+  # A (PR · head · verdict) row is written again only after this many minutes — the KPI still sees each stuck head once an hour.
+  receipt_security_event_repeat_min: 60
   # LAND-CAPACITY-AUTOSCALE ② (대표 12-02 16:4x «랜딩이 병목이면 꾸준히 용량을 늘려야»): parallel lands reach GitHub's merge within seconds
   # of each other and all but the first get «Base branch was modified» (12-02: 28 of 84 land-runs · 33 %) — a merge-only retry inside
   # the same land-run (src/land-graph/merge-race.ts): one at a time under the HQ merge lock, the k-th after k × gap seconds, only when
@@ -103,6 +107,12 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
   lands_per_hour_min: 20   # Source: throughput-targets lands_per_hour 20
   landing_heal_stall_max_min: 60   # Source: 착지 수리 줄 한 시간 넘게 멈추면 정지(12-04 2928분)
+  # LAND-REFUSAL-PATTERN (대표 12-06 09:4x «에이전트 엘란 안에서 해결 · R&R·KPI 수정») — 거절 꼴 기관의 KPI 목표 · 기관의 숫자(창 · 문턱 · 올림)는
+  # graphs/land/train-situations.yaml `refusals:` 한 곳(감독 = land-train v2 그래프의 adapt 노드 · 설계 seat-state/OP/TRAIN-MANAGER-ELAN-BLOOM45-1206.md)
+  land_refusal_top1_cleared_1h_min: 1   # Source: 12-06 밤 같은 1위 사유(receipt.security-repair)가 8시간 그대로 — 지난 창 1위는 이번 창에 반 이하
+  land_regate_same_identity_max: 0      # Source: 12-06 같은 PR head 같은 사유 60회+(#42886·#42859) — 같은 identity 재검사·재판정 0
+  land_ready_but_zero_ticks_max: 3      # Source: 12-06 ready 9~12 · 착지 0 이 8시간 — 3틱 넘으면 모순(자기 검사)
+  review_waiver_decision_age_max_min: 30   # Source: 12-06 리뷰 면제 90분 무판정 · = review-waiver-delegation.yaml run.stale_alarm_min (계약 시험)
 
 # OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
 # policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
@@ -125,7 +135,12 @@ phase:
 kpis:
   - { name: hot_file_churn_refusals, tier: info, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
   - { name: lands_per_hour, tier: primary, at_least: $policies.lands_per_hour_min, unit: "/h", source: land-graph, note: "측정 = 착지 카드 graphs/loop-agents/train-manager/land-graph/agent.yaml kpi.landsLastHour(그 카드 홈) · 이 틱 파일엔 없다" }
+  - { name: review_waiver_decision_age_min, tier: info, at_most: $policies.review_waiver_decision_age_max_min, unit: "분", source: review-waiver, note: "마지막 리뷰 면제 판정 나이 · 측정 = eln land review-waiver status (land-graph/review-waiver-tick.json) · 경보 = review-waiver-stale-absent 채널 1줄 (REVIEW-WAIVER-OWN-TICK)" }
   - { name: landing_heal_stall_min, tier: info, at_most: $policies.landing_heal_stall_max_min, unit: "분", source: pending, note: "landing-heal 마지막 성공 런 나이 · 측정원 = LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE" }
+  # LAND-REFUSAL-PATTERN — 측정원 = land-train v2 그래프의 adapt 노드(이 에이전트가 감독자 · src/land-graph/train/refusals.ts) · 매 런 train-supervision.json
+  - { name: land_refusal_top1_cleared_1h, tier: primary, at_least: $policies.land_refusal_top1_cleared_1h_min, unit: "0/1", from: { file: train-supervision.json, path: kpi.land_refusal_top1_cleared_1h }, note: "지난 1h 1위 거절 사유가 이번 1h 에 반 이하로 줄었나(꼴 없으면 1)" }
+  - { name: land_regate_same_identity, tier: info, at_most: $policies.land_regate_same_identity_max, unit: "건/1h", from: { file: train-supervision.json, path: kpi.land_regate_same_identity }, note: "같은 PR ⊕ head|patch-id ⊕ 사유 코드가 다시 찍힌 수 — 재검사·재판정 낭비" }
+  - { name: land_ready_but_zero_ticks, tier: info, at_most: $policies.land_ready_but_zero_ticks_max, unit: "틱", from: { file: train-supervision.json, path: kpi.land_ready_but_zero_ticks }, note: "ready > 0 인데 착지 0 연속 틱 — 모순 자기 검사" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (land.scheduled | land.refused).
@@ -160,6 +175,11 @@ supervises:
   # KPI values = land-graph/pr-triage.json `kpi` · maxima = graphs/policies/pr-aging.yaml triage.kpi (green_draft_prs_max 0 ·
   # inactive_prs_max 0 · open_prs_max) · a breach is the graph's own trigger to act (ready · pregate · incident · close).
   - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs] }
+  # REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own tick and its stale watch — one KPI: the last waiver decision's age.
+  - { graph: review-waiver, kpis: [review_waiver_decision_age_min] }
+  - { graph: review-waiver-stale-absent, kpis: [review_waiver_decision_age_min] }
+  # PIPELINE-CHECK (대표 12-06 15:0x «랜딩 시간당 30 · 파이프라인별 점검»): the every-30-min stage check — names the bottleneck ⊕ its owner.
+  - { graph: pipeline-check, kpis: [lands_per_hour] }
   # REPAIR-LANE (대표 12-01 08:5x): landing-heal's repair node is the train's R — repeatedly refused / stale PRs brought onto main
   # by policy (src/kit/smart-merge/policy.yaml repair_lane) · it serves the churn KPI (only what it cannot repair stays churn).
   - { graph: landing-heal, kpis: [hot_file_churn_refusals] }

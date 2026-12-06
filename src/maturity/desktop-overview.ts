@@ -35,8 +35,17 @@ export interface DesktopOverviewPolicy {
   readonly strip: { readonly order: readonly PaneState[] };
   readonly picker: {
     readonly lowPercent: number;
-    readonly launchers: readonly { readonly id: string; readonly label: string; readonly command: string; readonly providers: readonly string[] }[];
+    readonly launchers: readonly OverviewLauncher[];
   };
+  readonly firstScreen: { readonly recentMs: number; readonly perProject: number; readonly maxCards: number; readonly askDefault: string };
+}
+
+export interface OverviewLauncher {
+  readonly id: string; readonly label: string; readonly command: string; readonly providers: readonly string[];
+  /** Words after the command that continue the CLI's last session in the folder ('' = cannot). */
+  readonly resume: string;
+  /** The CLI takes a first prompt as its argument. */
+  readonly promptArg: boolean;
 }
 
 const fail = (field: string, why: string): never => { throw new Error(`desktop-overview policy: ${field} ${why}`); };
@@ -64,7 +73,13 @@ export function parseDesktopOverviewPolicy(raw: unknown): DesktopOverviewPolicy 
     const providers = row.providers;
     if (!Array.isArray(providers) || providers.some((p) => typeof p !== 'string')) fail(`picker.launchers[${i}].providers`, 'must be a list of names');
     if (typeof row.command !== 'string') fail(`picker.launchers[${i}].command`, 'must be a string (empty = a plain shell)');
-    return { id: word(row.id, `picker.launchers[${i}].id`), label: word(row.label, `picker.launchers[${i}].label`), command: row.command as string, providers: providers as string[] };
+    const resume: unknown = row.resume === undefined ? '' : row.resume;
+    if (typeof resume !== 'string' || !/^[\w .=-]*$/.test(resume)) return fail(`picker.launchers[${i}].resume`, 'must be plain words (letters, digits, - . =)');
+    if (row.prompt_arg !== undefined && typeof row.prompt_arg !== 'boolean') fail(`picker.launchers[${i}].prompt_arg`, 'must be true or false');
+    return {
+      id: word(row.id, `picker.launchers[${i}].id`), label: word(row.label, `picker.launchers[${i}].label`), command: row.command as string, providers: providers as string[],
+      resume: resume.trim(), promptArg: row.prompt_arg === true,
+    };
   });
   if (launchers[0]?.id !== 'eln') fail('picker.launchers[0]', 'must be Elanous (eln) — it is always the first recommendation');
   if (new Set(launchers.map((l) => l.id)).size !== launchers.length) fail('picker.launchers', 'ids must be unique');
@@ -73,7 +88,100 @@ export function parseDesktopOverviewPolicy(raw: unknown): DesktopOverviewPolicy 
     page: { refreshMs: posInt(page.refresh_ms, 'page.refresh_ms'), chatsPerProject: posInt(page.chats_per_project, 'page.chats_per_project') },
     strip: { order },
     picker: { lowPercent: low as number, launchers },
+    firstScreen: (() => {
+      const fs = map(doc.first_screen, 'first_screen');
+      const askDefault = word(fs.ask_default, 'first_screen.ask_default');
+      if (!launchers.some((l) => l.id === askDefault)) fail('first_screen.ask_default', 'must be a picker.launchers id');
+      return { recentMs: posInt(fs.recent_hours, 'first_screen.recent_hours') * 3_600_000, perProject: posInt(fs.per_project, 'first_screen.per_project'), maxCards: posInt(fs.max_cards, 'first_screen.max_cards'), askDefault };
+    })(),
   };
+}
+
+// ── DESKTOP-FIRST-SCREEN: «Continue where you left off» ───────────────────────────────────────────────────────────────
+
+/** POSIX single-quoting: the prompt goes to the shell as one word, whatever it holds. */
+export function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The line typed into a new pane's shell: the launcher's command, plus its resume words (continue the last session in the
+ * folder) or a first prompt (one line, shell-quoted) when the CLI takes one. A plain shell types nothing.
+ */
+export function launchLine(launcher: OverviewLauncher, opts: { resume?: boolean; prompt?: string } = {}): string {
+  if (!launcher.command) return '';
+  if (opts.resume && launcher.resume) return `${launcher.command} ${launcher.resume}`;
+  const prompt = (opts.prompt ?? '').replace(/[\r\n]+/g, ' ').trim();
+  if (prompt && launcher.promptArg) return `${launcher.command} ${shellQuote(prompt.slice(0, 2000))}`;
+  return launcher.command;
+}
+
+export interface ContinueCard {
+  readonly kind: 'pane' | 'chat';
+  readonly id: string;
+  readonly projectId: string | null;
+  readonly projectName: string;
+  /** A pane's own folder (Resume continues the CLI session there — a subfolder of the project, or a folder outside any). */
+  readonly cwd: string | null;
+  /** claude · codex · eln · agy · sh (panes; from the page's own pane memory, else the pane's report) · chat. */
+  readonly badge: string;
+  /** One line: the chat's title, or the pane's last non-empty line. */
+  readonly line: string;
+  readonly at: number;
+  readonly needsYou: boolean;
+  /** focus = a live pane (show it) · resume = an ended agent pane its CLI can continue · restart = an ended pane it cannot · open = a chat. */
+  readonly action: 'focus' | 'resume' | 'restart' | 'open';
+}
+
+/**
+ * The first screen's cards: the sessions waiting for the person first, then the most recent; at most `per_project` per
+ * project and `max_cards` in all, within `recent_hours`. Everything else (older, or over the limits) is `older` — folded
+ * under «Show N older», never thrown away (the chats and the CLIs' own sessions keep their context).
+ */
+export function continueCards(
+  input: {
+    readonly panes: readonly OverviewPane[];
+    readonly chats: readonly OverviewChat[];
+    readonly projects: readonly OverviewProject[];
+    /** The launcher each pane was started with, from the page's pane memory (terminalId → launcher id). */
+    readonly launcherOf: ReadonlyMap<string, string>;
+    readonly now: number;
+  },
+  policy: Pick<DesktopOverviewPolicy, 'firstScreen' | 'picker'>,
+): { cards: ContinueCard[]; older: ContinueCard[] } {
+  const all: ContinueCard[] = [];
+  for (const pane of input.panes) {
+    const project = projectForFolder(pane.cwd, input.projects);
+    const launcherId = input.launcherOf.get(pane.terminalId) ?? (pane.runtime === 'eln' ? 'eln' : null);
+    const launcher = policy.picker.launchers.find((l) => l.id === launcherId) ?? null;
+    const line = [...pane.tail].reverse().find((l) => l.trim().length > 0)?.trim() ?? '';
+    const needsYou = PANE_STATE_DOT[pane.state] === 'need';
+    const action = pane.alive ? 'focus' : launcher?.resume ? 'resume' : 'restart';
+    all.push({
+      kind: 'pane', id: pane.terminalId, projectId: project?.id ?? null, projectName: project?.name ?? 'No project', cwd: pane.cwd,
+      badge: launcher ? (launcher.command ? launcher.id : 'sh') : pane.runtime ?? (pane.alive ? 'sh' : 'unknown'), line, at: pane.lastOutputAt, needsYou, action,
+    });
+  }
+  for (const chat of input.chats) {
+    const at = Date.parse(chat.updatedAt);
+    const project = chat.projectId ? input.projects.find((p) => p.id === chat.projectId) ?? null : null;
+    all.push({ kind: 'chat', id: chat.id, projectId: project?.id ?? chat.projectId ?? null, projectName: project?.name ?? 'No project', cwd: null, badge: 'chat', line: chat.title, at: Number.isFinite(at) ? at : 0, needsYou: false, action: 'open' });
+  }
+  const ordered = all.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.at - a.at);
+  const cards: ContinueCard[] = [];
+  const older: ContinueCard[] = [];
+  const perProject = new Map<string, number>();
+  for (const card of ordered) {
+    const key = card.projectId ?? 'none';
+    // Waiting cards are sorted first, so they take the room first — the limits hold for every card.
+    // Recent = within recent_hours for every card (an old waiting pane keeps its place at the head of «older»); an ended pane
+    // whose CLI is not known offers nothing sure to do — it waits under «older».
+    const unknownEnded = card.kind === 'pane' && card.action === 'restart' && card.badge === 'unknown';
+    const recent = input.now - card.at <= policy.firstScreen.recentMs && !unknownEnded;
+    const room = (perProject.get(key) ?? 0) < policy.firstScreen.perProject && cards.length < policy.firstScreen.maxCards;
+    if (recent && room) { cards.push(card); perProject.set(key, (perProject.get(key) ?? 0) + 1); } else older.push(card);
+  }
+  return { cards, older };
 }
 
 // ── State words ──────────────────────────────────────────────────────────────────────────────────────────────────────

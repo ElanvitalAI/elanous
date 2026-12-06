@@ -3,7 +3,7 @@
 // DESKTOP-PROJECT-KNOWLEDGE (0.4.4 · 대표 12-03) — the Project panel: instructions + knowledge files that every chat in
 // this project draws on (retrieved passages with citations). Route: /app/project?id=<projectId> (desktop: one project
 // per folder). Logic lives in lib/project-knowledge.ts; this file renders.
-import { useCallback, useEffect, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
@@ -20,6 +20,22 @@ import {
   type KnowledgeHitView,
   type ProjectKnowledgeView,
 } from '@/lib/project-knowledge';
+import {
+  addContextFile,
+  addContextFiles,
+  addFilesLine,
+  CONTEXT_KIND_LABEL,
+  ORGAN_STATE_LABEL,
+  readList,
+  loadProjectContext,
+  projectConversations,
+  projectOrgans,
+  projectOutputs,
+  readRows,
+  type ProjectContextView,
+} from '@/lib/project-screen';
+import type { SessionStoreCard } from '@/lib/sessions-store-api';
+import type { ArtifactView, OrganSummary } from '@/lib/work-canvas';
 
 type ProjectSummary = { id: string; name: string };
 
@@ -36,6 +52,19 @@ export default function ProjectPage() {
   const [folderPath, setFolderPath] = useState('');
   const [question, setQuestion] = useState('');
   const [hits, setHits] = useState<KnowledgeHitView[] | null>(null);
+  // DESKTOP-PROJECT-CONTEXT (§5h ③) — conversations · context files · «Read:» evidence · outputs · organs of this project.
+  const [context, setContext] = useState<ProjectContextView | null>(null);
+  const [sessions, setSessions] = useState<SessionStoreCard[]>([]);
+  const [organs, setOrgans] = useState<OrganSummary[] | null>(null);
+  const [screenErrors, setScreenErrors] = useState<Array<{ part: 'context' | 'conversations' | 'organs' | 'outputs'; text: string }>>([]);
+  // null = loading · the project id whose parts are shown; a late answer for another project (or an older load) is dropped
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const loadSeq = useRef(0);
+  // the project on screen now — an upload that finishes after a switch must not reload (or speak) for the old project
+  const shownProject = useRef('');
+  shownProject.current = projectId;
+  const [outputs, setOutputs] = useState<ArtifactView[]>([]);
+  const [ctxDragging, setCtxDragging] = useState(false);
 
   useEffect(() => {
     const params = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search);
@@ -69,6 +98,41 @@ export default function ProjectPage() {
     return () => { active = false; };
   }, [fetcher, projectId]);
 
+  const loadScreen = useCallback(async (id: string) => {
+    const mine = ++loadSeq.current;
+    const current = (): boolean => mine === loadSeq.current;
+    const errors: Array<{ part: 'context' | 'conversations' | 'organs' | 'outputs'; text: string }> = [];
+    // null = this daemon has no context API (404); any other failure is said, not shown as an empty project
+    const ctx = await loadProjectContext(fetcher, id).catch((error: unknown) => {
+      errors.push({ part: 'context', text: error instanceof Error ? error.message : 'Could not read the project context.' });
+      return null;
+    });
+    const [store, organList] = await Promise.all([
+      readList<{ sessions?: SessionStoreCard[] }>(fetcher, '/v1/sessions/store', 'the conversations'),
+      readList<{ organs?: OrganSummary[] }>(fetcher, '/v1/organs', 'the Elan organs'),
+    ]);
+    if (!current()) return;
+    setContext(ctx);
+    if (store.ok) setSessions(projectConversations(Array.isArray(store.value.sessions) ? store.value.sessions : [], id)); else errors.push({ part: 'conversations', text: store.error });
+    const allOrgans = organList.ok ? (Array.isArray(organList.value.organs) ? organList.value.organs : []) : null;
+    if (!organList.ok) errors.push({ part: 'organs', text: organList.error });
+    setOrgans(allOrgans);
+    const theirs = projectOrgans(ctx?.reads ?? [], allOrgans);
+    const lists = await Promise.all(theirs.map((o) => readList<{ artifacts?: ArtifactView[] }>(fetcher, `/v1/artifacts?organ=${encodeURIComponent(o.organ)}`, `the outputs of ${o.title}`)));
+    if (!current()) return;
+    for (const l of lists) if (!l.ok) errors.push({ part: 'outputs', text: l.error });
+    setOutputs(projectOutputs(lists.map((l) => (l.ok && Array.isArray(l.value.artifacts) ? l.value.artifacts : []))));
+    setScreenErrors(errors);
+    setLoadedFor(id);
+  }, [fetcher]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    setLoadedFor(null);
+    setContext(null); setSessions([]); setOrgans(null); setOutputs([]); setScreenErrors([]);
+    void loadScreen(projectId);
+  }, [loadScreen, projectId]);
+
   const run = useCallback(async (task: () => Promise<ProjectKnowledgeView | void>, done?: string) => {
     setBusy(true);
     setMessage(null);
@@ -92,6 +156,21 @@ export default function ProjectPage() {
     }, files.length === 1 ? `Added ${files[0]!.name}.` : `Added ${files.length} files.`);
   }, [fetcher, projectId, run, view]);
 
+  const addContextFilesNow = useCallback((files: File[]) => {
+    if (!view || files.length === 0) return;
+    setBusy(true);
+    setMessage(null);
+    void (async () => {
+      const target = projectId;
+      const result = await addContextFiles(files, (file) => addContextFile(fetcher, target, file, view.limits.maxFileBytes, view.limits.maxFileLabel));
+      setBusy(false);
+      if (shownProject.current !== target) return; // switched away meanwhile: the other project's screen stays as it is
+      // re-read the server either way: files added before a refusal are there
+      await loadScreen(target);
+      if (shownProject.current === target) setMessage(addFilesLine(result));
+    })();
+  }, [fetcher, loadScreen, projectId, view]);
+
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
@@ -114,6 +193,83 @@ export default function ProjectPage() {
     {projects.length === 0 && !message && <p role="status">No projects yet. Open a folder in Elanous Desktop to create one.</p>}
 
     {view && <>
+      {screenErrors.length > 0 && <div role="alert" className="flex flex-col gap-1 text-sm text-destructive" data-project-screen-errors="">
+        {screenErrors.map((e) => <p key={`${e.part}:${e.text}`}>{e.text}</p>)}
+      </div>}
+
+      <section className="flex flex-col gap-2" aria-labelledby="chats-title" data-project-conversations="">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="chats-title" className="text-lg font-semibold">Conversations</h2>
+          <Link href={`/chat?project=${encodeURIComponent(projectId)}`} className="text-sm underline">New chat</Link>
+        </div>
+        <ul className="flex flex-col divide-y rounded-lg border">
+          {loadedFor !== projectId && <li className="p-3 text-sm text-muted-foreground">Loading…</li>}
+          {loadedFor === projectId && sessions.length === 0 && !screenErrors.some((e) => e.part === 'conversations') && <li className="p-3 text-sm text-muted-foreground">No conversations in this project yet.</li>}
+          {sessions.map((s) => <li key={s.id} className="flex items-center justify-between gap-3 p-3">
+            <Link href={`/chat?project=${encodeURIComponent(projectId)}&session=${encodeURIComponent(s.id)}`} className="truncate font-medium underline-offset-2 hover:underline">{s.title || 'Untitled chat'}</Link>
+            <span className="shrink-0 text-sm text-muted-foreground">{new Date(s.updatedAt).toLocaleString()}</span>
+          </li>)}
+        </ul>
+      </section>
+
+      {context && <section className="flex flex-col gap-3" aria-labelledby="context-title" data-project-context="">
+        <h2 id="context-title" className="text-lg font-semibold">Context</h2>
+        <p className="text-sm text-muted-foreground">
+          Every chat in this project, and every Elan working in its folder, reads these files on its own: the instruction files whole,
+          and the passages of «{context.contextFolder}/» that match each message.
+        </p>
+        <div data-context-dropzone="" onDragOver={(e) => { e.preventDefault(); setCtxDragging(true); }} onDragLeave={() => setCtxDragging(false)}
+          onDrop={(e) => { e.preventDefault(); setCtxDragging(false); addContextFilesNow(Array.from(e.dataTransfer.files)); }}
+          className={`flex flex-col items-center gap-2 rounded-lg border-2 border-dashed p-6 text-center ${ctxDragging ? 'border-primary bg-primary/10' : ''}`}>
+          <p>Drop files into {context.contextFolder}/</p>
+          <label className="cursor-pointer text-sm underline">
+            or choose files from a folder
+            <input type="file" multiple className="sr-only" onChange={(e) => { addContextFilesNow(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+          </label>
+        </div>
+        <ul className="flex flex-col divide-y rounded-lg border">
+          {context.files.length === 0 && <li className="p-3 text-sm text-muted-foreground">No context files yet. Add {context.instructionFiles.join(', ')} to the folder, or drop files above.</li>}
+          {context.files.map((f) => <li key={`${f.kind}:${f.file}`} data-context-file={f.file} className="flex items-center justify-between gap-3 p-3">
+            <span className="break-all font-medium">{f.file}</span>
+            <span className="shrink-0 text-sm text-muted-foreground">{CONTEXT_KIND_LABEL[f.kind]} · {formatSize(f.bytes)}</span>
+          </li>)}
+        </ul>
+      </section>}
+
+      {context && <section className="flex flex-col gap-2" aria-labelledby="reads-title" data-project-reads="">
+        <h2 id="reads-title" className="text-lg font-semibold">Read recently</h2>
+        {context.reads.length === 0 && <p className="text-sm text-muted-foreground">Nothing has read this project's context yet.</p>}
+        <ul className="flex flex-col gap-2">
+          {readRows(context.reads, (id) => sessions.find((s) => s.id === id)?.title ?? null, (id) => organs?.find((o) => o.organ === id)?.title ?? null).map((row) =>
+            <li key={row.key} className="rounded-lg border p-3 text-sm">
+              <p className="font-medium">{row.who} <span className="font-normal text-muted-foreground">· {new Date(row.at).toLocaleString()}</span></p>
+              {row.evidence.map((line) => <p key={line} className="font-mono text-xs text-muted-foreground" data-context-evidence="">{line}</p>)}
+            </li>)}
+        </ul>
+      </section>}
+
+      {context && <section className="flex flex-col gap-2" aria-labelledby="organs-title" data-project-organs="">
+        <h2 id="organs-title" className="text-lg font-semibold">Elan organs</h2>
+        {projectOrgans(context.reads, organs).length === 0 && <p className="text-sm text-muted-foreground">No Elan organ has worked in this project yet.</p>}
+        <ul className="flex flex-col divide-y rounded-lg border empty:hidden">
+          {projectOrgans(context.reads, organs).map((o) => <li key={o.organ} className="flex items-center justify-between gap-3 p-3">
+            <Link href={`/work?organ=${encodeURIComponent(o.organ)}`} className="truncate font-medium underline-offset-2 hover:underline">{o.title}</Link>
+            <span className="shrink-0 text-sm text-muted-foreground" data-organ-state={o.state}>{ORGAN_STATE_LABEL[o.state]}</span>
+          </li>)}
+        </ul>
+      </section>}
+
+      {context && <section className="flex flex-col gap-2" aria-labelledby="outputs-title" data-project-outputs="">
+        <h2 id="outputs-title" className="text-lg font-semibold">Outputs</h2>
+        {outputs.length === 0 && !screenErrors.some((e) => e.part === 'outputs') && <p className="text-sm text-muted-foreground">No outputs yet. What the organs make here appears in this list.</p>}
+        <ul className="flex flex-col divide-y rounded-lg border empty:hidden">
+          {outputs.map((a) => <li key={a.id} className="flex items-center justify-between gap-3 p-3">
+            <span className="truncate font-medium">{a.title}</span>
+            <span className="shrink-0 text-sm text-muted-foreground">{a.kind}{a.version > 1 ? ` · v${a.version}` : ''}</span>
+          </li>)}
+        </ul>
+      </section>}
+
       <section className="flex flex-col gap-2" aria-labelledby="instructions-title">
         <h2 id="instructions-title" className="text-lg font-semibold">Instructions</h2>
         <p className="text-sm text-muted-foreground">Every chat in this project follows these instructions.</p>

@@ -22,6 +22,7 @@ import type { ShellHandle, ShellMode, ShellStatus } from '../../shell-runner/typ
 import type { ShellRegistry } from '../../shell-runner/registry.js';
 import { shellHandleOwner } from '../../shell-runner/dispatch.js';
 import { judgeStop } from '../../agent/stop-door.js';
+import { recordStop, stopTargetId } from '../../agent/stop-request.js';
 import type { StopOutcome } from '../../agent/stop-door.js';
 import type {
   TerminalSurfaceCapability,
@@ -215,6 +216,24 @@ function formatShellPollOutput(
 }
 
 export async function dispatchShellKill(
+  raw: Record<string, unknown>,
+  registry: ShellRegistry,
+  requester?: string,
+  opts: { readonly who?: string; readonly ledger?: boolean; readonly reason?: string } = {},
+): Promise<ShellKillResult> {
+  // ONE-STOP-DOOR — a request without an id is answered (missing-id) and recorded, not thrown.
+  const result = typeof raw.id === 'string' && raw.id.trim()
+    ? await shellKillOnce(raw, registry, requester)
+    : { output: 'ShellKill: missing id', found: false, id: '', stop: judgeStop({ kind: 'shell', id: '', exists: false, ended: false }) };
+  // One ledger row per request (requestStop records its own when it calls this door).
+  if (opts.ledger !== false && result.stop) {
+    recordStop({ who: opts.who ?? `shell-tool:${requester ?? 'unknown'}`, reason: opts.reason ?? (typeof raw.reason === 'string' ? raw.reason : 'ShellKill'),
+      target: { kind: 'shell', id: result.id, target: result.id ? stopTargetId('shell', result.id) : '(empty)' } }, result.stop);
+  }
+  return result;
+}
+
+async function shellKillOnce(
   raw: Record<string, unknown>,
   registry: ShellRegistry,
   requester?: string,

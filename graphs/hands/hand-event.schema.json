@@ -55,7 +55,7 @@
                   "properties": {
                     "class": {
                       "type": "string",
-                      "enum": ["usage_limit", "auth", "protocol", "crash", "timeout", "policy"]
+                      "enum": ["usage_limit", "auth", "protocol", "crash", "timeout", "policy", "gatekeeper"]
                     },
                     "message": { "type": "string" },
                     "resetAt": {

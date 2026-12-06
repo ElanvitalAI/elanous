@@ -267,7 +267,7 @@ test('ORG-STORE: on a state root — memory note kept · channel removed at diss
     expect(existsSync(join(root, 'elan', 'missing-organs.jsonl'))).toBe(false);
     const loaded = loadOrgans(resolve(import.meta.dir, '..', '..', '..')).find(o => o.name === 'land-repair');
     const view = organViewLines(organViewRow(loaded!, readOrganState(root, 'land-repair'), readOrganMemory(root, 'land-repair')));
-    expect(view[0]).toBe('land-repair  shadow · dormant g1');
+    expect(view[0]).toBe('land-repair  live · dormant g1');
     expect(view.at(-1)).toBe('  memory   g1 2026-12-04T00:31:00.000Z — 3 done · 0 left over 3 task Elan run(s) · 0 resplit · 0 re-election · 0 hand wait — goal met — every unit done');
     // a verb the catalog does not know → a missing-organ row (agent organ:<id>) at formation
     const odd = withVerbCalls(parseOrganSpec(yaml(LR).replace('{ verb: verify }', '{ verb: juggle }')).spec!, CATALOG);
@@ -283,7 +283,7 @@ test('the shipped land-repair organ loads: members resolve to the existing Elans
   const o = all.find(x => x.name === 'land-repair')!;
   expect(o.members.map(m => `${m.role}=${m.ref}:${m.resolved}`)).toEqual(['convener=resident:dsp:true', 'doctor=resident:run-doctor:true', 'repairer=task:land-repair-task:true', 'hand=hand:hand:true']);
   expect(o.verbs.map(v => `${v.verb}=${v.call}`)).toEqual(['collect=verb-watch@1', 'research=verb-research@1', 'make=make-code@1', 'verify=verb-verify@1', 'remember=verb-remember@1']);
-  expect(o.spec!.level).toBe('shadow');
+  expect(o.spec!.level).toBe('live'); // 대표 12-06 «쉐도우 모드 금지 · 바로 실전»
   expect([o.spec!.form.unitsAtLeast, o.spec!.budget.elanRunsMax, o.spec!.members.find(m => m.kind === 'task')!.max]).toEqual([3, 6, 3]);
 });
 

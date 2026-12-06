@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REQUIRED-AUTO-WAIVER-POLICY": {
+      "expect": "green",
+      "reason": "Non-security FAIL mustFix is waived while security-4 FAIL remains blocking.",
+      "greenSince": "2026-12-03 LAND-REPAIR-41588-1"
+    }
+  }
+}

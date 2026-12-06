@@ -22,6 +22,8 @@ import { HideInPublicCapture } from '@/lib/public-capture';
 import { SHARE_PREFILL_KEY, writeSharePrefill } from '@/lib/share-prefill';
 import { MAX_CHAT_FILE_BYTES, MAX_CHAT_FILES } from '@/lib/chat-paste-drop';
 import type { AttachmentMeta } from '@/lib/upload-attachment';
+import { requestChatStop } from '@/lib/browser-activity';
+import { markChatDone, runningChats } from '@/lib/running-chats';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -157,7 +159,7 @@ async function mount(opts: { acp: boolean; prefill?: string; width?: number; cap
     setSessionId: () => {},
     setConfig: () => {},
   };
-  const renderChat = (sessionId: string) => <DaemonContext.Provider value={{ ...daemon, sessionId }}><ChatLayout {...(opts.leading ? { leading: <button aria-label="대화 목록">☰</button> } : {})} {...(opts.mobileSimple ? { mobileSimple: true, mobileActivity: { kind: 'active' as const, run: { subjectId: 'task', runId: 'run-1', origin: 'system' as const, progressLine: '구현 중', progressStatus: 'running' as const, href: '/live-run?run=run-1' }, extraLiveCount: 0 }, conversationButton: <button aria-label="대화 목록">☰</button> } : {})} /></DaemonContext.Provider>;
+  const renderChat = (sessionId: string) => <DaemonContext.Provider value={{ ...daemon, sessionId }}><ChatLayout {...(opts.leading ? { leading: <button aria-label="Chats">☰</button> } : {})} {...(opts.mobileSimple ? { mobileSimple: true, mobileActivity: { kind: 'active' as const, run: { subjectId: 'task', runId: 'run-1', origin: 'system' as const, progressLine: '구현 중', progressStatus: 'running' as const, href: '/live-run?run=run-1' }, extraLiveCount: 0 }, conversationButton: <button aria-label="Chats">☰</button> } : {})} /></DaemonContext.Provider>;
   await act(async () => { tree = create(renderChat('session-1')); });
   const input = tree!.root.findByType(ChatInput);
   return { acpConnects, requests, restoreRequests, rejectRestore: (error: Error) => rejectRestore?.(error), switchSession: async (sessionId: string) => { await act(async () => { tree!.update(renderChat(sessionId)); }); }, streams, turns, uploads, input, sessionStorage, historyCalls,
@@ -428,7 +430,7 @@ test('compact header is one 44px row with only the conversation list control (WE
   const root = tree!.root;
   const header = root.findByProps({ 'data-elanous-chat-compact-header': '' });
   expect(header.props.className).toContain('h-11 max-h-11');
-  expect(header.findAllByProps({ 'aria-label': '대화 목록' })).toHaveLength(1);
+  expect(header.findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(1);
   expect(header.findAllByType('button')).toHaveLength(1);
   expect(root.findAllByProps({ 'aria-label': '채팅 더보기' })).toHaveLength(0);
   expect(root.findAllByProps({ 'data-elanous-action': 'chat-voice-toggle' })).toHaveLength(0);
@@ -444,7 +446,7 @@ test('390px standalone chat: the top row is the menu (conversations, home, setti
   expect(root.findAllByProps({ 'aria-label': '채팅 메뉴' })).toHaveLength(1);
   await act(async () => root.findByProps({ 'aria-label': '채팅 메뉴' }).props.onClick());
   const menu = root.findByProps({ id: 'chat-mobile-menu' });
-  expect(menu.findAllByProps({ 'aria-label': '대화 목록' })).toHaveLength(1);
+  expect(menu.findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(1);
   expect(menu.findByProps({ 'aria-label': '채팅 이동' }).findAllByType('a').map((link) => link.props.href)).toEqual(['/', '/settings']);
   expect(menu.findAllByProps({ 'data-elanous-action': 'chat-voice-toggle' })).toHaveLength(0);
   expect(root.findByType(ChatApprovalsChip).props.mobileOpen).toBe(false);
@@ -472,7 +474,7 @@ test('wide chat has no header row: no id chip, branch, budget, voice, project or
   await mount({ acp: false, width: 1200, leading: true });
   const root = tree!.root;
   expect(root.findAllByProps({ 'data-elanous-chat-compact-header': '' })).toHaveLength(0);
-  expect(root.findAllByProps({ 'aria-label': '대화 목록' })).toHaveLength(0);
+  expect(root.findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(0);
   expect(root.findByType(ChatHistory).props.mobileSimple).toBe(false);
   expect(root.findAllByType(ChatPendingDecision)).toHaveLength(1);
   expect(root.findAllByType('details')).toHaveLength(0);
@@ -916,7 +918,7 @@ test('bare webchat compact menu has no dead home/settings links and no unrespons
   await act(async () => root.findByProps({ 'aria-label': '채팅 메뉴' }).props.onClick());
   const menu = root.findByProps({ id: 'chat-mobile-menu' });
   expect(menu.findAllByProps({ 'aria-label': '채팅 이동' })).toHaveLength(0);
-  expect(menu.findAllByProps({ 'aria-label': '대화 목록' })).toHaveLength(0);
+  expect(menu.findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(0);
 });
 
 test('bare webchat origin (server meta) never opens ACP and runs the turn over SSE', async () => {
@@ -935,4 +937,35 @@ test('normal origin keeps the ACP path (connectAcp opened, no SSE turn)', async 
   await act(async () => { input.findByType('textarea').props.onChange({ target: { value: 'hello' } }); });
   await act(async () => { input.findAllByType('button').at(-1)!.props.onClick(); });
   expect(streams).toHaveLength(0);
+});
+
+test('DESKTOP-SIMPLE-MODE: Stop on the browser widget (elanous:chat-stop) aborts the running turn once', async () => {
+  const { input, turns } = await mount({ acp: false, deferred: true });
+  await act(async () => { input.props.onSubmit('find the price'); });
+  expect(turns[0]!.signal.aborted).toBe(false);
+  await act(async () => { requestChatStop(globalThis.window as Window); });
+  expect(turns[0]!.signal.aborted).toBe(true);
+  await act(async () => { turns[0]!.reject(new Error('aborted')); });
+  // No turn left: a later stop asks nothing of a finished turn.
+  await act(async () => { requestChatStop(globalThis.window as Window); });
+  expect(turns).toHaveLength(1);
+});
+
+test('DESKTOP-SIMPLE-MODE Running: the turn\'s conversation is running from its start to its end (done · error · Stop)', async () => {
+  // Earlier tests leave turns that never end (their deferred answers are never settled): start from an empty list.
+  for (const r of runningChats()) while (runningChats().some((x) => x.sessionId === r.sessionId)) markChatDone(r.sessionId);
+  const { input, turns } = await mount({ acp: false, deferred: true });
+  const ids = () => runningChats().map((r) => r.sessionId);
+  await act(async () => { input.props.onSubmit('first'); });
+  expect(ids()).toEqual(['session-1']);
+  await act(async () => { turns[0]!.resolve({ sessionId: 'session-1', text: 'ok', stopReason: 'end_turn' }); });
+  expect(ids()).toEqual([]);
+  await act(async () => { input.props.onSubmit('second'); });
+  expect(ids()).toEqual(['session-1']);
+  await act(async () => { turns[1]!.reject(new Error('network')); });
+  expect(ids()).toEqual([]);
+  await act(async () => { input.props.onSubmit('third'); });
+  await act(async () => { tree!.root.findByProps({ 'data-elanous-action': 'chat-stop' }).props.onClick(); });
+  await act(async () => { turns[2]!.reject(new Error('aborted')); });
+  expect(ids()).toEqual([]);
 });

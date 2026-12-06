@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/MEMBER-PERKS-SYNC": {
+      "expect": "green",
+      "reason": "Member secret injection, masking, subscription-login storage, and encrypted two-machine vault sync pass with non-member/member-B denial, failure retry/handoff evidence, approved-policy bounds, and zero plaintext exposure.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

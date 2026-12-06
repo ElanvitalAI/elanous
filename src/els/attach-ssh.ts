@@ -87,8 +87,7 @@ export function resolveSshAttach(registry: HostRegistry, ref: string): { host: F
   return { host, pane: address.pane };
 }
 
-export function sshAttachArgv(host: FederatedHost, pane: string, cols: number, rows: number,
-  address?: { readonly ws: string; readonly tab: string }): string[] {
+export function pinnedElsSshArgv(host: FederatedHost): string[] {
   const config = host.attach;
   if (!config) throw new Error('els attach: pinned SSH attach transport required');
   const url = new URL(host.baseUrl);
@@ -99,14 +98,20 @@ export function sshAttachArgv(host: FederatedHost, pane: string, cols: number, r
   if (!isAbsolute(config.knownHostsFile) || /[\s%\0]/.test(config.knownHostsFile)) throw new Error('els attach: one absolute pinned known_hosts file required');
   const file = lstatSync(config.knownHostsFile);
   if (!file.isFile() || (file.mode & 0o022) !== 0) throw new Error('els attach: pinned known_hosts must be a regular, non-writable-by-group file');
+  return ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${config.knownHostsFile}`,
+    '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `HostName=${targetHost}`, '-o', 'ConnectTimeout=10', '--', config.sshTarget];
+}
+
+export function sshAttachArgv(host: FederatedHost, pane: string, cols: number, rows: number,
+  address?: { readonly ws: string; readonly tab: string }): string[] {
+  const argv = pinnedElsSshArgv(host);
+  const url = new URL(host.baseUrl);
   if (!SAFE_PANE.test(pane)) throw new Error('els attach: invalid pane');
   if (address && (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(address.ws)
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(address.tab)
     || host.baseUrl !== url.origin || !isTailnetOrLoopback(url.hostname)))
     throw new Error('els attach: invalid registered remote read origin or address');
-  return ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${config.knownHostsFile}`,
-    '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `HostName=${targetHost}`, '-o', 'ConnectTimeout=10', '--', config.sshTarget,
-    'elanous', 'side', 'attach-stdio', pane, String(cols), String(rows), ...(address ? [host.baseUrl, address.ws, address.tab] : [])];
+  return [...argv, 'elanous', 'side', 'attach-stdio', pane, String(cols), String(rows), ...(address ? [host.baseUrl, address.ws, address.tab] : [])];
 }
 
 export function attachElsOverSsh(

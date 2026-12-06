@@ -23,7 +23,8 @@ import type { HostProbe } from './fleet-pool-live.js';
 export interface SubagentOverflowPort {
   /** Hosts a remote launch may go to now (free slots already net of this process's live remote children). */
   hosts(): Promise<readonly OverflowHost[]>;
-  runRemote(env: SubagentEnvelope, host: string, target: OverflowTarget, signal?: AbortSignal): Promise<ChildResult>;
+  captureParentUniverse?(): Promise<UniverseCapture>;
+  runRemote(env: SubagentEnvelope, host: string, target: OverflowTarget, signal?: AbortSignal, capture?: UniverseCapture): Promise<ChildResult>;
 }
 
 let bound: SubagentOverflowPort | null = null;
@@ -230,7 +231,12 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
         return { name, target: 'child-harness' as const, online: r.online, freeSlots: r.free };
       }));
     },
-    async runRemote(env, host, _target, signal) {
+    async captureParentUniverse() {
+      const capture = await parentUniverse(opts.universePolicy ?? loadRemoteUniversePolicy());
+      if ('error' in capture) throw new Error(capture.error);
+      return capture;
+    },
+    async runRemote(env, host, _target, signal, capture) {
       let argv: readonly string[] = [];
       if (!env.argv) {
         const { loadWorkerFleetPolicy } = await import('./fleet.js');
@@ -238,7 +244,7 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
         if (argv.length === 0) throw new Error('worker-fleet.yaml child-harness.runtimes.eln is missing');
       }
       const policy = opts.universePolicy ?? loadRemoteUniversePolicy();
-      const cap = await parentUniverse(policy);
+      const cap = capture ?? await parentUniverse(policy);
       if ('error' in cap) throw new Error(cap.error);
       const stamp = env.universe ?? cap.stamp;
       let command = remoteChildHarnessCommand(argv, env);

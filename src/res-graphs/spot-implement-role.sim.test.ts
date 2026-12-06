@@ -31,15 +31,16 @@ test('pack yaml ⊕ expect fragment list the scene green', () => {
 test('policies: impl stage on · hand gated by proof ⊕ openrouter lease · the preemptible brain env names', () => {
   const sp = loadSpotPolicy();
   expect([sp.onboard.registerRoles, sp.onboard.hand, sp.demand.stages.find(s => s.stage === 'impl')?.on]).toEqual([['gate', 'test', 'hand'], { role: 'hand', proofDir: 'hand-proof', secretLeases: ['openrouter'] }, true]);
-  expect(loadFleetConductorPolicy().placement.account).toEqual({ env: 'ELANOUS_CODEX_ACCOUNT', use: 'implement', provider: 'openai-codex',
-    preemptible: { provider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' } });
+  expect(loadFleetConductorPolicy().placement.account).toMatchObject({ env: 'ELANOUS_CODEX_ACCOUNT', use: 'implement', provider: 'openai-codex',
+    // HQ-ACP-RELAY (WORKER-UNIFY §20): the spot brain is a session HQ holds · OpenRouter is the fallback (and the brain when no relay serves)
+    preemptible: { provider: 'acp-hq-relay', fallbackProvider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' } });
 });
 
 test('pin: a preemptible host never gets the codex pin · a refused or unsafe pick = no env', () => {
   const acc = loadFleetConductorPolicy().placement.account;
   const asked: string[] = [];
   const pick = (provider: string) => { asked.push(provider); return { verdict: 'credits', provider, account: 'sim-or-acct', model: 'vendor/sim-or-model', why: 'x' }; };
-  expect(accountPinFor(true, acc, pick)).toEqual({ account: null, why: 'preemptible host · openrouter vendor/sim-or-model · x', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' } });
+  expect(accountPinFor(true, acc, pick)).toEqual({ account: null, why: 'preemptible host · openrouter vendor/sim-or-model · x · HQ relay not used: no relay facts', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' } });
   expect(accountPinFor(false, acc, pick)).toEqual({ account: 'sim-or-acct', why: 'x' });
   expect(asked).toEqual(['openrouter', 'openai-codex']);
   const pe = { provider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' };

@@ -16,6 +16,7 @@ import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot
 import { ChatHistory } from './ChatHistory';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
 import { ElanStage } from './ElanStage';
+import { CHAT_STOP_EVENT } from '@/lib/browser-activity';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectTabs } from '@/lib/project-living';
 import { ChatInput } from './ChatInput';
@@ -52,6 +53,7 @@ import type { AcpConnection } from '@/lib/daemon-client';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { debugLog, setDebugForwardFallback } from '@/lib/debug';
+import { markChatDone, markChatRunning } from '@/lib/running-chats';
 import { reduceTurnBusyBanner, type TurnBusyBanner } from '@/lib/turn-busy';
 import { uploadAttachments, type AttachmentMeta } from '@/lib/upload-attachment';
 import { acknowledgeSharedPayloadFiles, takeSharedPayload } from '@/lib/share-target-store';
@@ -65,6 +67,10 @@ import {
   isProviderUserMessageVisionCapable,
 } from '@/lib/attachment-content';
 import { NEXUS_URL_MISSING } from '@/lib/nexus-url-missing';
+import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraftCard';
+import { draftGoal, goalStartedIn as goalStartedOnDevice, markGoalStarted, startGoal } from '@/lib/goal-entry';
+import { startInProject } from '@/lib/new-project';
+import type { DraftAnswer, EntryProject } from '../../../../../src/copilot/entry';
 import { composeTurnText, formatLocalNote, ingestLocalNotes, isLocalNoteId, LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
 
 // A route remount can create a new ChatLayout while the previous instance is
@@ -432,6 +438,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     abortController?.abort();
     debugLog('webterm.chat.stop', { had: !!abortController });
   }, [abortController]);
+
+  // DESKTOP-SIMPLE-MODE — Stop on the chat's browser widget and on the desktop browser's toolbar stops this same turn.
+  useEffect(() => {
+    if (!abortController || typeof window === 'undefined') return;
+    const onStop = (): void => handleStop();
+    window.addEventListener(CHAT_STOP_EVENT, onStop);
+    return () => window.removeEventListener(CHAT_STOP_EVENT, onStop);
+  }, [abortController, handleStop]);
 
   // Phase B-3 — global Esc binding. Only active while a turn is
   // running. Excludes Esc when typing in inputs/textareas so the
@@ -835,6 +849,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     }
 
     setPending(true);
+    // DESKTOP-SIMPLE-MODE · Running — this conversation shows in the chat list's «Running» section until the turn ends.
+    const runningAs = currentSessionRef.current;
+    markChatRunning(runningAs);
     // Phase B-4 follow-up — flag the local turn so the observer
     // mounted on this same sessionId (multi-tab fanout) drops the
     // duplicate event stream. Cleared in the finally block below.
@@ -956,6 +973,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       }
     } finally {
       turnAcp?.close();
+      markChatDone(runningAs);
       setPending(false);
       setAbortController(null);
       localTurnInFlightRef.current = false;
@@ -1006,6 +1024,59 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // Runs every render to track the closure of pending / messages /
   // pendingAttachments etc.
   handleSubmitRef.current = handleSubmit;
+
+  // COPILOT-ABSORB ① (대표 12-06 18:1x · 18:2x) — the first line of an empty desktop conversation may be a goal: the conductor drafts
+  // its checks (one card · ⏎ accepts). The conversation's project is the folder (no question); without one, one project pick.
+  // A line the brain cannot check — and a line handed over from the first screen («Just chat instead») — is a chat line as before.
+  const [goalDraft, setGoalDraft] = useState<{ text: string; draft: Extract<DraftAnswer, { kind: 'goal' }>; projects: EntryProject[] } | null>(null);
+  const [goalBusy, setGoalBusy] = useState(false);
+  const [goalError, setGoalError] = useState('');
+  // the conversation that already started a goal: its next lines are the chat (talking to the running work), never a new draft
+  const goalStartedIn = useRef<string | null>(null);
+  // ⊕ remembered on the device, so a reload does not turn the chat's next line into a second goal
+  const goalStartedStored = (id: string | null | undefined): boolean => { try { return goalStartedOnDevice(window.localStorage, id); } catch { return false; } };
+  // an open goal card belongs to its conversation: switching conversations closes it (its line was never sent anywhere else)
+  useEffect(() => { setGoalDraft(null); setGoalError(''); }, [sessionId]);
+  const submitFromComposer = async (text: string): Promise<void> => {
+    const line = text.trim();
+    // one goal at a time: while a draft is being made or its card is open, the line goes back to the box (nothing is lost)
+    if (goalBusy || goalDraft) { setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 })); toast.info('Answer the goal card first'); return; }
+    const entry = shell.desktop && messages.length === 0 && !pending && pendingAttachments.length === 0 && !!line && !/^[:/]/.test(line)
+      && composerPrefill?.text !== text && goalStartedIn.current !== sessionId && !goalStartedStored(sessionId);
+    if (!entry) return handleSubmit(text);
+    setGoalBusy(true); setGoalError('');
+    // the draft belongs to the conversation it was asked in: an answer that arrives after a switch is dropped (the line goes
+    // back to that conversation's box only if it is still open — never into another conversation)
+    const askedIn = sessionId;
+    const draft = await draftGoal(client, line, livingProject);
+    if (currentSessionRef.current !== askedIn) { setGoalBusy(false); debugLog('desktop.goal-entry.dropped', { askedIn, now: currentSessionRef.current }); return; }
+    if (draft.kind !== 'goal') { setGoalBusy(false); return handleSubmit(text); }
+    let projects: EntryProject[] = [];
+    if (!livingProject) {
+      try { projects = (await client.fetchJson<{ projects?: EntryProject[] }>('/v1/projects')).projects ?? []; } catch { projects = []; }
+    }
+    setGoalBusy(false);
+    if (currentSessionRef.current !== askedIn) return;
+    setGoalDraft({ text: line, draft, projects });
+  };
+  const acceptGoal = async (goal: NonNullable<typeof goalDraft>, accepted: GoalDraftAccept): Promise<void> => {
+    setGoalBusy(true); setGoalError('');
+    const started = await startGoal(client, { goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable });
+    setGoalBusy(false);
+    if (!started.ok) { setGoalError(`Not started: ${started.message}`); return; }
+    debugLog('desktop.goal-entry.start', { run: started.run, project: accepted.projectId, checks: accepted.doneWhen.length, picked: !livingProject });
+    setGoalDraft(null);
+    goalStartedIn.current = sessionId;
+    try { markGoalStarted(window.localStorage, sessionId); } catch { /* the ref still holds it for this page */ }
+    // The run belongs to the project: this chat's Elan stage blooms when its organ forms. A picked project opens its own chat.
+    if (accepted.projectId !== livingProject) {
+      const project = { id: accepted.projectId, name: goal.projects.find((p) => p.id === accepted.projectId)?.name ?? accepted.projectId };
+      let storage: Storage | null = null;
+      try { storage = window.localStorage; } catch { storage = null; }
+      // the project's fresh chat is where the goal runs: its next lines are chat (talk to the running work), not a new goal
+      await startInProject(client, project, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); return id; }, go: (url) => window.location.assign(url) });
+    }
+  };
 
   useEffect(() => {
     setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'session-change' }));
@@ -1411,9 +1482,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         onRemove={(id) => updateQueue(removeChat(queueRef.current, id))}
         onClear={() => updateQueue(clearChatQueue())}
       />
+      {goalDraft && (
+        <div className="mx-4 mb-2">
+          <GoalDraftCard goal={goalDraft.text} draft={goalDraft.draft.doneWhen} deliverable={goalDraft.draft.deliverable} projectId={livingProject}
+            projects={goalDraft.projects} desktop={shell.desktop} busy={goalBusy} error={goalError}
+            onAccept={(accepted) => void acceptGoal(goalDraft, accepted)}
+            onChat={() => { const text = goalDraft.text; setGoalDraft(null); void handleSubmit(text); }} />
+        </div>
+      )}
       <ChatInput
-        responseActive={pending}
-        onSubmit={handleSubmit}
+        responseActive={pending || goalBusy}
+        onSubmit={submitFromComposer}
         prefill={composerPrefill}
         attachments={pendingAttachments}
         onAttached={handleAttached}

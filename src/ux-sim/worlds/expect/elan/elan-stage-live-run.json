@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-STAGE-LIVE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "lecture-prep live run (12-06 17:30, the first real mission) replayed from its own recording through the work-canvas daemon handler: the organs list wakes, the captain and four department Elans bloom with no empty slot tile, checks.declared names the four copilot file checks and a check turns green, the person's steer lands on the Notice Elan and the stop on the Outline rework, every artifact url is folder-relative and on the shelf."
+    }
+  }
+}

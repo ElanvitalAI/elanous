@@ -13,10 +13,11 @@
 //          수복과 인계 = a refused handoff names its file and the unit exits rework (back to the maker).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { childNestEnv } from '../../../src/agent/nest-depth.js';
-import { loadHeteroBodyContract, writeHandoffManifest, type HeteroBodyContract } from '../../../src/kit/hetero-body/contract.js';
+import { loadHeteroBodyContract, parseHandoffReference, writeHandoffManifest, type HandoffReference, type HeteroBodyContract } from '../../../src/kit/hetero-body/contract.js';
 import { receiveHandoff } from '../../../src/worker/child-work-graph.js';
 import { parseChildHarnessTurn } from '../../../src/worker/child-harness-continue.js';
 
@@ -33,7 +34,7 @@ export type PlainBrain = (prompt: string, cwd: string) => Promise<{ ok: boolean;
 
 /** The body name the maker hands over as (contract doors: `elanous: native`). */
 export const PLAIN_MAKER_BODY = 'elanous';
-const DOC_FILE = /\.(?:md|mdx|txt|rst|adoc)$/iu;
+const DOC_FILE = /\.(?:md|mdx|txt|rst|adoc|csv)$/iu;
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
@@ -54,7 +55,8 @@ export function plainArtifactsDir(c: HeteroBodyContract, ctx: Pick<PlainContext,
   return str(rec(ctx.input.context).artifacts) ?? str(env[c.handoff.envOut]) ?? join(workdir, 'artifacts');
 }
 
-/** sha256 of every file under `dir` — hidden entries, node_modules and the excluded dirs (artifacts) are skipped. No git. */
+/** sha256 of every file under `dir` — hidden entries, node_modules, symbolic links (no loop · nothing outside the folder) and the
+ *  excluded dirs (artifacts) are skipped. No git. */
 export function folderSnapshot(dir: string, exclude: readonly string[] = []): Map<string, string> {
   const out = new Map<string, string>();
   const skip = exclude.map((p) => resolve(p));
@@ -66,7 +68,8 @@ export function folderSnapshot(dir: string, exclude: readonly string[] = []): Ma
       const p = join(at, n);
       if (skip.some((s) => p === s || p.startsWith(`${s}${sep}`))) continue;
       let st;
-      try { st = statSync(p); } catch { continue; }
+      try { st = lstatSync(p); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(p);
       else if (st.isFile()) out.set(relative(dir, p), createHash('sha256').update(readFileSync(p)).digest('hex'));
     }
@@ -79,10 +82,9 @@ export function changedDocs(before: ReadonlyMap<string, string>, after: Readonly
   return [...after].filter(([f, h]) => before.get(f) !== h && DOC_FILE.test(f)).map(([f]) => f).sort();
 }
 
-const slug = (file: string) => {
-  const s = basename(file).replace(/\.[^.]+$/u, '').toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
-  return /^[a-z]/u.test(s) ? s : `doc-${s || 'draft'}`;
-};
+/** A path-unique envelope name with a bounded length: `doc-` ⊕ 16 hex of the sha256 of the whole relative path (a/report.md ≠
+ *  b/report.md · a deep or long path never grows the file name) — the document's own name stays in the envelope's title. */
+const slug = (file: string) => `doc-${createHash('sha256').update(file).digest('hex').slice(0, 16)}`;
 
 /** One elan-artifact@1 envelope per drafted document: the document is copied into the artifacts dir (unless it is already there). */
 export function writeDocEnvelopes(input: { workdir: string; artifactsDir: string; docs: readonly string[]; graphId: string; nodeId: string }): string[] {
@@ -127,21 +129,56 @@ export function plainMakePrompt(feature: string, ctx: Pick<PlainContext, 'output
  * The plain maker: the brain drafts in the folder · the changed documents get envelopes · they are handed over (handoff@1 under the
  * artifacts dir, node = this node). No document → failed for make-doc (same rule as the code path) · a refused handoff → failed.
  */
+/** The documents an earlier draft of this unit handed over (a rework keeps them — the handoff is always the whole deliverable). */
+function priorDrafts(ctx: Pick<PlainContext, 'outputs'>): string[] {
+  const out = new Set<string>();
+  for (const o of Object.values(ctx.outputs)) {
+    const d = rec(o?.evidence)['document-drafts'];
+    if (Array.isArray(d)) for (const f of d) if (typeof f === 'string') out.add(f);
+  }
+  return [...out];
+}
+
 export async function plainDraft(ctx: PlainContext, feature: string, deps: { brain: PlainBrain; contract?: HeteroBodyContract; env?: NodeJS.ProcessEnv }): Promise<Record<string, unknown>> {
   const c = deps.contract ?? loadHeteroBodyContract();
   const workdir = plainWorkdir(ctx)!;
   const artifactsDir = plainArtifactsDir(c, ctx, workdir, deps.env);
   const before = folderSnapshot(workdir, [artifactsDir]);
+  // DOC-BODY-REWORK-DRAFT (12-06 lecture-prep codex run: the notice Elan failed 6× «the maker wrote no document» — on a rework the
+  // brain fixed the file it had handed over, which sits in the artifacts dir, and the work-folder snapshot saw nothing): the
+  // artifacts dir is watched too (its handoff dir and envelopes aside); a document changed there is brought back into the work folder
+  const handoffTop = join(artifactsDir, c.handoff.dir.split('/')[0]!);
+  const artBefore = folderSnapshot(artifactsDir, [handoffTop]);
   const turn = await deps.brain(plainMakePrompt(feature, ctx), workdir);
-  const docs = changedDocs(before, folderSnapshot(workdir, [artifactsDir]));
+  const artAfter = folderSnapshot(artifactsDir, [handoffTop]);
+  const fromArtifacts = changedDocs(artBefore, artAfter);
+  for (const f of fromArtifacts) {
+    const to = join(workdir, f);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(join(artifactsDir, f), to);
+  }
+  const after = folderSnapshot(workdir, [artifactsDir]);
+  // a rework that touches one of several documents still hands over all of them (the prior drafts that are still in the folder)
+  const docs = [...new Set([...changedDocs(before, after), ...fromArtifacts.filter((f) => after.has(f)), ...priorDrafts(ctx).filter((f) => after.has(f))])].sort();
   const base = { workdir, 'document-drafts': docs, 'terminal-status': turn.ok ? 'done' : 'failed' };
   if (!turn.ok || docs.length === 0) {
     return { outcome: 'failed', result: turn.reply || 'the maker wrote no document', evidence: { ...base, handoff: null } };
   }
-  const envelopes = writeDocEnvelopes({ workdir, artifactsDir, docs, graphId: ctx.graphId, nodeId: ctx.nodeId });
-  const h = writeHandoffManifest(c, { artifactsDir, node: ctx.nodeId, body: PLAIN_MAKER_BODY, sourceDir: workdir, files: docs });
-  if (!h.ok) return { outcome: 'failed', result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
-  return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, handoff: h.manifestPath } };
+  const sourceDir = mkdtempSync(join(tmpdir(), 'plain-draft-'));
+  try {
+    const provenance = { docs, graphId: ctx.graphId, nodeId: ctx.nodeId };
+    const envelopes = writeDocEnvelopes({ ...provenance, workdir, artifactsDir: sourceDir });
+    mkdirSync(artifactsDir, { recursive: true });
+    // Each invocation of the make-doc unit has a distinct run ID, including visits after rework.
+    const invocation = createHash('sha256').update(ctx.runId).digest('hex');
+    const h = writeHandoffManifest(c, { artifactsDir, node: `${ctx.nodeId}-${invocation}`, body: PLAIN_MAKER_BODY, sourceDir, files: docs });
+    if (!h.ok) return { outcome: 'failed', result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
+    writeDocEnvelopes({ ...provenance, workdir: sourceDir, artifactsDir });
+    return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, handoff: h.manifestPath,
+      handoff_ref: { artifactsDir, manifestPath: h.manifestPath, manifestSha256: h.manifestSha256 } satisfies HandoffReference } };
+  } finally {
+    rmSync(sourceDir, { recursive: true, force: true });
+  }
 }
 
 /** The handoff verify receives: a rework's own handoff (latest) wins over the maker's (`context.handoff_in` · bound by the work graph). */
@@ -157,9 +194,23 @@ export function plainGate(ctx: Pick<PlainContext, 'input' | 'outputs'>, contract
     const line = 'no handoff: the maker handed nothing over (elanous/handoff@1)';
     return { outcome: c.salvage.partialOutcome, passed: false, 'gate-log': line, 'must-fix': [line], handoff: null };
   }
-  const r = receiveHandoff(c, manifest);
-  if (r.outcome === 'ready') return { outcome: 'pass', passed: true, 'gate-log': `handoff ready ${manifest}`, handoff: manifest, root: r.root };
+  const r = checkPlainHandoff(c, ctx, manifest);
+  if (r.verified) return { outcome: 'pass', passed: true, 'gate-log': `handoff ready ${manifest}`, handoff: manifest };
   return { outcome: r.outcome, passed: false, 'gate-log': `handoff ${r.outcome}: ${r.reasons.join('; ')}`, 'must-fix': r.reasons, handoff: manifest };
+}
+
+function checkPlainHandoff(c: HeteroBodyContract, ctx: Pick<PlainContext, 'input' | 'outputs'>, manifest: string) {
+  const rework = rec(ctx.outputs['rework-loop']?.evidence);
+  const ref = parseHandoffReference(str(rework.handoff) ? rework.handoff_ref : rec(ctx.input.context).handoff_ref);
+  if (ref?.manifestPath !== manifest) return { outcome: c.salvage.partialOutcome, reasons: ['handoff lacks matching publication metadata'], verified: null };
+  // the reference must point into this run's own artifacts root — a self-consistent path + digest from elsewhere is not a publication
+  // (the reference itself is the runner's binding of the maker node's output in this run — run-state, not free input)
+  const workdir = plainWorkdir(ctx);
+  if (!workdir) return { outcome: c.salvage.partialOutcome, reasons: ['no workdir: the handoff cannot be matched to this run'], verified: null };
+  if (resolve(ref.artifactsDir) !== resolve(plainArtifactsDir(c, ctx, workdir))) {
+    return { outcome: c.salvage.partialOutcome, reasons: [`handoff is outside this run's artifacts folder: ${ref.artifactsDir}`], verified: null };
+  }
+  return receiveHandoff(c, ref);
 }
 
 /** The reviewer's prompt: read-only, the ask, the handed-over files (paths under its cwd), one JSON line back. */
@@ -191,13 +242,26 @@ export function parsePlainVerdict(reply: string): { verdict: string; mustFix: st
 /** verify review in a plain folder: the brain reads the handed-over copies (re-checked first) and answers a verdict. */
 export async function plainReview(ctx: Pick<PlainContext, 'input' | 'outputs'>, intent: string, deps: { brain: PlainBrain; contract?: HeteroBodyContract }): Promise<Record<string, unknown>> {
   const c = deps.contract ?? loadHeteroBodyContract();
-  const gate = plainGate(ctx, c);
-  if (gate.outcome !== 'pass') {
-    return { outcome: 'fail', verdict: 'fail', reviewed: true, 'must-fix': gate['must-fix'] ?? [], 'review-summary': String(gate['gate-log']) };
+  const manifest = plainHandoffIn(ctx);
+  const checked = manifest ? checkPlainHandoff(c, ctx, manifest) : null;
+  const verified = checked?.verified;
+  if (!verified) {
+    const reasons = checked?.reasons ?? ['no handoff: the maker handed nothing over (elanous/handoff@1)'];
+    return { outcome: 'fail', verdict: 'fail', reviewed: true, 'must-fix': reasons, 'review-summary': reasons.join('; ') };
   }
-  const root = String(gate.root);
-  const manifest = JSON.parse(readFileSync(String(gate.handoff), 'utf8')) as { files: { path: string }[] };
-  const turn = await deps.brain(plainReviewPrompt(intent, manifest.files.map((f) => f.path)), root);
+  const root = mkdtempSync(join(tmpdir(), 'plain-review-'));
+  const files = verified.manifest.files.map((f) => f.path);
+  let turn: Awaited<ReturnType<PlainBrain>>;
+  try {
+    for (const file of files) {
+      const path = join(root, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, verified.readFile(file)!);
+    }
+    turn = await deps.brain(plainReviewPrompt(intent, files), root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
   const v = turn.ok ? parsePlainVerdict(turn.reply) : null;
   if (!v) return { outcome: 'needs-human', verdict: 'needs-human', reviewed: false, 'failure-reason': turn.ok ? 'no verdict line' : 'reviewer turn failed',
     'must-fix': [], 'review-summary': turn.reply.slice(-400) };

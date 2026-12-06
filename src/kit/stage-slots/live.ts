@@ -63,7 +63,7 @@ export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin =
   let activeOf = (_h: string): number => 0;
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-    const events = r.readResourceLedger(r.resourceLedgerPath());
+    const events = r.readResourceLedgerShared(r.resourceLedgerPath());
     const active = new Map<string, number>();
     for (const l of r.slotLeaseRecords(events)) if (l.kind === 'host' && l.state === 'active') active.set(l.host, (active.get(l.host) ?? 0) + 1);
     capOf = (h) => r.latestSlotCapacityPolicy(events, 'host', h)?.capacity ?? null;

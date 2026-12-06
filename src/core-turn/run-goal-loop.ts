@@ -705,6 +705,7 @@ export async function runGoalLoop(
   //   ※ 객체 홀더: onToolResult 클로저에서 변이하므로 let narrowing 대신 property 타입으로 읽는다.
   const runTests: { last: { ok: boolean; fail: number; unmatchedFilters: string[]; pass: number } | null } = { last: null };
   let lastResult: CoreTurnResult = { stopReason: 'end_turn', finalText: '' };
+  let lastBlockedAnswer = '';
   // GOAL-LOOP-INTENT-STALL — provider 는 루프 진입 시 «한 번» 정한다. 런 전체 도구 활동은 누적한다.
   const intentStallProvider = await resolveIntentStallProvider(opts.intentStallProvider);
   const intentStallGuard = intentStallProvider !== null && GOAL_INTENT_STALL_PROVIDERS.has(intentStallProvider);
@@ -1329,6 +1330,7 @@ export async function runGoalLoop(
 
     try {
       lastResult = await runTurn(turnCtx);
+      if (lastResult.finalText.trim()) lastBlockedAnswer = lastResult.finalText;
     } finally {
       seatWallTimer?.dispose();
       for (const timer of seatDeferTimers.splice(0)) timer.dispose();
@@ -1375,7 +1377,10 @@ export async function runGoalLoop(
 
     const goalUpdate = findGoalUpdate(turnNewMessages);
     const rejectedTools = findRejectedToolCalls(turnNewMessages);
-    const toolActivity = hadToolActivity(turnNewMessages);
+    const toolBudgetExhausted = lastResult.toolBudgetExhausted === true;
+    // The router can compact away tool rows before emitting turn completion.
+    // A router-confirmed cap still represents unfinished work in this goal loop.
+    const toolActivity = toolBudgetExhausted || hadToolActivity(turnNewMessages);
     if (toolActivity) anyToolActivity = true;
     const markerComplete = hasCompletionMarker(lastResult.finalText);
     const markerBlocked = hasBlockedMarker(lastResult.finalText);
@@ -1383,7 +1388,7 @@ export async function runGoalLoop(
     const finalTextExcerpt = boundReadableText(lastResult.finalText, GOAL_LOOP_FINAL_TEXT_EXCERPT_MAX_CHARS);
     debug.log('goal.loop', 'iteration', {
       sessionId: ctx.sessionId, ...runAttribution, iteration: iterations,
-      stopReason: lastResult.stopReason, toolActivity, dispatchCount,
+      stopReason: lastResult.stopReason, toolActivity, toolBudgetExhausted, dispatchCount,
       goalUpdate: goalUpdate?.status ?? null, rejectedTools, markerComplete, markerBlocked,
       lastInputTokens, iterInputTokens, iterOutputTokens, iterCacheReadTokens, iterUsageCalls, iterUsageMissing,
       finalChars: lastResult.finalText.length,
@@ -1629,7 +1634,7 @@ export async function runGoalLoop(
     // An explicit provider final phase is a bounded terminal signal for a
     // substantial structured answer outside the coding executor. A finished
     // report must not reopen tools solely because update_goal was omitted.
-    const structuredFinalAnswer = lastResult.finalPhaseAnswer === true
+    const structuredFinalAnswer = !toolBudgetExhausted && lastResult.finalPhaseAnswer === true
       && getHarnessRole() !== 'executor'
       && lastResult.finalText.trim().length >= 1_200
       && (lastResult.finalText.match(/^#{1,3}\s+\S+/gm)?.length ?? 0) >= 2
@@ -1657,7 +1662,7 @@ export async function runGoalLoop(
     //     최종 답이 비었다(10-12 S5-01 실측 · 0.2.28 TUI-NO-SYNTH-FALLBACK은 그 빈 답의 사람 말 안내일 뿐).
     //     결정론 분류(statusQuestionTurn) 턴에서 이번 반복이 도구·신호 없이 완결 답으로 끝났으면 추가 골
     //     도구 0으로 종결한다. 미완 보고형(isInterimReportShaped)과 [NO FINAL SYNTHESIS] 안내 문면은 완결 답이 아니다.
-    const statusQuestionFinalAnswer = statusQuestionTurn
+    const statusQuestionFinalAnswer = !toolBudgetExhausted && statusQuestionTurn
       && getHarnessRole() !== 'executor'
       && goalUpdate == null
       && rejectedTools.length === 0
@@ -1687,7 +1692,7 @@ export async function runGoalLoop(
       debug.log('goal.loop', 'blocked-signal', { sessionId: ctx.sessionId, ...runAttribution, iteration: iterations, blockedStreak, via }, { level: 'debug' });
       if (blockedStreak >= 3) {
         debug.log('goal.loop', 'blocked-accepted', { sessionId: ctx.sessionId, ...runAttribution, iterations }, { level: 'warn' });
-        return finish({ finalText: lastResult.finalText, iterations, stopReason: 'no_progress', goalComplete: false });
+        return finish({ finalText: lastBlockedAnswer, iterations, stopReason: 'no_progress', goalComplete: false });
       }
       reinject(GOAL_CONTINUATION_PROMPT);
       continue;

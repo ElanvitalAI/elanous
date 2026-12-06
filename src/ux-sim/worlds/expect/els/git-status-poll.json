@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/SIDE-SERVE-GIT-STATUS-POLL": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Two pane paths in one checkout share three Git calls over 60 seconds of listings. A staged edit becomes visible in both badges following the first eligible refresh."
+    }
+  }
+}

@@ -78,6 +78,8 @@ export const MORNING_SHOWROOM_PATH = '/v1/morning-digest/showroom';
 export const NEXT_FLUENT_DISPATCH_PATH = '/v1/next-fluent/dispatch';
 
 /** `GET /v1/els/agents` — DESKTOP-AGENTS-ROUTE: the desktop Agents list (agentsListView over the federated els ls). */
+export const ELS_POPUP_TERMINAL_PATH = '/v1/els/popup-terminals';
+
 export const ELS_AGENTS_PATH = '/v1/els/agents';
 
 /** `POST /v1/els/agents/stop` — {pane|seat, mode}: one stop through the ElsControl door (control-audit.jsonl). Operator only. */

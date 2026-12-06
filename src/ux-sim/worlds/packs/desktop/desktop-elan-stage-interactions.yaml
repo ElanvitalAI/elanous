@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-ELAN-STAGE-INTERACTIONS
+    module: src/ux-sim/sim-world/desktop/desktop-elan-stage-interactions.ts

@@ -21,6 +21,7 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { stableTriggerFile } from './trigger-install-paths.js';
 
 export type LaunchStatus = 'running' | 'done' | 'failed' | 'killed' | 'lost';
 
@@ -131,7 +132,16 @@ export function loadRunTimeoutPolicy(path = resolve(import.meta.dir, '../..', 'g
   return parseRunTimeoutPolicy(readFileSync(path, 'utf8'));
 }
 
-export const runTimeoutSec = (policy: RunTimeoutPolicy, graphId: string): number => policy.perGraph[graphId] ?? policy.defaultSec;
+/**
+ * The kill cap for one run (TRIGGER-RUN-CAP-DEADLINE): a per_graph entry is authoritative (it may be shorter on purpose — gate-desk);
+ * otherwise the graph's own declared goal_deadline_min wins over the default when it is longer — a 70-min repair is never cut at 20 min.
+ */
+export const runTimeoutSec = (policy: RunTimeoutPolicy, graphId: string, goalDeadlineMin?: number): number => {
+  const listed = policy.perGraph[graphId];
+  if (listed !== undefined) return listed;
+  const declared = typeof goalDeadlineMin === 'number' && Number.isFinite(goalDeadlineMin) && goalDeadlineMin > 0 ? Math.round(goalDeadlineMin * 60) : 0;
+  return Math.max(policy.defaultSec, declared);
+};
 
 // ── pinned install root ──────────────────────────────────────────────────────────────────────────────────────────────
 /**
@@ -142,8 +152,11 @@ export function pinRoot(root: string, real: (p: string) => string = realpathSync
   try { return real(root); } catch { return null; }
 }
 
-/** The graph file a launch runs: absolute declarations stay as they are, relative ones resolve under the pinned root. */
-export function pinnedGraphPath(pinned: string, file: string): string { return isAbsolute(file) ? file : join(pinned, file); }
+/** Resolve shipped graph paths against the build selected for this tick. External graph paths keep their own root. */
+export function pinnedGraphPath(pinned: string, file: string): string {
+  const stable = stableTriggerFile(file, pinned);
+  return isAbsolute(stable) ? stable : join(pinned, stable);
+}
 
 // ── live launcher ────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface LaunchedProcess { pid: number; pidStartedAt: string }
@@ -350,7 +363,8 @@ export function triggerLagRows(db: Database, now: Date, policy: RunTimeoutPolicy
     const startedMs = Date.parse(l.startedAt);
     const inFlightSec = l.status === 'running' && Number.isFinite(startedMs) ? Math.max(0, Math.round((now.getTime() - startedMs) / 1000)) : null;
     const delay = l.attempt === 1 && Number.isFinite(startedMs) && Number.isFinite(Date.parse(l.window)) ? Math.max(0, Math.round((startedMs - Date.parse(l.window)) / 1000)) : null;
-    const timeoutSec = runTimeoutSec(policy, l.graphId);
+    // The cap this run was launched with (it already folds in the graph's goal deadline); the policy is only a fallback for odd rows.
+    const timeoutSec = l.timeoutSec > 0 ? l.timeoutSec : runTimeoutSec(policy, l.graphId);
     rows.push({ graphId: l.graphId, inFlightSec, timeoutSec, launchDelaySec: delay, lastStatus: l.status,
       late: (inFlightSec !== null && inFlightSec > timeoutSec) || (delay !== null && delay > policy.lagWarnSec) });
   }

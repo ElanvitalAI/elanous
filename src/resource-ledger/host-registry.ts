@@ -266,6 +266,9 @@ export interface ReconcileReport {
   readonly escalations: string[];
   /** Escalations whose delivery failed (the graph fails the run so the next tick retries). */
   readonly escalationFailures: string[];
+  /** HOST-CHANGE-RECORD: power drift (started · stopped · deleted) against the last change row / meter row, the rows recorded and
+   *  GUARDIAN's reaction to them (src/resource-ledger/host-change.ts) · null = not run (an injected sim census). */
+  readonly power?: import('./host-change.js').PowerReport | null;
 }
 
 export interface ReconcileDeps {
@@ -281,6 +284,8 @@ export interface ReconcileDeps {
   readonly by?: string;
   /** Was the same (host · op) proposed within the last day? (dedupe — a standing drift writes and escalates once a day). */
   readonly recentlyProposed?: (host: string, op: string) => boolean;
+  /** HOST-CHANGE-RECORD power reconcile over the same census · default: live only when census and write are live too · false = off. */
+  readonly power?: import('./host-change.js').PowerReconcileDeps | false;
 }
 
 const DAY_MS = 24 * 3600_000;
@@ -351,5 +356,12 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
     if (escalation) { escalations.push(escalation); if (!deliver(escalation)) continue; }
     if (deps.apply) write({ ...d.heal, by: `reconcile-proposal(${by})` });
   }
-  return { at: now.toISOString(), measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures };
+  // HOST-CHANGE-RECORD: the same census judges power (a console stop · a cloud-vm.sh meter row) — after the registry heals above.
+  const powerDeps = deps.power === undefined ? (deps.census || deps.write ? false : {}) : deps.power;
+  let power: ReconcileReport['power'] = null;
+  if (powerDeps !== false) {
+    const hc = await import('./host-change.js');
+    power = await hc.reconcilePower({ instances: c.instances, measured: c.measured }, schema, { apply: !!deps.apply, now, rows: () => [...f.active, ...f.retired], ...powerDeps });
+  }
+  return { at: now.toISOString(), measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures, power };
 }

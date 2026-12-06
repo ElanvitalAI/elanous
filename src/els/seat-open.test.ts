@@ -106,6 +106,24 @@ describe('els seat open', () => {
       expect(JSON.parse(result.message).existing).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  test('declarative Codex launch applies title and model after validating the seat profile', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'els-seat-'));
+    try {
+      const state = join(root, 'seat-state'); mkdirSync(state);
+      const cwd = join(root, 'seats', 'TC'); mkdirSync(cwd, { recursive: true });
+      writeFileSync(join(state, 'seat-registry.json'), JSON.stringify({ version: 1, seats: [{ address: 'TC', host: 'local', wake: 'none', replyBody: 'agent', optIn: false, runtime: 'codex' }] }));
+      const codexHome = join(root, 'codex'); mkdirSync(codexHome);
+      writeFileSync(join(codexHome, 'config.toml'), '[profiles.fast]\n');
+      const requests: ElsRequest[] = [];
+      const result = await openSeat('TC', state, async request => {
+        requests.push(request);
+        return request.op === 'ls' ? { exitCode: 0, message: '{"panes":[]}' } : { exitCode: 0, message: '{"pane":"p1"}' };
+      }, { ws: 'HQ', codexHome, title: 'Technical Lead', declaration: { model: 'test-model', profile: 'fast' } });
+      expect(result.exitCode).toBe(0);
+      expect(requests[1]).toEqual({ op: 'new', ws: 'HQ', cwd, title: 'Technical Lead', uniqueSeat: 'TC',
+        command: ['codex', '-p', 'fast', '-s', 'danger-full-access', '-m', 'test-model'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('uses existing live pane, refuses ambiguity, and preserves owner race result', async () => {
     const root = mkdtempSync(join(tmpdir(), 'els-seat-'));
     try {

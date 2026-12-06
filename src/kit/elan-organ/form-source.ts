@@ -1,0 +1,138 @@
+// kit/elan-organ/form-source — a live organ forms its units from its own `form.source` (ORGANS-LIVE-FROM-SOURCE · 대표 12-06 10:5x
+// «쉐도우 모드 제일 싫다 · 바로 실전 투입»). No shadow mode.
+//
+// S: land-repair flipped to `level: live`, but the only live entry was `eln elan organs --run <id> --units <file>` — a person had to
+//    write the unit list, and nothing scheduled it, so «live» launched nothing.
+// C: the organ already names its fact source (form.source: land-ledger-refused) and its formation threshold (units_at_least in
+//    window_min) and its budget (elan_runs_max) — the live run must read them, not a hand-written file.
+// Q: which refused PRs become repair units without doing the train's job twice or re-gating a head that is already green?
+// A: `formLandRepairUnits` over the land ledger's refused rows: in the window · not the train's own next step (next.owner
+//    land-graph = finisher pregate · the train does it) · not held by the repair lane (TRAIN-MANAGER's churn lane touched it in
+//    the window) · still open, not draft, head unchanged since the refusal · no green pregate receipt on that head (never re-gate
+//    a green head) · the organ has not already run on that PR·head. Fewer than units_at_least → no run. More than the budget →
+//    the oldest elan_runs_max (a unit the budget cannot start is left for the next run, not marked tried).
+//
+// 세 얼굴: 관측 = `<organ>/last-run.json` (formed · skipped with reasons · the run's end) ⊕ `<organ>/formed.jsonl` (pr@head tried) /
+//          판단 근거 = organ.yaml form ⊕ budget ⊕ the land ledger ⊕ PREGATE-GREEN ⊕ the PR's live head / 수복과 인계 = a repaired PR
+//          gets its same-head receipt ⊕ ready → the train lands it (landing is the train's job · land-train v2).
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { LiveUnit } from './live.js';
+import type { OrganSpec } from './spec.js';
+import type { RefusedRow } from './sources.js';
+import { organDir } from './store.js';
+
+/** The land graph's own owner name on a refusal's `next` (its finisher re-pregates a stale head itself) — a ledger identity, not a number. */
+export const TRAIN_OWN_NEXT = 'land-graph';
+/** The judge a land repair unit's Elan must pass (land-repair-task pack.yaml judges · elan-cli prReadyJudge). */
+export const LAND_REPAIR_DONE_WHEN = 'probe:pr-ready';
+
+export interface OpenPrFact { readonly state: string; readonly isDraft: boolean; readonly headRefOid: string }
+
+export interface LandRepairFormDeps {
+  /** The land ledger's refused rows (sources.ts landLedgerRefusedRows) — a string = unreadable (no run). */
+  rows(): readonly RefusedRow[] | string;
+  /** PRs the repair lane (TRAIN-MANAGER · `eln land repair run`) touched since `sinceMs` — its churn work is not repeated here. */
+  laneTouched(sinceMs: number): ReadonlySet<number>;
+  /** pr@head the organ already ran on (formed.jsonl). */
+  tried(): ReadonlySet<string>;
+  /** A green pregate receipt for this PR at this head (PREGATE-GREEN lane dir). */
+  greenReceipt(pr: number, head: string): string | null;
+  /** The PR now (gh pr view) — a thrown error = this PR is unreadable this run (skipped with the reason, never guessed). */
+  pr(pr: number): Promise<OpenPrFact>;
+}
+
+export interface FormedUnits {
+  readonly form: boolean;
+  readonly reason: string;
+  readonly units: readonly (LiveUnit & { readonly head: string })[];
+  readonly skipped: ReadonlyArray<{ readonly pr: number; readonly why: string }>;
+  /** The source could not be read — not a quiet «no surge» (the run reports fail · its autopsy names it). */
+  readonly unreadable?: string;
+}
+
+const key = (pr: number, head: string): string => `${pr}@${head}`;
+
+export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: LandRepairFormDeps): Promise<FormedUnits> {
+  const rows = deps.rows();
+  if (typeof rows === 'string') return { form: false, reason: `source ${spec.form.source} unreadable: ${rows}`, units: [], skipped: [], unreadable: rows };
+  const from = now.getTime() - spec.form.windowMin * 60_000; // not-policy: unit conversion (min → ms)
+  const lane = deps.laneTouched(from); const tried = deps.tried();
+  const skipped: { pr: number; why: string }[] = [];
+  const units: (LiveUnit & { head: string })[] = [];
+  for (const r of [...rows].sort((a, b) => a.at.localeCompare(b.at) || a.pr - b.pr)) {
+    if (Date.parse(r.at) < from) continue; // outside the formation window — not a skip, just not this surge
+    const skip = (why: string): void => { skipped.push({ pr: r.pr, why }); };
+    if (!r.head) { skip('the refusal names no head'); continue; }
+    if (r.nextOwner === TRAIN_OWN_NEXT) { skip(`the train's own next step (${r.cls ?? 'refused'} → land-graph)`); continue; }
+    if (lane.has(r.pr)) { skip('the repair lane holds it (TRAIN-MANAGER)'); continue; }
+    if (tried.has(key(r.pr, r.head))) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
+    const green = deps.greenReceipt(r.pr, r.head);
+    if (green) { skip(`the same head is already green (${green}) — never re-gated`); continue; }
+    let cur: OpenPrFact;
+    try { cur = await deps.pr(r.pr); } catch (e) { skip(`unreadable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`); continue; }
+    if (cur.state !== 'OPEN') { skip(`not open (${cur.state})`); continue; }
+    if (cur.isDraft) { skip('draft — its author is on it'); continue; }
+    if (cur.headRefOid !== r.head) { skip('the head moved since the refusal — the train decides the new head'); continue; }
+    units.push({ id: String(r.pr), head: r.head, goal: `PR #${r.pr} @ ${r.head.slice(0, 12)} — refused ${r.cls ?? '?'}: ${(r.why ?? '').slice(0, 160)}`,
+      items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN] });
+  }
+  if (units.length < spec.form.unitsAtLeast)
+    return { form: false, reason: `${units.length} repairable unit(s) in ${spec.form.windowMin}m < ${spec.form.unitsAtLeast}`, units, skipped };
+  const take = units.slice(0, spec.budget.elanRunsMax);
+  return { form: true, reason: `${units.length} repairable unit(s) in ${spec.form.windowMin}m ≥ ${spec.form.unitsAtLeast}${take.length < units.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped };
+}
+
+/** The live drive's tick limit: an explicit positive limit, else the organ's wall budget (budget.wall_min) ÷ the tick period ⊕ 1 —
+ *  a fixed tick count would end a long organ before its own budget does (200 × 15 s = 50 min < wall_min 180). */
+export function organMaxTicks(spec: OrganSpec, tickEveryMs: number, explicit: number | null): number {
+  return explicit && Number.isFinite(explicit) && explicit > 0 ? explicit : Math.ceil(spec.budget.wallMin * 60_000 / tickEveryMs) + 1; // not-policy: unit conversion
+}
+
+// ── the organ's own run files ──
+export const formedPath = (stateRoot: string, id: string): string => join(organDir(stateRoot, id), 'formed.jsonl');
+export const lastRunPath = (stateRoot: string, id: string): string => join(organDir(stateRoot, id), 'last-run.json');
+
+export function readTried(stateRoot: string, id: string): Set<string> {
+  const p = formedPath(stateRoot, id); const out = new Set<string>();
+  if (!existsSync(p)) return out;
+  for (const l of readFileSync(p, 'utf8').split('\n')) {
+    if (!l) continue;
+    try { const r = JSON.parse(l) as { pr?: unknown; head?: unknown }; if (typeof r.pr === 'number' && typeof r.head === 'string') out.add(key(r.pr, r.head)); } catch { /* a torn line is skipped */ }
+  }
+  return out;
+}
+
+export function recordFormed(stateRoot: string, id: string, at: string, units: readonly { readonly id: string; readonly head: string }[]): void {
+  mkdirSync(organDir(stateRoot, id), { recursive: true });
+  appendFileSync(formedPath(stateRoot, id), units.map(u => `${JSON.stringify({ at, pr: Number(u.id), head: u.head })}\n`).join(''));
+}
+
+/** Wrap an organ's event sink: a unit is «tried» on its head (formed.jsonl) when its Elan STARTED (node.started) — a door refusal or
+ *  a unit the budget never reached is formed again next run; a started one is not re-formed on the same head even if the process
+ *  dies mid-run (a new head is a new unit). */
+export function recordStartedUnits<L extends { readonly type: string; readonly at: string; readonly [k: string]: unknown }>(stateRoot: string, id: string, heads: ReadonlyMap<string, string>, emit: (line: L) => void): (line: L) => void {
+  const left = new Map(heads);
+  return (line: L): void => {
+    emit(line);
+    const unit = typeof line.node === 'string' ? line.node : null;
+    const head = unit ? left.get(unit) : undefined;
+    if (line.type === 'node.started' && unit && head) { recordFormed(stateRoot, id, line.at, [{ id: unit, head }]); left.delete(unit); }
+  };
+}
+
+export function writeLastRun(stateRoot: string, id: string, report: Record<string, unknown>): void {
+  mkdirSync(organDir(stateRoot, id), { recursive: true });
+  writeFileSync(lastRunPath(stateRoot, id), `${JSON.stringify(report)}\n`);
+}
+
+/** PRs the repair lane touched since `sinceMs` (<state>/land-graph/repair-lane.jsonl rows {at, pr}). */
+export function repairLaneTouched(stateRoot: string, sinceMs: number): Set<number> {
+  const p = join(stateRoot, 'land-graph', 'repair-lane.jsonl'); const out = new Set<number>();
+  if (!existsSync(p)) return out;
+  for (const l of readFileSync(p, 'utf8').split('\n')) {
+    if (!l) continue;
+    try { const r = JSON.parse(l) as { pr?: unknown; at?: unknown }; if (typeof r.pr === 'number' && typeof r.at === 'string' && Date.parse(r.at) >= sinceMs) out.add(r.pr); } catch { /* torn */ }
+  }
+  return out;
+}

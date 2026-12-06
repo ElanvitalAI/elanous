@@ -16,11 +16,12 @@ const LEDGER = [
 const unavailable = (h: string) => hostUnavailable(h, LEDGER);
 
 describe('hostUnavailable (guardian ledger)', () => {
-  test('unhealthy · reserved → reason · healthy · unknown host → null', () => {
+  test('unhealthy · reserved → reason · healthy · unknown host → null (rule-out on request)', () => {
     expect(unavailable('office-a')).toBe('host-unavailable office-a (unhealthy · Connection closed)');
     expect(unavailable('OFFICE-B')).toBe('host-unavailable office-b (reserved)');
     expect(unavailable('cloud-c')).toBeNull();
     expect(unavailable('seat-laptop')).toBeNull();
+    expect(hostUnavailable('seat-laptop', LEDGER, { unknown: 'rule-out' })).toBe('host-unavailable seat-laptop (not in ledger)');   // LAND-REFUSAL-PATTERN: a run host must be in the ledger
   });
 });
 
@@ -96,6 +97,15 @@ describe('tickLand · LAND-RECEIPT-REHOME', () => {
     expect(store.list()).toHaveLength(1);
     expect([t2.rehome?.requested, t2.rehome?.outcomes[0]?.action]).toEqual([0, 'in-flight']);
   });
+  test('LAND-REFUSAL-PATTERN: the same identity (PR ⊕ head) is re-gated once ever — after the desk forgets the job, no second submit', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    await tickLand(deps);
+    for (const j of store.list()) store.remove(j.key);            // the desk gc dropped the terminal job
+    const t2 = await tickLand(deps);
+    expect(store.list()).toHaveLength(0);
+    expect(t2.rehome?.outcomes[0]?.action).toBe('spent');
+    expect(t2.rehome?.outcomes[0]?.why).toContain('identity-spent');
+  });
   test('a receipt on an available host → no re-gate (the head waits as before, card to RES)', async () => {
     const { store, deps } = world({ hostOf: { 41001: 'cloud-c' }, cap: 4 });
     const t = await tickLand(deps);
@@ -122,5 +132,49 @@ describe('rehomeOne', () => {
   test('a port that throws → error outcome, the tick goes on', () => {
     const r: ReceiptRehome = { perTickMax: 1, stranded: () => ({ stranded: true, why: 'x' }), open: () => null, submit: () => { throw new Error('desk down'); }, collect: () => [] };
     expect(rehomeOne(r, 41003, HEAD_A, 0)).toEqual({ pr: 41003, head: HEAD_A, action: 'error', why: 're-gate failed: desk down' });
+  });
+});
+
+describe('receipt security repair re-gating', () => {
+  test('available host still re-gates once, honors cap, and rechecks security on later ticks', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'cloud-c', 41003: 'cloud-c' }, cap: 1 });
+    const posts: string[] = [];
+    let repaired = false;
+    let landed = 0;
+    deps.post = (_to, body) => { posts.push(body); };
+    deps.land = async () => { landed++; return { rc: 0, text: '' }; };
+    deps.reviewHold = () => repaired
+      ? { admit: false, cls: 'review-required', why: 'new receipt requires security review' }
+      : { admit: false, cls: 'receipt-security-repair', why: 'original receipt missing' };
+    const first = await tickLand(deps);
+    expect(first.rehome?.requested).toBe(1);
+    expect(first.rehome?.outcomes.map(x => x.action).sort()).toEqual(['capped', 'requested']);
+    expect(first.decisions.every(x => x.next?.owner === 'land-graph')).toBe(true);
+    expect(posts).toEqual([]);
+    const second = await tickLand(deps);
+    expect(second.rehome?.outcomes.some(x => x.action === 'in-flight')).toBe(true);
+    expect(store.list()).toHaveLength(2);
+    const third = await tickLand(deps);
+    expect(third.rehome?.requested).toBe(0);
+    expect(store.list()).toHaveLength(2);
+    repaired = true;
+    deps.focused = () => ({ pass: 1, fail: 0 });
+    const checked = await tickLand(deps);
+    expect(checked.decisions.every(x => x.cls === 'review-required')).toBe(true);
+    expect(landed).toBe(0);
+  });
+
+  test('spent and errors fail closed, while open deduplication keys include PR and head', () => {
+    const openCalls: string[] = [];
+    const r: ReceiptRehome = {
+      perTickMax: 1, stranded: () => ({ stranded: false, why: 'host available' }),
+      open: (pr, head) => { openCalls.push(`${pr}:${head}`); return null; },
+      submit: () => ({ key: 'existing-job', reused: true, terminal: true, status: 'done' }), collect: () => [],
+    };
+    expect(rehomeOne(r, 41001, HEAD_A, 0, 'missing security').action).toBe('spent');
+    expect(rehomeOne(r, 41001, HEAD_B, 1, 'missing security').action).toBe('capped');
+    expect(openCalls).toEqual([`41001:${HEAD_A}`, `41001:${HEAD_B}`]);
+    r.submit = () => { throw new Error('desk down'); };
+    expect(rehomeOne(r, 41001, HEAD_B, 0, 'missing security').action).toBe('error');
   });
 });

@@ -1,6 +1,10 @@
-import type { WorkspaceConfig } from './workspace-config.js';
+import type { SeatConfig, WorkspaceConfig } from './workspace-config.js';
 
 export type WorkspaceSnapshot = {
+  remote?: {
+    hosts: { name: string; reach: string }[];
+    panes: { host: string; pane: string; seat?: string | null; state?: string }[];
+  };
   hqCoordinatorSeat?: string;
   workspaces: { id: string; name: string; coordinatorSeat?: string }[];
   tabs: { id: string; workspaceId: string; label: string; master?: boolean }[];
@@ -51,7 +55,7 @@ export function workspacePlan(config: WorkspaceConfig, current: WorkspaceSnapsho
 
   for (const [space, spec] of Object.entries(config.spaces)) {
     const ws = current.workspaces.find(w => w.name === space);
-    const hasMissingSeat = spec.seats.some(id => config.seats[id]?.tab !== false && current.panes.filter(p => p.seat === id).length === 0);
+    const hasMissingSeat = spec.seats.some(id => config.seats[id]?.host === 'local' && config.seats[id]?.tab !== false && current.panes.filter(p => p.seat === id).length === 0);
     const spaceWillExist = Boolean(ws || hasMissingSeat);
     if (!ws && hasMissingSeat) createdSpaces.push(space);
 
@@ -62,6 +66,21 @@ export function workspacePlan(config: WorkspaceConfig, current: WorkspaceSnapsho
     for (const id of spec.seats) {
       const seat = config.seats[id]!;
       const matches = current.panes.filter(p => p.seat === id);
+      if (seat.host !== 'local') {
+        if (seat.tab === false) {
+          lines.push(`= ${id} role only (tab: false) — no tab`);
+          continue;
+        }
+        const remote = current.remote?.panes.filter(p => p.seat === id) ?? [];
+        if (!seat.remote.allowed) lines.push(`! ${id}: remote host ${seat.host} requires remote.allowed: true`);
+        else if (!current.remote) lines.push(`! ${id}: remote federation transport not configured for host ${seat.host}`);
+        else if (!current.remote.hosts.some(h => h.name === seat.host && h.reach === 'up')) lines.push(`! ${id}: remote host ${seat.host} is unavailable`);
+        else if (matches.length || remote.length > 1 || remote.some(p => p.host !== seat.host || p.state === 'exited')) {
+          lines.push(`! ${id}: resolve the existing seat before opening on ${seat.host}`);
+        } else if (remote.length) lines.push(`= ok ${id} on ${seat.host} (${remote[0]!.pane})`);
+        else lines.push(openLine(id, space, seat));
+        continue;
+      }
       if (matches.length > 1) {
         lines.push(`! duplicate seat ${id}: ${matches.map(p => p.tab).join(', ')} — close one`);
         matches.forEach(p => claimed.add(p.pane ?? p.tab));
@@ -73,7 +92,7 @@ export function workspacePlan(config: WorkspaceConfig, current: WorkspaceSnapsho
         continue;
       }
       if (!found) {
-        lines.push(`+ open seat ${id} in space ${space} (${seat.runtime} · ${seat.host})`);
+        lines.push(openLine(id, space, seat));
         if (seat.title !== id) lines.push(`~ rename ${id} (new tab): ${id} -> ${seat.title}`);
         const token = `new:${id}`;
         desiredTabIds.push(token);
@@ -140,4 +159,13 @@ export function workspacePlan(config: WorkspaceConfig, current: WorkspaceSnapsho
 
   for (const p of current.panes) if (!claimed.has(p.pane ?? p.tab)) lines.push(`? unlisted ${p.title} (${p.pane ?? p.tab}) — left open`);
   return lines;
+}
+
+function openLine(id: string, space: string, seat: SeatConfig): string {
+  const details = [seat.runtime, seat.host];
+  if (seat.provider) details.push(`provider=${seat.provider}`);
+  if (seat.model) details.push(`model=${seat.model}`);
+  if (seat.profile) details.push(`profile=${seat.profile}`);
+  if (seat.title && seat.title !== id) details.push(`title=${seat.title}`);
+  return `+ open seat ${id} in space ${space} (${details.join(' · ')})`;
 }

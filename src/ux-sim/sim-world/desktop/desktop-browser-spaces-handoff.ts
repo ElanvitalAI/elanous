@@ -2,7 +2,7 @@
 // Done-when: A login or 2FA wall hands the agent tab to the person and blocks agent reads, writes and early takeover.
 // Done-when: After Done and explicit takeover, the agent snapshots the same tab without reopening it.
 import { BrowserPane, type BrowserPaneElectron, type BrowserPaneWindow } from '../../../../apps/desktop/src/browser-pane.js';
-import { BrowserActionError } from '../../../browser-shared/browser-agent-actions.js';
+import { BrowserActionError, type Cdp } from '../../../browser-shared/browser-agent-actions.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Listener = (...args: any[]) => void;
@@ -17,13 +17,13 @@ class FakeWebContents {
   readonly debugger = {
     isAttached: () => this.attached,
     attach: () => { this.attached = true; },
-    sendCommand: async (method: string, params?: Record<string, unknown>) => {
+    sendCommand: (async (method, params) => {
       if (method === 'Runtime.evaluate' && String(params?.expression).includes('input[type=password]')) {
         return { result: { value: { ...this.wall, url: this.url } } };
       }
       if (method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: String(this.loads.length), role: { value: 'heading' }, name: { value: 'Account' } }] };
       return {};
-    },
+    }) satisfies Cdp as Cdp,
     on() {},
   };
   async loadURL(url: string) { this.url = url; this.loads.push(url); }
@@ -43,7 +43,7 @@ class FakeWebContents {
   emit(event: string, ...args: unknown[]) { for (const listener of this.listeners.get(event) ?? []) listener(...args); }
 }
 
-function rig(home: string) {
+export function browserSpacesRig(home: string) {
   const views: FakeWebContents[] = [];
   const electron = {
     WebContentsView: class { webContents = new FakeWebContents(); constructor() { views.push(this.webContents); } setBounds() {} },
@@ -74,14 +74,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('desktop.check', { name, actual, expected });
       if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
     };
-    const isolated = rig(ctx.universeRoot);
+    const isolated = browserSpacesRig(ctx.universeRoot);
     isolated.pane.show(false);
     await isolated.pane.agentAction('open', { url: 'https://shop.example/' });
     check('separate spaces', { humanLoads: isolated.views[1]!.loads, humanAttached: isolated.views[1]!.attached, agentLoads: isolated.views[2]!.loads },
       { humanLoads: ['about:blank'], humanAttached: false, agentLoads: ['https://shop.example/'] });
 
     for (const reason of ['login', '2fa'] as const) {
-      const { pane, views } = rig(ctx.universeRoot);
+      const { pane, views } = browserSpacesRig(ctx.universeRoot);
       const opening = pane.agentAction('open', { url: 'https://account.example/' });
       const tab = views[1]!;
       tab.wall = { passwordFields: reason === 'login' ? 1 : 0, otpFields: reason === '2fa' ? 1 : 0, frameUrls: [] };
@@ -103,7 +103,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         { blocked: Array(7).fill('handed-off'), loads: ['https://account.example/'] });
       // A mistaken Done is not proof of authentication. Probe the actual takeover path
       // separately so its failure cannot be concealed by the successful recovery below.
-      const premature = rig(ctx.universeRoot);
+      const premature = browserSpacesRig(ctx.universeRoot);
       const pending = premature.pane.agentAction('open', { url: 'https://account.example/' });
       premature.views[1]!.wall = { ...tab.wall };
       await pending;

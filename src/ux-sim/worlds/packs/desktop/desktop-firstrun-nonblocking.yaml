@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-FIRSTRUN-NONBLOCKING
+    module: src/ux-sim/sim-world/desktop/desktop-firstrun-nonblocking.ts

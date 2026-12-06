@@ -41,6 +41,8 @@ const SECRET_TEXT_RULES: readonly { readonly id: string; readonly re: RegExp; re
   { id: 'github-fine-grained-pat', re: /\b(github_pat_)\w{20,}/g, to: '$1***' },
   { id: 'github-token', re: /\b((?:ghp|gho|ghu|ghs|ghr)_)[0-9a-zA-Z]{20,}/g, to: '$1***' },
   { id: 'aws-access-token', re: /\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA))[A-Z2-7]{16}\b/g, to: '$1***' },
+  // gitleaks: gitlab-pat (REPAIR-43245 · replay page export)
+  { id: 'gitlab-pat', re: /\b(glpat-)[0-9A-Za-z_-]{20,}/g, to: '$1***' },
   { id: 'slack-token', re: /\b(xox[abprs]-)[0-9A-Za-z-]{10,}/g, to: '$1***' },
   { id: 'gcp-api-key', re: /\b(AIza)[0-9A-Za-z_-]{35}\b/g, to: '$1***' },
   { id: 'jwt', re: /\b(ey)[A-Za-z0-9_-]{10,}\.ey[A-Za-z0-9._\\/-]{10,}/g, to: '$1***' },
@@ -60,6 +62,8 @@ const SECRET_TEXT_RULES: readonly { readonly id: string; readonly re: RegExp; re
   // BEDROCK-PROVIDER — `AWS_BEARER_TOKEN_BEDROCK=…` 은 이름이 TOKEN 으로 «끝나지» 않아 위 규칙이 못 잡는다.
   { id: 'aws-bedrock-bearer-env', re: /\b(AWS_BEARER_TOKEN_BEDROCK)(\s*[:=]\s*)["']?[^\s"',;)]{8,}/g, to: '$1$2***' },
   // Authorization 헤더(로그에서 흔하다).
+  // `Authorization: Token …` / `Authorization=<raw>` — the scheme word is optional; whatever follows the header name is the credential.
+  { id: 'authorization-any-scheme', re: /\b(authorization\s*[:=]\s*(?:(?:token|bearer|basic)\s+)?)[A-Za-z0-9._~+/-]{8,}={0,2}/gi, to: '$1***' },
   { id: 'authorization-header', re: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{8,}={0,2}/gi, to: '$1 ***' },
 ];
 

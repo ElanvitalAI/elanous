@@ -48,6 +48,8 @@ export interface AttachHandlers {
   readonly onSnapshot?: (snapshot: AttachPtySnapshot) => void;
   /** ELS-PTY-SNAPSHOT: ordered raw PTY byte chunk arriving strictly after the snapshot offset. */
   readonly onBytes?: (chunk: AttachPtyBytes) => void;
+  /** ELS-DRAG-COPY: the pane program wrote this text to its clipboard (OSC 52 — e.g. its own drag selection). */
+  readonly onClipboard?: (text: string) => void;
 }
 
 export interface Attached {
@@ -111,6 +113,9 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
       assembled = value.screen.replace(/^\[screen \d+x\d+ scrolled-back=\d+\]\n/, '').split('\n');
       handlers.onFrame({ pane: String(value.pane), seq: Number(value.seq), cols: Number(value.cols), rows: Number(value.rows), back: Number(value.back ?? 0), screen: value.screen, ...(value.wheelPassthrough === true ? { wheelPassthrough: true } : {}), ...(isWheelRoute(value.wheelRoute) ? { wheelRoute: value.wheelRoute } : {}), ...(value.sizeOwner === false ? { sizeOwner: false as const } : {}) });
       write({ op: 'frame-ack', seq: value.seq });
+    } else if (value.type === 'clipboard') {
+      const text = (value as { text?: unknown }).text;
+      if (typeof text === 'string' && text) handlers.onClipboard?.(text);
     } else if (value.type === 'frame-diff') {
       const count = Number(value.count);
       const rows = Array.isArray(value.lines) ? value.lines : [];

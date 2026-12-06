@@ -16,8 +16,8 @@
 // 세 얼굴: 관측 = the run ledger (`<root>/graph-runs/<graph_id>/<runId>.json`) ⊕ the returned path · autopsy routes · supervisor /
 //          판단 근거 = the harness graph YAML ⊕ graphs/policies/failure-route.yaml / 수복과 인계 = autopsy → recover · re-author ·
 //          derail-repair inside the graph · needs-human ends the body with the world question the Elan asks once.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type { InProcessHandler, InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
 import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
@@ -119,6 +119,12 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
     path = join(dir, `${graphId}.yaml`);
     writeFileSync(path, rewritten.yaml);
     writeFileSync(join(dir, 'recipes.yaml'), '{}\n');
+    // ELAN-CODE-BODY-PLACEMENT (12-06 dev-mission rehearsal: «unit not found: author@1»): the rewritten graph lives here, but its
+    // unit calls resolve next to the caller (graph-unit-resolver: <caller dir>/units) — the source graph's own units dir is linked
+    // in so ta-journey's author@1 · author-dialogue@1 resolve exactly as they do from graphs/journey/
+    const srcUnits = join(dirname(src), 'units');
+    const here = join(dir, 'units');
+    if (existsSync(srcUnits) && !existsSync(here)) symlinkSync(resolve(srcUnits), here, 'dir');
   }
   const autopsies: string[] = [];
   let lastFailure: { node: string; death: BodyNodeAnswer['death'] | null } = { node: 'unknown', death: null };

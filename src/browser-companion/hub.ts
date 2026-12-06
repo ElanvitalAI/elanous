@@ -11,12 +11,14 @@
 // `eln secret` vault in this process after the person allowed it in the side panel (once · always · no), and sets the values
 // from an isolated world through the CDP relay. Results, log lines and receipts carry the host and field names only.
 
+import { browserCursor, trimDecided, type CursorStatus } from '../browser-shared/browser-agent-cursor.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   BrowserActionError,
   clickAction,
+  scrollAction,
   screenshotAction,
   snapshotAction,
   typeAction,
@@ -55,7 +57,7 @@ export class CompanionError extends Error {
   constructor(readonly code: CompanionErrorCode, message: string) { super(message); this.name = 'CompanionError'; }
 }
 
-export const COMPANION_ACTIONS = ['state', 'tabs', 'snapshot', 'screenshot', 'click', 'type', 'navigate', 'fill'] as const;
+export const COMPANION_ACTIONS = ['state', 'tabs', 'snapshot', 'screenshot', 'click', 'type', 'scroll', 'navigate', 'fill'] as const;
 export type CompanionAction = (typeof COMPANION_ACTIONS)[number];
 
 const STATUS: Record<CompanionErrorCode, number> = {
@@ -94,6 +96,11 @@ export class CompanionHub {
   private readonly hubToken = newToken();
   private ext: Socket | null = null;
   private shared: SharedTab[] = [];
+  /** AGENT-CURSOR: one cursor per shared tab · tokens of stop markers waiting for a decision. */
+  private readonly cursors = new Map<number, ReturnType<typeof browserCursor>>();
+  private readonly pausedMarkers = new Map<string, { tabId: number; token: number }>();
+  /** Stop cards decided before their step registered a marker. */
+  private readonly decidedCards = new Set<string>();
   private nextId = 1;
   private worldBridge: WorldBridge | null = null;
   private readonly vault: SiteVault;
@@ -176,15 +183,16 @@ export class CompanionHub {
         let args: Record<string, unknown> = {};
         try { args = (await req.json()) as Record<string, unknown>; } catch { args = {}; }
         const started = hub.now();
+        let cursor: CursorStatus | undefined;
         try {
-          const result = await hub.action(action, args);
+          const result = await hub.action(action, args, (status) => { cursor = status; });
           hub.log(`[companion] ${action} ok ${hub.now() - started}ms`);
           hub.receipt(action, args, { ok: true, result }, hub.now() - started);
           return Response.json({ ok: true, ...result });
         } catch (err) {
           const e = toCompanionError(err);
           hub.log(`[companion] ${action} ${e.code} ${hub.now() - started}ms`);
-          hub.receipt(action, args, { ok: false, code: e.code, error: e.message }, hub.now() - started);
+          hub.receipt(action, args, { ok: false, code: e.code, error: e.message, ...(cursor ? { cursor } : {}) }, hub.now() - started);
           return Response.json({ ok: false, code: e.code, error: e.message }, { status: STATUS[e.code] });
         }
       },
@@ -313,7 +321,7 @@ export class CompanionHub {
     throw new CompanionError('bad-request', `several tabs are shared; pass tabId (one of ${this.shared.map((t) => t.id).join(', ')})`);
   }
 
-  async action(action: CompanionAction, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async action(action: CompanionAction, args: Record<string, unknown>, recordCursor?: (status: CursorStatus) => void): Promise<Record<string, unknown>> {
     if (action === 'state') {
       // The pairing code only while nothing is paired (a code pairs once; after that there is nothing to type).
       return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.shared, port: this.port, ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
@@ -330,8 +338,37 @@ export class CompanionHub {
     switch (action) {
       case 'snapshot': return { ...where, ...(await snapshotAction(cdp, limits)) };
       case 'screenshot': return { ...where, ...(await screenshotAction(cdp)) };
-      case 'click': return { ...where, ...(await clickAction(cdp, args, limits)) };
-      case 'type': return { ...where, ...(await typeAction(cdp, args, limits)) };
+      case 'click':
+      case 'scroll':
+      case 'type': {
+        // One cursor per shared tab (its token guards), so a step's receipt or a decision only takes down its own marker.
+        let cursor = this.cursors.get(tab.id);
+        if (!cursor) { cursor = browserCursor(cdp); this.cursors.set(tab.id, cursor); }
+        const drawn = cursor;
+        let token: number | undefined;
+        const perform = action === 'click' ? clickAction : action === 'scroll' ? scrollAction : typeAction;
+        const done = await perform(cdp, args, {
+          ...limits,
+          ...(recordCursor ? { recordCursor } : {}),
+          preview: async (kind, target, paused) => {
+            const shown = await drawn.show(kind, target, paused, typeof args.cursorMember === 'string' ? args.cursorMember : undefined);
+            if (shown !== false) token = shown;
+            return shown !== false;
+          },
+          confirm: (kind, selector, target) => this.bridge().requestBrowserConfirmation(kind, selector, target, where),
+        }).catch(async (err: unknown) => { if (token !== undefined) await drawn.hide(token); throw err; });
+        // AGENT-CURSOR: the receipt follows this return — the marker settles; a stop marker waits for the decision.
+        if (done.cursor === 'cursor_shown' && token !== undefined) {
+          const cardId = ('confirmation' in done ? (done.confirmation as { cardId?: unknown } | undefined)?.cardId : undefined);
+          if (typeof cardId === 'string') {
+            // Decided before this step returned: take the stop marker down now instead of waiting for a decision that came.
+            if (this.decidedCards.delete(cardId)) void drawn.hide(token);
+            else this.pausedMarkers.set(cardId, { tabId: tab.id, token });
+          }
+          else if (!('confirmation' in done && done.confirmation)) drawn.settle(token);
+        }
+        return { ...where, ...done };
+      }
       case 'navigate': {
         if (typeof args.url !== 'string') throw new CompanionError('bad-request', 'url must be a string');
         const refused = refusedNavigation(args.url, this.policy);
@@ -442,7 +479,15 @@ export class CompanionHub {
       }
       case 'decide':
         if (typeof msg.cardId !== 'string' || (msg.answer !== 'approve' && msg.answer !== 'decline')) throw new Error('decide needs cardId and approve|decline');
-        return bridge.decide(msg.cardId, msg.answer, `companion:${this.ext?.data.browser ?? 'browser'}`);
+      {
+        const decided = await bridge.decide(msg.cardId, msg.answer, `companion:${this.ext?.data.browser ?? 'browser'}`);
+        // AGENT-CURSOR: the decided card's stop marker goes (a newer marker on that tab stays — token guard).
+        const waiting = this.pausedMarkers.get(msg.cardId);
+        this.pausedMarkers.delete(msg.cardId);
+        if (waiting) void this.cursors.get(waiting.tabId)?.hide(waiting.token);
+        else { this.decidedCards.add(msg.cardId); trimDecided(this.decidedCards); }
+        return decided;
+      }
       case 'promote':
         if (!Array.isArray(msg.ids) || !PROMOTE_KINDS.includes(msg.kind as PromoteKind)) throw new Error(`promote needs step ids and a kind (${PROMOTE_KINDS.join(' · ')})`);
         return bridge.ledger.promote(msg.ids.map(String), msg.kind as PromoteKind, validateGraphYaml);
@@ -451,12 +496,14 @@ export class CompanionHub {
   }
 
   /** STEP-RECEIPTS: every companion action leaves one receipt (typed text is never recorded — only where it went). */
-  receipt(action: CompanionAction, args: Record<string, unknown>, out: { ok: true; result: Record<string, unknown> } | { ok: false; code: string; error: string }, ms: number): void {
+  receipt(action: CompanionAction, args: Record<string, unknown>, out: { ok: true; result: Record<string, unknown> } | { ok: false; code: string; error: string; cursor?: CursorStatus }, ms: number): void {
     if (action === 'state') return;
     try {
       const r = out.ok ? out.result : {};
-      const input = action === 'navigate' ? String(args.url ?? '') : action === 'click' || action === 'type' ? String(args.selector ?? '') : '';
-      const summary = !out.ok ? out.error
+      const cursor = out.ok ? r.cursor : out.cursor;
+      const confirmation = r.confirmation as { cardId?: unknown } | undefined;
+      const input = action === 'navigate' ? String(args.url ?? '') : action === 'click' || action === 'type' || action === 'scroll' ? String(args.selector ?? '') : '';
+      const summary = confirmation ? 'Waiting for you to confirm in the browser.' : !out.ok ? out.error
         : action === 'snapshot' ? `${String(r.lines ?? '?')} lines read`
           : action === 'screenshot' ? 'screenshot taken'
             : action === 'tabs' ? `${Array.isArray(r.tabs) ? r.tabs.length : 0} shared tabs`
@@ -465,6 +512,8 @@ export class CompanionHub {
       this.bridge().recordAction({
         action, url: typeof r.url === 'string' ? r.url : '', title: typeof r.title === 'string' ? r.title : '', input, ok: out.ok,
         ...(out.ok ? {} : { code: out.code }), result: summary, ms,
+        ...(cursor === 'cursor_shown' || cursor === 'cursor_failed' ? { cursor } : {}),
+        ...(typeof confirmation?.cardId === 'string' ? { card: confirmation.cardId } : {}),
         ...(out.ok && action === 'screenshot' && typeof r.dataB64 === 'string' ? { shotPng: r.dataB64 } : {}),
       });
     } catch (err) {

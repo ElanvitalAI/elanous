@@ -1,3 +1,4 @@
+import { narrowPopup } from './popup-layout-policy.js';
 // ELS-ZAXIS S1 — the els overlay stack: ONE layer list (bottom → top) and ONE focus stack, pure and immutable.
 // 🔗 design — 내부 문서 `ELS-ELN-LAYERS` §2-2 · §3 (z model) · REPORT classic-popup-port §3 · §4-3.
 //
@@ -273,12 +274,17 @@ export function resizeRect(rect: OverlayRect, view: { readonly cols: number; rea
 }
 
 const inside = (box: Box, x: number, y: number): boolean => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+export function resolveLayerRect(layer: OverlayLayer, view: { readonly cols: number; readonly rows: number }): Box {
+  const rect = layer.kind === 'term' && narrowPopup(view.cols) ? { ...layer.rect, w: '100%' as const } : layer.rect;
+  return resolveRect(rect, view);
+}
+
 const covers = (outer: Box, inner: Box): boolean => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 
 /** The layers to paint, bottom → top, with their boxes; a layer fully covered by an opaque layer above is skipped
  *  (classic `occluding`). */
 export function paintOrder(stack: OverlayStack, view: { readonly cols: number; readonly rows: number }, workspace: string | undefined): { layer: OverlayLayer; box: Box }[] {
-  const shown = visibleLayers(stack, workspace).map((layer) => ({ layer, box: resolveRect(layer.rect, view) }));
+  const shown = visibleLayers(stack, workspace).map((layer) => ({ layer, box: resolveLayerRect(layer, view) }));
   return shown.filter((one, at) => !shown.slice(at + 1).some((above) => above.layer.opaque !== false && covers(above.box, one.box)));
 }
 
@@ -293,7 +299,7 @@ export function hitTest(stack: OverlayStack, view: { readonly cols: number; read
   const shown = visibleLayers(stack, workspace);
   for (let at = shown.length - 1; at >= 0; at--) {
     const layer = shown[at]!;
-    const box = resolveRect(layer.rect, view);
+    const box = resolveLayerRect(layer, view);
     if (layer.focus === 'owns' && inside(box, x, y)) return { kind: 'layer', layer, box, local: { x: x - box.x, y: y - box.y } };
     if (layer.blocking) return { kind: 'blocked', layer };
   }

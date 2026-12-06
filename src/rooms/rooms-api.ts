@@ -149,7 +149,11 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
 
       const match = ROOM_PATH_RE.exec(path);
       if (!match) return json({ error: 'not-found' }, 404);
-      const roomId = match[1]!, sub = match[2], tail = match[3] ? decodeURIComponent(match[3]) : undefined, leaf = match[4];
+      let tail: string | undefined;
+      if (match[3]) {
+        try { tail = decodeURIComponent(match[3]); } catch { return json({ error: 'bad-path' }, 400); }
+      }
+      const roomId = match[1]!, sub = match[2], leaf = match[4];
       if (leaf && sub !== 'messages') return json({ error: 'not-found' }, 404);
 
       if (!sub) {

@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readReceipt, redReceipts, retryHosts } from '../cli/land-graph-cli.js';
+import { parseTrainSituations } from './train/adapt.js';
+import { codeOf } from './train/refusals.js';
 import { readBook } from './finisher.js';
 import { appendLedger, classifyLandExit, decide, readLedger, tickLand, type BaselineDiff, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
-import { guardErrorClass, legacyGuardError, nextHost, redVerdict, tscHostsFor } from './red-receipt.js';
+import { guardErrorClass, legacyGuardError, nextHost, redVerdict, tscHostsFor, tscUnmeasuredCause as _tscCause } from './red-receipt.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'rr-org-')), 'federation.yaml');
 writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
@@ -16,10 +18,13 @@ const step = (name: string, exit: number) => ({ name, exit });
 const ND: BaselineDiff = { receipt: '/e/nd/namediff.json', command: 'bun test x', headPass: 40, headFail: 2 };
 
 describe('redVerdict', () => {
-  test('focused (+ baseline) only · tsc timeout · other step · no step recorded = other (fail closed)', () => {
+  test('focused (+ baseline) only · tsc timeout · infra-only · mixed infra/regression · no step recorded', () => {
     expect(redVerdict({ red: { failed: [step('focused', 1), step('baseline-focused', 1)] } })?.kind).toBe('focused-only');
     expect(redVerdict({ red: { failed: [step('changed-tsc', 124)] } })).toEqual({ kind: 'tsc-timeout', tscTimeout: true, focusedRed: false, other: [] });
     expect(redVerdict({ red: { failed: [step('changed-tsc', 1)] } })?.kind).toBe('other');
+    expect(redVerdict({ red: { failed: [step('infra-error', 1)] } })).toEqual({ kind: 'infra-only', tscTimeout: false, focusedRed: false, other: [] });
+    expect(redVerdict({ red: { failed: [step('infra-error', 1), step('rules-and-ratchets', 1)] } })?.other).toEqual(['rules-and-ratchets=1']);
+    expect(redVerdict({ red: { failed: [step('focused', 1), step('infra-error', 1)] } })?.kind).toBe('focused-only');
     expect(redVerdict({ red: { failed: [step('focused', 1), step('rules-and-ratchets', 1)] } })?.other).toEqual(['rules-and-ratchets=1']);
     expect(redVerdict({ red: { failed: [], failure: 'X' } })?.other).toEqual(['no failed step recorded (X)']);
     expect(redVerdict({})).toBeNull();
@@ -66,6 +71,18 @@ describe('decide on RED receipts (11-27 stopgap cases)', () => {
     const d = decide(facts(red([step('changed-tsc', 124)]), { swept: true, exit: 0 }));
     expect([d.action, d.cls]).toEqual(['wait', 'tsc-timeout']);
     expect(d.card?.to).toEqual(['TC']);
+  });
+  test('infra-error only → wait for a measured receipt, not pregate-red', () => {
+    const d = decide(facts(red([step('infra-error', 1)]), { swept: true, exit: 0 }));
+    expect([d.action, d.cls]).toEqual(['wait', 'no-receipt']);
+    expect(d.why).toContain('only infra-error');
+  });
+  test('infra-error plus a measured failure → refuse the measured failure', () => {
+    const d = decide(facts(red([step('infra-error', 1), step('rules-and-ratchets', 1)]), { swept: true, exit: 0 }));
+    expect([d.action, d.cls]).toEqual(['refuse', 'pregate-red']);
+    expect(d.why).toContain('rules-and-ratchets=1');
+    expect(d.why).not.toContain('infra-error');
+    expect(d.card?.to).toEqual(['UX', 'TC']);
   });
   test('other red step → refuse pregate-red to the author', () => {
     const d = decide(facts(red([step('rules-and-ratchets', 1)]), { swept: true, exit: 0 }));
@@ -163,6 +180,20 @@ describe('tick: land-time tsc unmeasured', () => {
   });
 });
 
+describe('tick: a tsc-timeout refusal carries the TSC_PREFLIGHT reason words (LAND-REFUSAL-TOPN)', () => {
+  test('the real refusal path writes reason/runner into the ledger why · the supervisor routes it by them', async () => {
+    const s = mkdtempSync(join(tmpdir(), 'rr-tscwhy-'));
+    const p = mk(39961);
+    const out = 'TSC_PREFLIGHT result=unmeasured main=a head=b host= secs=120 reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)\nSTOP tsc-preflight rc=2 (land-enqueue …)';
+    const d = base(s, [p], { land: async () => ({ rc: 10, text: out }), post: () => {} });
+    await tickLand(d);
+    const row = readLedger(s).find(r => r.event === 'refused' && r.pr === 39961)!;
+    expect([row.cls, row.why]).toEqual(['tsc-timeout', 'STOP tsc-preflight rc=2 (land-enqueue …) · reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)']);
+    const t = parseTrainSituations(readFileSync(join(import.meta.dir, '../../graphs/land/train-situations.yaml'), 'utf8')).refusals!;
+    expect(codeOf(row as never, t)!.code).toBe('tsc-timeout:runner-stale');
+  });
+});
+
 describe('NEXT-ACTION', () => {
   test('same-head refusal records an updated owner without duplicating unchanged decisions', async () => {
     const s = mkdtempSync(join(tmpdir(), 'rr-reown-'));
@@ -190,4 +221,12 @@ describe('NEXT-ACTION', () => {
     for (const x of nonLand) expect(x.next?.owner).toBeTruthy();
     expect(t.decisions.find(x => x.pr === 4)?.next).toEqual({ owner: 'UX', action: 'baseline-failing-focused' });
   });
+});
+
+// LAND-REFUSAL-TOPN — the why-tokens a land refusal carries for an unmeasured tsc preflight (#42936 TSC_PREFLIGHT reason line)
+test('tscUnmeasuredCause: reason · waited · runner tokens of the last unmeasured TSC_PREFLIGHT line · none = empty', () => {
+  expect(_tscCause('x\nTSC_PREFLIGHT result=unmeasured main=a head=b host= secs=120 reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)\nSTOP tsc-preflight rc=2'))
+    .toBe(' · reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)');
+  expect(_tscCause('TSC_PREFLIGHT result=unmeasured reason=slots-unmeasured')).toBe(' · reason=slots-unmeasured');
+  expect(_tscCause('STOP tsc-preflight rc=2')).toBe('');
 });

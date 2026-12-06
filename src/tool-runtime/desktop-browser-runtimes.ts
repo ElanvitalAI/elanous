@@ -86,6 +86,7 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_screenshot: 'screenshot',
   desktop_browser_click: 'click',
   desktop_browser_type: 'type',
+  desktop_browser_scroll: 'scroll',
   desktop_browser_evaluate: 'evaluate',
   desktop_browser_pick: 'pick',
   desktop_browser_handoff: 'handoff',
@@ -165,11 +166,15 @@ export function otpSentence(otpCode: unknown): string {
 
 function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>): string {
   const where = typeof body.url === 'string' ? ` · ${body.url}${body.title ? ` «${String(body.title)}»` : ''}` : '';
+  const confirmation = body.confirmation as { text?: unknown } | undefined;
+  if (typeof confirmation?.text === 'string') return confirmation.text;
   switch (name) {
     case 'desktop_browser_snapshot':
       return `${String(body.snapshot ?? '')}${body.truncated ? '\n… (snapshot truncated)' : ''}\n(page${where})`;
     case 'desktop_browser_evaluate':
       return `${String(body.value)}${body.truncated ? ' … (truncated)' : ''}`;
+    case 'desktop_browser_scroll':
+      return `scrolled to ${String(body.scrolled)}${where}`;
     case 'desktop_browser_click':
       return `clicked ${String(body.clicked)}${where}`;
     case 'desktop_browser_type':
@@ -246,6 +251,11 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
     description: 'Click the element matching a CSS selector in the desktop browser page (scrolls it into view, real mouse events). Waits briefly for the element to appear.',
     parameters: obj({ selector: { type: 'string', description: 'CSS selector, e.g. button[type=submit] or a[href="/docs"]' } }, ['selector']),
   },
+  desktop_browser_scroll: {
+    name: 'desktop_browser_scroll',
+    description: 'Scroll the element matching a CSS selector into view.',
+    parameters: obj({ selector: { type: 'string' } }, ['selector']),
+  },
   desktop_browser_type: {
     name: 'desktop_browser_type',
     description: 'Type text into the input/textarea/contenteditable matching a CSS selector in the desktop browser page. Password fields are refused — use desktop_browser_fill_credential (saved sign-in) or desktop_browser_handoff.',
@@ -309,5 +319,5 @@ export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAME
   spec: SPECS[name],
   // `mcp` + `tui` = the daemon chat turn joins it (boot/daemon-tools daemonMcpRuntimes), deferred and bridge-gated.
   surfaces: ['tui', 'mcp'],
-  run: (req: Record<string, unknown>) => run(name, req ?? {}),
+  run: (req, context) => run(name, { ...req, cursorMember: context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id }),
 }));

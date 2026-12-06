@@ -5,3 +5,7 @@ scenarios:
     module: src/ux-sim/sim-world/elan/elan-body-no-git.ts
   - id: DOOR-PERMANENT-REFUSAL
     module: src/ux-sim/sim-world/elan/elan-body-no-git.ts
+  - id: ORGAN-BARE-REPO
+    module: src/ux-sim/sim-world/elan/elan-body-no-git.ts
+  - id: ORGAN-BLOCKED-ROUTE
+    module: src/ux-sim/sim-world/elan/elan-body-no-git.ts

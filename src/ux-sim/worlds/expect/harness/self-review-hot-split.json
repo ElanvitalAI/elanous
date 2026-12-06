@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HOT-FILE-SPLIT-SELF-REVIEW-CLI-TEST-9354D5": {
+      "expect": "green",
+      "reason": "Synthetic overlap events produce a measured seven-day decrease for the split self-review test suite.",
+      "greenSince": "2026-12-07 HOT-FILE-SPLIT-SELF-REVIEW-CLI-TEST-9354D5"
+    }
+  }
+}

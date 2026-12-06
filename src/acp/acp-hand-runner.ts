@@ -7,6 +7,7 @@
 // HAND-ADAPTER-ACP: the runner offers ACP v2 (SDK draft) and falls back to v1,
 // and checks every peer frame through acp-hand-wire (spec strict — a missing
 // required field fails the turn with class `protocol`, unknown fields are ignored).
+import { agyBinPolicy } from './agy-bin-policy.js';
 import { AcpAgent, type AcpAgentOpts } from './client.js';
 import type { AcpBackendSpec } from './backend-registry.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
@@ -26,9 +27,14 @@ export const AGY_ACP_HAND_SPEC: AcpBackendSpec = {
   npmPackage: '',
   npmVersion: '1.5.20+',
   transport: 'acp',
-  extraBinCandidates: ['/opt/homebrew/bin/agy', '/usr/local/bin/agy'],
+  extraBinCandidates: [...agyBinPolicy().candidates],
   // agy 1.5.22 answers protocolVersion 1 when offered 2 (captured 12-03) — v2 is used the day it answers 2.
   protocolVersions: [2, 1],
+  // ACP-V1-PEER-V2-SHIM: `agy models` lists <model>-low/-medium/-high/-xhigh ids · `agy usage` exits 1
+  // with «Please sign in …» when signed out (captured 12-03, agy 1.5.22).
+  effortSuffixes: ['low', 'medium', 'high', 'xhigh'],
+  // Re-checked at a prompt start at most every 15 min (and after any failed prompt).
+  authStatus: { args: ['usage'], signedOutPattern: 'sign in', recheckMs: 15 * 60_000 },
 };
 
 /** Offered protocol versions, highest first: ACP v2 (the pinned SDK's draft
@@ -90,6 +96,19 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   const loop = new Promise<never>((_, reject) => { rejectLoop = reject; });
   loop.catch(() => {});
   let loopDetected = false;
+  // turn.started is a local lifecycle marker, emitted before the prompt RPC.
+  // Only provider activity after prompting proves work actually began.
+  let prompting = false;
+  let providerStarted = false;
+  const markProviderStarted = () => {
+    if (!prompting || providerStarted) return;
+    providerStarted = true;
+    opts.emit('turn.provider_started', { hand: opts.spec.id });
+  };
+  const providerUpdate = (update: Record<string, unknown>) => {
+    const kind = update.sessionUpdate;
+    if (kind === 'agent_message_chunk' || kind === 'agent_message' || kind === 'agent_thought_chunk' || kind === 'agent_thought' || kind === 'tool_call' || kind === 'tool_call_update' || kind === 'tool_call_content_chunk' || kind === 'plan' || (kind === 'state_update' && (update.state === 'running' || update.state === 'requires_action'))) markProviderStarted();
+  };
   const adapter = new AcpHandEventAdapter((kind, payload) => {
     opts.emit(kind, payload);
     if (loopDetected || !payload || typeof payload !== 'object') return;
@@ -127,11 +146,15 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
         violate(new AcpProtocolViolationError(verdict.violation));
         return;
       }
-      if (verdict.update) adapter.update(verdict.update as unknown as SessionUpdate);
+      if (verdict.update) {
+        providerUpdate(verdict.update);
+        adapter.update(verdict.update as unknown as SessionUpdate);
+      }
       if (verdict.idle) resolveIdle(verdict.idle);
     },
     log: (message) => debug.log(OBS, 'agent-log', { hand: opts.spec.id, message }),
     permissionApprover: async (req) => {
+      markProviderStarted();
       const id = adapter.requestOpened(req);
       const verdict = (opts.permission ?? decideHandPermission)(req);
       if (verdict.decision === 'allow') allowed++; else denied++;
@@ -185,7 +208,10 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     const sid = sessionId;
     timer = setTimeout(() => { timedOut = true; turnTimeout?.(); agent.cancel(sid).catch(() => { /* noop */ }); }, timeoutMs);
     // With the raw-frame tap live, the wire check drives updates (both shapes); the SDK callback only serves a tap-less test agent.
-    const result = await Promise.race([strict(agent.prompt(sid, [{ type: 'text', text: opts.prompt }], (u) => { if (!wire.live) adapter.update(u); })), turnTimedOut]);
+    prompting = true;
+    const result = await Promise.race([strict(agent.prompt(sid, [{ type: 'text', text: opts.prompt }], (u) => {
+      if (!wire.live) { providerUpdate(u as unknown as Record<string, unknown>); adapter.update(u); }
+    })), turnTimedOut]);
     if (timedOut) throw new Error(`ACP hand turn timeout (${timeoutMs}ms)`);
     // v2: the prompt result is an ack — the turn ends with state_update idle.
     const end = wire.live && wire.version >= 2

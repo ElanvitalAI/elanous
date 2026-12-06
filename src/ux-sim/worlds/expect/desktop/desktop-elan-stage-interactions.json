@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ELAN-STAGE-INTERACTIONS": {
+      "expect": "green",
+      "reason": "Replaying the KD demo organ run through the real stage policy and reducer: all 24 interaction lines with from/to (assign 5 · handoff 9 · signal.sent 10) show as their own effect from → to and as the newest timeline entry, no interaction effect lacks such a line; the KD producer writes from/to on waits (the graph's cross-Elan deps), the question and the shared line, the wires stand and go; each interaction kind off in the YAML removes only its effects and still lines; under reduce-motion every interaction is a still line.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

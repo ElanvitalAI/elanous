@@ -9,7 +9,7 @@ import { simWorldScenarios as boardLaunchScenarios } from '../../ux-sim/sim-worl
 import { simWorldScenarios as lookaheadScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-lookahead.js';
 import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/fleet/fleet-yield-capacity-mix.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
-import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodeRoute, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
 import {
   capacityAskOf, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
   branchOf, childResultOf, graphOpenedPrOf, classifyEnvelope, fleetCheckoutScript, evidenceDone, nextPregateHost, parseBatchOut, pickCandidates, pregateVerdict, routeCandidate, verifyGoal, writeGoal,
@@ -77,7 +77,7 @@ describe('fleet conductor verbs', () => {
     expect(classifyEnvelope('incomplete blocked · terminal parked (failed) · goal-elaboration needs-human: goal-elaboration-ungrounded-path (attempts: 2)', policy).cls).toBe('ungrounded');
     expect(classifyEnvelope('incomplete blocked · terminal parked (failed) · goal-elaboration needs-human: goal-elaboration-fixed-layer-conflict (attempts: 2)', policy).cls).toBe('goal-conflict');
     expect(classifyEnvelope('incomplete blocked · terminal gate-failed (failed) · kinds agent 8 · gate 5 · gate failed after 3 rework round(s)', policy))
-      .toEqual({ cls: 'unclassified', action: 'human', organ: null });
+      .toEqual({ cls: 'gate-failed', action: 'human', organ: null });
     expect(classifyEnvelope('incomplete blocked · terminal gate-failed (failed) · kinds agent 6 · gate 4 · blocked-by-baseline', policy).cls).toBe('blocked');
     // FLEET-AUTOPSY-NO-COMMIT — the live 12-04 minih repair tail: the PR branch never moved → retried, not a human card
     expect(classifyEnvelope('incomplete blocked · repair: no commit reached claude-op/compact-chrome-english (run: terminal gate-failed (failed)) · turns 1 · last reply: CHILD_RESULT LAND-REPAIR-42628 pr=none head=f35c96b4cf46 repair: no commit reached claude-op/compact-chrome-english', policy))
@@ -99,7 +99,7 @@ describe('fleet conductor verbs', () => {
       goals['LAND-REPAIR-400'] = row('LAND-REPAIR-400', 'P0', aborted, 'aborted', 2);
       goals['LAND-REPAIR-500'] = row('LAND-REPAIR-500', 'P0', aborted, 'blocked', 3);
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
-      const d = { now: new Date('2026-12-04T09:00:00.000Z'), dir, runId: 'r1', policy, ports: {} as ConductorPorts };
+      const d = { now: new Date('2026-12-04T09:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, autopsy: { ...policy.autopsy, recardPerTick: 6 } }, ports: {} as ConductorPorts };
       const out = nodeRoute(d);
       expect(out.outcome).toBe('goals');
       expect(out.recarded).toEqual(['LAND-REPAIR-200', 'LAND-REPAIR-100', 'LAND-REPAIR-101', 'LAND-REPAIR-102', 'LAND-REPAIR-103', 'LAND-REPAIR-104']);
@@ -111,6 +111,69 @@ describe('fleet conductor verbs', () => {
       expect(l.goals['LAND-REPAIR-400']!.status).toBe('carded');      // already carded under this class — retries spent
       expect(l.goals['LAND-REPAIR-500']!.status).toBe('carded');      // attempts used up
       expect(readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x).kind)).toEqual(Array(6).fill('recarded'));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('FLEET-WRITE-PER-TICK: P0 first · at most per_tick goals · a hung brain = template · the ledger keeps every goal written', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fc-write-'));
+    try {
+      const row = (id: string, priority: string, at: string) => ({ id, version: '0.4.7', kind: 'implement', world: 'ops', priority, title: 'small fix', done: 'd',
+        route: 'goal', why: 'w', status: 'routed', attempts: 0, at, triedHosts: [] });
+      const goals: Record<string, ReturnType<typeof row>> = {};
+      for (let i = 0; i < 12; i++) goals[`OP-P1-${i}`] = row(`OP-P1-${i}`, 'P1', `2026-12-04T05:${String(10 + i)}:00.000Z`);
+      goals['OP-P0-A'] = row('OP-P0-A', 'P0', '2026-12-05T00:00:00.000Z');
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+      const fast = { ...policy, write: { ...policy.write, perTick: 3, concurrency: 3, brainTimeoutSec: 0.05 } };
+      let calls = 0;
+      // brain: the first answers, the second hangs past the bound, the third throws
+      const brain = async () => { calls += 1; if (calls === 1) return 'Make the fix true.'; if (calls === 2) return new Promise<string>(() => undefined); throw new Error('402'); };
+      const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: fast, ports: { brain } as unknown as ConductorPorts };
+      const out = await nodeWrite(d);
+      expect(out).toEqual({ outcome: 'ok', written: ['OP-P0-A:llm', 'OP-P1-1:template', 'OP-P1-0:template'], left: 10 });
+      const l = readLedger({ dir });
+      expect(l.goals['OP-P0-A']!.status).toBe('written');
+      expect(l.goals['OP-P1-2']!.status).toBe('routed');               // the next tick's
+      expect(Math.ceil(policy.write.perTick / policy.write.concurrency) * policy.write.brainTimeoutSec).toBeLessThan(600);   // the shipped bound fits the write recipe
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('FLEET-WRITE-PER-TICK: a timed-out brain turn keeps its slot — in-flight turns never exceed write.concurrency', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fc-slot-'));
+    try {
+      const goals: Record<string, unknown> = {};
+      for (let i = 0; i < 6; i++) goals[`G-${i}`] = { id: `G-${i}`, version: '0.4.7', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd',
+        route: 'goal', why: 'w', status: 'routed', attempts: 0, at: `2026-12-06T03:0${i}:00.000Z`, triedHosts: [] };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+      let active = 0; let peak = 0; let started = 0;
+      // every turn hangs 150 ms (past the 30 ms bound) and only then settles
+      const brain = () => { started += 1; active += 1; peak = Math.max(peak, active); return new Promise<string>(res => setTimeout(() => { active -= 1; res('late'); }, 150)); };
+      const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, write: { ...policy.write, perTick: 6, concurrency: 2, brainTimeoutSec: 0.03 } }, ports: { brain } as unknown as ConductorPorts };
+      const out = await nodeWrite(d);
+      expect(peak).toBe(2);                       // never more than concurrency in flight, timed out or not
+      expect(started).toBe(2);                    // both slots stayed held past the bound → the tick stopped
+      expect(out).toEqual({ outcome: 'ok', written: ['G-0:template', 'G-1:template'], left: 4, slotsHeld: 2 });
+      expect(readLedger({ dir }).goals['G-2']!.status).toBe('routed');
+      await new Promise(res => setTimeout(res, 200));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('FLEET-GATE-ROOM: a hot host (load/cpu ≥ placement.host_load_per_cpu_max) takes no batch — overflow goes to the cool (spot) host', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fc-hot-'));
+    try {
+      const goal = (id: string) => ({ id, version: '0.4.7', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: 'w',
+        status: 'verified', attempts: 0, at: '2026-12-06T03:00:00.000Z', triedHosts: [], goal: `g ${id}` });
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { A: goal('A'), B: goal('B') }, batches: {}, pregates: {} }));
+      const launches: string[] = [];
+      const load: Record<string, number | null> = { msb1: 37 / 32, 'spot-x': 0.02, minim5: null };
+      const ports = { hosts: () => ['msb1', 'spot-x', 'minim5'], loadPerCpu: (h: string) => load[h] ?? null, accountPin: () => ({ account: null, why: 'sim' }),
+        launch: (host: string) => { launches.push(host); return { ok: true, detail: 'launched' }; } } as unknown as ConductorPorts;
+      const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, placement: { ...policy.placement, batchGoalsMax: 1 } }, ports };
+      nodePlace(d);
+      expect(launches).toEqual(['spot-x', 'minim5']);   // msb1 hot → skipped · unknown load = not refused on a guess
+      expect(policy.placement.hostLoadPerCpuMax).toBe(0.8);
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { C: goal('C') }, batches: {}, pregates: {} }));
+      const allHot = { ...d, ports: { ...ports, hosts: () => ['msb1'] } as ConductorPorts };
+      expect(nodePlace(allHot)).toMatchObject({ outcome: 'none', why: 'every free host is hot (load/cpu ≥ 0.8) — gate room kept' });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

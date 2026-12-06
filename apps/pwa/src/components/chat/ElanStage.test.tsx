@@ -7,7 +7,8 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import type { DaemonClient } from '@/lib/daemon-client';
 import type { StagePolicy } from '../../../../../src/work-canvas/elan-stage';
-import { ElanStage } from './ElanStage';
+import { ElanStage, tileMotions, WireLayer } from './ElanStage';
+import { foldStage, stageWires, type StageLine } from '../../../../../src/work-canvas/elan-stage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // The tile's decision card shares the page's open-decisions poll (hitl-store), which listens for the page coming back to
@@ -24,13 +25,19 @@ const POLICY: StagePolicy = {
     burstPerSecond: 8, keep: 64, staggerMs: 100, rippleRings: 3,
     // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — literal pulse sizes of the test
     pulse: { base: 2.5, perLog2: 0.7, minSize: 3, maxSize: 8 },
-    durationsMs: { bloom: 1, join: 1, pulse: 1, fly: 1, ripple: 1, beam: 1, divide: 1, checks: 1, flash: 1, shelf: 1, autopsy: 1, collapse: 1 },
+    durationsMs: { bloom: 1, join: 1, pulse: 1, fly: 1, ripple: 1, beam: 1, divide: 1, checks: 1, flash: 1, shelf: 1, autopsy: 1, collapse: 1, decision: 1, shake: 1, handoff: 1, question: 1, answer: 1, reject: 1, wait: 1, signal: 1 },
   },
   feed: { retryMs: 1000 },
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal link numbers (rule 11)
   link: { sideMinWidthPx: 1200, sideWidthPct: 40, flashMs: 500, embedQuery: { embed: 'stage' } },
   colors: { fail: '#e95047', ask: '#e2412f', ok: '#1f9d6a', doctor: '#6b4bd0', down: '#7a8196', captainGlow: '#5b5bd6', fallback: '#3f4a6b' },
   nodeKinds: { kinds: ['llm', 'code', 'decision', 'verify', 'human', 'unit', 'autopsy'], toolKind: { judge: 'verify', 'llm-decision': 'decision', 'llm+tool': 'llm' } },
+  // 출처: 내부 문서 `ELAN-STAGE-UX` §8 — the test's own literal grammar (rule 11): every kind on
+  grammar: {
+    kinds: { goal: true, bloom: true, join: true, crown: true, fly: true, pulse: true, flash: true, ripple: true, ask: true, reply: true, checks: true, beam: true, divide: true, autopsy: true, shelf: true, done: true, collapse: true, decision: true, shake: true, handoff: true, question: true, answer: true, reject: true, wait: true, signal: true },
+    petals: { fromScale: 0.5, staggerMs: 10 }, foldBack: { toScale: 0.5 }, shake: { px: 2 }, assignChipsMax: 4, decisionLabelMax: 50, summaryChipsMax: 5,
+    interactions: { timelineMax: 5, wiresMax: 6, labelMax: 50, questionKinds: ['need', 'ask'], answerKinds: ['answer'], waitKinds: ['wait'] },
+  },
 };
 
 const LINES = readFileSync(join(import.meta.dir, '..', '..', '..', '..', '..', 'test', 'fixtures', 'organ-events', 'kd-real4.jsonl'), 'utf8')
@@ -89,6 +96,17 @@ test('the chat blooms into five Elan tiles, shows the ask and the send-back, the
   await d.release(page(51, 123));
   expect(statusOf(root, 'elan-design')).toBe('rework');
   expect(root.findAll((n) => n.props['data-elanous-stage-ask'] !== undefined).length).toBe(0);
+  // the interaction timeline at the bottom: the last five Elan ↔ Elan lines, newest last (ELAN-STAGE-UX §8a)
+  const timeline = root.find((n) => n.props['data-elanous-stage-timeline'] !== undefined);
+  const entries = timeline.findAll((n) => typeof n.type === 'string' && n.props['data-seq'] !== undefined);
+  const text0 = (n: ReactTestInstance | string): string => (typeof n === 'string' ? n : n.children.map(text0).join(''));
+  expect(entries.map((n) => `${n.props['data-seq']}:${n.props['data-kind']}:${text0(n)}`)).toEqual([
+    '58:handoff:Design: booth-v2.png → its next step',
+    '59:handoff:Design → Promo: booth-v2.png handed over',
+    '67:handoff:Design: layout.json → its next step',
+    '117:signal:Captain → all: fix · Zone: has led: missing ≠ …',
+    '123:reject:Captain → Design: sent back — Zone: has led',
+  ]);
 
   await d.release(page(124, 170, true));
   // the tiles stay for the collapse effect (1 ms in this policy), then the conversation is alone again
@@ -98,6 +116,9 @@ test('the chat blooms into five Elan tiles, shows the ask and the send-back, the
   const text = (n: ReactTestInstance | string): string => (typeof n === 'string' ? n : n.children.map(text).join(''));
   expect(text(summary)).toContain('Organ dissolved');
   expect(text(summary)).toContain('20 artifacts on the');
+  // the run's newest artifacts gather in the summary as chips (grammar.summaryChipsMax = 5 in this policy)
+  const chips = root.find((n) => n.props['data-elanous-stage-summary-chips'] !== undefined);
+  expect(chips.children.length).toBe(5);
   expect(root.findAll((n) => n.props['data-chat'] !== undefined).length).toBe(1);
   // a dissolved organ is read until an empty page (its runner may still append memory.saved) ...
   expect(d.asked[d.asked.length - 1]).toBe('/v1/organs/kd-event-prep/events?after=170&waitMs=25000');
@@ -159,4 +180,88 @@ test('the lesson still lands when memory.saved is appended after the organ read 
   await d.release(page(169, 170, true));
   expect(text(root.find((n) => n.props['data-elanous-stage-summary'] !== undefined))).toContain('Lesson saved: 17 done · 0 left over');
   expect(d.asked[d.asked.length - 1]).toBe('/v1/organs?after=2&waitMs=25000');
+});
+
+test('tile motions: petals once per tile, the send-back shake waits for the pulse, collapse folds members into the captain', () => {
+  const runs: Array<{ id: string; frames: Keyframe[]; opts: KeyframeAnimationOptions }> = [];
+  const cancelled: string[] = [];
+  const running: Animation[] = [];
+  const el = (id: string, x: number) => ({
+    animate: (frames: Keyframe[], opts: KeyframeAnimationOptions) => { runs.push({ id, frames, opts }); return { cancel: () => cancelled.push(id) } as unknown as Animation; },
+    getBoundingClientRect: () => ({ left: x, top: 10, width: 100, height: 80 }),
+  }) as unknown as HTMLElement;
+  const tiles = new Map([['elan-captain', el('elan-captain', 0)], ['elan-mice', el('elan-mice', 200)], ['elan-design', el('elan-design', 400)]]);
+  const petaled = new Set<string>();
+  const e = (over: Record<string, unknown>) => ({ id: 1, seq: 1, count: 1, second: '', ...over }) as never;
+  expect(tileMotions([e({ kind: 'bloom', ids: ['elan-captain', 'elan-mice', 'elan-design'] }), e({ kind: 'join', to: 'elan-mice' })], POLICY, tiles, 'elan-captain', petaled, running)).toBe(3);
+  // the motions under way are kept, so Effects off / reduce-motion can cancel them
+  running.forEach((a) => a.cancel());
+  expect(cancelled).toEqual(['elan-captain', 'elan-mice', 'elan-design']);
+  expect(runs.map((r) => `${r.id}:${r.opts.delay}`)).toEqual(['elan-captain:0', 'elan-mice:10', 'elan-design:20']);
+  // the captain scales in place; members open from the captain's top-left corner
+  expect(runs.map((r) => (r.frames[0] as { transform: string }).transform)).toEqual(['scale(0.5)', 'translate(-200px, 0px) scale(0.5)', 'translate(-400px, 0px) scale(0.5)']);
+  runs.length = 0;
+  expect(tileMotions([e({ kind: 'shake', from: 'elan-captain', to: 'elan-design' })], POLICY, tiles, 'elan-captain', petaled)).toBe(1);
+  expect(runs[0]).toMatchObject({ id: 'elan-design', opts: { duration: 1, delay: 0.5 } });
+  expect(runs[0]!.frames[1]).toEqual({ transform: 'translateX(-2px)' });
+  runs.length = 0;
+  expect(tileMotions([e({ kind: 'collapse', to: 'elan-captain', ids: ['elan-captain', 'elan-mice', 'elan-design'] })], POLICY, tiles, 'elan-captain', petaled)).toBe(2);
+  expect(runs.map((r) => `${r.id}:${(r.frames[1] as { transform: string }).transform}`)).toEqual([
+    'elan-mice:translate(-200px, 0px) scale(0.5)', 'elan-design:translate(-400px, 0px) scale(0.5)',
+  ]);
+  // Lines that move nothing in the grammar move no tile.
+  runs.length = 0;
+  expect(tileMotions([e({ kind: 'pulse', from: 'elan-mice', to: 'elan-design' }), e({ kind: 'checks', to: 'elan-captain' })], POLICY, tiles, 'elan-captain', petaled)).toBe(0);
+  expect(runs).toEqual([]);
+});
+
+test('DESKTOP-SIDE-PANEL-WORK: a chat with no project, in the desktop app, reads the organs and says each start and end as a stage-link line', async () => {
+  const ua = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+  Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 Elanous Electron/39.2.0', configurable: true });
+  const said: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => { if (typeof args[0] === 'string' && args[0].startsWith('elanous-stage-link ')) said.push(args[0]); else log(...args); };
+  try {
+    const d = fakeDaemon();
+    const daemon = { client: d.client, config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setConfig: () => {}, setSessionId: () => {} };
+    await act(async () => {
+      tree = create(<DaemonContext.Provider value={daemon}><ElanStage project={null}><p data-chat>conversation</p></ElanStage></DaemonContext.Provider>);
+      await new Promise((r) => setTimeout(r, 5));
+    });
+    // the first read (no organs) is the past; the long-poll then waits on version 0
+    expect(d.asked).toEqual(['/v1/work/stage-policy', '/v1/organs', '/v1/organs?after=0&waitMs=25000']);
+    const organ = { organ: 'mission-1', title: null, project: 'mission-spec', gen: 1, lastSeq: 2, lastAt: '2026-12-06T09:00:00.000Z', dissolved: false };
+    await d.release({ organs: [organ], version: 1 });
+    expect(said).toEqual(['elanous-stage-link {"kind":"live","organ":"mission-1"}']);
+    await d.release({ organs: [{ ...organ, dissolved: true }], version: 2 });
+    expect(said).toEqual(['elanous-stage-link {"kind":"live","organ":"mission-1"}', 'elanous-stage-link {"kind":"dissolved","organ":"mission-1"}']);
+    // the chat itself never bloomed (not its project)
+    expect(tree!.root.findAll((n) => typeof n.type === 'string' && n.props['data-elanous-stage-tile'] !== undefined).length).toBe(0);
+  } finally {
+    console.log = log;
+    if (ua) Object.defineProperty(navigator, 'userAgent', ua); else delete (navigator as { userAgent?: string }).userAgent;
+  }
+});
+
+test('the still wires (§8a): a dashed wait · a question bubble · under reduce-motion the red send-back arrow with its reason', async () => {
+  const run = foldStage(LINES.filter((l) => l.seq <= 123) as unknown as StageLine[], POLICY);
+  const t = '2026-12-03T16:10:12.000Z';
+  const more = foldStage([
+    { seq: 124, at: t, organ: 'kd-event-prep', gen: 2, type: 'signal.sent', from: 'elan-promo', to: 'elan-design', kind: 'wait', node: 'promo-video', on: ['booth-3d-rework'], text: 'promo-video waits on booth-3d-rework' },
+    { seq: 125, at: t, organ: 'kd-event-prep', gen: 2, type: 'signal.sent', from: 'elan-admin', to: 'elan-captain', kind: 'need', text: 'VAT included or not?' },
+  ], POLICY, run);
+  const rects = { 'elan-captain': { x: 10, y: 60, w: 300, h: 500 }, 'elan-mice': { x: 330, y: 60, w: 260, h: 160 }, 'elan-design': { x: 610, y: 60, w: 260, h: 160 }, 'elan-admin': { x: 330, y: 240, w: 260, h: 160 }, 'elan-promo': { x: 610, y: 240, w: 260, h: 160 } };
+  const wiresOf = async (recent: boolean) => {
+    await act(async () => { tree = create(<WireLayer wires={stageWires(more, POLICY, { recent })} rects={rects} state={more} policy={POLICY} />); });
+    const out = tree!.root.findAll((n) => typeof n.type === 'string' && n.props['data-elanous-stage-wire'] !== undefined)
+      .map((n) => `${n.props['data-elanous-stage-wire']}:${n.props['data-from']}>${n.props['data-to']}:${n.findAll((x) => x.type === 'path').map((x) => x.props.strokeDasharray ?? (x.props.fill === 'none' ? 'solid' : 'head')).join('+')}`);
+    await act(async () => { tree!.unmount(); });
+    tree = undefined;
+    return out;
+  };
+  expect(await wiresOf(false)).toEqual(['wait:elan-promo>elan-design:6 5+head', 'question:elan-admin>elan-captain:4 4']);
+  expect(await wiresOf(true)).toEqual([
+    'wait:elan-promo>elan-design:6 5+head', 'question:elan-admin>elan-captain:4 4',
+    'handoff:elan-design>elan-design:solid', 'signal:elan-captain>all:', 'reject:elan-captain>elan-design:solid+head',
+  ]);
 });

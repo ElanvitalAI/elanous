@@ -380,7 +380,7 @@ export function readLlmPolicyEvents(now = Date.now()): { events: LlmPolicyLedger
       ledgerCache = { path, at: now, events: [] }; ledgerReadAt = new Date(now).toISOString();
       return { events: [], warning: null };
     }
-    const events = r.readResourceLedger(path).filter((e): e is LlmPolicyLedgerEvent => e.event === 'llm-override' || e.event === 'llm-state');
+    const events = r.readResourceLedgerShared(path).filter((e): e is LlmPolicyLedgerEvent => e.event === 'llm-override' || e.event === 'llm-state');
     ledgerCache = { path, at: now, events }; ledgerReadAt = new Date(now).toISOString();
     return { events, warning: null };
   } catch (e) {

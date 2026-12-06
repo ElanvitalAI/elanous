@@ -20,6 +20,8 @@ export interface PartRunRequest {
   readonly via: CopilotVia;
   readonly workdir: string;
   readonly brief: string;
+  /** Extra environment for the body's process (the hetero-body handoff in/out folders) — merged over the universe's own. */
+  readonly env?: Readonly<Record<string, string>>;
   readonly attempt: number;
   /** The body's session from its last try on this part (resume = steer with the reasons, not a cold start). */
   readonly session: string | null;

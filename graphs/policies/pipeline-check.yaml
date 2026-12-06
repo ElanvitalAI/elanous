@@ -1,0 +1,129 @@
+# PIPELINE-CHECK (대표 12-06 15:0x «구현·리뷰·랜딩 등 파이프라인상 점검을 eln OP 도 스스로 할 수 있도록 넥서스 트리거 그래프 러너 —
+# 랜딩 시간당 30개를 위한 파이프라인별 점검»).
+# S: Claude OP did this check by hand every :12/:42 — supply → implement → gate → review → land → rail/health, numbers from git ·
+#    ledgers · ssh only, then a bottleneck and one action. Nobody else could run it, so it stopped whenever Claude OP stopped.
+# C: the numbers live in a dozen ledgers; «which stage is short» was a judgment in one head.
+# Q: how does eln OP (and the federation) get the same check, every 30 min, without a person?
+# A: graphs/pipeline/check.yaml (graph runner v2 · trigger graphs/triggers/pipeline-check.yaml) reads every stage, ranks the stage that
+#    is furthest below its line (checks below — every number here), and acts inside safe bounds: supply empty ⊕ idle host → the next
+#    goal file into the fleet conductor's queue (its own door) · otherwise one bundled prescription mail to the stage's R&R owner
+#    (liaison-map.yaml actors) · everything else = one ledger row ⊕ one KPI line. Never merges, never waives.
+#    Readers: src/kit/pipeline-check (pure judge ⊕ probes ⊕ graph handlers) · `eln pipeline check [--json]` · `eln fed kpi` line.
+version: 1
+
+run:
+  every_min: 30                 # 대표 «30 분마다» — the trigger cron (graphs/triggers/pipeline-check.yaml) is pinned to this by a contract test
+  cron_minutes: [12, 42]        # Source: Claude OP's hand cadence (:12/:42) — the same two windows, so the rows line up with the old hand rows
+  budget_sec: 90                # 대표 «main thread rule» — the whole run (probes ⊕ judge ⊕ act) must finish inside this
+  probe_budget_sec: 45          # Source: half the run budget — the probes stop here; what did not answer is «unknown» (never 0)
+  lock_stale_sec: 300           # Source: > the trigger recipe timeout (180 s) — a held lock older than this belongs to a dead run
+  state_dir: pipeline-check     # {stateRoot}/<state_dir>/ — last.json · ledger.jsonl · prescriptions.jsonl · state.json
+  read_tail_bytes: 4194304      # Source: 4 MiB ≈ 9 h of train.jsonl ⊕ ledger.jsonl at 12-06 rates — the 60 min windows fit with room
+  ledger_keep: 2000             # rows kept in ledger.jsonl (≈ 41 days at 2 per hour)
+
+# Where each stage is read (templates: {stateRoot} · {seatState} · {elanousHome} · {home}). No GitHub API — git · files · ssh only.
+sources:
+  goal_files_dir: '{seatState}/OP/fleet-goals-0.4.7'        # the reserve: goal files Claude OP authored (one JSON array per file)
+  conductor_dir: '{stateRoot}/loop-agents/fleet-conductor'  # ledger.json (goals · batches · pregates · hostHolds)
+  pregate_green_dir: '{seatState}/RES/evidence/PREGATE-GREEN'
+  review_results_dir: '{stateRoot}/review-results'
+  review_waiver_tick: '{stateRoot}/land-graph/review-waiver-tick.json'
+  land_queue: '{stateRoot}/land-graph/train/hq-lane.queue'
+  train_ledger: '{stateRoot}/land-graph/train.jsonl'
+  land_ledger: '{stateRoot}/land-graph/ledger.jsonl'
+  graph_runs_dir: '{stateRoot}/graph-runs'
+  install_record: '{elanousHome}/current/install.json'      # `commit` = the installed build
+  rail_log: '{seatState}/OP/evidence/20261127/rail-every-2h.log'
+  op_branch_glob: 'refs/heads/OP/*'                          # git ls-remote origin — the implement stage's branch count
+  git_timeout_sec: 20                                        # Source: kit fed-state gitLandCount (20 s on a load-90 HQ)
+
+# Hosts: the guardian's resource facts (never a host list here). Purpose = the fleet conductor's placement purpose.
+hosts:
+  purpose: ta-launch            # Source: graphs/policies/fleet-conductor.yaml placement.purpose
+  ssh_argv: [ssh, -n, -o, ConnectTimeout=8, -o, BatchMode=yes]
+  ssh_timeout_sec: 15           # per host · all hosts in parallel · a dead host (guardian health down) is never dialled
+  load_per_cpu_max: 0.8         # Source: graphs/policies/fleet-conductor.yaml placement.host_load_per_cpu_max — a hotter host is not «idle»
+  # process patterns (the [x] bracket keeps the remote shell from matching its own command line)
+  batch_pattern: 'elanous.mjs [f]leet batch'
+  capsule_pattern: 'elanous.mjs [s]elf implement'
+
+health:
+  agents: [guardian, judge-butler, train-manager-agent, review-loop-agent]   # graph-runs/<id>/ — runs started in the window
+  window_min: 60
+  timeout_marker: 'timed out'   # a node error with this text = a timeout (graph runner «Command failed: timed out after N ms»)
+
+rail:
+  ok_marker: 'RAIL_RC=0 UPDATE_RC=0'      # the rail log's success line (rail-every-2h.sh)
+  fail_marker: 'failed'                   # «rail landseq failed rc=…»
+  landed_since_install_min: 20            # Source: AGENTS.local KPI «착지 20/h» — an hour of landings not installed is stale
+
+refusals:
+  window_min: 60
+  top: 5
+  # train.jsonl ⊕ ledger.jsonl events that keep a PR off main (their `cls` or `why` is the reason)
+  events: [refused, train.hold, train.parked, train.intake-skip, train.conflict, train.land-refused]
+  reason_chars: 80
+  no_verdict_marker: 'no verdict'         # the review no-verdict reason text (train.hold/parked «review gave no verdict»)
+
+# Stage checks — the judge. stage severity = the worst check: at_least → 1 − value/want · at_most → (value − max)/max (max 0 → 1 when
+# value > 0) · capped at 1. Bottleneck = the stage with the highest severity (ties: pipeline order). `$targets.<key>` =
+# graphs/policies/throughput-targets.yaml (one place for the hourly target). A null measure = unknown (excluded · never 0).
+targets_file: graphs/policies/throughput-targets.yaml
+land_target_per_hour: 30        # 대표 12-06 «랜딩 시간당 30» — the pipeline line (throughput-targets.yaml lands_per_hour stays the KPI-tree root)
+stages:
+  - stage: supply
+    owner: DSP                  # liaison-map: 배정 · 노는 손 0 (the fleet conductor's KPI owner)
+    fail_closed: true           # its primary measure unreadable → the whole run is «unknown» and acts nothing
+    checks:
+      - { measure: conductor_queue, at_least: 6 }          # Source: fleet-conductor.yaml placement.batch_goals_max — one batch ready
+      - { measure: idle_hosts, at_most: 0 }                # Source: liaison-map kpi_tree 배정 idle_hands at_most 0
+  - stage: implement
+    owner: RUN-DOCTOR           # liaison-map: 구현 · 손 정지 A
+    fail_closed: false
+    checks:
+      - { measure: capsules, at_least: 6 }                 # Source: one batch (batch_goals_max) in flight at least
+      - { measure: op_branches_new, at_least: 15 }         # Source: land_target_per_hour × 30/60 — a check's worth of new PR branches
+  - stage: gate
+    owner: GATE-DESK            # liaison-map: pregate 단계 A
+    fail_closed: true
+    checks:
+      - { measure: pregate_greens_30m, at_least: 15 }      # Source: land_target_per_hour × 30/60 — every landing needs one receipt
+      - { measure: pregate_wait_p50_min, at_most: 30 }     # Source: one window — a receipt older than a check is a stuck gate
+  - stage: review
+    owner: REVIEW-LOOP          # liaison-map: 보안 4종 리뷰 슬롯
+    fail_closed: true
+    checks:
+      - { measure: review_no_verdict_30m, at_most: 3 }     # Source: 12-06 hand rows — > 3 no-verdict in 30 min was always a reviewer outage
+      - { measure: review_waiver_age_min, at_most: 30 }    # Source: review-waiver-delegation.yaml run.stale_alarm_min
+  - stage: land
+    owner: TRAIN-MANAGER        # liaison-map: 착지 A
+    fail_closed: true
+    checks:
+      - { measure: lands_60m, at_least: $land_target }     # 대표 30/h
+      - { measure: train_cars_avg, at_least: 1.5 }         # Source: LAND-TRAIN v2 «묶음 착지» — a train of one car is the one-at-a-time lane
+  - stage: rail
+    owner: RELEASE-ROCKET       # liaison-map rnr 레일: A REL(발행 매니저)
+    fail_closed: false
+    checks:
+      - { measure: rail_stale, at_most: 0 }                # 1 = landed_since_install ≥ rail.landed_since_install_min AND the last rail failed
+  - stage: health
+    owner: GUARDIAN             # liaison-map: 자원 · 호스트 · 단계 슬롯
+    fail_closed: false
+    checks:
+      - { measure: agent_timeouts_60m, at_most: 2 }        # Source: 4 agents — one timeout each per 2 h is noise, more is a slot/host fault
+
+act:
+  min_severity: 0.5             # heuristic (no brain answer): prescribe when the bottleneck is at least this far below its line
+  mail_from: OP                 # the prescription speaks for OP (eln OP reads the same row) — through the incident mail door (deduped)
+  cooldown_min: 60              # one prescription per (stage · owner · top reason) per this window — the dedupe key bucket
+  max_mails_per_run: 1          # 대표 «ONE bundled message per run max»
+  supply:
+    goals_per_dispatch: 6       # Source: fleet-conductor.yaml placement.batch_goals_max — one batch into the conductor queue
+    version: 0.4.7              # the board the goal files belong to (fleet-goals-0.4.7)
+
+brain:
+  timeout_sec: 20               # the LLM decision (classify) — past this the heuristic decides (the run budget holds)
+
+# The line `eln fed kpi` prints from last.json — a row older than this is shown as stale.
+kpi_line:
+  stale_min: 75                 # Source: 2.5 × run.every_min — one missed window is tolerated, two are named

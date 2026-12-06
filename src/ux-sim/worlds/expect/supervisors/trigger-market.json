@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIG-MARKET-SLOPE-RELATE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 LAND-REPAIR-41596",
+      "reason": "Synthetic Fed/KRW market shocks fire once per episode in live stage and meet both trigger receipt goals."
+    }
+  }
+}

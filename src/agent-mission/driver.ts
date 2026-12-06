@@ -7,6 +7,7 @@
 //   - 막히면 omni-crawl 자율 검색 → worktree 파일로 떨궈 codex 에 read 지시(TUI 멀티라인 회피)
 //   - 증거 게이트(doc 존재 / tsc 0 / test pass)로 완료 판정 후 commit
 // 재사용: startPty(Bun 네이티브 PTY)·createWorktree·streamLLM·worktreeHasChanges·commitWorktree.
+import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import { execFileSync, spawnSync, spawn as spawnChild } from 'node:child_process';
 import { homedir } from 'node:os';
 import { existsSync, writeFileSync, mkdirSync, readdirSync, readFileSync, statSync, readlinkSync, realpathSync, lstatSync, unlinkSync } from 'node:fs';
@@ -111,50 +112,24 @@ export function setAgentMissionTimingForTest(over: Partial<AgentMissionTiming>):
   return () => { missionTiming = previous; };
 }
 
-/** Terminate the PTY process and every descendant found before signalling it. */
+/** Terminate the PTY process and every descendant found before signalling it — through the ONE tree kill
+ *  (ONE-KILL · WORKER-UNIFY §2-3 · grace = graphs/policies/process-terminate.yaml). Returns the snapshot pids, leaf-first. */
 export async function terminateMissionProcessTree(rootPid: number, deps: {
   processTable?: () => string;
   signal?: (pid: number, signal: NodeJS.Signals | 0) => void;
   wait?: (ms: number) => Promise<void>;
+  now?: () => number;
 } = {}): Promise<number[]> {
   if (!Number.isSafeInteger(rootPid) || rootPid <= 0) return [];
-  const signal = deps.signal ?? ((pid, sig) => process.kill(pid, sig));
-  const processTable = deps.processTable ?? (() => execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' }));
-  const children = new Map<number, number[]>();
-  try {
-    for (const line of processTable().split('\n')) {
-      const match = line.trim().match(/^(\d+)\s+(\d+)$/);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      const ppid = Number(match[2]);
-      if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue;
-      const siblings = children.get(ppid) ?? [];
-      siblings.push(pid);
-      children.set(ppid, siblings);
-    }
-  } catch (error) {
-    debug.log('agent-mission', 'process-tree-snapshot-failed', { rootPid, error: String(error) }, { level: 'warn' });
-  }
-  const visited = new Set<number>();
-  const order: number[] = [];
-  const collect = (pid: number): void => {
-    if (visited.has(pid)) return;
-    visited.add(pid);
-    for (const child of children.get(pid) ?? []) collect(child);
-    order.push(pid);
-  };
-  collect(rootPid);
-  for (const pid of order) {
-    try { signal(pid, 'SIGTERM'); } catch { /* The process may already have exited. */ }
-  }
-  await (deps.wait ?? sleep)(2000);
-  for (const pid of order) {
-    try {
-      signal(pid, 0);
-      signal(pid, 'SIGKILL');
-    } catch { /* The process has exited or is no longer accessible. */ }
-  }
-  return order;
+  const result = await terminateTree({ pid: rootPid }, {
+    group: false, descendants: true, site: 'agent-mission',
+    ...(deps.processTable ? { processTable: deps.processTable } : {}),
+    ...(deps.signal ? { sendSignal: deps.signal } : {}),
+    ...(deps.wait ? { sleep: deps.wait } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+  if (result.errors.length > 0) debug.log('agent-mission', 'process-tree-terminate', { rootPid, pids: result.pids, errors: result.errors }, { level: 'warn' });
+  return result.pids ?? [];
 }
 
 /** Bounded classifier-compatible screen tail retained with each screen observation. */

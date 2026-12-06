@@ -8,6 +8,7 @@ import { recordFact } from '../fed-state/ledger.js';
 import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { parseTargetPathHintLine } from './checklist-target-path-hint.js';
+import { parseEvidenceRunCommand } from './checklist-evidence-run.js';
 import { parseProvenanceEvidenceLine, provenanceEvidenceLine, validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { messageRouteFor } from '../loops/msg-address.js';
 import { resolveSeatStateRoot } from '../loops/msg-wake.js';
@@ -162,15 +163,33 @@ export function checklistEvidenceCommand(title: string): string | null {
   return commands.at(-1) ?? null;
 }
 
-/** SUPERVISORS-EXECUTE-NOT-PROPOSE (E4 noCommand): no «완료 경계 증거 명령» in the title → the repo test files the done-when
- *  names («src/…/x.test.ts») as one `bun test` (the run still applies its own allow-list) · null = the done-when names none. */
-export function criterionEvidenceCommand(doneCriterion: string | undefined): string | null {
-  const paths = [...new Set((doneCriterion ?? '').match(/(?<![\w./-])(?:src|scripts|apps|packages)\/[\w./-]+\.test\.tsx?(?![\w-])/gu) ?? [])];
-  return paths.length ? `bun test ${paths.join(' ')}` : null;
+/** Done-when marker. Owners write «완료 증거 명령:» (the title form keeps «경계»). The command stops before a note
+ *  paren or the next «·» field; a quoted mention without a colon is not a command. Last marker wins. */
+export function doneWhenEvidenceCommand(doneCriterion: string | undefined): string | null {
+  const commands = [...(doneCriterion ?? '').matchAll(/(?:^|[\s·])(?:[-*]\s*)?완료(?:\s+경계)?\s+증거\s+명령\s*[:=]\s*(\S(?:.*?\S)?)(?=\s*(?:·|\(|$))/gmu)]
+    .map((match) => match[1]?.trim()).filter((command): command is string => Boolean(command));
+  return commands.at(-1) ?? null;
 }
-/** The cell's E4 command: the title's (last «완료 경계 증거 명령:» line) first, else the one its done-when names. */
-export const evidenceCommandOf = (item: { readonly title?: string; readonly doneCriterion?: string }): string | null =>
+/** SUPERVISORS-EXECUTE-NOT-PROPOSE (E4 noCommand): no «완료 경계 증거 명령» in the title → the done-when's declared
+ *  «완료 증거 명령:», else the repo test files it names («src/…/x.test.ts») as one `bun test` (the run still applies
+ *  its own allow-list) · null = the done-when names none. Prose that is not the marker is not a command. */
+export function criterionEvidenceCommand(doneCriterion: string | undefined): string | null {
+  const declared = doneWhenEvidenceCommand(doneCriterion);
+  if (declared && !('refused' in parseEvidenceRunCommand(declared))) return declared;
+  const paths = [...new Set((doneCriterion ?? '').match(/(?<![\w./-])(?:src|scripts|apps|packages)\/[\w./-]+\.test\.tsx?(?![\w-])/gu) ?? [])];
+  const fallback = paths.length ? `bun test ${paths.join(' ')}` : null;
+  return fallback && !('refused' in parseEvidenceRunCommand(fallback)) ? fallback : declared ?? fallback;
+}
+/** Raw execution candidate: preserve an explicitly declared title command so the run path can report why it is refused. */
+export const evidenceCommandCandidateOf = (item: { readonly title?: string; readonly doneCriterion?: string }): string | null =>
   checklistEvidenceCommand(item.title ?? '') ?? criterionEvidenceCommand(item.doneCriterion);
+/** E4 counts only commands accepted by the evidence-run allow-list. A refused title may fall back to a valid done-when test. */
+export const evidenceCommandOf = (item: { readonly title?: string; readonly doneCriterion?: string }): string | null => {
+  const titleCommand = checklistEvidenceCommand(item.title ?? '');
+  if (titleCommand && !('refused' in parseEvidenceRunCommand(titleCommand))) return titleCommand;
+  const criterionCommand = criterionEvidenceCommand(item.doneCriterion);
+  return criterionCommand && !('refused' in parseEvidenceRunCommand(criterionCommand)) ? criterionCommand : null;
+};
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
 export function isTestRunCommand(command: string): boolean {

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: ACP-LLM-PR2-MCP-TOOLS
+    module: src/ux-sim/sim-world/guardian/acp-llm-pr2-mcp-tools.ts

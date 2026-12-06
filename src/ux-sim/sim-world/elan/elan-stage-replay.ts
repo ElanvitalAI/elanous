@@ -89,10 +89,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const all = [...drawn.values()].sort((a, b) => a.id - b.id);
     const kinds = new Set(all.map((e) => e.kind));
     const sweeps = all.filter((e) => e.kind === 'checks').map((e) => ({ items: e.items?.length ?? 0, failed: (e.items ?? []).filter((c) => !c.ok).map((c) => c.label) }));
-    const sendBack = all.find((e) => e.kind === 'pulse' && e.red === true);
+    // The send-back: the red return arrow from the reviewer (captain) to the maker (ELAN-STAGE-UX §8a).
+    const sendBack = all.find((e) => e.kind === 'reject' && e.red === true);
     const beams = all.filter((e) => e.kind === 'beam').map((e) => e.ids?.length ?? 0);
     ctx.recorder.event('effects', { kinds: [...kinds].sort(), sweeps, sendBack, beams, total: stage.nextEffect - 1 });
-    for (const k of ['goal', 'bloom', 'join', 'crown', 'fly', 'pulse', 'ask', 'reply', 'checks', 'ripple', 'beam', 'shelf', 'done', 'collapse'])
+    for (const k of ['goal', 'bloom', 'join', 'crown', 'fly', 'handoff', 'reject', 'signal', 'ask', 'reply', 'checks', 'ripple', 'beam', 'shelf', 'done', 'collapse'])
       if (!kinds.has(k as never)) return { ok: false, reason: `the run never drew a ${k}`, diff: JSON.stringify([...kinds]) };
     if (JSON.stringify(sweeps) !== JSON.stringify([{ items: 20, failed: ['Zone: has led'] }, { items: 20, failed: [] }]))
       return { ok: false, reason: 'the checks did not fold into two sweeps of 20', diff: JSON.stringify(sweeps) };

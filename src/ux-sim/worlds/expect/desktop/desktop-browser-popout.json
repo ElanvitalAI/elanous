@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-POPOUT": {
+      "expect": "green",
+      "reason": "The built-in browser pops out into its own window with the same page view and partition (still signed in), keeps the agent's frame, banner and actions, docks back on Dock back / ✕ / window close, remembers its bounds, reopens on a visible display, keeps one pop-out window, and its keymap has no conflicts with other menus or the terminal's Ctrl keys.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

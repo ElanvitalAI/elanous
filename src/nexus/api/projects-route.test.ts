@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
@@ -174,4 +174,48 @@ test('POST rejects a primaryFolder outside projectFolderRoots with 403 and still
   const { project } = await created.json() as { project: { name: string; primaryFolder: string } };
   expect(project).toMatchObject({ name: 'Inside', primaryFolder: inside });
   expect(listProjects()).toEqual([expect.objectContaining({ name: 'Inside', primaryFolder: inside })]);
+});
+
+test('POST /v1/projects newFolder: makes <root>/<policy parent>/<name> and registers it · an existing folder is 409 with its path', async () => {
+  const allowed = join(realpathSync(root), 'allowed');
+  mkdirSync(allowed, { recursive: true });
+  const made = await request('POST', { name: 'shop site', newFolder: true });
+  expect(made.status).toBe(201);
+  const madeBody = await made.json() as { project: { name: string; primaryFolder: string }; created: boolean };
+  expect({ name: madeBody.project.name, primaryFolder: madeBody.project.primaryFolder, created: madeBody.created })
+    .toEqual({ name: 'shop site', primaryFolder: join(allowed, 'Elanous', 'shop site'), created: true });
+  expect(realpathSync(join(allowed, 'Elanous', 'shop site'))).toBe(join(allowed, 'Elanous', 'shop site'));
+  const again = await request('POST', { name: 'shop site', newFolder: true });
+  expect(again.status).toBe(409);
+  expect(await again.json()).toEqual({ error: 'folder_exists', path: join(allowed, 'Elanous', 'shop site') });
+  for (const name of ['../escape', 'a/b', '.hidden', 'con:x']) {
+    const bad = await request('POST', { name, newFolder: true });
+    expect([name, bad.status, await bad.json()]).toEqual([name, 400, { error: 'invalid_name' }]);
+  }
+  const both = await request('POST', { name: 'x', newFolder: true, primaryFolder: allowed });
+  expect(both.status).toBe(400);
+  expect(listProjects().map((p) => p.name)).toEqual(['shop site']);
+});
+
+test('POST /v1/projects: the same real folder (symlink · trailing slash) = the same project · a symlinked parent step outside the roots makes nothing', async () => {
+  const real = realpathSync(root);
+  const allowed = join(real, 'allowed');
+  mkdirSync(join(allowed, 'blog'), { recursive: true });
+  symlinkSync(join(allowed, 'blog'), join(allowed, 'blog-link'));
+  const first = await request('POST', { name: 'blog', primaryFolder: join(allowed, 'blog') });
+  const firstBody = await first.json() as { project: { id: string }; created: boolean };
+  expect([first.status, firstBody.created]).toEqual([201, true]);
+  for (const path of [join(allowed, 'blog-link'), `${join(allowed, 'blog')}/`]) {
+    const again = await request('POST', { name: 'blog', primaryFolder: path });
+    const body = await again.json() as { project: { id: string }; created: boolean };
+    expect([again.status, body.project.id, body.created]).toEqual([200, firstBody.project.id, false]);
+  }
+  // The policy's parent step «Elanous» is a symlink that leaves the roots: refused, nothing made outside.
+  const outside = join(real, 'outside');
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(allowed, 'Elanous'));
+  const refused = await request('POST', { name: 'leak', newFolder: true });
+  expect([refused.status, await refused.json()]).toEqual([403, { error: 'outside_allowed_roots' }]);
+  expect(readdirSync(outside)).toEqual([]);
+  expect(listProjects().length).toBe(1);
 });

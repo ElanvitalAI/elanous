@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-CHROME": {
+      "expect": "green",
+      "reason": "The built-in browser has the person's tabs (⌘T · ⌘-click background tab · ⌃Tab with the agent tab last · ⌘W, the last closes the browser), find with n of m and No matches, per-site zoom remembered across restarts, downloads that never overwrite listed in the ⋯ menu, history and Copy Address, ⌘N window/tab — and browser keys are taken only by the browser views.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

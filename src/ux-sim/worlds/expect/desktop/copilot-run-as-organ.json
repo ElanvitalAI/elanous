@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COPILOT-RUN-AS-ORGAN": {
+      "expect": "green",
+      "reason": "A real conductor run (goal G3, one flawed first try) becomes one organ in the organ store, listed for the run's project and rooted in its folder; the Elan stage shows the conductor as captain and the bodies it drove as member tiles with the parts as nodes; the stage's review is one checks sweep per verify round with the checks' own labels (first red, last green); the Work board ends with every part done and green checks, every landed file is on the shelf, and the organ dissolves at the end.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

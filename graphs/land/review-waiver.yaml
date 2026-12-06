@@ -4,7 +4,8 @@
 #   collect (PRs whose review admission is review-fail · the open / decided waiver cards)
 #     → settle (decided YES → crown-signed waiver for exactly that head · NO → back to the owner with the findings ·
 #               open card whose head changed or whose PR closed → void)
-#     → judge (each FAIL vs graphs/policies/review-waiver-delegation.yaml: auto-waive · record repair · escalate security · wait for the rationale)
+#     → judge (each FAIL vs graphs/policies/review-waiver-delegation.yaml: auto-waive · record repair · escalate security · wait for the rationale ·
+#              a security-4 PR: the independent check graphs/land/review-waiver-sec4-check.yaml first · doubt → escalate)
 #     → route ─act == 0→ digest
 #         └→ waive (DELEGATION:<id> waiver row ⊕ audit row ⊕ an open card for that head withdrawn)
 #              → escalate (one security decision card per PR ⊕ head ⊕ failed review on the 대표 decision platform · YES / NO)

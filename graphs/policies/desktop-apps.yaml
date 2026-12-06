@@ -1,0 +1,38 @@
+# DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x «앱 배포해서 쉽게 실행하는 것은 사이드 메뉴에서 어떻게? 마켓플레이스에서 강사가 배포한
+# Photo Booth 앱을 검색하고 실행하는 과정을 일단 심플하게 시작» · 내부 문서 `DESKTOP-SHELL-REDESIGN` §5h).
+# The desktop «Apps» screen: one search box over three rows, a one-line permission confirm the first time, the app opens
+# in a main-area cell, and the last few apps run are pinned under Apps in the side menu.
+# Read by src/maturity/desktop-apps.ts (pure rules) — the daemon (src/nexus/apps/app-catalog.ts) answers with it and the
+# page (apps/pwa/src/components/apps/AppsView.tsx) shows it. A malformed pack names its field and throws at load.
+version: 1
+
+search:
+  placeholder: Search apps
+
+# The three rows, top to bottom. One search covers all three at once. An installed app shows only in «My apps».
+rows:
+  - { id: mine, label: My apps, empty: No apps yet — run one below and it stays here. }
+  - { id: space, label: From your space, empty: Nothing published to your spaces yet. }
+  - { id: market, label: Marketplace, empty: No marketplace apps match. }
+
+# What the confirm line says for each permission a manifest declares («Uses: camera, files in this project»).
+# A permission missing here is refused at publish (the manifest names only words a person can read).
+permissions:
+  camera: camera
+  microphone: microphone
+  project.files:read: files in this project
+  project.files:write: files in this project
+  org.bucket:write: your space's shared folder
+  network: the internet
+consent:
+  prefix: "Uses:"
+  none: Uses nothing on this computer.
+
+# Up to this many recently run apps are pinned under Apps in the side menu (newest first · this device).
+recent:
+  max: 3
+  storage_key: elanous.desktop.apps.recent.v1
+
+# The verified badge's word (the catalogue entry passed the publish checks: manifest · entry · permissions known).
+badges:
+  verified: Verified

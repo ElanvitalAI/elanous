@@ -1,6 +1,7 @@
 // The els request protocol and socket addressing (CHAIN-CUT-10): what a CLIENT of the els server needs — the socket
 // paths, this host's name, the liveness probe and the request union — without loading the server (~80 runtime
 // imports). src/els/server.ts re-exports all of it unchanged.
+import type { SideCommand } from './client-layout.js';
 import { createConnection } from 'node:net';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import type { OverlayRequest } from './overlay-registry.js';
 import type { ChannelRequest } from './channel-log.js';
 import type { SideShellRequest } from './side-shell.js';
 import type { ElnInputRequest } from './eln-input.js';
+import type { PopupTerminalRequest } from './popup-terminal.js';
 import type { RuntimeClaim } from './seat-runtime.js';
 
 /** This host's name in addresses (`host:ws/tab/pane`): ELANOUS_ELS_HOST, else the short machine name. */
@@ -39,6 +41,7 @@ export function elsSocketPathProblem(socketPath: string): string | undefined {
 
 export type ElsRequest =
   | { readonly op: 'baton'; readonly action: 'hand' | 'take' | 'return' | 'status' | 'auto-hand' | 'auto-return' | 'auto-skip'; readonly owner?: string; readonly acting?: string; readonly reason?: string; readonly ttlMs?: number; readonly handoff?: string; readonly exclude?: readonly number[] }
+  | PopupTerminalRequest
   | { readonly op: 'ping' }
   | { readonly op: 'event'; readonly pane?: string }
   | { readonly op: 'auth'; readonly token?: string; readonly runtimeToken?: string; readonly pid?: number }
@@ -47,6 +50,8 @@ export type ElsRequest =
   | { readonly op: 'adopt-verify'; readonly pane: string; readonly holderPid: number; readonly holderStart?: string; readonly nonce: string; readonly challenge?: string }
   | { readonly op: 'build'; readonly pane: string; readonly sha: string; readonly version?: string; readonly stamp?: string }
   | { readonly op: 'ls' }
+  | { readonly op: 'where' }
+  | { readonly op: 'side-panel'; readonly command: SideCommand }
   | { readonly op: 'subscribe' }
   /** ELS-ZAXIS: the overlay registry (open · close · raise · lower · focus · update · list) — act-view tier (#40244 §2-3). */
   | ({ readonly op: 'overlay' } & OverlayRequest)
@@ -64,7 +69,7 @@ export type ElsRequest =
   /** ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the els owner view answers an open side-shell
    *  approval card (surface tui · by tui:els-owner) — the same card the desktop/PWA row and Telegram answer; first answer wins. */
   | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
-  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string }
+  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean }
   | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
   | { readonly op: 'send'; readonly pane: string; readonly text: string }
   | { readonly op: 'status'; readonly pane: string }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-OWN-TICK": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-OWN-TICK",
+      "reason": "The review waiver decides on its own tick while a land tick holds its lock, alarms once on one channel line after 30 stale minutes, waives a rationale-less over-strict FAIL after its AI-drafted rationale stood for the policy time, and sends a security FAIL to a card."
+    }
+  }
+}

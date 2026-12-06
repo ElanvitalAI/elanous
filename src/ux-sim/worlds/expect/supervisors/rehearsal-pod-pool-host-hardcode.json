@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-REHEARSAL-POD-POOL-HOST-HARDCODE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "REHEARSAL-POD-POOL-HOST-HARDCODE: verifies approved alternate host hard-mid & isolated pod-pool binding and fail-closed refusal of mixed/unregistered/context-mismatched pools across 5 seeds."
+    }
+  }
+}

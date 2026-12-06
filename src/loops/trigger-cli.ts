@@ -21,10 +21,14 @@ import { defaultConditionProbes, type ConditionProbes } from './trigger-conditio
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
-  tickTriggers, triggerDeclSha, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
+  tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
+import { installPrefixOf } from '../version/stale-install.js';
+import { debug } from '../debug/log.js';
+import { verifyTriggerInstall } from './trigger-install-check.js';
+import { currentTriggerRoot } from './trigger-install-paths.js';
 import { CRON_PORT_BUNDLES, inventoryCronSources, portCronEntries, rollbackCronPort, type CronPortBundle } from './cron-port.js';
 
 /** Marker on the one crontab line that drives every registered trigger. */
@@ -99,7 +103,7 @@ export function triggerTickCommand(root: string, stateRoot: string, bun = proces
   const seatState = process.env.ELANOUS_SEAT_STATE ? `ELANOUS_SEAT_STATE=${quote(process.env.ELANOUS_SEAT_STATE)} ` : '';
   // HOST-SCHEDULE-INTERNAL: the crontab line is the safety net — it ticks only when the daemon's beat went quiet.
   const ifStale = loadTriggerPulsePolicy().crontabIfStaleSec;
-  return `cd ${quote(root)} && ${seatState}${quote(bun)} bin/elanous.mjs${configDir ? ` --config-dir ${quote(configDir)}` : ''} loop trigger tick --state-root ${quote(stateRoot)} --if-stale ${ifStale} --json >/dev/null 2>&1 # ${TRIGGER_TICK_MARKER}`;
+  return `cd ${quote(currentTriggerRoot(root))} && ${seatState}${quote(bun)} bin/elanous.mjs${configDir ? ` --config-dir ${quote(configDir)}` : ''} loop trigger tick --state-root ${quote(stateRoot)} --if-stale ${ifStale} --json >/dev/null 2>&1 # ${TRIGGER_TICK_MARKER}`;
 }
 
 export interface TriggerCliDeps {
@@ -133,10 +137,10 @@ export interface TriggerCliDeps {
 export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { psProcessStartMs, START_TOLERANCE_MS } = require('../harness/harness-stop.js') as typeof import('../harness/harness-stop.js');
-  const pinned = pinRoot(root);
+  const pinned = pinRoot(currentTriggerRoot(root));
   return {
     root: pinned,
-    timeouts: loadRunTimeoutPolicy(),
+    timeouts: loadRunTimeoutPolicy(pinned && pinned !== root && installPrefixOf(pinned) ? triggerRegistryPolicyPath(pinned) : undefined),
     start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
     alive: (pid, startedAt) => launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
     stop: (pid, startedAt, ctx) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined),
@@ -265,19 +269,19 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const { loadLoopTabsPolicy, loopTabsPolicyPath, loopTabsTarget, loopsBySeat, loopsListTitle, planLoopTabs, triggersListTitle } = await import('../els/loop-agents.js');
   // LOOP-TABS-IN-SUP — the space comes from graphs/policies/loop-tabs.yaml (read before any els change: a bad pack changes nothing).
   const policy = loadLoopTabsPolicy(opts.policyPath ?? loopTabsPolicyPath(root));
-  const db = openTriggerRegistry(stateRoot);
+  const db = openTriggerRegistry(stateRoot, root);
   const agents = (() => { try { return listTriggers(db).map((row) => ({ id: row.graphId, owner: row.owner, stage: row.stage, lastStatus: row.lastStatus, lastAt: row.lastAt })); } finally { db.close(); } })();
   const bySeat = loopsBySeat(agents, loadOrgMap().org.duties);
   const bin = join(root, 'bin', 'elanous.mjs');
   const els: LoopTabsEls = opts.els ?? ((args: string[]) => spawnElanousSync(['side', ...args], { bin, stateDir: stateRoot, encoding: 'utf8', timeout: 20_000 }) as { status: number | null; stdout: string; stderr: string });
   const listed = els(['ls']);
-  let panes: { tab: string; title: string; workspace: string; address?: string }[] = [];
+  let panes: { tab: string; title: string; workspace: string; address?: string; state?: string }[] = [];
   let workspaces: { id?: string; name?: string }[] = [];
   let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[] = [];
   try {
     const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[]; workspaces?: { id?: string; name?: string }[] };
     rawPanes = view.panes ?? [];
-    panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}) }));
+    panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}), ...(one.state ? { state: one.state } : {}) }));
     workspaces = view.workspaces ?? [];
   } catch { throw new Error(`els ls unreadable (is the els server running?): ${listed.stderr?.trim() ?? ''}`); }
   // LOOP-VIEW-NO-GARBAGE (대표 12-04 09:53): the same plan keeps ONE view per agent on THIS install — a duplicate, or a view an
@@ -372,13 +376,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
   const trigger = loop.command('trigger').description('Graph trigger registry — one SSOT for cron-fired graphs (dedupe · goal · retry · shadow→live)');
   const roots = (opts: { stateRoot?: string }) => {
     // Do not use cronRepoRoot: it can substitute an unrelated checkout for the running package.
-    return { root: resolve(deps.root ?? resolve(import.meta.dir, '../..')), stateRoot: resolve(opts.stateRoot ?? deps.stateRoot ?? effectiveInstanceRoot()) };
+    return { root: currentTriggerRoot(resolve(deps.root ?? resolve(import.meta.dir, '../..'))), stateRoot: resolve(opts.stateRoot ?? deps.stateRoot ?? effectiveInstanceRoot()) };
   };
   trigger.command('register [files...]').description('Register graph trigger declarations (default: every graphs/triggers/*.yaml ⊕ installed loop-agent plugins)')
     .option('--update', 'Replace a changed declaration').option('--state-root <dir>').option('--json')
     .action((files: string[], opts: { update?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         // LOOP-AGENTS-AS-PLUGINS P3: with no files, installed plugins' loop-agent shims register too (a rail re-register keeps them)
         // (a shim the package itself ships under graphs/triggers/ is the package's — never registered twice)
@@ -389,19 +393,33 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const refused: Array<{ file: string; refused: string }> = [];
         // RAIL-REGISTER-FIX (12-03): without --update, a changed declaration used to throw and abort the WHOLE batch — so no new
         // trigger registered at all. Now it is skipped and named (stderr) and the new rows still register; --update replaces it.
-        const known = opts.update ? null : new Map(listTriggers(db).map(row => [row.graphId, row.declSha]));
+        const known = new Map(listTriggers(db).map(row => [row.graphId, row]));
         const stale: Array<{ file: string; graphId: string; skipped: string }> = [];
         const results = (files.length ? files : [...shipped, ...pluginShims]).flatMap(file => {
-          const decl = readTriggerDecl(file, root);
+          let decl: ReturnType<typeof readTriggerDecl>;
+          try {
+            decl = readTriggerDecl(file, root);
+          } catch (error) {
+            refused.push({ file, refused: error instanceof Error ? error.message : String(error) });
+            return [];
+          }
           const why = detectorOwnerRefusal(decl, ownerAgentsDir(root, file)) ?? opsHeaderRefusal(resolve(root, file), file);
           if (why) { refused.push({ file, refused: why }); return []; }
-          if (known?.has(decl.graphId) && known.get(decl.graphId) !== triggerDeclSha(decl)) {
+          const registered = known.get(decl.graphId);
+          const unchanged = registered?.declSha === triggerDeclSha(decl);
+          if (!opts.update && registered && !unchanged) {
             stale.push({ file, graphId: decl.graphId, skipped: 'registered declaration differs — re-register with --update' }); return [];
           }
-          const { created, updated, row, retired } = registerTrigger(db, decl, { update: !!opts.update });
+          const { created, updated, row, retired } = !files.length && opts.update && unchanged && registered
+            ? { created: false, updated: false, row: registered, retired: [] }
+            : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
           return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
         });
-        await output([...results, ...stale, ...refused], !!opts.json);
+        const issues = !files.length && opts.update ? verifyTriggerInstall(root, listTriggers(db)) : [];
+        if (issues.length) debug.log('loops.trigger-registry', 'install-path-drift', { issues }, { level: 'warn' });
+        await output([...results, ...stale, ...refused, ...issues], !!opts.json);
+        for (const issue of issues) console.error(`${issue.kind} ${issue.id}: ${issue.reason} (${issue.path})`);
+        if (issues.length) process.exitCode = 1;
         for (const s of stale) console.error(`skipped ${s.file} (${s.graphId}): ${s.skipped}`);
         if (refused.length) { for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`); process.exitCode = 1; }
       } finally { db.close(); }
@@ -431,7 +449,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .action((id: string, opts: { once?: boolean; stateRoot?: string }) => handle(async () => {
       const { readFileSync, statSync } = await import('node:fs');
       const { loopTabLines, runNodesOf, LOOP_STEP_FIRES } = await import('../els/loop-agents.js');
-      const stateRoot = roots(opts).stateRoot;
+      const { root, stateRoot } = roots(opts);
       const path = join(stateRoot, 'graph-trigger-registry.db');
       // Graph node steps: the run state file of each of the newest fires (graph-runs/<graph>/<runId>.json) — its mtime joins
       // the stamp, so a node finishing redraws the tab without any polling of els.
@@ -441,7 +459,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       const mtime = (one: string): string => { try { return String(statSync(one).mtimeMs); } catch { return '-'; } };
       const stamp = (): string => [path, `${path}-wal`, runDir, ...watchedRuns.map(runFile)].map(mtime).join('|');
       const screen = (): string => {
-        const db = openTriggerRegistry(stateRoot);
+        const db = openTriggerRegistry(stateRoot, root);
         try {
           const row = listTriggers(db).find((one) => one.graphId === id);
           const width = process.stdout.columns || 100;
@@ -501,7 +519,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         ids = [];
         return rendered.text;
       }
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         const rows = listTriggers(db);
         const outcomes = listOutcomes(db);
@@ -659,7 +677,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const last = lastTriggerTickBeat(stateRoot);
         if (!tickIsStale(last, new Date(at), sec)) {
           // LOOP-RETRY-WAIT-STUCK: never skip a tick as fresh when a live trigger has a due retry-wait row.
-          const checkDb = openTriggerRegistry(stateRoot);
+          const checkDb = openTriggerRegistry(stateRoot, root);
           const dueRetries = (() => { try { return listDueRetryWait(checkDb, new Date(at)).length; } finally { checkDb.close(); } })();
           if (dueRetries === 0) {
             await output({ at, skipped: 'fresh', lastBeat: last, ifStaleSec: sec }, !!opts.json);
@@ -667,11 +685,12 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           }
         }
       }
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         // TRIGGER-TICK-NONBLOCKING: read declarations from the root pinned at tick start (a rail swap mid-tick changes nothing).
-        const anomalies = triggerRegistrationAnomalies(pinRoot(root) ?? root, listTriggers(db));
-        const events = await tickTriggers(db, tickDeps(deps, root, stateRoot), opts.only ? { only: opts.only } : {});
+        const tick = tickDeps(deps, root, stateRoot);
+        const anomalies = triggerRegistrationAnomalies(tick.launcher?.root ?? pinRoot(root) ?? root, listTriggers(db));
+        const events = await tickTriggers(db, tick, opts.only ? { only: opts.only } : {});
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, events, anomalies })}\n`, stateRoot);
         // only a full pass beats `trigger-tick` (a `--only` wake from a loop agent is not the registry tick — the outside clock
         // src/loops/trigger-clock.ts and watchers-check read this beat as «the crontab tick runs»)
@@ -687,8 +706,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--state-root <dir>')
     .action((runId: string, opts: { stateRoot?: string }) => handle(async () => {
       enterMailDoor('trigger-tick');
-      const { stateRoot } = roots(opts);
-      const db = openTriggerRegistry(stateRoot);
+      const { root, stateRoot } = roots(opts);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         const result = await runLaunchChild(db, runId, stateRoot);
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), runLaunch: runId, ...result })}\n`, stateRoot);
@@ -710,7 +729,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       }
       const ledger = triggerEventLedgerPath(stateRoot);
       const row = appendTriggerEvent(ledger, topic, fields, now);
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         const { triggersForEvent, expandTemplate } = await import('./trigger-registry.js');
         const expand = (text: string) => expandTemplate(text, { stateRoot, seatState: seatStateRoot() }, now.toISOString());
@@ -744,7 +763,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--reason <text>').option('--state-root <dir>').option('--json')
     .action((id: string, opts: { reason?: string; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try {
         const { row, events } = await promoteTrigger(db, id, tickDeps(deps, root, stateRoot), opts.reason);
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: (deps.now?.() ?? new Date()).toISOString(), promote: id, events })}\n`, stateRoot);
@@ -756,7 +775,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .action((id: string, opts: { yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
       if (!opts.yes) { await output({ dryRun: true, id, note: 'Re-enables the legacy path, then sets the trigger back to shadow. Apply with --yes.' }, !!opts.json); return; }
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try { await output(await rollbackTrigger(db, id, tickDeps(deps, root, stateRoot)), !!opts.json); } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
     }));
@@ -765,7 +784,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .action((id: string, opts: { yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
       if (!opts.yes) { await output({ dryRun: true, id, note: 'Sets the trigger to retired (no more ticks). Apply with --yes.' }, !!opts.json); return; }
-      const db = openTriggerRegistry(stateRoot);
+      const db = openTriggerRegistry(stateRoot, root);
       try { await output(retireTrigger(db, id, deps.now?.() ?? new Date()), !!opts.json); } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
     }));
@@ -801,7 +820,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       let crontabText = '';
       try { crontabText = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
       catch { crontabText = ''; }
-      const triggerDb = openTriggerRegistry(stateRoot);
+      const triggerDb = openTriggerRegistry(stateRoot, root);
       const scheduleDb = openSchedulesDb();
       try {
         const inv = inventoryCronSources({
@@ -834,7 +853,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .action((opts: { bundle?: string; id?: string; yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
       const { openSchedulesDb } = await import('../domains/schedule-registry.js');
-      const triggerDb = openTriggerRegistry(stateRoot);
+      const triggerDb = openTriggerRegistry(stateRoot, root);
       const scheduleDb = openSchedulesDb();
       try {
         const inv = inventoryCronSources({
@@ -868,13 +887,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--state-root <dir>')
     .option('--json')
     .action((graphId: string, opts: { yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
-      const { stateRoot } = roots(opts);
+      const { root, stateRoot } = roots(opts);
       if (!opts.yes) {
         await output({ dryRun: true, graphId, note: 'Re-enables legacy path first, then demotes trigger to shadow. Apply with --yes.' }, !!opts.json);
         return;
       }
       const { openSchedulesDb } = await import('../domains/schedule-registry.js');
-      const triggerDb = openTriggerRegistry(stateRoot);
+      const triggerDb = openTriggerRegistry(stateRoot, root);
       const scheduleDb = openSchedulesDb();
       try {
         const receipt = await rollbackCronPort({ stateRoot, triggerDb, scheduleDb, graphId, now: deps.now });

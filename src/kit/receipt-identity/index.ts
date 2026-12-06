@@ -34,6 +34,9 @@ export interface ReceiptIdentityPolicy {
   readonly ownChangeLinesEqual: boolean;
   /** The main ref the merge-base is taken against. */
   readonly mainRef: string;
+  /** RECEIPT-IDENTITY-NO-MERGE-BASE: a shallow repo whose main history is cut is deepened back this many days (one fetch) before a
+   *  head is called unmeasured. */
+  readonly shallowDeepenDays: number;
   /** Which receipt kinds carry to a head of equal identity. */
   readonly carry: Readonly<Record<ReceiptKind, boolean>>;
 }
@@ -49,6 +52,7 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
   if (p.key !== 'patch-id') throw new Error('receipt identity policy: identity.key must be patch-id');
   for (const k of ['whitespace_counts', 'own_change_lines_equal'] as const) if (typeof p[k] !== 'boolean') throw new Error(`receipt identity policy: identity.${k} must be true/false`);
   if (typeof p.main_ref !== 'string' || !p.main_ref.trim()) throw new Error('receipt identity policy: identity.main_ref missing');
+  if (typeof p.shallow_deepen_days !== 'number' || !Number.isInteger(p.shallow_deepen_days) || p.shallow_deepen_days < 1) throw new Error('receipt identity policy: identity.shallow_deepen_days must be a positive integer');
   const c = p.carry;
   if (!isObj(c)) throw new Error('receipt identity policy: identity.carry missing');
   const carry = {} as Record<ReceiptKind, boolean>;
@@ -57,7 +61,7 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
     if (typeof v !== 'boolean') throw new Error(`receipt identity policy: identity.carry.${k.replace('-', '_')} must be true/false`);
     carry[k] = v;
   }
-  return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, carry };
+  return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry };
 }
 
 let cache: { path: string; mtimeMs: number; policy: ReceiptIdentityPolicy } | null = null;
@@ -92,7 +96,7 @@ export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy
     if (!m) return { ok: false, reason: `${policy.mainRef} unreadable` };
     const mb = git(['merge-base', m, h]);
     const mergeBase = mb.stdout.trim().toLowerCase();
-    if (mb.status !== 0 || !SHA40.test(mergeBase)) return { ok: false, reason: 'no merge-base with main' };
+    if (mb.status !== 0 || !SHA40.test(mergeBase)) return { ok: false, reason: NO_MERGE_BASE };
     return { ok: true, head: h, mergeBase };
   } catch (e) {
     return { ok: false, reason: `identity error: ${String(e).slice(0, 120)}` };
@@ -126,8 +130,33 @@ export function identityAt(git: GitRun, h: string, mergeBase: string, policy: Re
   }
 }
 
+export const NO_MERGE_BASE = 'no merge-base with main';
+
+/**
+ * RECEIPT-IDENTITY-NO-MERGE-BASE (12-06: 1,551 `receipt.unmeasured` «old: no merge-base with main» in 8 h on 35 PRs — the HQ land
+ * repo is a shallow partial clone whose main history starts 12-05 11:50, so every head branched before that had no merge-base →
+ * the receipt was voided → re-pregate / re-review). Deepen main back `shallowDeepenDays` with ONE fetch, only when the repo is
+ * shallow, `mainRef` is a remote ref, and `head` itself is inside that window (an older head would not be helped — no refetch loop).
+ */
+export function deepenShallowMain(git: GitRun, head: string, policy: ReceiptIdentityPolicy, now = Date.now()): { deepened: boolean; attempted: boolean; reason: string } {
+  try {
+    if (git(['rev-parse', '--is-shallow-repository']).stdout.trim() !== 'true') return { deepened: false, attempted: false, reason: 'not shallow' };
+    const m = /^([^/]+)\/(.+)$/u.exec(policy.mainRef);
+    if (!m || git(['remote', 'get-url', m[1]!]).status !== 0) return { deepened: false, attempted: false, reason: `${policy.mainRef} is not a remote ref` };
+    const sinceMs = now - policy.shallowDeepenDays * 86_400_000;
+    const ct = Number(git(['log', '-1', '--format=%ct', head]).stdout.trim()) * 1000;
+    if (!Number.isFinite(ct) || ct <= 0) return { deepened: false, attempted: false, reason: `head ${head.slice(0, 12)} date unreadable` };
+    if (ct < sinceMs) return { deepened: false, attempted: false, reason: `head older than identity.shallow_deepen_days (${policy.shallowDeepenDays})` };
+    const since = new Date(sinceMs).toISOString().slice(0, 10);
+    const f = git(['fetch', '-q', `--shallow-since=${since}`, m[1]!, `+refs/heads/${m[2]!}:refs/remotes/${m[1]!}/${m[2]!}`]);
+    return f.status === 0 ? { deepened: true, attempted: true, reason: `deepened ${policy.mainRef} since ${since}` } : { deepened: false, attempted: true, reason: `deepen failed (${(f.stderr || `rc ${f.status}`).trim().slice(0, 120)})` };
+  } catch (e) {
+    return { deepened: false, attempted: false, reason: `deepen error: ${String(e).slice(0, 120)}` };
+  }
+}
+
 export type IdentityMatch =
-  | { readonly same: true; readonly via: 'same-head' | 'patch-id' | 'own-change-lines'; readonly patchId: string }
+  | { readonly same: true; readonly via: 'same-head' | 'patch-id' | 'own-change-lines' | 'recorded-patch-id'; readonly patchId: string }
   | { readonly same: false; readonly unmeasured: boolean; readonly reason: string };
 
 /** Do `oldHead` and `newHead` carry the same PR-own change? Unreadable = not the same (`unmeasured: true`). */
@@ -140,13 +169,19 @@ export function compareIdentity(a: OwnIdentity, b: OwnIdentity, policy: ReceiptI
   return { same: false, unmeasured: false, reason: 'PR-own diff changed' };
 }
 
+/** A patch-id a receipt recorded at write time (whitespaceCounts = it was taken with `--verbatim`). */
+export interface RecordedPatchId { readonly patchId: string; readonly whitespaceCounts: boolean }
+
 export interface ReceiptIdentity {
   /** Memoized identity of a head (heads are immutable; main only matters through the merge-base, which a head fixes). */
   of(head: string): OwnIdentity;
   /** Memoized comparison; an unmeasured side is reported once through `onUnmeasured`. */
   same(oldHead: string, newHead: string): IdentityMatch;
-  /** Does a receipt of `kind` measured on `oldHead` stand for `newHead`? (policy carry switch ⊕ identity) */
-  carries(kind: ReceiptKind, oldHead: string, newHead: string): IdentityMatch;
+  /** Does a receipt of `kind` measured on `oldHead` stand for `newHead`? (policy carry switch ⊕ identity) · `recorded` = the patch-id
+   *  the receipt recorded when it was written ⊕ its whitespace mode (pregate `patchId` = `--stable` → whitespaceCounts false): it
+   *  decides when `oldHead` cannot be measured here (equal → carried · different → changed) — only when its mode is the policy's
+   *  (a whitespace-blind record never stands for a whitespace-counting identity: fail closed). */
+  carries(kind: ReceiptKind, oldHead: string, newHead: string, recorded?: RecordedPatchId): IdentityMatch;
 }
 
 /**
@@ -162,6 +197,7 @@ export function createReceiptIdentity(o: {
 }): ReceiptIdentity {
   const ids = new Map<string, OwnIdentity>();
   const failed = new Map<string, { at: number; id: OwnIdentity }>();
+  let deepenTried = false;
   const reported = new Set<string>();
   const of = (head: string): OwnIdentity => {
     const h = head.toLowerCase();
@@ -174,7 +210,14 @@ export function createReceiptIdentity(o: {
     try { o.ensure?.(h); } catch { /* the read below reports the missing head */ }
     // The identity is cached on everything it is computed from: the head ⊕ its merge-base with main (re-read every call, one
     // git call — a moved main that moves the merge-base re-measures) ⊕ the whitespace knob.
-    const b = ownBase(o.git, h, policy);
+    let b = ownBase(o.git, h, policy);
+    // RECEIPT-IDENTITY-NO-MERGE-BASE: a cut shallow main is deepened once per process, then the merge-base is read again.
+    // Only an actual fetch attempt spends the one try: an ineligible head (outside the window) never blocks a later eligible one.
+    if (!b.ok && b.reason === NO_MERGE_BASE && !deepenTried) {
+      const d = deepenShallowMain(o.git, h, policy);
+      if (d.attempted) deepenTried = true;
+      if (d.deepened) b = ownBase(o.git, h, policy);
+    }
     const k = b.ok ? `${b.head}\0${b.mergeBase}\0${policy.whitespaceCounts}` : fk;
     const hit = ids.get(k);
     if (hit) return hit;
@@ -192,12 +235,21 @@ export function createReceiptIdentity(o: {
   };
   return {
     of, same,
-    carries(kind, oldHead, newHead) {
+    carries(kind, oldHead, newHead, recorded) {
       if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
       let policy: ReceiptIdentityPolicy;
       try { policy = o.policy(); } catch (e) { return { same: false, unmeasured: true, reason: `policy unreadable: ${String(e).slice(0, 120)}` }; }
       if (!policy.carry[kind]) return { same: false, unmeasured: false, reason: `identity.carry.${kind} off` };
-      return same(oldHead, newHead);
+      const m = same(oldHead, newHead);
+      // The old head cannot be measured here, but the receipt recorded its PR-own patch-id when it was written: judge on that.
+      const rec = recorded?.patchId.toLowerCase();
+      if (m.same || !m.unmeasured || !rec || !SHA40.test(rec) || !m.reason.startsWith('old: ')) return m;
+      if (recorded!.whitespaceCounts !== policy.whitespaceCounts) return m;
+      const cur = of(newHead);
+      if (!cur.ok) return m;
+      return cur.patchId === rec
+        ? { same: true, via: 'recorded-patch-id', patchId: cur.patchId }
+        : { same: false, unmeasured: false, reason: 'PR-own diff changed (recorded patch-id)' };
     },
   };
 }

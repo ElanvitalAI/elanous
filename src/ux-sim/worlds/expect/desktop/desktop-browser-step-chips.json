@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-STEP-CHIPS": {
+      "expect": "green",
+      "reason": "Desktop drawer step chips equal the step receipts across failed, retried, skipped, out-of-order and late receipts.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

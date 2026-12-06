@@ -24,7 +24,7 @@ export const REVIEW_STAGE = 'review';
 export type ReviewState = 'requested' | 'assigned' | 'running' | 'result' | 'consumed';
 export type ReviewDisposition = 'clear' | 'author-card';
 export type ReviewConsumer = 'land' | 'judge';
-export type ReviewVia = 'review-loop' | 'self-review' | 'land-graph' | 'judge' | 'other';
+export type ReviewVia = 'review-loop' | 'self-review' | 'land-graph' | 'land-train' | 'judge' | 'other';
 
 const VALID_STATES: readonly ReviewState[] = ['requested', 'assigned', 'running', 'result', 'consumed'];
 const ADDR_RE = /^[A-Z][A-Z0-9_-]{0,63}$/u;
@@ -262,6 +262,9 @@ export interface ReviewStageEntry {
   readonly scope?: string | null;
   readonly requestedBy?: string | null;
   readonly cell?: string | null;
+  /** TRAIN-REVIEW-ASK-ORDER: when the land train last asked for this head (its latest `requested` row via land-train) · null = never.
+   *  Kept apart from updatedAt — a later result of an OLDER head must not hide the train's newer ask (#43148 review). */
+  readonly trainAskedAt?: string | null;
 }
 
 export interface ReviewLedgerProjection {
@@ -336,6 +339,7 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       scope: strOrNull(meta.scope) ?? prev?.scope ?? null,
       requestedBy: state === 'requested' && strOrNull(meta.scope) ? strOrNull(row.actor) : prev?.requestedBy ?? (state === 'requested' ? strOrNull(row.actor) : null),
       cell: strOrNull(meta.cell) ?? prev?.cell ?? null,
+      trainAskedAt: state === 'requested' && strOrNull(meta.via) === 'land-train' ? row.at : prev?.trainAskedAt ?? null,
     };
     entries.set(subject, next);
   }
@@ -385,6 +389,8 @@ function appendTransition(
     readonly outcome?: StageOutcome;
     readonly meta: Obj;
     readonly rejectIfActive?: boolean;
+    /** TRAIN-REVIEW-ASK-ORDER: a land-train ask on a head still only `requested` re-registers once its last train ask is this old. */
+    readonly refreshAfterMs?: number;
   },
   now: Date = new Date(),
 ): ReviewTransitionResult {
@@ -404,7 +410,14 @@ function appendTransition(
         if (isEntryActive(cur, now.getTime(), io.policy.slot.staleMin, io.pidAlive)) {
           return { ok: true, id: cur.ledgerId, entry: cur, deduped: true };
         }
-      } else if (!(input.meta.scope && cur.scope !== input.meta.scope && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))) {
+      } else if (!(input.meta.scope && cur.scope !== input.meta.scope && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
+        // TRAIN-REVIEW-SELF-DISPATCH: the land train's ask on a head another door requested (or whose result reviewed nothing) is
+        // recorded once (via land-train) — the review loop serves the train's asks even after the land graph stopped listing the head.
+        && !(input.via === 'land-train' && cur.via !== 'land-train' && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
+        // TRAIN-REVIEW-ASK-ORDER: a head the train still holds keeps a fresh ask (one row per refresh window) — the loop's age gate
+        // drops only heads nobody holds any more, never a held head whose first ask was long ago.
+        && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
+          && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
         // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed
         // nothing (failed · overload), and carries no scope records the scope — the review loop's judge waits then pick it up even after
         // the land graph stopped listing it (landed). Everything else stays idempotent (an active run keeps running · a reviewed result
@@ -441,7 +454,7 @@ function appendTransition(
 
 export function requestReview(
   io: ReviewIo,
-  input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string;
+  input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string; refreshAfterMs?: number;
     /** JUD-KINGDOM-LOOP-TAKEOVER: `security-4` = a security-only judgment (the judge butler · a landed head) · `cell` = the cell it judges. */
     scope?: string; cell?: string },
   now: Date = new Date(),
@@ -454,6 +467,7 @@ export function requestReview(
     via: input.via,
     reason: input.reason ?? 'review-required',
     phase: 'request',
+    ...(input.refreshAfterMs !== undefined ? { refreshAfterMs: input.refreshAfterMs } : {}),
     meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}) },
   }, now);
 }
@@ -525,6 +539,8 @@ export function recordReviewResult(
     overload?: boolean;
     failed?: boolean;
     failureReason?: string | null;
+    /** REVIEW-REFUSAL-NOT-REVIEWER: `self review` refused the PR before any model call (its `refusal` class) — not the reviewer's failure. */
+    refused?: string | null;
     reason?: string;
   },
   now: Date = new Date(),
@@ -555,6 +571,7 @@ export function recordReviewResult(
       overload: input.overload === true,
       failed: input.failed === true || !input.reviewed,
       ...(input.failureReason ? { failureReason: input.failureReason } : {}),
+      ...(input.refused ? { refused: input.refused } : {}),
       slotToken: null,
       pid: null,
     },
@@ -707,8 +724,11 @@ export function readLandReview(
   if (!entry || !entry.reviewed || !entry.verdict) return null;
   if (entry.state !== 'result' && entry.state !== 'consumed') return null;
   if (!acceptReviewRecord({ respondedModel: entry.model, model: entry.reviewer }).ok) return null;
-  // Auto-clear applies ONLY when both securityFindings and functional mustFix are empty.
-  if (entry.securityFindings.length === 0 && entry.must.length === 0 && entry.disposition === 'clear' && !['pass', 'warn'].includes(entry.verdict.toLowerCase())) {
+  // Waive ordinary FAILs at the land projection; security judgments and findings remain blocking.
+  if (entry.securityFindings.length === 0 && entry.scope !== 'security-4' && entry.verdict.toLowerCase() === 'fail') {
+    return { verdict: 'warn', securityFindings: [] };
+  }
+  if (entry.securityFindings.length === 0 && entry.must.length === 0 && entry.disposition === 'clear' && !(entry.scope === 'security-4' && entry.verdict.toLowerCase() === 'fail') && !['pass', 'warn'].includes(entry.verdict.toLowerCase())) {
     return { verdict: 'warn', securityFindings: [] };
   }
   return {

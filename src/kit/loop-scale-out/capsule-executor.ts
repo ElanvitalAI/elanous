@@ -67,6 +67,13 @@ export interface CapsuleDoorOutcome {
   readonly receiptSha256?: string;
   readonly verdict?: string;
   readonly reason?: string;
+  /**
+   * CAPSULE-OUTCOME-CLASS (12-06 · 140 judge «red» and ~18 review «fail» verdicts were counted as capsule failures and retried):
+   * judged = the door finished its job and the answer is «no» (pregate RED · a pinned review verdict) — a result, never retried
+   * at this head · infra = the host or a slot refused (no attempt spent) · permanent = the PR is no longer open (parked at once).
+   * Absent on a failure = an ordinary failure (attempt counted).
+   */
+  readonly outcomeClass?: 'judged' | 'infra' | 'permanent';
 }
 
 export interface CapsuleDoorRunnerContext {
@@ -293,7 +300,7 @@ export async function executeLeasedCapsule(opts: ExecuteCapsuleOpts): Promise<Ca
 
   if (!built.ok) {
     const finishedAtMs = nowFn();
-    opts.executor.killCapsule(opts.lease.capsuleId, finishedAtMs, built.reason);
+    opts.executor.failLease(opts.lease, finishedAtMs, built.reason);
     const receipt: CapsuleReceipt = {
       v: 1,
       capsuleId: opts.lease.capsuleId,
@@ -381,9 +388,15 @@ export async function executeLeasedCapsule(opts: ExecuteCapsuleOpts): Promise<Ca
   };
 
   let receipt: CapsuleReceipt;
-  if (!doorOutcome.ok) {
-    opts.executor.killCapsule(opts.lease.capsuleId, finishedAtMs, doorOutcome.reason ?? 'remote-door-failed');
-    receipt = { ...baseReceipt, committed: false, signed: false, commitReason: 'door-failed' };
+  if (!doorOutcome.ok && doorOutcome.outcomeClass === 'judged') {
+    // CAPSULE-OUTCOME-CLASS: a judged «no» is this head's result — the shard commits (never re-run at this head), nothing is signed
+    const commitRes = opts.executor.commitLease(opts.lease, finishedAtMs);
+    receipt = { ...baseReceipt, committed: commitRes.ok, signed: false, commitReason: commitRes.ok ? 'judged' : commitRes.reason };
+  } else if (!doorOutcome.ok) {
+    // SCALE-POISON-PARK: a door that answered «failed» gives the slot back now and the item goes behind a back-off (never the front)
+    const cls = doorOutcome.outcomeClass === 'infra' || doorOutcome.outcomeClass === 'permanent' ? doorOutcome.outcomeClass : 'failed';
+    opts.executor.failLease(opts.lease, finishedAtMs, (doorOutcome.summary || doorOutcome.reason || 'remote-door-failed').slice(0, 200), cls);
+    receipt = { ...baseReceipt, committed: false, signed: false, commitReason: cls === 'failed' ? 'door-failed' : `door-${cls}` };
   } else {
     let signed = false;
     const commitRes: CommitResult = opts.executor.commitLease(opts.lease, finishedAtMs, (leased) => {
@@ -461,6 +474,7 @@ export async function executeLeasedCapsules(opts: ExecuteBatchOpts): Promise<Cap
   for (const r of receipts) {
     renewals += r.renewals;
     if (r.signed) signed += 1;
+    else if (r.commitReason === 'judged') continue; // a result, not a failure (CAPSULE-OUTCOME-CLASS)
     else if (r.doorOutcome.ok && !r.committed) fenced += 1;
     else failed += 1;
   }
@@ -489,7 +503,44 @@ export function readCapsuleReceipts(ledgerPath: string, limit = 200): CapsuleRec
 }
 
 /** Live remote door runner — invokes the existing CLI / RES pregate binary without introducing any new remote runner. */
-export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number; readonly cwd?: string; readonly env?: Readonly<Record<string, string>> } = {}): CapsuleDoorRunner {
+/**
+ * CAPSULE-OUTCOME-CLASS — the class of a failed door from its own structured output (no new pattern list): a pregate door's last
+ * JSON line through the fleet conductor's `pregateVerdict` (red → judged · merged/closed → permanent · requeue/timeout → infra), a
+ * review door's pinned result JSON (reviewed ⊕ same PR@head ⊕ a verdict ⊕ no error → judged), and the fleet conductor's
+ * `infra_failure` patterns (graphs/policies/fleet-conductor.yaml · `infraFailureOf`) for the rest. null policy → only the review rule.
+ */
+export function classifyDoorFailure(input: {
+  readonly kind: ScaleWorkKind; readonly door: CapsuleDoorKind; readonly exitCode: number; readonly stdout: string; readonly tail: string;
+  readonly review: Record<string, unknown> | null; readonly pr?: number; readonly head: string;
+}, policy: import('../fleet-conductor/index.js').FleetConductorPolicy | null): CapsuleDoorOutcome['outcomeClass'] {
+  if (input.kind === 'security-review') {
+    const r = input.review;
+    if (r && r.reviewed === true && String(r.pr) === String(input.pr) && r.headCommit === input.head && typeof r.verdict === 'string' && r.verdict && r.error === undefined) return 'judged';
+  }
+  if (!policy) return undefined;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fc = require('../fleet-conductor/index.js') as typeof import('../fleet-conductor/index.js');
+  if (input.door === 'land-graph-pregate' && typeof input.pr === 'number') {
+    const last = input.stdout.split('\n').map((l) => l.trim()).filter(Boolean).reverse().find((l) => l.includes('{') || /PREGATE_PR_NOT_OPEN/u.test(l)) ?? '';
+    const notOpenLine = input.tail.split('\n').find((l) => policy.pregate.notOpen.test(l));
+    const v = fc.pregateVerdict(input.exitCode, notOpenLine ?? last, policy).verdict;
+    if (v === 'red') return 'judged';
+    if (v === 'merged' || v === 'closed') return 'permanent';
+    if (v === 'requeue' || v === 'timeout') return 'infra';
+  }
+  return fc.infraFailureOf(input.tail, policy) ? 'infra' : undefined;
+}
+
+/** The fleet conductor's policy (graphs/policies/fleet-conductor.yaml) · null = unreadable (fail-open: ordinary failures). */
+export function liveFleetPolicy(): import('../fleet-conductor/index.js').FleetConductorPolicy | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const g = require('../fleet-conductor/graph-nodes.js') as typeof import('../fleet-conductor/graph-nodes.js');
+    return g.loadFleetConductorPolicy();
+  } catch { return null; }
+}
+
+export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number; readonly cwd?: string; readonly env?: Readonly<Record<string, string>>; readonly fleetPolicy?: import('../fleet-conductor/index.js').FleetConductorPolicy | null } = {}): CapsuleDoorRunner {
   const timeoutMs = opts.timeoutMs ?? 10 * minuteMs;
   return {
     run({ invocation, lease, signal }) {
@@ -532,8 +583,8 @@ export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number;
           const shaMatch = /"receiptSha256"\s*:\s*"([0-9a-f]{12,64})"/u.exec(tail);
           const verdictMatch = /"verdict"\s*:\s*"([^"]+)"/u.exec(tail);
           let reviewValid = true;
+          let review: Record<string, unknown> | null = null;
           if (lease.item.kind === 'security-review') {
-            let review: Record<string, unknown> | null = null;
             for (const line of stdout.split('\n').reverse()) {
               try {
                 const parsed: unknown = JSON.parse(line);
@@ -542,8 +593,12 @@ export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number;
             }
             reviewValid = review?.reviewed === true && String(review.pr) === String(lease.item.pr) && review.headCommit === lease.item.head;
           }
+          const ok = exitCode === 0 && reviewValid;
+          const outcomeClass = ok ? undefined : classifyDoorFailure({ kind: lease.item.kind, door: invocation.door, exitCode, stdout, tail, review,
+            ...(lease.item.pr !== undefined ? { pr: lease.item.pr } : {}), head: lease.item.head }, opts.fleetPolicy ?? null);
           finish({
-            ok: exitCode === 0 && reviewValid,
+            ok,
+            ...(outcomeClass ? { outcomeClass } : {}),
             exitCode,
             summary: tail.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300) || `exit ${exitCode}`,
             ...(receiptMatch?.[1] ? { receiptPath: receiptMatch[1] } : {}),

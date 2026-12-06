@@ -1,7 +1,7 @@
 // DESKTOP-CHAT-RICH-WIDGETS — the sheet reader and the image viewer links. Literal expectations.
 import { describe, expect, test } from 'bun:test';
 import {
-  cellNumber, imageFileName, mcpResultSheets, openInBrowserHref, parseDelimited, sheetFromText, sheetSourceOfLanguage,
+  cellNumber, chartPlan, compactNumber, editSheet, filterOrder, imageFileName, mcpResultSheets, niceTicks, sortOrder, openInBrowserHref, parseDelimited, sheetFromText, sheetSourceOfLanguage,
   sheetToCsv, sheetToTsv, sortRows,
 } from './rich-widgets';
 
@@ -91,5 +91,71 @@ describe('image viewer links', () => {
     expect(imageFileName('https://cdn.example.com/a/render%201.webp?x=1', 'image/webp', 0)).toBe('render 1.webp');
     expect(imageFileName('data:image/jpeg;base64,AAAA', 'image/jpeg', 2)).toBe('elanous-image-3.jpg');
     expect(imageFileName('https://example.com/view', 'image/png', 0)).toBe('elanous-image-1.png');
+  });
+});
+
+describe('sheet round 2: search · edit · chart', () => {
+  test('search: every word, all columns or one; indices keep the original rows', () => {
+    const s = sheetFromText(QUOTE, 'csv', 'quote.csv')!;
+    expect(filterOrder(s, '', null)).toEqual([0, 1, 2]);
+    expect(filterOrder(s, 'LAMP', null)).toEqual([2]);
+    expect(filterOrder(s, '600', null)).toEqual([1]);
+    expect(filterOrder(s, '600', 0)).toEqual([]);
+    expect(filterOrder(s, 'brass lamp', 0)).toEqual([2]);
+    expect(sortOrder(s, [0, 2], 3, 'asc')).toEqual([2, 0]);
+  });
+
+  test('edit a cell: the totals check re-runs; editing the totals row itself', () => {
+    const s = sheetFromText(QUOTE, 'csv', 'quote.csv')!;
+    const wrong = editSheet(s, 1, 3, '700');
+    expect(wrong.rows[1]).toEqual(['Chair', '4', '150', '700']);
+    expect(wrong.sums[3]).toBe(3185.5);
+    expect(wrong.totalsMismatch).toEqual([false, false, false, true]);
+    expect(s.rows[1]![3]).toBe('600');
+    const fixed = editSheet(wrong, -1, 3, '3185.5');
+    expect(fixed.totals).toEqual(['Total', '7', '', '3185.5']);
+    expect(fixed.totalsMismatch).toEqual([false, false, false, false]);
+    expect(editSheet(s, 0, 1, 'two').columns[1]).toEqual({ name: 'Qty', type: 'text' });
+  });
+
+  test('a totals row that cannot be checked is never «matches»', () => {
+    const s = sheetFromText(QUOTE, 'csv', 'quote.csv')!;
+    expect(s.totalsChecked).toBe(2);
+    const words = editSheet(s, -1, 3, 'see below');
+    expect([words.totalsMismatch[3], words.totalsChecked]).toEqual([true, 1]);
+    const noNumbers = sheetFromText('Item,Amount\nA,ten\nB,twenty\nTotal,30\n', 'csv')!;
+    expect([noNumbers.columns[1]!.type, noNumbers.totalsMismatch, noNumbers.totalsChecked, noNumbers.totalsUnchecked]).toEqual(['text', [false, false], 0, [1]]);
+    const partly = editSheet(s, 0, 1, 'two');
+    expect([partly.columns[1]!.type, partly.totalsChecked, partly.totalsUnchecked, partly.totalsMismatch]).toEqual(['text', 1, [1], [false, false, false, false]]);
+  });
+
+  test('a filtered export leaves the totals row out', () => {
+    const s = sheetFromText(QUOTE, 'csv', 'quote.csv')!;
+    const kept = filterOrder(s, 'desk', null).map((i) => s.rows[i]!);
+    expect(sheetToTsv(s, kept, false)).toBe('Item\tQty\tUnit price\tAmount\nDesk\t2\t1,200\t2400');
+    expect(sheetToCsv(s, kept, false)).toBe('\uFEFFItem,Qty,Unit price,Amount\r\nDesk,2,"1,200",2400');
+  });
+
+  test('chart plan: labelled rows → bars; a date column → a line in date order; non-numbers counted', () => {
+    const s = sheetFromText(QUOTE, 'csv', 'quote.csv')!;
+    expect(chartPlan(s, s.rows, 3)).toEqual({
+      kind: 'bar', valueColumn: 3, labelColumn: 0, skipped: 0, cut: false,
+      points: [{ label: 'Desk', value: 2400 }, { label: 'Chair', value: 600 }, { label: 'Lamp, brass', value: 85.5 }],
+    });
+    expect(chartPlan(s, s.rows, 0)).toBe(null);
+    const t = sheetFromText('Day,Visits\n2026-12-03,5\n2026-12-01,3\n2026-12-02,\n', 'csv')!;
+    expect(chartPlan(t, t.rows, 1)).toEqual({
+      kind: 'line', valueColumn: 1, labelColumn: 0, skipped: 1, cut: false,
+      points: [{ label: '2026-12-01', value: 3 }, { label: '2026-12-03', value: 5 }],
+    });
+  });
+
+  test('clean ticks and axis numbers', () => {
+    expect(niceTicks(85.5, 2400)).toEqual([0, 1000, 2000, 3000]);
+    expect(niceTicks(3, 5)).toEqual([0, 2, 4, 6]);
+    expect(niceTicks(-30, 70)).toEqual([-50, -25, 0, 25, 50, 75]);
+    expect(compactNumber(2400)).toBe('2,400');
+    expect(compactNumber(12500)).toBe('12.5K');
+    expect(compactNumber(3_400_000)).toBe('3.4M');
   });
 });

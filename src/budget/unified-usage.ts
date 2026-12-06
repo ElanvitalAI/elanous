@@ -7,7 +7,7 @@
 // (credits axis) + 7-day window (subscription axis), from the OAuth usage endpoint.
 // Gemini is intentionally out of this landing.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { decodeJWTPayload } from '../oauth/jwt.js';
@@ -55,6 +55,8 @@ export interface UnifiedUsageDeps {
   readonly listCodexAccounts?: () => readonly { readonly name: string; readonly storeKey: string }[];
   /** GUARDIAN-STATE-STALE-CREDITS test seam — the per-home quota signals of a codex row (absent with an injected fetcher = none). */
   readonly codexHomeSignals?: (home: string | undefined) => readonly CodexHomeSignal[];
+  /** Test seam — does the stored CODEX_HOME still exist? (default: the filesystem) */
+  readonly codexHomeExists?: (home: string) => boolean;
   /** Test seam — same injection convention as listCodexAccounts. */
   readonly resolveGrokCredential?: () => unknown;
   readonly loadCodexHome?: (storeKey: string) => string | undefined;
@@ -396,8 +398,30 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
   const nowMs = (deps.now ?? Date.now)();
 
   const rows: AccountUsageRow[] = [];
+  // an injected fetcher (tests) never reads the host — fake homes are not «stale»
+  const homeExists = deps.codexHomeExists ?? (deps.fetchCodex ? () => true : existsSync);
   for (const account of accounts) {
-    const home = loadHome(account.storeKey);
+    const storedHome = loadHome(account.storeKey);
+    // ⛔⭐ CODEX-DEFAULT-TEST-LEAK (12-06): a stored home that no longer exists made `codex app-server` exit 1 —
+    //   the row said only «exited (code=1)» and rotation skipped the account. The default account's home has a rule
+    //   (CODEX_HOME || ~/.codex), so a vanished stored home falls back to it; a named account says what is wrong.
+    const staleHome = storedHome !== undefined && !homeExists(storedHome);
+    if (staleHome) {
+      debug.log('budget.usage', 'codex-stale-home', { account: account.name, home: storedHome, fallback: account.name === 'default' ? 'default-rule' : 'none' }, { level: 'warn' });
+    }
+    if (staleHome && account.name !== 'default') {
+      rows.push({
+        provider: 'codex',
+        accountName: account.name,
+        accountCount,
+        soleAccount,
+        credits: { status: 'error', detail: `codexHome missing: ${storedHome} — re-import: elanous provider codex account import ${account.name} --home <home>` },
+        subscription: { status: 'unavailable', reason: 'query-does-not-supply' },
+        resetCredits: { status: 'unavailable', detail: 'codexHome missing' },
+      });
+      continue;
+    }
+    const home = staleHome ? undefined : storedHome;
     // the default account's home is ~/.codex (or CODEX_HOME) on a live read only — an injected fetcher (tests) never reads the host's
     const token = codexTokenAxis(home ?? (account.name === 'default' && !deps.fetchCodex ? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')) : undefined), deps.readCodexAuth);
     const resetCreditsPromise = collectResetCreditExpiry(listResetCredits, home, warningWindowMs, nowMs)

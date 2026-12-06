@@ -119,10 +119,10 @@ describe('Claude ACP subscription authentication', () => {
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']);
     const before = Object.fromEntries(billingKeys.map(key => [key, process.env[key]]));
     const secret = 'billing-secret-should-never-be-logged';
-    const calls: Array<{ command: string; env: NodeJS.ProcessEnv }> = [];
+    const calls: Array<{ command: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
     const events: Array<{ category: string; event: string; data: unknown }> = [];
-    const spawnChild = ((command: string, _args: readonly string[], options: SpawnOptions) => {
-      calls.push({ command, env: { ...options.env } });
+    const spawnChild = ((command: string, args: readonly string[], options: SpawnOptions) => {
+      calls.push({ command, args: [...args], env: { ...options.env } });
       return spawn(process.execPath, ['-e', peer], { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     }) as typeof spawn;
     for (const key of billingKeys) process.env[key] = secret;
@@ -134,7 +134,8 @@ describe('Claude ACP subscription authentication', () => {
       await agent.start();
       expect(await agent.newSession()).toBe('logged-in-session');
       expect(calls).toHaveLength(1);
-      expect(calls[0]!.command).toContain('claude');
+      expect(calls[0]!.command).toBe(process.execPath);
+      expect(calls[0]!.args[0]).toContain('claude-agent-acp');
       for (const key of billingKeys) expect(calls[0]!.env).not.toHaveProperty(key);
       expect(events.filter(entry => entry.category === 'acp.claude' && entry.event === 'auth-source'))
         .toEqual([{ category: 'acp.claude', event: 'auth-source',

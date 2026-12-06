@@ -28,7 +28,7 @@ export function probeDirty(cwd: string, timeoutMs = 5_000): DirtyCount {
 }
 
 /** Run git without blocking the caller's event loop; null on failure. */
-function execGit(cwd: string, args: string[], timeoutMs: number, maxBuffer: number): Promise<string | null> {
+export function execGit(cwd: string, args: string[], timeoutMs: number, maxBuffer: number): Promise<string | null> {
   return new Promise((resolveOut) => {
     try {
       execFile('git', args, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer }, (error, stdout) => {

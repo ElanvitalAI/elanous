@@ -1,0 +1,136 @@
+// HQ-ACP-RELAY (대표 12-06 13:1x «HQ 경유 ACP 가 스팟을 넓히는 핵심») — the relay's policy: `hq_relay` in graphs/policies/llm/mix.yaml.
+// 🔗 내부 문서 `WORKER-UNIFY` §20.
+//
+// One shape for every backend (대표 13:0x «claude · codex · agy · grok 모두 ACP 채널로»): a backend = a catalog route name (the model
+// ref is derived — no model id literal here) ⊕ the payer whose window it burns ⊕ how many relayed turns may run at once. No backend
+// has code of its own: the HQ side resolves the ref through the same `getProvider` every eln turn uses, so claude (claude-agent-acp
+// v2) · agy (agy acp v1 + shim) · codex (HQ's codex subscription · the HQ account rotation) · grok (native subscription) are all
+// «a provider HQ already runs», and the relay is the session layer above them.
+//
+// Never throws: a missing block = relay off (`enabled: false`), a bad key = an error line naming the file and key.
+import { readFileSync } from 'node:fs';
+import { parseDocument } from 'yaml';
+
+export interface RelayBackend {
+  readonly id: string;
+  /** catalog route name (graphs/policies/llm/catalog.yaml) — the model ref is derived from it */
+  readonly route: string;
+  /** mix.yaml payer whose window this backend burns (pace factor 0 = at cap → refused, the capsule moves on) */
+  readonly payer: string;
+  /** relayed turns at once on this backend (HQ's own seats never pass through the relay — this cap is the spot share) */
+  readonly maxSessions: number;
+  readonly enabled: boolean;
+}
+
+export interface RelayPolicy {
+  readonly enabled: boolean;
+  /** the order a spot capsule asks backends in (the first enabled one is its brain; the next one is tried when that is refused) */
+  readonly order: readonly string[];
+  readonly backends: Readonly<Record<string, RelayBackend>>;
+  /** how long a turn waits for a slot before the relay answers «saturated» (the capsule then falls back) */
+  readonly queueWaitSec: number;
+  /** one relayed turn's upper bound — past it the HQ session is cancelled and the capsule falls back */
+  readonly turnTimeoutSec: number;
+  /** how long a turn parked on a tool call waits for the capsule's result — a preempted capsule never leaves a session on HQ longer */
+  readonly toolResultWaitSec: number;
+  /** a backend that answered 429 / quota is not offered for this long */
+  readonly cooldownSec: number;
+  /** relayed turns one capsule may hold at once (fairness between capsules) */
+  readonly perCapsuleMax: number;
+  readonly listenPort: number;
+  /** one relayed request body's upper bound (the whole conversation travels each turn) */
+  readonly maxRequestBytes: number;
+  /** the provider the capsule falls back to (the existing spot brain · its key arrives by `eln secret lease`) */
+  readonly fallbackProvider: string;
+}
+
+export const RELAY_OFF: RelayPolicy = Object.freeze({
+  enabled: false, order: [], backends: {}, queueWaitSec: 60, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
+  perCapsuleMax: 1, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, fallbackProvider: 'openrouter',
+});
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const ID = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** Parse the `hq_relay` block of mix.yaml (the whole document is passed). */
+export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: RelayPolicy; errors: string[] } {
+  const errors: string[] = [];
+  const raw = isObj(doc) ? doc.hq_relay : undefined;
+  if (raw === undefined) return { policy: RELAY_OFF, errors };
+  if (!isObj(raw)) return { policy: RELAY_OFF, errors: [`${file} hq_relay: a mapping`] };
+  const n = (k: string, d: number, min: number): number => {
+    const v = raw[k];
+    if (v === undefined) return d;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min) { errors.push(`${file} hq_relay.${k}: a number ≥ ${min}`); return d; }
+    return v;
+  };
+  const backends: Record<string, RelayBackend> = {};
+  if (!isObj(raw.backends)) errors.push(`${file} hq_relay.backends: a mapping of backend id → { route, payer, max_sessions }`);
+  else for (const [id, b] of Object.entries(raw.backends)) {
+    if (!ID.test(id) || !isObj(b)) { errors.push(`${file} hq_relay.backends.${id}: an id [a-z0-9-] with a mapping`); continue; }
+    const route = typeof b.route === 'string' && b.route.trim() ? b.route.trim() : null;
+    const payer = typeof b.payer === 'string' && b.payer.trim() ? b.payer.trim() : null;
+    const max = typeof b.max_sessions === 'number' && Number.isInteger(b.max_sessions) && b.max_sessions >= 0 ? b.max_sessions : null;
+    if (!route) errors.push(`${file} hq_relay.backends.${id}.route: a catalog route name`);
+    if (!payer) errors.push(`${file} hq_relay.backends.${id}.payer: a mix.yaml payer`);
+    if (max === null) errors.push(`${file} hq_relay.backends.${id}.max_sessions: an integer ≥ 0`);
+    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0 };
+  }
+  const order = Array.isArray(raw.order) ? raw.order.filter((x): x is string => typeof x === 'string') : Object.keys(backends);
+  for (const id of order) if (!backends[id]) errors.push(`${file} hq_relay.order: «${id}» is not a declared backend`);
+  const fallbackProvider = typeof raw.fallback_provider === 'string' && raw.fallback_provider.trim() ? raw.fallback_provider.trim() : RELAY_OFF.fallbackProvider;
+  const policy: RelayPolicy = {
+    enabled: raw.enabled !== false,
+    order: order.filter(id => backends[id]),
+    backends,
+    queueWaitSec: n('queue_wait_sec', RELAY_OFF.queueWaitSec, 0),
+    turnTimeoutSec: n('turn_timeout_sec', RELAY_OFF.turnTimeoutSec, 10),
+    toolResultWaitSec: n('tool_result_wait_sec', RELAY_OFF.toolResultWaitSec, 10),
+    cooldownSec: n('cooldown_sec', RELAY_OFF.cooldownSec, 0),
+    perCapsuleMax: n('per_capsule_max', RELAY_OFF.perCapsuleMax, 1),
+    listenPort: n('listen_port', RELAY_OFF.listenPort, 1),
+    maxRequestBytes: Math.round(n('max_request_mb', RELAY_OFF.maxRequestBytes / (1024 * 1024), 0.1) * 1024 * 1024),
+    fallbackProvider,
+  };
+  return { policy, errors };
+}
+
+/** The relay policy from a mix.yaml path (never throws · unreadable = off with the reason). */
+export function loadRelayPolicy(path: string): { policy: RelayPolicy; errors: string[] } {
+  try {
+    const doc = parseDocument(readFileSync(path, 'utf8'), { uniqueKeys: true });
+    if (doc.errors.length) return { policy: RELAY_OFF, errors: [`${path}: ${doc.errors.map(e => e.message).join('; ').slice(0, 200)}`] };
+    return parseRelayPolicy(doc.toJS(), path);
+  } catch (e) { return { policy: RELAY_OFF, errors: [`${path}: ${String(e).slice(0, 160)}`] }; }
+}
+
+/** The relay policy of the live LLM pack (graphs/policies/llm/mix.yaml or the installed pack). */
+export function liveRelayPolicy(): { policy: RelayPolicy; errors: string[] } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+  return loadRelayPolicy(llmMixPath());
+}
+
+/** Route → the model ref the HQ turn runs (an ACP route = `<cli>:<model id>` · any other = the model id). Pure over a route row. */
+export function relayRefOf(route: { provider: string; channel: string; modelId: string }): string {
+  return route.channel === 'acp' ? `${route.provider}:${route.modelId}` : route.modelId;
+}
+
+/** The relayed model ref of a backend through the live catalog · null when the route is unknown (named, never invented). */
+export function liveRelayRef(backend: RelayBackend): { ref: string | null; provider: string | null; why: string } {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { catalogRoute } = require('../../kit/resource-facts/llm-catalog.js') as typeof import('../../kit/resource-facts/llm-catalog.js');
+    const route = catalogRoute(backend.route);
+    return { ref: relayRefOf(route), provider: route.provider, why: `route ${backend.route}` };
+  } catch (e) { return { ref: null, provider: null, why: `route ${backend.route}: ${String((e as Error)?.message ?? e).slice(0, 160)}` }; }
+}
+
+/** The capsule-side model ref for «brain = <backend> via HQ»: `hq:<backend id>`. The capsule never names a model — HQ's policy does. */
+export const HQ_RELAY_REF_PREFIX = 'hq:';
+export function parseHqRelayRef(model: string | undefined): { backend: string } | null {
+  if (typeof model !== 'string' || !model.startsWith(HQ_RELAY_REF_PREFIX)) return null;
+  const backend = model.slice(HQ_RELAY_REF_PREFIX.length).trim();
+  return ID.test(backend) ? { backend } : null;
+}

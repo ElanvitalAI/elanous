@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REFUSAL-TOPN": {
+      "expect": "green",
+      "reason": "Three synthetic timeout patterns have their own owner and action in the train ledger.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

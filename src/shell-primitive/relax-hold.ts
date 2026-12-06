@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isGuardianDisabled } from '../ask-user-question/guardian.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { massKillTrap } from './mass-kill-trap.js';
 
 export type RelaxHoldClass = 'destructive' | 'secret' | 'exposure' | 'guardian-off' | 'member-mail' | 'empty';
 export interface RelaxHold { readonly class: RelaxHoldClass; readonly reason: string }
@@ -426,5 +427,9 @@ export function relaxHold(argv: readonly string[], cwd: string = process.cwd()):
   if (!argv[0]) return { class: 'empty', reason: 'empty argv' };
   // With the guardian switched off the operator asked for no automatic judgement: keep the grant.
   if (isGuardianDisabled()) return { class: 'guardian-off', reason: 'guardian disabled' };
+  // MASS-KILL-TRAP (12-06 15:15): a pattern kill that reaches els pane holders / server / nexus is mass destruction — judged on
+  // the whole command (pipes such as `pgrep … | xargs kill`, shell bodies and wrappers included), same detector as the Bash tool.
+  const trap = massKillTrap(argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' '));
+  if (trap) return { class: 'destructive', reason: `mass kill: ${trap.reason}` };
   return holdFor(argv, cwd, 0);
 }

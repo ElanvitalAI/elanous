@@ -1,3 +1,5 @@
+import { POPUP_WS } from './popup-workspace.js';
+import type { PopupTerminalRequest } from './popup-terminal.js';
 // els host HTTP — the window a federated els reaches this host through (`els serve --http <addr:port>`). It runs
 // inside the one owner process and answers from the owner's journal in memory (never from the file):
 //   GET /els/ls                        → { host, panes }
@@ -14,8 +16,10 @@ import { readFileSync } from 'node:fs';
 import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { withNewDefaults } from './cli-args.js';
 import { parseAddress } from './address.js';
-import type { ElsCore } from './core.js';
+import { checkUniqueSeat, type ElsCore, type ElsResult } from './core.js';
 import { isTailnetOrLoopback } from './hosts.js';
 import { createLineDecoder } from './wire.js';
 
@@ -78,6 +82,7 @@ export interface ElsHttpRequestInfo {
   readonly source?: string;
   readonly body?: string;
   readonly policy?: ElsDoPolicy;
+  readonly popup?: { show: (made: ElsResult) => ElsResult; operate: (request: PopupTerminalRequest, source: string) => Promise<ElsResult> };
 }
 
 // 출처: a `do` request is an address plus a line of text (core caps the text at 8000 chars).
@@ -90,12 +95,23 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$/;
 export async function routeElsHttp(core: ElsCore, hostName: string, method: string, rawUrl: string, info: ElsHttpRequestInfo = {}): Promise<{ status: number; body: string }> {
   const url = new URL(rawUrl, 'http://els.local');
   if (method === 'POST' && url.pathname === '/els/do' && info.policy) return routeDo(core, hostName, info);
+  if (method === 'POST' && url.pathname === '/els/popup-terminal' && info.policy && info.popup) {
+    const source = info.source ?? '';
+    if (!info.policy.allows(source)) return json(403, { error: 'This source may not access popup terminals.' });
+    let request: PopupTerminalRequest;
+    try { request = JSON.parse(info.body ?? ''); }
+    catch { return json(400, { error: 'Body must be JSON.' }); }
+    if (!request || request.op !== 'popup-terminal' || !['send', 'keys', 'read', 'close'].includes(request.action))
+      return json(400, { error: 'Invalid popup terminal request.' });
+    const done = await info.popup.operate(request, source);
+    return json(done.exitCode === 0 ? 200 : done.exitCode === 2 ? 400 : 409, done);
+  }
   if (method === 'POST' && url.pathname === '/els/new' && info.policy) return routeNew(core, info);
   if (method === 'POST' && url.pathname === '/els/close' && info.policy) return routeClose(core, hostName, info);
   if (method === 'POST' && url.pathname === '/els/resize' && info.policy) return routeResize(core, hostName, info);
   if (method !== 'GET') return json(405, { error: 'read-only: GET only' });
   if (url.pathname === '/els/ls') {
-    const listed = JSON.parse(core.list().message) as { workspaces?: { id: string; role?: string }[]; panes: { tab: string; pane: string; title: string; cwd: string; state: string; address: string; build?: unknown; workspace?: string;
+    const listed = JSON.parse(core.list().message) as { workspaces?: { id: string; role?: string }[]; panes: { tab: string; pane: string; title: string; cwd: string; state: string; address: string; build?: unknown; workspace?: string; inputHolder?: string;
       seat?: string | null; size?: { cols: number; rows: number }; spaceCoordinator?: boolean; activityState?: string; kind?: string; model?: string; badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number; status?: unknown; git?: { branch: string; ahead: number; behind: number; dirty: boolean; root: string | null } }[] };
     const coordinators = new Set((listed.workspaces ?? []).filter((ws) => ws.role === 'coordinator').map((ws) => ws.id));
     // ELS-TAB-STATE-BADGE: stalled is decided HERE, once, by the origin server's clock; a federated reader only carries it.
@@ -103,6 +119,7 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
       ...(coordinators.has(row.address.split('/')[0] ?? '') ? { role: 'coordinator' } : {}),
       ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}),
       ...(typeof row.activityState === 'string' ? { activityState: row.activityState } : {}),
+      ...(typeof row.inputHolder === 'string' ? { inputHolder: row.inputHolder } : {}),
       title: row.title, cwd: row.cwd, state: row.state, build: row.build, ...(row.size ? { size: row.size } : {}),
       // REMOTE-HAND-HND-POOL: the pane's space NAME rides along (HQ draws a remote HND hand under its own HND, not under an id).
       ...(typeof row.workspace === 'string' && row.workspace ? { workspace: row.workspace } : {}),
@@ -122,14 +139,14 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
     if (!address || (address.host !== '' && address.host !== hostName)) return json(400, { error: 'address must be ws/tab/pane of this host' });
     const paneId = core.locate(address.ws, address.tab, address.pane);
     if (!paneId) return json(404, { error: 'unknown pane' });
-    const read = await core.read(paneId);
+    const read = await core.readScreen(paneId);
     if (read.exitCode !== 0) return json(502, { error: read.message });
     // ELS-DUMP: `?ansi=1` adds the coloured frame (the attach render · read-only) next to the plain screen.
     if (url.searchParams.get('ansi') === '1') {
       const frame = await core.frame(paneId);
-      return json(200, { screen: read.message, ...(frame.exitCode === 0 ? { frame: frame.message } : {}) });
+      return json(200, { screen: read.message, screenState: read.screenState, ...(frame.exitCode === 0 ? { frame: frame.message } : {}) });
     }
-    return json(200, { screen: read.message });
+    return json(200, { screen: read.message, screenState: read.screenState });
   }
   return json(404, { error: 'not found' });
 }
@@ -165,7 +182,7 @@ async function routeNew(core: ElsCore, info: ElsHttpRequestInfo): Promise<{ stat
     policy.audit({ source, op: 'new', result: 'refused: source not in do-allow.json' });
     return json(403, { error: 'this source may not open panes here' });
   }
-  let request: { ws?: unknown; cwd?: unknown; command?: unknown; title?: unknown; from?: unknown; cols?: unknown; rows?: unknown };
+  let request: { ws?: unknown; cwd?: unknown; command?: unknown; title?: unknown; from?: unknown; cols?: unknown; rows?: unknown; showPopup?: unknown; uniqueSeat?: unknown };
   try { request = JSON.parse(info.body ?? '') as typeof request; }
   catch { policy.audit({ source, op: 'new', result: 'bad request: body is not JSON' }); return json(400, { error: 'body must be JSON' }); }
   const shape = typeof request.ws === 'string' && typeof request.cwd === 'string' && typeof request.from === 'string'
@@ -174,12 +191,24 @@ async function routeNew(core: ElsCore, info: ElsHttpRequestInfo): Promise<{ stat
     policy.audit({ source, op: 'new', result: 'bad request: need ws, cwd, command (strings) and from' });
     return json(400, { error: 'need ws, cwd, command (an array of strings) and from' });
   }
-  const made = await core.newPane({ ws: request.ws as string, cwd: request.cwd as string, command: request.command as string[],
-    ...(typeof request.title === 'string' ? { title: request.title } : {}) });
+  const popup = request.showPopup === true;
+  if (popup && (request.ws !== POPUP_WS || !info.popup)) return json(400, { error: 'Popup terminals are unavailable.' });
+  const args = { ws: request.ws as string, cwd: request.cwd as string, command: request.command as string[] };
+  const seat = request.uniqueSeat;
+  if (seat !== undefined && (typeof seat !== 'string' || popup)) {
+    policy.audit({ source, op: 'new', from: request.from, result: 'bad request: invalid unique seat' });
+    return json(400, { error: 'els seat: invalid unique seat' });
+  }
+  // The existing-seat check and spawn both run synchronously in the receiving owner.
+  const existing = seat === undefined ? undefined : checkUniqueSeat(core, seat, args.cwd);
+  const created = await (existing ?? core.newPane({ ...(popup ? withNewDefaults(args, process.env, homedir()) : args),
+    ...(seat === undefined ? {} : { seatIdentity: seat }),
+    ...(typeof request.title === 'string' ? { title: request.title } : {}) }));
+  const made = popup ? info.popup!.show(created) : created;
   policy.audit({ source, op: 'new', from: request.from, ws: request.ws, cwd: request.cwd, result: made.message });
   if (made.exitCode !== 0) return json(made.exitCode === 2 ? 400 : 409, { error: made.message });
   // REMOTE-PANE-SIZE: the requesting viewer's pane area — the PTY starts at that size, not the 80x24 default.
-  if (typeof request.cols === 'number' && typeof request.rows === 'number') {
+  if (!existing && typeof request.cols === 'number' && typeof request.rows === 'number') {
     try { const id = (JSON.parse(made.message) as { pane?: unknown }).pane; if (typeof id === 'string') core.resize(id, request.cols, request.rows); } catch { /* the frames tell the true size */ }
   }
   // The answer is the created-pane JSON — the same shape a local `els new` prints (and herdr words wrap).
@@ -336,7 +365,7 @@ function serveHttpAttach(core: ElsCore, hostName: string, policy: ElsDoPolicy, r
   poke();
 }
 
-export function startElsHttp(core: ElsCore, hostName: string, bind: ElsHttpBind, policy?: ElsDoPolicy): Promise<Server> {
+export function startElsHttp(core: ElsCore, hostName: string, bind: ElsHttpBind, policy?: ElsDoPolicy, popup?: ElsHttpRequestInfo['popup']): Promise<Server> {
   const server = createServer((req, res) => {
     // The attach stream is not one-request-1-answer: it keeps the request open, lines both ways (stage 5).
     if (policy && req.method === 'POST') {
@@ -359,7 +388,7 @@ export function startElsHttp(core: ElsCore, hostName: string, bind: ElsHttpBind,
       respond(Buffer.concat(chunks).toString('utf8'));
     });
     const respond = (body: string): void => {
-    void routeElsHttp(core, hostName, req.method ?? 'GET', req.url ?? '/', { source: req.socket.remoteAddress ?? '', body, ...(policy ? { policy } : {}) })
+    void routeElsHttp(core, hostName, req.method ?? 'GET', req.url ?? '/', { source: req.socket.remoteAddress ?? '', body, ...(policy ? { policy } : {}), ...(popup ? { popup } : {}) })
       .catch((error: unknown) => json(500, { error: error instanceof Error ? error.message : String(error) }))
       .then(({ status, body }) => {
         res.writeHead(status, { 'content-type': 'application/json' });

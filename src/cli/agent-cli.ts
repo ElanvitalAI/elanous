@@ -152,7 +152,8 @@ export function registerAgentCommands(program: Command): void {
       } catch { /* diagnostics are best-effort */ }
     }
     const cfg = getUserConfig();
-    if (agentNeedsOnboarding(cfg, process.stdin.isTTY === true)) {
+    if (agentNeedsOnboarding(cfg, process.stdin.isTTY === true)
+      && !await (await import('../onboarding/first-chat-gate.js')).cliChatProviderAvailable(cfg)) {
       ui.info('No config yet — launching setup wizard first.');
       try {
         await runOnboarding();

@@ -63,6 +63,7 @@ card:
 goal: "지금 판의 준비 칸 ≥ 시간당 착지 목표 · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다"
 policies:   # tier ① — the loop numbers (the kind reads them through pv())
   ready_cells_min: 20       # KPI: = graphs/policies/throughput-targets.yaml lands_per_hour (kpi_tree 공급 want: at_least $targets.lands_per_hour)
+  evidence_cmd_share: 0.7   # OP-PHASE-CALIBRATE-V4-KNOBS: share of yellow cells carrying an executable done-when evidence command
   turn_every_min: 30        # one KPI turn (one LLM call) at most this often while the KPI misses
   turn_commands_max: 6      # commands one turn may run (each through the rights table)
   context_chars_max: 4000   # each context argv output is cut here before it rides the turn

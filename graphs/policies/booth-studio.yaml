@@ -1,0 +1,71 @@
+# BOOTH-STUDIO-M1 (대표 12-06 17:4x «Booth Studio 를 엘라누스 데스크톱으로 · 경동기획에 제공 · 제작 바로 시작»).
+# Design: 내부 문서 `BOOTH-STUDIO`. Every number the studio uses lives here — the window, the booth, the panels,
+# the image limits and the PNG export. Parsed and checked by apps/desktop/src/booth-studio/booth-model.ts (a malformed
+# pack throws at load). The renderer bundle (apps/desktop/src/booth-studio/renderer.ts) inlines this file at build time.
+version: 1
+
+window:
+  title: Booth Studio
+  width_px: 1440
+  height_px: 900
+  min_width_px: 1024
+  min_height_px: 640
+  # Its own in-memory session: nothing from the browser pane or the chat leaks in, nothing is kept after quit.
+  partition: booth-studio
+
+# The booth that opens first: a 3 × 3 m shell-scheme booth (조립 부스) — back wall, two side walls, open front.
+booth:
+  width_m: 3
+  depth_m: 3
+  wall_height_m: 2.5
+  wall_thickness_m: 0.05
+  floor_thickness_m: 0.04
+  # What the person may type in the size boxes (a value outside is clamped and the status line says so).
+  limits:
+    min_side_m: 1
+    max_side_m: 12
+    min_height_m: 1.8
+    max_height_m: 6
+  # Name board across the top of the open front (상호판).
+  fascia_height_m: 0.3
+  # Info counter at the front, left of centre.
+  counter:
+    width_m: 1.0
+    height_m: 1.0
+    depth_m: 0.5
+    inset_from_front_m: 0.15
+
+# The surfaces a picture can go on. `kind` picks the placement rule in booth-model.ts (panelGeometry).
+panels:
+  - { id: back, label: Back wall, kind: back }
+  - { id: left, label: Left wall, kind: left }
+  - { id: right, label: Right wall, kind: right }
+  - { id: fascia, label: Name board, kind: fascia }
+  - { id: counter, label: Counter front, kind: counter }
+
+colors:
+  background: '#eef0f3'
+  floor: '#c9ccd3'
+  wall: '#f6f7f9'
+  counter: '#ffffff'
+  selection: '#2f6feb'
+
+images:
+  accept: [image/png, image/jpeg, image/webp]
+  max_bytes: 25000000
+  # Bigger pictures are scaled down to this many pixels on the long side before they become a texture.
+  max_texture_px: 4096
+
+camera:
+  fov_deg: 42
+  # Starting views, as a multiple of the booth size from its centre (x = right · y = up · z = toward the visitor).
+  presets:
+    corner: [1.3, 1.1, 1.6]
+    front: [0, 0.65, 2.2]
+    top: [0.01, 3.2, 0.4]
+
+export:
+  width_px: 1920
+  height_px: 1080
+  # {w} {d} = booth size in metres · {stamp} = local time YYYYMMDD-HHMM.
+  file_name: booth-{w}x{d}m-{stamp}.png

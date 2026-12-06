@@ -43,6 +43,10 @@ export interface OrgMarketApi {
 const ORG_MARKET_PATH_RE = /^\/v1\/orgs\/([a-zA-Z0-9_-]{1,64})\/market\/(index\.json|marketplace\.json|index\.sig)$/;
 const ME_MARKETS_PATH = '/v1/members/me/markets';
 
+export function isOrgMarketPath(path: string): boolean {
+  return path === ME_MARKETS_PATH || ORG_MARKET_PATH_RE.test(path);
+}
+
 function json(body: unknown, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,

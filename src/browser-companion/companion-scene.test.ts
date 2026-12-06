@@ -1,3 +1,4 @@
+import desktopPolicy from '../../graphs/policies/desktop-browser.yaml';
 // ELANOUS-BROWSER-EXT-COMPANION — scene: the real hub (Bun.serve on a free loopback port) ⇄ the real extension logic
 // (apps/browser-extension/core.js) over a real WebSocket, with a fake chrome.* (tabs · tab groups · debugger), and the agent's
 // companion_browser_* tools on top. Pairing → share one tab → tabs/snapshot/click/navigate → unshared tab, denied CDP and
@@ -73,6 +74,11 @@ function fakeChrome(tabs: Tab[], forms: Record<number, Form> = {}) {
         const form = forms[t.tabId];
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `frame-${t.tabId}` } } };
         if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+        // A step removes its own drawing by id (elanousCursorRemovers[token]); a full hide removes every drawing.
+        if (method === 'Runtime.evaluate' && /^globalThis\.elanousCursorRemovers\?\.\[\d+\]\?\.\(\)$|removeElanousCursor\?\.\(\)$/.test(String(params.expression))) { cdpSent.push(`${t.tabId} cursor-removed`); return {}; }
+        if (method === 'Runtime.evaluate' && params.contextId === 42 && String(params.expression).includes('attachShadow')) {
+          return { result: { value: true } };
+        }
         if (method === 'Runtime.evaluate' && params.contextId === 42) return form ? { result: { objectId: 'pw', subtype: 'node' } } : { result: { subtype: 'null', type: 'object' } };
         if (method === 'Runtime.callFunctionOn' && form) {
           const fn = String(params.functionDeclaration);
@@ -88,7 +94,8 @@ function fakeChrome(tabs: Tab[], forms: Record<number, Form> = {}) {
         if (method === 'Runtime.releaseObject') return {};
         if (method === 'Accessibility.getFullAXTree' && form) return { nodes: [{ nodeId: '1', role: { value: 'textbox' }, name: { value: 'Username' } }, { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Password' } }] };
         if (method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: '1', role: { value: 'heading' }, name: { value: 'Pull requests' } }] };
-        if (method === 'Runtime.evaluate' && String(params.expression).includes('querySelector')) return { result: { value: { x: 10, y: 20, w: 5, h: 5, tag: 'button', type: '', editable: false } } };
+        // The post-preview identity check (`const check = "<key>"`) finds the same element in this fake page.
+        if (method === 'Runtime.evaluate' && String(params.expression).includes('querySelector')) return { result: { value: { x: 10, y: 20, w: 5, h: 5, tag: 'a', type: '', editable: false, kind: 'navigation', ...(/const check = "/.test(String(params.expression)) ? { same: true } : {}) } } };
         return {};
       },
     },
@@ -176,8 +183,11 @@ describe('scene: hub ⇄ extension ⇄ tools', () => {
     const snap = await call('companion_browser_snapshot');
     expect(snap.output).toBe('heading "Pull requests"\n(page · tab 7 https://github.com/pulls «Pull requests»)');
     const clicked = await call('companion_browser_click', { selector: '#merge' });
-    expect(clicked.ok).toBe(true);
+    expect(clicked).toMatchObject({ ok: true, cursor: 'cursor_shown' });
     expect(f.cdpSent).toContain('7 Input.dispatchMouseEvent');
+    // AGENT-CURSOR: the marker goes shortly after the step's receipt (not after the full dwell).
+    await new Promise((resolve) => setTimeout(resolve, desktopPolicy.spaces.cursor.clear_after_receipt_ms + 50));
+    expect(f.cdpSent).toContain('7 cursor-removed');
     expect(f.attachedLog).toEqual([7]);
 
     const opened = await call('companion_browser_navigate', { url: 'https://github.com/notifications' });

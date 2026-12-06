@@ -23,12 +23,24 @@ test('member route and secret backup CLI service keep values client-side and enf
     const httpOptions = { membersApi: api } as NexusHttpServerOpts;
     const throughNexus = (request: Request) => routeRequest(request, httpOptions, {} as never,
       null, createDevProxyRuntimeRef());
+    // 'secrets' is explicit opt-in only (OP #130717 ①): Alice uses a provisioned perks plan; Bob stays on free defaults.
+    store.provisionPlan({
+      plan: 'perks',
+      entitlements: {
+        'relay.connect': true,
+        'backup.sync': true,
+        'backup.maxSyncBytes': 268435456,
+        'backup.maxGenerations': 64,
+        'backup.dataKinds': ['sessions', 'memory', 'settings', 'secrets'],
+      },
+    });
     const member = (name: string) => {
       const profile = store.register({ sub: `synthetic-${name}`, email: `${name}@example.test`,
         emailVerified: true, name }, { consents: { privacy: 'v1', terms: 'v1' } });
       return { profile, token: store.createSession(profile.id, '2026-11-14T00:00:00Z').token };
     };
     const alice = member('alice');
+    store.assignPlan(alice.profile.id, 'perks');
     const bob = member('bob');
     const aliceSession = join(dir, 'alice.session');
     const bobSession = join(dir, 'bob.session');

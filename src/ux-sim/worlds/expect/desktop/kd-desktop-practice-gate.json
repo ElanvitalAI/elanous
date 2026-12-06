@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KD-DESKTOP-PRACTICE-GATE": {
+      "expect": "green",
+      "reason": "Synthetic evidence passes for three distinct blank PCs; installer read failure, delivery write failure, and install or sign-in stalls each block the gate with the matching recorded status.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

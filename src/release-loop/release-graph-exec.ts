@@ -82,6 +82,7 @@ export interface ReleaseClock { rehearsalAt: string; hardRehearsalAt?: string; c
 export interface StepState {
   status: StepStatus;
   readyAt?: string;
+  /** Shadow prediction timestamp, preserved when the step is queued for live execution. */
   wouldRunAt?: string;
   startedAt?: string;
   endedAt?: string;
@@ -279,7 +280,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // CUT-NEXT-BOARD (대표 11-30 06:3x «dev-bump 가 발행 뒤인 것은 컨셉이 맞지 않다»): main moves to the next -dev.0 right after the
     // cut is pushed — the release branch is already its own (cut.sha), publish ships the prepared cut, never main's dev string;
     // a failed publish leaves main on the next version.
-    s({ id: 'dev-bump', phase: 'L-1', label: 'main → next -dev.0 right after the cut push (not after publish)', needs: ['cut-push'], expectMin: 15,
+    s({ id: 'dev-bump', phase: 'L-1', label: 'main → next -dev.0 right after the cut push (not after publish)', needs: ['cut-push'], expectMin: 15, hard: true,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts dev-bump --version ${v} --cut $(cat ${SHA}) --json` }),
     s({ id: 'traffic-restore', phase: 'L-8', label: 'traffic back to the pre-cut value (also after a stop)', needs: ['publish'], always: true, expectMin: 0.5,
       // traffic-knob.sh has no «restore» key (rc 2 always) — the traffic-prep receipt is the one restore door. Before a cut
@@ -518,11 +519,15 @@ export function listRuns(stateRoot: string): string[] {
   return readdirSync(dir).filter(v => /^\d+\.\d+\.\d+(-rehearsal)?$/.test(v) && existsSync(join(dir, v, 'state.json'))).sort();
 }
 
+export function hasWouldRunSteps(state: RunState): boolean {
+  return Object.values(state.steps).some(st => st.status === 'would-run');
+}
+
 function hasRunnablePending(state: RunState, nowMs: number, opts?: PlanOptions): boolean {
   const steps = stepsFor(state, opts);
   return steps.some((step) => {
     const st = state.steps[step.id];
-    if (!st || st.status !== 'pending' || step.inProcess) return false;
+    if (!st || (st.status !== 'pending' && st.status !== 'would-run') || step.inProcess) return false;
     if (!step.needs.every((n) => {
       const ns = state.steps[n];
       return !!ns && (ns.status === 'done' || ns.status === 'skipped');
@@ -548,7 +553,7 @@ export function partitionReleaseRuns(
   const inFlight: Array<{ version: string; createdAt: string }> = [];
   const pending: Array<{ version: string; createdAt: string }> = [];
   for (const { version, state } of runs) {
-    if (state.done || state.hardStop) { alwaysTick.push(version); continue; }
+    if ((state.done && !hasWouldRunSteps(state)) || state.hardStop) { alwaysTick.push(version); continue; }
     const active = Object.values(state.steps).some((st) => st.status === 'running') || state.steps.cut?.status === 'done';
     if (active) { inFlight.push({ version, createdAt: state.createdAt }); continue; }
     if (hasRunnablePending(state, nowMs, opts)) pending.push({ version, createdAt: state.createdAt });
@@ -570,7 +575,7 @@ export function partitionReleaseRuns(
   };
 }
 
-export function createRun(stateRoot: string, input: { version: string; quick: boolean; clock: ReleaseClock; notesFile?: string; prepDir?: string; profile?: Profile; by?: string }, now: Date): RunState {
+export function createRun(stateRoot: string, input: { version: string; quick: boolean; clock: ReleaseClock; notesFile?: string; prepDir?: string; profile?: Profile; by?: string }, now: Date, opts?: PlanOptions): RunState {
   if (!/^\d+\.\d+\.\d+$/.test(input.version)) throw new Error(`release graph: version must be x.y.z: ${input.version}`);
   for (const k of ['rehearsalAt', 'cutAt', 'publishAt'] as const) {
     const val = input.clock?.[k];
@@ -599,8 +604,9 @@ export function createRun(stateRoot: string, input: { version: string; quick: bo
     createdAt: now.toISOString(), lastProgressAt: now.toISOString(), hardStop: null, steps: {}, profile: input.profile ?? 'quick-surgery',
     ...(input.by ? { createdBy: input.by } : {}),
   };
-  for (const s of stepsFor(state)) state.steps[s.id] = { status: 'pending' };
-  criticalPath(stepsFor(state)); // refuse a broken DAG at creation
+  const steps = stepsFor(state, opts);
+  for (const s of steps) state.steps[s.id] = { status: 'pending' };
+  criticalPath(steps); // refuse a broken DAG at creation
   // Publish a complete initial state without replacing a concurrent creator's run.
   // A hard link is an atomic no-clobber operation on the same filesystem; a crash
   // before it leaves only an unreferenced temp file, so another tick can retry.
@@ -829,6 +835,28 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     st.actualAt = hit.at; st.actualEvidence = hit.evidence;
     log({ kind: 'actual', step: step.id, actualAt: hit.at, evidence: hit.evidence, graphWouldRunAt: st.wouldRunAt ?? null });
     if (st.status !== 'done' && st.status !== 'running') { st.status = 'done'; st.by = 'REL(detected)'; st.ref = hit.evidence; st.endedAt = at; progress(); }
+  }
+
+  // Live promotion happens after detection so real receipts can satisfy a predicted step.
+  if (mode === 'live') {
+    const simulatedGates = new Set<string>();
+    if (steps.some(step => step.cmd === null && state.steps[step.id]?.by === 'graph(gate)')) {
+      // Older states do not record the gate's mode. Match the receipt for its current completion.
+      for (const row of readLedger(deps.stateRoot, version)) {
+        if (row.kind === 'gate-passed' && row.step && state.steps[row.step]?.endedAt === row.at) {
+          if (row.mode === 'shadow') simulatedGates.add(row.step);
+          else simulatedGates.delete(row.step);
+        }
+      }
+    }
+    for (const step of steps) {
+      const st = state.steps[step.id]!;
+      if (st.status !== 'would-run' && !(st.by === 'graph(gate)' && !st.actualAt && simulatedGates.has(step.id))) continue;
+      state.steps[step.id] = { status: 'pending', ...(st.wouldRunAt ? { wouldRunAt: st.wouldRunAt } : {}) };
+      state.done = false;
+      progress();
+      log({ kind: 'shadow-requeued', step: step.id, wouldRunAt: st.wouldRunAt ?? null });
+    }
   }
 
   // 2. Running steps (live): exits, security markers, and the no-output stall watch.

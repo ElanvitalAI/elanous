@@ -91,6 +91,17 @@ describe('seed 2 — idempotent on the PR number', () => {
   });
 });
 
+describe('empty current checklist', () => {
+  test('registers an explicitly named cell and attaches the merged PR', async () => {
+    const s = tmp('ac-empty-');
+    const w = world({ items: [], merged: [pr(40395, '2026-11-27T01:06:00Z', { body: '칸: FINISH-RATE-GH-CWD' })] });
+    const r = await sweepMainCellLinks(deps(s, w));
+    expect(r.rows.map(x => [x.action, x.cells])).toEqual([['auto-cell', ['FINISH-RATE-GH-CWD']]]);
+    expect(w.registered.map(i => i.id)).toEqual(['FINISH-RATE-GH-CWD']);
+    expect(w.attached).toEqual(['FINISH-RATE-GH-CWD #40395']);
+  });
+});
+
 describe('seed 3 — id sources: named «칸» id · title for machine branches · collisions', () => {
   test('unregistered «칸» id is registered as written · self-impl → title slug · taken id → -<PR> · other release refuses → fallback', async () => {
     const s = tmp('ac-3-');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PROJECT-CONTEXT": {
+      "expect": "green",
+      "reason": "A project made by name gets three files dropped into its context folder through the real POST /v1/projects/:id/context/files; the Project screen lists them with CONTEXT-INDEX.md; a question in the project's chat is built by the real turn functions and carries the index file and the retrieved passages, the stub answer cites context/booth-brief.md and the conversation leaves «Read: CONTEXT-INDEX.md · Read: context/booth-brief.md» evidence; a live organ working in the project's folder reads the same context once after it convenes (context.read event); outside a project nothing is read.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

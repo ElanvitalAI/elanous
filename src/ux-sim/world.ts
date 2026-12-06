@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
@@ -2249,6 +2249,25 @@ export const SIM_WORLD_UNIX_SOCKET_DIR_PREFIX = 'elanous-simsock-';
 /** A fresh dir for a sim-world fake device's unix socket(s), reachable from inside the darwin network-zero sandbox. */
 export function simWorldUnixSocketDir(label: string): string {
   return mkdtempSync(join(tmpdir(), `${SIM_WORLD_UNIX_SOCKET_DIR_PREFIX}${label}-`));
+}
+
+/** Keep Unix socket paths within the OS limit. Linux aliases the universe; Darwin uses the sandbox-approved temp directory. */
+export interface ShortSocketDir { readonly dir: string; close(): void }
+
+export function shortSocketDir(universeRoot: string, label: string, procRoot = '/proc'): ShortSocketDir {
+  if (existsSync(join(procRoot, 'self', 'fd'))) {
+    const fd = openSync(universeRoot, 'r');
+    const dir = join(procRoot, String(process.pid), 'fd', String(fd), `${label}-sock`);
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+    return { dir, close: () => closeSync(fd) };
+  }
+  const dir = simWorldUnixSocketDir(label);
+  return { dir, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 /** The darwin sandbox-exec profile: network-zero except unix sockets under simWorldUnixSocketDir() dirs. */

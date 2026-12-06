@@ -189,6 +189,7 @@ export const SIDEBAR_COLS = 28;
 export const MIN_COLS_FOR_SIDEBAR = 60;
 
 export interface PaneRow {
+  readonly inputHolder?: string;
   readonly pane: string; readonly tabId?: string; readonly wsId: string; readonly workspace: string; readonly title: string; readonly state: string;
   /** Set on a pane of another host (a registered els host or `herdr`): `pane` is then its full address `host:ws/tab/pane`. */
   readonly remote?: string;
@@ -330,7 +331,7 @@ export function parsePaneRows(listJson: string): PaneRow[] {
     const row = raw as Record<string, unknown>;
     if (typeof row.pane !== 'string' || typeof row.address !== 'string') continue;
     const wsId = row.address.split('/')[0] ?? '';
-    rows.push({ pane: row.pane, ...(typeof row.tab === 'string' ? { tabId: row.tab } : {}), wsId, ...(coordinators.has(wsId) ? { role: 'coordinator' as const } : {}), ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}), ...(row.master === true ? { master: true } : {}), ...(typeof row.seat === 'string' && row.seat ? { seat: row.seat } : {}), workspace: String(row.workspace ?? ''), title: `${String(tabs.find(tab => tab.id === row.tab)?.label ?? row.title ?? row.pane)} ${buildBadge(row.build)}`, state: rowState(row), ...markFields(row), ...(typeof row.cwd === 'string' && row.cwd ? { cwd: row.cwd } : {}),
+    rows.push({ pane: row.pane, ...(typeof row.inputHolder === 'string' ? { inputHolder: row.inputHolder } : {}), ...(typeof row.tab === 'string' ? { tabId: row.tab } : {}), wsId, ...(coordinators.has(wsId) ? { role: 'coordinator' as const } : {}), ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}), ...(row.master === true ? { master: true } : {}), ...(typeof row.seat === 'string' && row.seat ? { seat: row.seat } : {}), workspace: String(row.workspace ?? ''), title: `${String(tabs.find(tab => tab.id === row.tab)?.label ?? row.title ?? row.pane)} ${buildBadge(row.build)}`, state: rowState(row), ...markFields(row), ...(typeof row.cwd === 'string' && row.cwd ? { cwd: row.cwd } : {}),
       ...(typeof row.capsuleWorkerId === 'string' && row.capsuleWorkerId ? { capsuleWorkerId: row.capsuleWorkerId, capsuleHeadless: false } : {}),
       ...(typeof row.parentPane === 'string' && row.parentPane ? { parentPane: row.parentPane, turnsDone: typeof row.turnsDone === 'number' && Number.isSafeInteger(row.turnsDone) && row.turnsDone > 0 ? row.turnsDone : 0 } : {}) });
   }

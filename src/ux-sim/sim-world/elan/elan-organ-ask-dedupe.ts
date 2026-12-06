@@ -1,7 +1,8 @@
 // Done when: three department Elans of one live organ reach the same declared approval card → the person is asked ONCE (one
 //            decision-ledger card) · the other two parts join that ask.
 // Done when: the person answers that one card through the decision ledger → all three parts take the answer and finish · the organ
-//            records human.needed ×1 · human.joined ×2 · human.replied ×1 (answered 3) · memory humanTouches 1.
+//            records human.needed ×1 · human.joined ×2 · human.replied ×1 (answered 3) · memory humanTouches 1 · one Elan answer line
+//            (signal.sent kind answer) to the asking Elan's tile (ELAN-STAGE-UX §8a).
 // Done when: a different card is a different question (its own ask).
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,7 +44,9 @@ contract:
 policies: { priority: 3, one: 1, units: 3, window: 120, idle: 60, runs: 6, wall: 600, fresh: 30, zero: 0 }
 `;
 
-export interface AskDedupeOutcome { readonly raised: number; readonly cards: readonly string[]; readonly answers: readonly string[]; readonly types: readonly string[]; readonly answered: unknown; readonly touches: unknown; readonly dissolved: boolean }
+export interface AskDedupeOutcome { readonly raised: number; readonly cards: readonly string[]; readonly answers: readonly string[]; readonly types: readonly string[]; readonly answered: unknown; readonly touches: unknown; readonly dissolved: boolean;
+  /** ELAN-STAGE-LIVE-RUN §8a: the Elan answer lines (signal.sent kind answer) — to whom · is that a stage tile · the answer */
+  readonly answerLines: readonly { readonly to: string; readonly tile: boolean; readonly text: string }[] }
 
 /** One live organ whose three parts reach `cardOf(role)` — the person answers each raised card `a` on the 2nd poll. */
 export async function runAskDedupe(root: string, cardOf: (role: string) => string): Promise<AskDedupeOutcome> {
@@ -85,7 +88,10 @@ export async function runAskDedupe(root: string, cardOf: (role: string) => strin
   const types = r.events.filter(e => e.type.startsWith('human.')).map(e => e.type);
   const replied = r.events.filter(e => e.type === 'human.replied').map(e => e.answered);
   const memory = r.events.find(e => e.type === 'memory.saved') as { stats?: { humanTouches?: number } } | undefined;
-  return { raised: ledger.list({ status: 'all' }).length, cards: r.asks.map(a => a.card), answers: answers.sort(), types, answered: replied, touches: memory?.stats?.humanTouches, dissolved: r.dissolved };
+  // ELAN-STAGE-LIVE-RUN (§8a · #43099): every answer the organ receives is an Elan answer line to an Elan that is a stage tile
+  const started = new Set(r.events.filter(e => e.type === 'node.started').map(e => String(e.elan)));
+  const answerLines = r.events.filter(e => e.type === 'signal.sent' && e.kind === 'answer').map(e => ({ to: String(e.to), tile: started.has(String(e.to)), text: String(e.text) }));
+  return { raised: ledger.list({ status: 'all' }).length, cards: r.asks.map(a => a.card), answers: answers.sort(), types, answered: replied, touches: memory?.stats?.humanTouches, dissolved: r.dissolved, answerLines };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -100,6 +106,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (JSON.stringify(same.answers) !== JSON.stringify(['admin:approved', 'design:approved', 'mice:approved'])) return { ok: false, diff: `answers ${JSON.stringify(same.answers)}` };
       if (same.types.filter(t => t === 'human.needed').length !== 1 || same.types.filter(t => t === 'human.joined').length !== 2) return { ok: false, diff: `events ${same.types.join(',')}` };
       if (JSON.stringify(same.answered) !== '[3]' || same.touches !== 1 || !same.dissolved) return { ok: false, diff: `answered ${JSON.stringify(same.answered)} touches ${String(same.touches)} dissolved ${same.dissolved}` };
+      if (same.answerLines.length !== 1 || !same.answerLines[0]!.tile || same.answerLines[0]!.text !== 'approved') return { ok: false, diff: `answer lines ${JSON.stringify(same.answerLines)}` };
       const split = await runAskDedupe(join(root, 'split'), (role) => (role === 'admin' ? 'budget cap 80M KRW?' : 'booth area 36㎡ confirmed by the client?'));
       ctx.recorder.event('organ.asks.split', { ...split });
       if (split.raised !== 2) return { ok: false, diff: `two cards raised ${split.raised} decision cards (want 2)` };

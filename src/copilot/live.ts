@@ -19,11 +19,11 @@ import { folderPreview, folderReadText, folderRunCommand, folderSnapshot, folder
 import { expandHome, type CopilotPolicy, type OutcomeRow } from './goal.js';
 import type { CopilotPorts, HumanCard, PartRunRequest, PartRunResult } from './graph.js';
 
-export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ ok: boolean; code: number; out: string }> {
+export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number, signal?: AbortSignal, extraEnv?: Readonly<Record<string, string>>): Promise<{ ok: boolean; code: number; out: string }> {
   return new Promise((resolve) => {
     // the child stays in THIS universe (ELANOUS_STATE_DIR stamp · config follows it): a daemon or CLI on a test universe never
     // drives its bodies, cards and usage reads in the operational one (12-04 mbp: `eln agent` in a plain folder fell to prod)
-    execFile(argv[0]!, argv.slice(1), { cwd, env: elanousInvocation([], { cwd }).env, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
+    execFile(argv[0]!, argv.slice(1), { cwd, env: { ...elanousInvocation([], { cwd }).env, ...(extraEnv ?? {}) }, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : (err as { killed?: boolean }).killed ? 124 : 1) : 0;
       resolve({ ok: !err, code, out: `${String(stdout)}${stderr ? `\n${String(stderr)}` : ''}`.trim() });
     });
@@ -111,11 +111,11 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
   const eln = o.eln ?? selfEln();
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = o.pollMs ?? 3000; // not-policy: ledger poll cadence while a mission runs
-  const run = (args: readonly string[], cwd: string, timeoutMs = 0) => runArgv([...eln, ...args], cwd, timeoutMs, o.signal);
+  const run = (args: readonly string[], cwd: string, timeoutMs = 0, env?: Readonly<Record<string, string>>) => runArgv([...eln, ...args], cwd, timeoutMs, o.signal, env);
 
   const runElanous = async (req: PartRunRequest, onEvent: (e: WorkerEvent) => void): Promise<PartRunResult> => {
     const args = ['agent', '--json', ...(req.session ? ['--session', req.session] : []), req.brief];
-    const r = await run(args, req.workdir, req.timeoutMs);
+    const r = await run(args, req.workdir, req.timeoutMs, req.env);
     const j = lastJson(r.out);
     const reply = typeof j?.reply === 'string' ? j.reply : r.out.slice(-2000);
     return { ended: r.code === 124 ? 'timeout' : r.ok && j ? 'ok' : 'error', via: 'native', text: reply, turns: 1, asks: [],
@@ -128,7 +128,7 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
     const promptFile = join(scratch, `${req.part.id}-${req.body}-${req.attempt}.prompt.md`);
     const outFile = join(scratch, `${req.part.id}-${req.body}-${req.attempt}.out.md`);
     writeFileSync(promptFile, req.brief);
-    const started = await run(['mission', 'run', '--agent', req.body, '--prompt-file', promptFile, '--out', outFile, '--json'], req.workdir, 120_000);
+    const started = await run(['mission', 'run', '--agent', req.body, '--prompt-file', promptFile, '--out', outFile, '--json'], req.workdir, 120_000, req.env);
     const id = lastJson(started.out)?.missionId;
     if (typeof id !== 'string') return { ended: 'error', via: req.via, text: `mission did not start: ${started.out.slice(-400)}`, turns: 0, asks: [], session: null };
     const worker = join(stateRoot, 'agent-missions', `${id}.worker-events.jsonl`);
@@ -155,7 +155,10 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
         const body = typeof s?.result === 'string' ? s.result : typeof s?.body === 'string' ? s.body : typeof s?.error === 'string' ? s.error : '';
         // a mission whose structured adapter was not available ran over the PTY door — the worker ledger says so
         const pty = existsSync(worker) && /"via":"pty"|agent-mission pty/.test(readFileSync(worker, 'utf8'));
-        return { ended: ok ? 'ok' : status === 'timeout' ? 'timeout' : 'error', via: pty ? 'pty' : req.via, text: body, turns: Math.max(1, turns), asks: [], session: id };
+        // HETERO-BODY-SIGNIN-FALLBACK: a finished part counts at least one turn (parity) · a FAILED one keeps its real tool-turn count —
+        // 0 = the body CLI died at its own start (12-06 msb1: claude «session has expired» · agy «Authentication required»), which is
+        // what lets handler:body read it as the body's sign-in and hand the node to the next body instead of failing it
+        return { ended: ok ? 'ok' : status === 'timeout' ? 'timeout' : 'error', via: pty ? 'pty' : req.via, text: body, turns: ok ? Math.max(1, turns) : turns, asks: [], session: id };
       }
       if (Date.now() > deadline || o.signal?.aborted) {
         await run(['mission', 'cancel', id], req.workdir, 60_000);

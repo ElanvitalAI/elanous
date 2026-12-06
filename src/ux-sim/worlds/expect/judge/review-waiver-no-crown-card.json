@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-NO-CROWN-CARD": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-NO-CROWN-CARD",
+      "reason": "Evaluates delegation before raising cards: non-security FAILs auto-waive with 0 decisions raises and 0 crown cards, pregate RED and missing receipts produce 0 cards and 1 re-pregate/repair queue row, security-4 defects raise 1 crown card, and unreadable or missing-at delegation files wait fail-closed with 0 cards."
+    }
+  }
+}

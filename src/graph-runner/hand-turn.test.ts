@@ -8,6 +8,7 @@ import { createHandTurnHandler, type HandTurnTerminal } from './hand-turn.js';
 const cases: Array<[HandTurnTerminal, string]> = [
   [{ status: 'completed', disposition: 'reusable' }, 'completed'],
   [{ status: 'failed', disposition: 'broken', failure: { class: 'crash' } }, 'broken'],
+  [{ status: 'failed', disposition: 'broken', failure: { class: 'gatekeeper' } }, 'broken'],
   [{ status: 'failed', disposition: 'broken', failure: { class: 'usage_limit', resetAt: '2030-01-01T00:00:00Z' } }, 'usage_limit'],
 ];
 for (const [terminal, route] of cases) test(`hand turn graph routes ${route}`, async () => {

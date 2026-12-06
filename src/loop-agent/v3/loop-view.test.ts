@@ -139,6 +139,11 @@ describe('els rows · view tabs', () => {
     expect(planLoopViewTabs(readLoopViewTabs(state), elsewhere, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 't2', agent: 'steward-mail' }] });
     const here = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [{ tab: 't1', workspace: 'OP', address: 'h:w1/t1/p', command: ['x', 'loop', 'view', 'steward-mail'], state: 'idle' }] };
     expect(planLoopViewTabs(readLoopViewTabs(state), here, known)).toEqual({ open: [], close: [] });
+    // ELS-RESTART-NO-DEAD-TABS (12-06 15:15): an exited view tab closes in the same pass the live one opens — no dead duplicate.
+    const dead = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [{ tab: 'td', workspace: 'OP', address: 'h:w1/td/p', command: ['x', 'loop', 'view', 'steward-mail'], state: 'exited' }] };
+    expect(planLoopViewTabs(readLoopViewTabs(state), dead, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 'td', agent: 'steward-mail' }] });
+    const deadAndLive = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [...dead.panes, ...here.panes] };
+    expect(planLoopViewTabs(readLoopViewTabs(state), deadAndLive, known)).toEqual({ open: [], close: [{ tab: 'td', agent: 'steward-mail' }] });
     expect(planLoopViewTabs([{ agent: 'gone-agent', ws: 'OP' }], { panes: [] }, known)).toEqual({ open: [], close: [] });
     writeLoopViewTab(state, { agent: 'steward-mail', ws: null });
     expect(readLoopViewTabs(state)).toEqual([]);

@@ -6,6 +6,7 @@
 import { parse } from 'yaml';
 import launchersPack from '../../../../graphs/policies/desktop-terminal-launchers.yaml';
 import {
+  launcherFixLine,
   parseDesktopTerminalLaunchers,
   type DesktopTerminalLauncher,
   type DesktopTerminalLauncherStatus,
@@ -13,6 +14,7 @@ import {
 } from '../../../../src/maturity/desktop-terminal-launchers';
 
 export type { DesktopTerminalLauncher, DesktopTerminalLauncherStatus, DesktopTerminalLaunchers };
+export { launcherFixLine };
 
 /** The pack as the bundler hands it over: webpack gives the YAML text (asset/source), bun test the parsed object. */
 export function loadTerminalLaunchers(raw: unknown): DesktopTerminalLaunchers {
@@ -364,6 +366,7 @@ export interface ProjectTerminalRow {
   readonly badge: string;
   readonly label: string;
   readonly status: Exclude<PaneStatus, 'ended'>;
+  readonly lastOutputAt: number;
 }
 
 /** The started panes of a project layout: live ones as rows (focus first, then reading order), ended ones only counted. */
@@ -389,6 +392,7 @@ export function projectTerminalRows(
       badge: launcher && launcher.command === '' ? 'sh' : pane.launcher,
       label: launcher?.label ?? pane.launcher,
       status,
+      lastOutputAt: known?.get(pane.terminalId)?.lastOutputAt ?? 0,
     });
   }
   return { rows, ended };

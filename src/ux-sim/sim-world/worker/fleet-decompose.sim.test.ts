@@ -1,11 +1,12 @@
-// SIM-WORLD worker · FLEET-GOAL-AUTO-DECOMPOSE — seven scenes green over seeds 1..3 · registered in the worker pack as green.
+// SIM-WORLD worker · FLEET-GOAL-AUTO-DECOMPOSE — eleven scenes green over seeds 1..3 · registered in the worker pack as green.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { simWorldScenarios } from './fleet-decompose.js';
 
-const IDS = ['DECOMPOSE-BIG-FIVE', 'DECOMPOSE-CYCLE-REPLAN', 'DECOMPOSE-TINY-UNTOUCHED', 'DECOMPOSE-NEEDS-DESIGN', 'DECOMPOSE-INDIVISIBLE', 'DECOMPOSE-BOARD-UNREGISTERED', 'DECOMPOSE-SUBCELL-FAILS-TWICE'];
+const IDS = ['DECOMPOSE-BIG-FIVE', 'DECOMPOSE-CYCLE-REPLAN', 'DECOMPOSE-TINY-UNTOUCHED', 'DECOMPOSE-NEEDS-DESIGN', 'DECOMPOSE-INDIVISIBLE', 'DECOMPOSE-BOARD-UNREGISTERED', 'DECOMPOSE-SUBCELL-FAILS-TWICE',
+  'DECOMPOSE-NEW-FILE-GOAL-LAUNCHES', 'DECOMPOSE-SMALL-SKIPS', 'DECOMPOSE-BIG-NEW-FILES-SPLIT', 'DECOMPOSE-BATCH-SIXTEEN'];
 
 function seeded(seed: number): () => number {
   let x = seed * 2654435761 >>> 0;
@@ -13,17 +14,17 @@ function seeded(seed: number): () => number {
 }
 
 describe('FLEET-GOAL-AUTO-DECOMPOSE sim pack', () => {
-  test('the worker pack lists the seven scenes · each expected green', () => {
+  test('the worker pack lists the eleven scenes · each expected green', () => {
     const worlds = join(import.meta.dir, '../../worlds');
     const pack = parseYaml(readFileSync(join(worlds, 'sim-world-worker.yaml'), 'utf8')) as { scenarios: { id: string; module: string }[] };
     expect(pack.scenarios.filter((s) => s.module === 'src/ux-sim/sim-world/worker/fleet-decompose.ts').map((s) => s.id)).toEqual(IDS);
     const table = JSON.parse(readFileSync(join(worlds, 'expect', 'worker.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(IDS.map((id) => table.entries[`worker/${id}`]?.expect)).toEqual(['green', 'green', 'green', 'green', 'green', 'green', 'green']);
+    expect(IDS.map((id) => table.entries[`worker/${id}`]?.expect)).toEqual(IDS.map(() => 'green'));
     expect(simWorldScenarios.map((s) => s.id)).toEqual(IDS);
   });
 
   for (const seed of [1, 2, 3]) {
-    test(`seed ${seed}: all seven scenes green`, async () => {
+    test(`seed ${seed}: all eleven scenes green`, async () => {
       const results: Record<string, unknown> = {};
       for (const scene of simWorldScenarios) {
         results[scene.id] = await scene.run({

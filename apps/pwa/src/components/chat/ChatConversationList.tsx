@@ -9,19 +9,24 @@
 // DESKTOP-PROJECT-CHATS (대표 12-04 08:13): the current project leads and stays open, other groups fold (remembered), a chat
 // of another project switches the page to that project, and each project row starts a New chat in it
 // (rules: lib/project-chat-list.ts).
+// DESKTOP-NEW-PROJECT (대표 12-06 16:5x · §5g): «New project» under New terminal (open a folder or type a name) and, in a
+// chat's ⋯ menu, «Move to project» (the conversation's projectId changes · PATCH /v1/sessions/store/:id).
 // DESKTOP-TERM-SPLIT · DESKTOP-SHELL-REDESIGN §3a: a project's live terminal panes are listed under it too (body badge ·
 // status dot · ended ones folded into «n ended»), and «New terminal» opens a pane on the agent picker.
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, Check, ChevronDown, ChevronRight, Copy, Folder, MoreHorizontal, Pencil, Plus, Search, SquareTerminal, Trash2 } from 'lucide-react';
+import { AppWindow, Check, ChevronDown, ChevronRight, Copy, Folder, FolderInput, MoreHorizontal, Pencil, Plus, Search, SquareTerminal, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { forkSession, generateSessionId } from '@/lib/daemon-session';
+import { projectScreenRoute } from '@/lib/project-screen';
 import {
   chatGroupKey,
   chatGroupOpen,
   chatSwitchFor,
   currentProjectFromSearch,
   currentProjectFirst,
+  projectSessionRows,
+  type ProjectSessionRow,
   readCollapsedGroups,
   toggleCollapsedGroup,
   writeCollapsedGroups,
@@ -37,15 +42,19 @@ import {
   TERMINAL_PANES_EVENT,
   type PaneLiveness,
 } from '@/lib/terminal-pane-tree';
-import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
+import { cellLayoutPolicy, requestOpenTerminal } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
 import { useSessions } from '@/lib/use-sessions';
 import { getSessionsService, type SessionSummary } from '@/lib/sessions-service';
 import { SessionsStoreApi, type SessionStoreCard } from '@/lib/sessions-store-api';
 import { SessionDeleteConfirm } from './SessionDeleteConfirm';
+import { NewProjectButton } from './NewProjectButton';
+import { moveChatToProject } from '@/lib/new-project';
+import { moveTargets } from '../../../../../src/maturity/desktop-new-project';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectStatus } from '@/lib/desktop-home';
 import { StatusDot } from '@/components/home/StatusDot';
+import { useRunningChats } from '@/lib/running-chats';
 import { SubscriptionMeter } from '@/components/home/SubscriptionMeter';
 import {
   desktopEntryShown,
@@ -78,6 +87,8 @@ function chatStorage(): Storage | null {
 export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const daemon = useDaemon();
   const sessions = useSessions({ activePoll: true });
+  // DESKTOP-SIMPLE-MODE · Running — conversations with a turn in flight, on top with a dot; gone when the turn ends.
+  const running = useRunningChats();
   const [titles, setTitles] = useState<Record<string, string>>({});
   // DESKTOP-MENU-TREE-V1 — the desktop window groups Chats by project and leaves operational sessions out.
   const shell = useDesktopShell();
@@ -95,6 +106,8 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
   // #38183 REVIEW-1: a delete that finds the conversation already gone (another device removed it) is said as such —
   // not as an error and not as a silent success.
   const [notice, setNotice] = useState<string | null>(null);
@@ -195,10 +208,9 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     const storage = chatStorage();
     const layout = loadPaneLayout(storage, policy, projectId);
     if (layout) savePaneLayout(storage, policy, projectId, setFocus(layout, paneId));
-    const center = centerTerminalPolicy();
-    const state = loadCenterTerminalState(storage, center, projectId);
-    const terminalId = state.terminalId ?? (layout ? paneLeaves(layout.root)[0]?.terminalId ?? null : null);
-    saveCenterTerminalState(storage, center, projectId, { ...state, open: true, terminalId });
+    // DESKTOP-CHAT-AS-CELL — the centre is cells now: ask that project's page to show this pane's PTY (its cell takes the focus).
+    const terminalId = layout ? paneLeaves(layout.root).find((leaf) => leaf.id === paneId)?.terminalId ?? null : null;
+    if (terminalId) requestOpenTerminal(storage, cellLayoutPolicy(), projectId, terminalId);
     onSelect?.();
     window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
   };
@@ -252,6 +264,24 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     } finally { setBusy(false); }
   };
 
+  /** «Move to project»: the chat joins `projectId` (null = No project); the list regroups at once. */
+  const moveTo = async (id: string, projectId: string | null) => {
+    setBusy(true);
+    setMoveError(null);
+    const result = await moveChatToProject(daemon.client, id, projectId);
+    setBusy(false);
+    if (!result.ok) { setMoveError(result.message); void getSessionsService(daemon.client).forceRefresh(); return; }
+    setCards((current) => {
+      const { projectId: _old, ...rest } = current[id] ?? {};
+      return { ...current, [id]: { ...rest, ...(projectId ? { projectId } : {}) } };
+    });
+    setMoving(null);
+    setMenuFor(null);
+    const label = projectId ? projects.find((p) => p.id === projectId)?.name ?? 'the project' : 'No project';
+    setNotice(`Moved to ${label}`);
+    void getSessionsService(daemon.client).forceRefresh();
+  };
+
   const confirmDelete = async () => {
     if (!deleting) return;
     setBusy(true);
@@ -275,16 +305,20 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     }
   };
 
-  const renderSession = (s: SessionSummary, groupProject?: string | null) => (
+  const renderSession = (s: SessionSummary, groupProject?: string | null, row?: Extract<ProjectSessionRow<SessionSummary>, { kind: 'chat' }>) => (
     <li key={s.id} className="relative">
       <button type="button" aria-current={daemon.sessionId === s.id ? 'page' : undefined} onClick={() => {
         if (groupProject !== undefined) { openIn(groupProject, s.id); return; }
         daemon.setSessionId(s.id); onSelect?.();
       }} className={`w-full rounded-lg py-2.5 pl-3 pr-9 text-left transition-colors ${daemon.sessionId === s.id ? 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/25' : 'text-foreground hover:bg-muted'}`}>
         <span className="block truncate text-sm font-medium">{conversationTitle(s, titles[s.id])}</span>
+        {row && <span className="mt-1 flex items-center gap-1">
+          <span data-elanous-body-badge={row.badge} className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
+          <StatusDot status={row.status} label={row.status} />
+        </span>}
         <span className="mt-1 block truncate text-xs text-muted-foreground">{conversationTime(s.lastTurnAt)} · {s.msgCount} messages</span>
       </button>
-      <button type="button" data-elanous-conversation-menu-toggle aria-label="대화 관리" aria-expanded={menuFor === s.id} onClick={() => setMenuFor((open) => open === s.id ? null : s.id)} className="absolute right-1.5 top-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+      <button type="button" data-elanous-conversation-menu-toggle aria-label="Chat options" aria-expanded={menuFor === s.id} onClick={() => setMenuFor((open) => open === s.id ? null : s.id)} className="absolute right-1.5 top-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </button>
       {menuFor === s.id && (
@@ -293,14 +327,14 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
             <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Chat ID</div>
             <div className="mt-1 flex items-center gap-1.5">
               <span className="min-w-0 flex-1 select-all break-all font-mono text-[11px]">{s.id}</span>
-              <button type="button" role="menuitem" aria-label="대화 ID 복사" onClick={() => void copyId(s.id)} className="shrink-0 rounded p-1 hover:bg-secondary">
+              <button type="button" role="menuitem" aria-label="Copy chat ID" onClick={() => void copyId(s.id)} className="shrink-0 rounded p-1 hover:bg-secondary">
                 {copied === s.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
               </button>
             </div>
           </div>
           {renaming === s.id ? (
             <div className="space-y-1">
-              <input aria-label="대화 이름" value={draftTitle} maxLength={120}
+              <input aria-label="Chat name" value={draftTitle} maxLength={120}
                 onChange={(event) => setDraftTitle(event.target.value)}
                 onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void saveTitle(s.id); }}
                 className="w-full rounded border border-border bg-background px-2 py-1" />
@@ -315,6 +349,27 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Rename
             </button>
           )}
+          {shell.desktop && (moving === s.id ? (
+            <div className="space-y-1" data-elanous-move-to-project={s.id}>
+              <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Move to project</div>
+              {(() => {
+                const targets = moveTargets(projects, cards[s.id]?.projectId ?? null);
+                if (targets.length === 0) return <p className="text-muted-foreground">No project yet — use New project above.</p>;
+                return targets.map((target) => (
+                  <button key={target.projectId ?? 'none'} type="button" role="menuitem" disabled={busy} data-elanous-move-target={target.projectId ?? 'none'}
+                    onClick={() => void moveTo(s.id, target.projectId)} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-secondary disabled:opacity-50">
+                    <Folder className="h-3.5 w-3.5" aria-hidden="true" /> <span className="truncate">{target.label}</span>
+                  </button>
+                ));
+              })()}
+              {moveError && <p role="alert" className="text-rose-600">{moveError}</p>}
+              <button type="button" onClick={() => { setMoving(null); setMoveError(null); }}>Cancel</button>
+            </div>
+          ) : (
+            <button type="button" role="menuitem" onClick={() => { setMoving(s.id); setMoveError(null); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-secondary">
+              <FolderInput className="h-3.5 w-3.5" aria-hidden="true" /> Move to project
+            </button>
+          ))}
           <button type="button" role="menuitem" onClick={() => { setDeleteError(null); setMenuFor(null); setDeleting(s); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left text-rose-600 hover:bg-secondary">
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
           </button>
@@ -325,8 +380,10 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
 
   // Chats, multi-project (desktop): one group per project — its conversations, then its Apps slot when it has an app —
   // and «No project». A search keeps the groups that still have a match.
+  const unassignedTerminals = shell.desktop ? terminalRowsFor(null) : null;
+  const runningChatIds = new Set(running.map((chat) => chat.sessionId));
   const groups = shell.desktop
-    ? currentProjectFirst(groupChatsByProject(DESKTOP_MENU_TREE, filtered.map((s) => ({ ...s, ...(cards[s.id]?.projectId ? { projectId: cards[s.id]!.projectId } : {}) })), projects, { advanced: shell.advanced })
+    ? currentProjectFirst(groupChatsByProject(DESKTOP_MENU_TREE, filtered.map((s) => ({ ...s, ...(cards[s.id]?.projectId ? { projectId: cards[s.id]!.projectId } : {}) })), projects, { advanced: shell.advanced, includeNoProject: Boolean(unassignedTerminals && (unassignedTerminals.rows.length || unassignedTerminals.ended)) })
       .filter((group) => group.sessions.length > 0 || query.trim() === ''), currentProject)
     : null;
   // A project row opens the project (its remembered chat); a project's «+» starts a fresh chat in it.
@@ -338,7 +395,7 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const currentKey = chatGroupKey(currentProject);
 
   return (
-    <nav aria-label="대화 목록" className="flex h-full min-h-0 flex-col bg-background">
+    <nav aria-label="Chats" className="flex h-full min-h-0 flex-col bg-background">
       <div className="shrink-0 space-y-3 border-b border-border p-3">
         <button type="button" onClick={start} className="flex w-full items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">
           <Plus className="h-4 w-4" aria-hidden="true" /> New chat
@@ -349,15 +406,37 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
             <SquareTerminal className="h-4 w-4" aria-hidden="true" /> New terminal <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
           </button>
         )}
+        {shell.desktop && <NewProjectButton desktop={shell.desktop} {...(onSelect ? { onDone: onSelect } : {})} />}
         <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <input aria-label="대화 검색" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
+          <input aria-label="Search chats" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
         </label>
       </div>
       {notice && (
         <p role="status" data-elanous-delete-notice className="mx-3 mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">{notice}</p>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {running.length > 0 && (
+          <section aria-label="Running" data-elanous-running-chats={running.length} className="mb-3">
+            <h2 className="px-2 pb-1 text-xs font-semibold text-muted-foreground">Running</h2>
+            <ul className="space-y-0.5">
+              {running.map((r) => {
+                const s = sessions.find((x) => x.id === r.sessionId);
+                const title = s ? conversationTitle(s, titles[r.sessionId]) : (titles[r.sessionId] ?? 'New chat');
+                return (
+                  <li key={r.sessionId}>
+                    <button type="button" data-elanous-running-chat={r.sessionId} aria-current={daemon.sessionId === r.sessionId ? 'page' : undefined}
+                      onClick={() => { if (shell.desktop) openIn(cards[r.sessionId]?.projectId ?? null, r.sessionId); else { daemon.setSessionId(r.sessionId); onSelect?.(); } }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${daemon.sessionId === r.sessionId ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-muted'}`}>
+                      <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+                      <StatusDot status="running" label="Running" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
         {personal.length === 0 && !(groups && groups.length > 0) ? (
           <p className="px-2 py-8 text-center text-sm text-muted-foreground">No chats yet</p>
         ) : groups && groups.length > 0 ? (
@@ -393,6 +472,13 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
                     <div className="flex-1 px-1 py-1.5 text-xs font-semibold text-muted-foreground">{group.label}</div>
                   )}
                   {group.project && (
+                    <Link href={projectScreenRoute(group.project.id) as never} data-elanous-project-details=""
+                      aria-label={`Project details: ${group.label}`} title={`Project details — conversations, context files, outputs, organs`}
+                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                      <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  )}
+                  {group.project && (
                     <button type="button" onClick={() => openIn(group.project!.id, generateSessionId())}
                       aria-label={`New chat in ${group.label}`} title={`New chat in ${group.label}`}
                       className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
@@ -400,25 +486,29 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
                     </button>
                   )}
                 </div>
-                {open && group.sessions.length > 0 && <ul className="mt-1 space-y-1">{group.sessions.map((s) => renderSession(s, group.project?.id ?? null))}</ul>}
                 {open && (() => {
                   const projectId = group.project?.id ?? null;
-                  const terminals = terminalRowsFor(projectId);
-                  if (terminals.rows.length === 0 && terminals.ended === 0) return null;
+                  const terminals = !projectId && unassignedTerminals ? unassignedTerminals : terminalRowsFor(projectId);
+                  const rows = projectSessionRows(group.sessions, terminals.rows, runningChatIds);
+                  if (rows.length === 0 && terminals.ended === 0) return null;
                   return (
                     <ul className="mt-1 space-y-0.5" data-elanous-terminal-sessions={terminals.rows.length}>
-                      {terminals.rows.map((row) => (
-                        <li key={row.paneId}>
-                          <button type="button" onClick={() => openTerminal(projectId, row.paneId)} data-elanous-terminal-session={row.launcher}
-                            title={`${row.label} · ${row.status}`}
-                            className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-2 text-left text-xs text-foreground hover:bg-muted">
-                            <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <span data-elanous-body-badge={row.badge} className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
-                            <span className="truncate">{row.label}</span>
-                            <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground"><StatusDot status={row.status} label={row.status} />{row.status}</span>
-                          </button>
-                        </li>
-                      ))}
+                      {rows.map((entry) => {
+                        if (entry.kind === 'chat') return renderSession(entry.session, projectId, entry);
+                        const row = entry.terminal;
+                        return (
+                          <li key={`terminal:${row.paneId}`}>
+                            <button type="button" onClick={() => openTerminal(projectId, row.paneId)} data-elanous-terminal-session={row.launcher}
+                              title={`${row.label} · ${row.status}`}
+                              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-2 text-left text-xs text-foreground hover:bg-muted">
+                              <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span data-elanous-body-badge={row.badge} className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
+                              <span className="truncate">{row.label}</span>
+                              <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground"><StatusDot status={row.status} label={row.status} />{row.status}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
                       {terminals.ended > 0 && <li className="pl-3 text-[11px] text-muted-foreground" data-elanous-terminal-ended={terminals.ended}>{terminals.ended} ended</li>}
                     </ul>
                   );

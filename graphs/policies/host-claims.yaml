@@ -1,0 +1,22 @@
+# HOST-CLAIM-DOOR (대표 12-06 13:2x «this is what the GUARDIAN should have decided») — the guardian's one placement door for work
+# a process starts on its own host. Reader: src/kit/resource-facts/host-claims.ts (one reader).
+# S: 12-06 a fleet batch on msb1 decomposed big goals and started 16 nested `decompose-sub-*` batches at once — each looked at the
+#    host's load when it started, all saw the same low number, msb1 went to load 124/32 and gates / landing checks timed out.
+# A: a starter asks claimHostSlot(kind) before it starts: granted only while the kind's claims on the host stay under max_per_host
+#    and the guardian's room on the host (⌊ncpu × scale_headroom − load1⌋ · graphs/loop-agents/guardian/agent.yaml) still covers
+#    cpu_per_claim for every claim the load reading has not seen yet (claims younger than load_lag_sec). No room = wait and ask again.
+# 세 얼굴: 관측 = {stateRoot}/res/host-claims/<host>/<kind>/ (one file per live claim · pid ⊕ at) ⊕ the refusal line (`why`) ·
+#          판단 근거 = this file ⊕ the guardian's room on the host · 수복과 인계 = a claim whose process is gone is dropped at the next ask.
+schema: 1
+
+# A measured load older than this is not a reading: the host then gives at most unmeasured_max claims of any kind.
+stale_fact_max_min: 15
+unmeasured_max: 1
+# The 1-min load needs about this long to show a new process — claims younger than this count against the room by cpu_per_claim.
+load_lag_sec: 90
+
+kinds:
+  # FLEET-GOAL-AUTO-DECOMPOSE sub-cell batches (src/worker/fleet-decompose-live.ts runSubCell) — every parent and lane together
+  decompose-sub:
+    max_per_host: 4
+    cpu_per_claim: 2

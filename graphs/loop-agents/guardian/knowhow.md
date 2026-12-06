@@ -102,6 +102,7 @@
 - 증상: host_registry_drift > 0 (원장 ≠ 클라우드) · remnant_cost_usd_per_day > 0 (퇴역했는데 아직 과금되는 VM).
 - 처방(힐링): 미등록 클라우드 VM → onboarding 행(클라우드 태그만 · 소비자 0) · 클라우드에 없는 활성 행 → 본부도 아니고 건강하지도 않을 때만 retire · 그 밖은 제안 행(하루 한 번). 퇴역 VM 이 아직 돌면 대표 에 정지 요청(전달돼야 제안 표시 · 실패하면 다음 실행이 다시 보낸다).
 - 하지 말 것: 클라우드 자원 정지·삭제(never_auto · 대표 결정) · 원장 밖 파일에 호스트 목록 · 코드에 호스트 이름(scripts/ratchets/host-literals-new.ts).
+- 머신 변경 기록(HOST-CHANGE-RECORD · 대표 12-06): 켜짐·꺼짐·삭제·재부팅·편입·퇴역·업데이트는 `eln world host record <h> --state <변경> --reason …`(= `eln guardian vm record`) 한 문 — 다른 머신은 넥서스 POST /v1/world/hosts/change(기계 토큰 · 끊기면 로컬 대기열). 기록 즉시 내가 인지 행을 남기고(꺼짐 → health down = 모든 배치 경로에서 빠짐 · 삭제/퇴역 → retire · 편입 → onboarding) 미터에 없는 돈 행을 더한다. 콘솔·CLI 손 변경은 30분 대조가 out-of-band 행(감사 로그 주체)으로 잡는다 · `eln world host changes` 로 본다.
 - 부검: 실패한 실행마다 autopsy 노드가 꼴(census-unavailable · heal-refused · push-failed:<호스트> · escalation-undelivered)을 남기고 교훈을 기억에 넣는다. 같은 꼴이 7일 3회면 정책 YAML 후보가 올라가니 그 절차 단계를 고친다.
 - 재는 명령: eln world host ls --all · eln world host reconcile (보고만) · eln world host proposals
 - 종류: playbook

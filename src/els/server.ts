@@ -8,6 +8,7 @@
 //   - the path is taken and a connect is refused (a dead server's socket) → unlink → bind once more;
 //   - two `serve` started at the same moment after a crash, both cleaning the dead socket, is NOT supported.
 
+import { createClientLayouts } from './client-layout-server.js';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { homedir, hostname } from 'node:os';
@@ -36,7 +37,7 @@ import { ActorBindings } from './actor-binding.js';
 import { BatonLease, type BatonActor, type BatonAlert } from './baton.js';
 import { BatonWatch } from './baton-watch.js';
 import { readUnreadCount } from '../msg/msg-store.js';
-import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
+import { checkUniqueSeat, createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
 import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worker-registry.js';
 import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
@@ -77,6 +78,7 @@ import { clearRestoredSidechat, createSidechatHub, pushSidechat, sidechatPanes, 
 import { productModelCall, productWebSearch, searchSidechatStream, type SidechatToolDeps } from './sidechat-tools.js';
 import { createRemoteFiles, sshRunner, type RemoteRunner } from './files-remote.js';
 import { elsHostsPath, loadHostRegistry } from './hosts.js';
+import { operatePopupTerminal, popupPaneId } from './popup-terminal.js';
 import { POPUP_WS } from './elements/term.js';
 import { foregroundOf, parsePs, type Foreground } from './foreground.js';
 import { createPtyByteStore, ptyBytesDir, type PtyByteChunk, type PtyByteStore } from './pty-snapshot.js';
@@ -100,6 +102,7 @@ const sameSeatGeneration = (a: PeerSeat, b: PeerSeat): boolean => {
     && a.anchor.session === b.anchor.session && a.anchor.tty === b.anchor.tty;
 };
 import { createOutboundWebhooks } from './webhook-out.js';
+import { createOsc52Scanner } from './pane-clipboard.js';
 
 // ELS-STALE-CLIENT: this server process's build (sha + build time), read once — the code a running process executes never changes.
 let serverBuildJson: string | undefined;
@@ -145,6 +148,45 @@ function sidechatToolDeps(core: ElsCore): SidechatToolDeps {
 }
 /** ELS-ZAXIS: one overlay registry per server core (memory ⊕ <els>/overlays.json). */
 const overlaysOf = new WeakMap<ElsCore, OverlayRegistry>();
+
+function hidePopup(core: ElsCore, pane: string): void {
+  const overlays = overlaysOf.get(core);
+  for (const layer of overlays?.stack().layers ?? []) {
+    if (layer.kind === 'term' && (layer.props as { pane?: string } | undefined)?.pane === pane)
+      overlays?.apply({ action: 'close', id: layer.id });
+  }
+}
+
+function popupCommandApproval(core: ElsCore, stateRoot: string, pane: string, caller: string | undefined, policy: SideShellPolicy) {
+  const cards = new FileApprovalCardStore(approvalCardDir(stateRoot));
+  const asks = sideAskMap(core);
+  return cardHitlAsk({
+    ttlMs: policy.cardTtlMs,
+    title: request => heldLineTitle(request),
+    store: {
+      open: card => {
+        const opened = cards.open({ ...card, ...(caller ? { pane: caller } : {}) });
+        asks.set(opened.approvalId, { title: opened.title, ...(caller ? { tab: caller } : {}), shell: pane, expiresAt: opened.expiresAt });
+        overlaysOf.get(core)?.apply({ action: 'open', kind: 'toast', props: { text: 'Approve this popup command with Ctrl+B V, or reject with Ctrl+B D.', level: 'warning' } });
+        return opened;
+      },
+      answerOf: id => cards.answerOf(id),
+      close: (id, by) => cards.close(id, by),
+    },
+    log: (event, data) => {
+      if ((event === 'card-answered' || event === 'card-closed') && typeof data.approvalId === 'string') asks.delete(data.approvalId);
+    },
+  });
+}
+
+function showPopup(core: ElsCore, made: ElsResult): ElsResult {
+  if (made.exitCode !== 0) return made;
+  const { pane } = JSON.parse(made.message) as { pane: string };
+  const shown = overlaysOf.get(core)?.apply({ action: 'open', kind: 'term', props: { pane } });
+  if (shown?.exitCode === 0) return made;
+  core.close(pane);
+  return shown ?? { exitCode: 1, message: 'Could not show the popup terminal.' };
+}
 /** ELS-CHANNEL P0: one channel hub per server core (memory ⊕ <els>/channels/*.jsonl). */
 const channelsOf = new WeakMap<ElsCore, ChannelHub>();
 /** ELS-SIDE-SHELL-PTY-LOOP: one side shell memory per server core, and the foreground probe's tick (its start time) —
@@ -872,6 +914,8 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       return registry.apply(overlayRequest);
     }
     case 'new': {
+      const callerWorkspace = request.showPopup === true && request.ws === POPUP_WS && callerPane ? core.workspaceOf(callerPane) : undefined;
+      const scopedRequest = callerWorkspace ? { ...request, ws: callerWorkspace.name } : request;
       if (toolDoor) {
         // A human owner credential or a label-only registration is not a tool seat.
         if (!(await firstSeat?.())) return { exitCode: 1, message: 'els new: denied — verified tool seat required' };
@@ -880,11 +924,11 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
         // enough to match an empty pane/tab can authorize this request.
         const journal = loadJournal(elsJournalPath(stateRoot));
         const lookup = journalControl(journal);
-        const workspace = lookup.resolve.workspace(request.ws) ?? request.ws;
+        const workspace = lookup.resolve.workspace(scopedRequest.ws) ?? scopedRequest.ws;
         const rules = pinAllowList(dirname(elsSocketPath(stateRoot)), lookup.resolve);
         const toolSeat = await firstSeat?.();
         if (!authorize(rules, { id: 'eln:tool', kind: 'eln' }, { workspace, pane: '', shell: false }, 'new')
-          && !coordinatorGrantForSeat(core, stateRoot, toolSeat?.seat, toolSeat?.pane, request)) {
+          && !coordinatorGrantForSeat(core, stateRoot, toolSeat?.seat, toolSeat?.pane, scopedRequest)) {
           return { exitCode: 1, message: 'els new: denied — no tool rule grants new for this workspace' };
         }
       }
@@ -901,7 +945,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const ownerSeat = parent ? (parent.kind === 'op' ? 'OP' : parent.seat) : peer?.seat;
       const scopedSeat = parent?.kind === 'hand' ? parent.seat : !parent ? peer?.seat : undefined;
       if (scopedSeat) {
-        const scoped = coordinatorTabScope({ kind: 'hand', seat: scopedSeat, workspaces: [], pane: callerPane ?? peer?.pane ?? '' }, request, loadJournal(elsJournalPath(stateRoot)));
+        const scoped = coordinatorTabScope({ kind: 'hand', seat: scopedSeat, workspaces: [], pane: callerPane ?? peer?.pane ?? '' }, scopedRequest, loadJournal(elsJournalPath(stateRoot)));
         if (scoped && !scoped.allow) return { exitCode: 1, message: scoped.reason };
       }
       // An OP-owned worker remains owned by OP without inheriting an OP pane credential.
@@ -909,14 +953,8 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // Check and spawn synchronously in the single owner, after all asynchronous authorization.
       // Parallel seat-open clients cannot both observe an empty list and create duplicates.
       if (request.uniqueSeat !== undefined) {
-        if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(request.uniqueSeat) || !request.cwd.endsWith(`/seats/${request.uniqueSeat}`))
-          return { exitCode: 2, message: 'els seat: invalid unique seat' };
-        const listed = core.list();
-        if (listed.exitCode !== 0) return listed;
-        const panes = (JSON.parse(listed.message) as { panes: { seat: string | null; state: string; ptyId: string; pane: string; address: string }[] }).panes;
-        const existing = panes.filter(p => p.seat === request.uniqueSeat && p.state !== 'exited' && p.ptyId && p.pane);
-        if (existing.length > 1) return { exitCode: 1, message: `els seat: multiple live tabs for ${request.uniqueSeat}; choose one explicitly` };
-        if (existing.length === 1) return { exitCode: 0, message: JSON.stringify({ pane: existing[0]!.pane, address: existing[0]!.address, existing: true }) };
+        const existing = checkUniqueSeat(core, request.uniqueSeat, request.cwd);
+        if (existing) return existing;
       }
       const currentVerdict = reauthorize?.(request);
       if (currentVerdict && !currentVerdict.allow) return { exitCode: 1, message: currentVerdict.reason ?? 'els: new denied' };
@@ -926,15 +964,17 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // A worker child opened from a seat's folder would read that folder as its own seat (boot card, seat loop, «from»
       // of its mail — mail to the parent then folds as self-mail). It works in its own folder under this els instead.
       const cwd = childOf ? workerChildCwd(stateRoot, request.cwd) : request.cwd;
-      return core.newPane({ ws: request.ws, cwd, command: request.command, ...(request.title ? { title: request.title } : {}), ...(spawnParent ? { parent: spawnParent } : {}), ...(ownerSeat ? { ownerSeat } : {}), ...(request.uniqueSeat ? { seatIdentity: request.uniqueSeat } : {}), ...(childOf ? { parentPane: childOf } : {}) });
+      if (request.showPopup === true && request.ws !== POPUP_WS) return { exitCode: 2, message: 'Invalid popup terminal workspace.' };
+      const made = core.newPane({ ws: request.ws, cwd, command: request.command, ...(request.title ? { title: request.title } : {}), ...(spawnParent ? { parent: spawnParent } : {}), ...(ownerSeat ? { ownerSeat } : {}), ...(request.uniqueSeat ? { seatIdentity: request.uniqueSeat } : {}), ...(childOf ? { parentPane: childOf } : {}) });
+      return request.showPopup === true ? showPopup(core, made) : made;
     }
     case 'read': {
       // An address (ws/tab/pane) must name exactly that pane; a bare ref keeps the stage-1 lookup.
       // ELS-DUMP: `ansi` = the coloured frame the attach draws (read-only, never writes the journal) — `els dump` keeps it as .ans/.svg.
-      if (!request.at) return request.ansi ? core.frame(request.pane) : core.read(request.pane);
+      if (!request.at) return core.readScreen(request.pane, request.ansi);
       const paneId = core.locate(request.at.ws, request.at.tab, request.pane);
       if (!paneId) return { exitCode: 1, message: `els read: unknown pane ${request.at.ws}/${request.at.tab}/${request.pane}` };
-      return request.ansi ? core.frame(paneId) : core.read(paneId);
+      return core.readScreen(paneId, request.ansi);
     }
     case 'send': {
       const cap = capsulesOf.get(core);
@@ -1149,6 +1189,7 @@ const SERVER_STOPPING_END = `${JSON.stringify({ type: 'end', exitCode: 1, messag
 interface AttachState {
   readonly sockets: Set<Socket>;
   /** Only owner-authenticated full views opt into focus events. */
+  readonly clientLayouts?: ReturnType<typeof createClientLayouts>;
   readonly focusViews?: Map<string, Set<Socket>>;
   readonly focusPending?: Map<string, { socket: Socket; resolve: (accepted: boolean) => void }>;
   readonly ptyBytes?: PtyByteStore;
@@ -1160,6 +1201,7 @@ interface AttachState {
 function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest, { op: 'attach' }>, lines: { onLine: (handler: (line: string) => void) => void }, attachState: AttachState, auditDir: string, judge?: (message: ElsRequest) => { readonly allow: boolean; readonly reason?: string }, humanApprovalKeys = false): void {
   if (socket.destroyed) return;
   if (attachState.stopping) { socket.end(SERVER_STOPPING_END); return; }
+  const desktopController = `Desktop:${randomBytes(16).toString('hex')}`;
   const paneId = typeof request.pane === 'string' ? core.paneExists(request.pane) : undefined;
   if (!paneId) { socket.end(`${JSON.stringify({ type: 'end', exitCode: 1, message: `els attach: unknown pane ${String(request.pane)}` })}\n`); return; }
   setResizeLog(core, (line) => { try { appendFileSync(join(auditDir, 'pane-resize.jsonl'), line, { mode: 0o600 }); } catch { /* best effort */ } });
@@ -1314,7 +1356,12 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   // ELS-SCROLLUP-NO-SNAP (대표 12-03): new pane output repaints but no longer returns a scrolled view to the bottom (the old
   // ELS-WHEEL-SCROLLBACK completion rule did — a pane that prints every second, like a Claude Code spinner, made reading
   // history impossible). The anchored frame renders the same text, so its key matches and nothing is sent while scrolled.
-  const sub = core.onOutput?.(paneId, () => { poke(); });
+  // ELS-DRAG-COPY: a pane program's own OSC 52 clipboard write (its drag selection) goes on to the view, which copies it.
+  const clipboardScan = createOsc52Scanner();
+  const sub = core.onOutput?.(paneId, (data) => {
+    if (typeof data === 'string') for (const text of clipboardScan.feed(data)) send({ type: 'clipboard', pane: paneId, text });
+    poke();
+  });
   // ELS-PTY-SNAPSHOT (내부 문서 `DESKTOP-APP` §4.3): subscribe before snapshot capture so bytes arriving during
   // render are queued (bounded by store.maxBytes), aligned atomically with screen capture, deduplicated against
   // snap.toOffset, and streamed strictly in offset order (0 duplicates · 0 gaps).
@@ -1483,6 +1530,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     discontSub?.dispose();
     attachState.sockets.delete(socket);
     // ELS-OP-INPUT-FLICKER: the owner left — the latest active remaining view's size applies.
+    core.releasePopupInput?.(paneId, desktopController);
     const promoted = dropLocalViewer(core, paneId, socket);
     if (promoted && core.resize(paneId, promoted.cols, promoted.rows).exitCode === 0) noteResize(core, paneId, promoted, 'viewer:local(promoted)');
     const views = attachState.focusViews?.get(paneId);
@@ -1530,6 +1578,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       const keepPaste = humanApprovalKeys && core.bracketedPaste?.(paneId) === true;
       const typed = typeof message.bytes === 'string' && !keepPaste && message.bytes.includes('\u001b[20') ? stripPasteMarkers(message.bytes) : message.bytes;
       if (humanApprovalKeys) {
+        if (core.workspaceOf?.(paneId)?.name === POPUP_WS) core.takePopupInput(paneId, desktopController);
         // LOOP-TAB-TALK: the owner credential's keys are the person's — the pane can ask `status` who wrote last.
         const done = typeof core.personInput === 'function' ? core.personInput(paneId, typed) : core.input(paneId, typed);
         // ELS-SECURITY-AUDIT-IMMEDIATE (JUD-B #132138 / OP #132151): a decision key typed on the
@@ -1862,9 +1911,24 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       return;
     }
     // ELS-ZAXIS: the overlay stack, pushed on this connection (never reaches dispatch). Not on the tool socket.
+    if (request.op === 'where' || request.op === 'side-panel') {
+      if (!attachState.clientLayouts || (request.op === 'side-panel' && effectiveToolDoor && effectiveRole.kind === 'outsider')) {
+        answer({ exitCode: 1, message: 'els: screen control is unavailable to this caller' });
+        return;
+      }
+      if (request.op === 'where') answer(attachState.clientLayouts.where());
+      else void Promise.resolve(attachState.clientLayouts.side(request.command, socket)).then(answer);
+      return;
+    }
     if (request.op === 'overlay-watch') {
       if (effectiveToolDoor) { answer({ exitCode: 1, message: 'els: overlay-watch is unavailable to tool callers' }); return; }
-      void ready.then((core) => { const registry = core ? overlaysOf.get(core) : undefined; if (registry) serveOverlayWatch(registry, socket, request.viewerId); else answer({ exitCode: 1, message: 'els: the server is stopping' }); });
+      void ready.then((core) => {
+        const registry = core ? overlaysOf.get(core) : undefined;
+        if (!registry) { answer({ exitCode: 1, message: 'els: the server is stopping' }); return; }
+        if (closed || ending || socket.destroyed) return;
+        if (typeof request.viewerId === 'string' && request.viewerId) attachLine = attachState.clientLayouts?.connect(socket);
+        serveOverlayWatch(registry, socket, request.viewerId);
+      });
       return;
     }
     if (request.op === 'attach') {
@@ -1889,6 +1953,48 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         } }, attachState, sendAuditDir, guard ? (message) => guard.authorize(role, { ...message, pane: request.pane } as ElsRequest) : undefined,
           isServerOwnerRole(role) && !effectiveToolDoor);
       });
+      return;
+    }
+    if (request.op === 'popup-terminal') {
+      void ready.then(async (core): Promise<ElsResult> => {
+        if (!core) return { exitCode: 1, message: 'Terminal server is stopping.' };
+        const pane = typeof request.pane === 'string' ? popupPaneId(core, request.pane, elsHostName()) : undefined;
+        if (!pane) return { exitCode: 1, message: 'Popup terminal not found.' };
+        const stateDir = dirname(elsSocketPath(stateRoot));
+        const seat = effectiveRole.kind === 'hand' || effectiveRole.kind === 'peer' ? effectiveRole.seat
+          : effectiveRole.kind === 'op' && !isServerOwnerRole(effectiveRole) ? 'OP' : undefined;
+        const callerPane = 'pane' in effectiveRole && !isServerOwnerRole(effectiveRole) ? effectiveRole.pane : undefined;
+        if (request.action === 'close' && (effectiveToolDoor || seat !== undefined)) {
+          const close = { op: 'close', pane, confirmed: true } as const;
+          const verdict = guard?.authorize(effectiveRole, close);
+          if (!verdict?.allow) return { exitCode: 1, message: verdict?.reason ?? 'Popup terminal close denied.' };
+          const result = await dispatch(core, close, undefined, stateRoot, uid, pid, seatLookup, baseline, firstSeat,
+            sendAuditDir, effectiveToolDoor, false, seat, callerPane);
+          if (result.exitCode === 0) hidePopup(core, pane);
+          return result;
+        }
+        const principal = { id: callerPane && effectiveRole.kind !== 'peer' ? `els-pane:${callerPane}` : `local:${uid ?? 'unknown'}`,
+          kind: seat ? 'eln' as const : 'cli' as const, callerSeat: seat, callerPane };
+        const native = !!issued || runtimeRegistry?.isDescendant(pid, uid, runtimeBaseline) === true;
+        const policy = native && request.action === 'send' && request.enter ? loadSideShellPolicy() : undefined;
+        return operatePopupTerminal(core, request, {
+          host: elsHostName(), stateDir, owner: isServerOwnerRole(effectiveRole) && !effectiveToolDoor,
+          principal,
+          ...(policy ? { native: {
+            classify: text => classifySideShellLine(text, policy.ask),
+            ask: async (targetPane, text, reason) => {
+              const ask = popupCommandApproval(core, stateRoot, targetPane, callerPane, policy);
+              return await ask({ principal, from: principal.id, action: 'do',
+                target: { pane: targetPane, workspace: core.workspaceOf(targetPane)?.id ?? POPUP_WS, shell: true }, text, reason }) === 'approve';
+            },
+          } } : {}),
+          rules: () => {
+            if (socket.destroyed || (issued && !issued.current())) throw new Error('Actor binding is stale.');
+            return pinAllowList(stateDir, journalControl(loadJournal(elsJournalPath(stateRoot))).resolve);
+          },
+          hide: target => hidePopup(core, target),
+        });
+      }).catch((): ElsResult => ({ exitCode: 1, message: 'Could not complete the popup terminal request.' })).then(answer);
       return;
     }
     void ready
@@ -2231,9 +2337,16 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       void Promise.all([roleReady, ready]).then(async ([, core]) => {
         // `new` needs no peer authority (spawn stays open, JUD #39060 main behavior) — skip the lookup
         // so its count stays literal for the doors that do need it (op-input-socket: lookups === 2).
-        if ((role.kind === 'outsider' || (role.kind === 'owner' && request.op !== 'seat-set')) && pid !== undefined && request.op !== 'new') {
+        if ((role.kind === 'outsider' || (role.kind === 'owner' && request.op !== 'seat-set' && request.op !== 'popup-terminal')) && pid !== undefined && request.op !== 'new') {
           const peer = await firstSeat();
-          if (peer && uid !== undefined && (peer.seat === 'OP' || peer.seat === 'RES-INFRA' || isActingSeat(dirname(elsSocketPath(stateRoot)), peer.seat))) role = { kind: 'peer', pid, pane: peer.pane, seat: peer.seat, uid };
+          if (peer && uid !== undefined && (peer.seat === 'OP' || peer.seat === 'RES-INFRA' || isActingSeat(dirname(elsSocketPath(stateRoot)), peer.seat))) {
+            // OWNER-STAYS-OWNER (대표 12-06 16:03): since the CLAUDE-OP control-allow rule (15:3x) every same-uid caller proves
+            // «OP seat» — the person's owner terminal was lifted to a peer and lost the owner lane: Shift+Enter, wheel/drag
+            // reports and ⌘V paste markers were refused as machine control bytes. The lifted role keeps the owner standing.
+            const lifted: ServerRole = { kind: 'peer', pid, pane: peer.pane, seat: peer.seat, uid };
+            carryServerOwner(role, lifted);
+            role = lifted;
+          }
           else {
             // JUD #39096 must ⓒ (OP #106966·#107197): 무토큰 연결의 프로세스 조상에 els pane 셸이 있으면
             // 그것은 사람이 아니라 pane 프로세스(손)다 — 사람 전용 outsider 허용에서 제외하고 거부한다.
@@ -2311,7 +2424,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
 
 /** Pane PTYs live in outside holder processes (D1a): src/els/holder.ts holderPty is the default spawn; the
  *  registry-owned registryPty of the old contract is gone — a server stop now releases the panes instead of killing them. */
-import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV, authorizeRequest, closeTabAuditLine, coordinatorAuthority, coordinatorGrant, coordinatorTabScope, type CoordinatorGrant, type FederationJournal, denialAuditLine, hqObserver, hqReadObserver, hqTypingRequest, isMutating, isServerOwnerRole, PaneRegistry, resolveTabCloseScope, rulesLoader, spawnParentOf, type ServerRole, type SpawnParent } from './server-auth.js';
+import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV, authorizeRequest, carryServerOwner, closeTabAuditLine, coordinatorAuthority, coordinatorGrant, coordinatorTabScope, type CoordinatorGrant, type FederationJournal, denialAuditLine, hqObserver, hqReadObserver, hqTypingRequest, isMutating, isServerOwnerRole, PaneRegistry, resolveTabCloseScope, rulesLoader, spawnParentOf, type ServerRole, type SpawnParent } from './server-auth.js';
 import { archiveExitedPane } from './exited-archive.js';
 
 // The map is populated only after this server owns both sockets; snapshots never confer authority.
@@ -2551,7 +2664,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     dir: ptyBytesDir(stateRoot),
     ...(options.ptyBytesMaxBytes !== undefined ? { maxBytes: options.ptyBytesMaxBytes } : {}),
   });
-  const attachState: AttachState = { sockets: new Set<Socket>(), focusViews: new Map(), focusPending: new Map(), ptyBytes, stopping: false };
+  const attachState: AttachState = { clientLayouts: createClientLayouts(), sockets: new Set<Socket>(), focusViews: new Map(), focusPending: new Map(), ptyBytes, stopping: false };
   const lookup: SeatLookup = options.seatLookup ?? (async (pid, baseline) => {
     const core = await ready;
     if (!core) return undefined;
@@ -2620,7 +2733,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     }, 5_000);
     orphanSweepTimer.unref?.();
   };
-  const releaseHook = { onPaneRelease: (pane: string) => { actorBindings?.revoke(pane); batonOnPaneRelease(dirname(socketPath), journalPath, pane); } };
+  const releaseHook = { onPaneRelease: (pane: string) => { queueMicrotask(() => hidePopup(core, pane)); actorBindings?.revoke(pane); batonOnPaneRelease(dirname(socketPath), journalPath, pane); } };
   const workerRegistry = options.workerRegistry ?? createUnifiedWorkerRegistry({
     ...(options.workerLedger ? { store: options.workerLedger, autoRegisterHosts: true } : {}),
     ...(options.now ? { now: () => new Date(options.now!()) } : {}),
@@ -2642,7 +2755,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       process.stderr.write(`els worker-ledger: ${op} ${paneId} not written: ${error.message}\n`);
     },
   } : {};
-  const core = createElsCore({ ...releaseHook, ...ledgerDeps, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}),
+  const core: ElsCore = createElsCore({ ...releaseHook, ...ledgerDeps, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}),
     onVirtualClosed: (paneId) => { capsulesOf.get(core)?.onVirtualPaneClosed(paneId); },
     load: () => loadJournal(journalPath), save: (journal) => saveJournal(journalPath, journal),
     archiveExited: (pane) => { archiveExitedPane(stateRoot, pane); },
@@ -2711,7 +2824,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     // LOOP-VIEW-NO-GARBAGE (대표 12-04 09:53): a close drops the journal row even when the holder never got the kill (its
     // connection was already lost → pty.kill() is a no-op), so the holder and its child lived on for a day with no row —
     // 22 loop views where 12 were wanted. Every close now schedules the orphan sweep the boot already runs (debounced).
-    onPaneClosed: (paneId) => { paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); scheduleOrphanSweep(); },
+    onPaneClosed: (paneId) => { hidePopup(core, paneId); paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); scheduleOrphanSweep(); },
     // D1b: a reboot-ended pane shows its saved screen instead of clearing to idle.
     restoreScreen: (paneId) => restoreScreenFromSnapshot(stateRoot, paneId),
     consumeScreenSnapshot: (paneId) => consumeScreenSnapshot(stateRoot, paneId),
@@ -2810,11 +2923,22 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     classify: (claim) => paneRegistry.classify(claim),
     paneBinding: (token) => paneRegistry.spawnBinding(token),
     authorize: (role, request) => {
+      if (request.op === 'new' && request.showPopup === true && request.ws === POPUP_WS && 'pane' in role && !isServerOwnerRole(role)) {
+        const workspace = core.workspaceOf(role.pane);
+        if (workspace) request = { ...request, ws: workspace.name };
+      }
       const acting = (role.kind === 'hand' || role.kind === 'peer') && isActingSeat(elsDir, role.seat);
       const granted = grantFor(role, request);
       if (!acting && !granted && (request.op === 'new' || request.op === 'reorder')) {
         const scoped = coordinatorTabScope(role, request, loadJournal(journalPath));
         if (scoped) return scoped;
+      }
+      if (request.op === 'move-tab' && !isServerOwnerRole(role)) {
+        const journal = loadJournal(journalPath);
+        const tab = journal.tabs.find(row => row.id === request.tab);
+        const popup = journal.workspaces.find(row => row.name === POPUP_WS);
+        if (popup && tab?.workspaceId === popup.id)
+          return { allow: false, reason: 'Only the owner can move a popup terminal to a tab.' };
       }
       if (request.op === 'rename' && request.kind === 'workspace') {
         const listed = JSON.parse(core.list().message) as { workspaces: Array<{ id: string; name: string }> };
@@ -3118,7 +3242,15 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   }
   // 3. The read window for federated hosts, when asked for: it answers from this owner's journal in memory.
   if (options.http) {
-    try { httpServer = await startElsHttp(core, options.hostName ?? elsHostName(), options.http, doPolicy(stateRoot)); trackSockets(httpServer); }
+    try { httpServer = await startElsHttp(core, options.hostName ?? elsHostName(), options.http, doPolicy(stateRoot), {
+      show: made => showPopup(core, made),
+      operate: (request, source) => operatePopupTerminal(core, request, {
+        host: options.hostName ?? elsHostName(), stateDir: elsDir, owner: false,
+        principal: { id: `remote:${source.replace(/^::ffff:/, '')}`, kind: 'cli' },
+        rules: () => pinAllowList(elsDir, journalControl(loadJournal(journalPath)).resolve),
+        hide: pane => hidePopup(core, pane),
+      }),
+    }); trackSockets(httpServer); }
     catch (error) {
       markReady(undefined);
       await close();

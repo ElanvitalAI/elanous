@@ -21,6 +21,8 @@
 //   exit 0 : OK
 //   exit N : treated as abort('exit N')
 
+import { debug } from '../debug/log.js';
+import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import { requirePosixShellCommand } from '../platform/default-shell.js';
 import { spawn } from 'node:child_process';
 import {
@@ -122,11 +124,12 @@ function runShell(opts: RunShellOpts): Promise<RunShellResult> {
     const onAbort = () => {
       if (!killed) {
         killed = true;
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
-        // Hard kill after 200ms grace.
-        setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
-        }, 200);
+        // ONE-KILL (WORKER-UNIFY §2-3) — the one tree kill; grace = process-terminate.yaml sites.plugin-hook.
+        void terminateTree(child, { group: false, descendants: true, site: 'plugin-hook' }).then((outcome) => {
+          if (outcome.errors.length > 0) {
+            debug.log('plugin-hooks', 'hook-terminate-unconfirmed', { pid: child.pid ?? null, escalated: outcome.escalated, errors: outcome.errors.slice(0, 5) }, { level: 'warn' });
+          }
+        }, (error: unknown) => { debug.log('plugin-hooks', 'hook-terminate-failed', { pid: child.pid ?? null, error: String(error) }, { level: 'warn' }); });
       }
     };
     const timer = setTimeout(onAbort, opts.timeoutMs);

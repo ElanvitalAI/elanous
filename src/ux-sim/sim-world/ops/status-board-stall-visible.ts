@@ -1,4 +1,5 @@
-import { closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { shortSocketDir } from '../../world.js';
 import { createServer } from 'node:net';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { federation } from '../../../els/federation-client.js';
@@ -28,10 +29,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     ctx.recorder.step('four synthetic stalled hands');
     ctx.recorder.event('stall.input', { now, panes, screens });
-    const state = join(ctx.universeRoot, 'state');
-    mkdirSync(join(state, 'els'), { recursive: true });
-    const fd = openSync(state, 'r');
-    const shortState = `/proc/self/fd/${fd}`;
+    const short = shortSocketDir(ctx.universeRoot, 'sbs');
+    const shortState = short.dir;
+    mkdirSync(join(shortState, 'els'), { recursive: true });
     const envKeys = ['ELANOUS_STATE_DIR', 'ELANOUS_ELS_HOST', 'HERDR_ENV', 'ELANOUS_ELS_PANE_TOKEN', 'ELANOUS_ELS_OWNER_TOKEN', 'ELANOUS_ELS_RUNTIME_TOKEN_FILE'] as const;
     const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
     const previousConfig = getElanousConfigDirOverride();
@@ -79,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('stall.observed', { board, dump: result });
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
-      closeSync(fd);
+      short.close();
       if (previousConfig) setElanousConfigDir(previousConfig, previousSource); else resetElanousConfigDir();
       for (const key of envKeys) { const value = previousEnv[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     }

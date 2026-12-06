@@ -1,3 +1,6 @@
+import { creativeWidgetTool, startCreativeWidget } from '../../creative/widget-tool.js';
+import { appCardTool, dispatchAppCard } from '../../nexus/apps/app-card-tool.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { buildInstalledPackQueryTool, dispatchInstalledPackQuery } from '../installed-pack-query.js';
 import { buildCapabilitySearchTool, CAPABILITY_SEARCH_NAME } from '../../skills/tools/tool-search-spec.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
@@ -367,6 +370,8 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
   const capped = nestCapReached();
   if (capped) debug.log('substrate.nest', 'surface-capped', nestInfo(), { level: 'warn' });
   const chatSpecs: LLMToolSpec[] = [
+    creativeWidgetTool,
+    appCardTool,
     buildInstalledPackQueryTool(),
     buildCapabilitySearchTool(),
     ...readonlySpecs,
@@ -428,6 +433,14 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
         case 'MarkStepDone':
           return dispatchMarkStepDone(args as unknown as Parameters<typeof dispatchMarkStepDone>[0], ctx);
       }
+    }
+    // DESKTOP-APPS-FIND-RUN PR3 — one app card for the chat (Run stays the person's click).
+    if (name === appCardTool.name) return dispatchAppCard(args, effectiveInstanceRoot());
+    if (name === creativeWidgetTool.name) {
+      // Creative jobs spend the owner's provider credits: same owner-only gate as the creative CLI tools (#42881).
+      if (ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'
+        || ctx.appDeploymentSession === 'anonymous') return { output: 'Creative jobs require an owner session.' };
+      return startCreativeWidget(args, ctx.sessionId);
     }
     if (name === 'Edit') {
       return dispatchEdit(args as unknown as Parameters<typeof dispatchEdit>[0], writeDispatchCtx(ctx));

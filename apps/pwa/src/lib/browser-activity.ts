@@ -1,0 +1,199 @@
+// DESKTOP-SIMPLE-MODE (대표 12-06 18:0x «채팅과 단순 브라우저 — 기본기부터 잘» · 18:1x «브라우저 화면은 명시 클릭했을 때만 ·
+// 채팅 안에서 판단할 수 있는 것들이 다 나오면 굳이 브라우저까지 안 넘어가도 된다») — the chat's read of the agent's browser work.
+//
+// Pure helpers only: the turn's desktop_browser_* tool steps → one browser widget (page title · URL · latest capture · the
+// «Using browser · <step>» line · step list · handoff), and the turn's «Worked for Ns» span. Rendered by
+// components/chat/BrowserWidget.tsx · ChatMessage.tsx (StepsSummary). Product text is English.
+//
+// Widget data shape (kept small on purpose so the shared chat widget pieces — value chips · key-region crop · source line —
+// can plug in): { title, url, capture, crop, chips[], sources[], steps[], live, step, handoff, elapsedMs, startedAt }.
+//
+// 세 얼굴: 관측 = data-elanous-browser-widget* attributes (step count · live · handoff) / 판단 근거 = the step list (every
+//          browser step the agent took, in order, with its page) / 수복과 인계 = a sign-in · CAPTCHA · 2FA wall marks the
+//          widget «Open browser to continue» (the person's hand) — the browser still never opens by itself.
+
+import type { ChatBlock } from './chat-runtime';
+
+type ToolBlock = Extract<ChatBlock, { kind: 'tool_use' }>;
+
+/** Facts one desktop_browser_* result carries about the page (attached to its tool_use block by chat-runtime). */
+export interface BrowserFacts {
+  url?: string;
+  title?: string;
+  /** A capture of the page the chat can draw (data: URL of the screenshot the step returned). */
+  capture?: string;
+  /** The page asks for the person's hand (sign-in · CAPTCHA · 2FA · the agent's own handoff). */
+  handoff?: string;
+  /** The result said the tab is no longer the person's turn (the person pressed Done · the agent took it back). */
+  handedBack?: true;
+}
+
+export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string }
+
+export interface BrowserWidgetData {
+  title: string | null;
+  url: string | null;
+  /** Latest capture (frozen on the last one when the turn ends). */
+  capture: string | null;
+  /** Key region of the capture (CSS pixels of the capture) — filled by the shared crop piece when it lands. */
+  crop: { x: number; y: number; w: number; h: number } | null;
+  /** Found values (price · date · …) — filled by the shared value-chip piece when it lands. */
+  chips: string[];
+  /** Pages a finished step reached, in first-seen order (attempts that failed or still run are not sources). */
+  sources: string[];
+  steps: BrowserWidgetStep[];
+  /** A browser step is running now. */
+  live: boolean;
+  /** The step running now (live) or the last step (done). */
+  step: string | null;
+  handoff: string | null;
+  elapsedMs: number | null;
+  /** First browser step's start (the card counts the time on from it while the turn runs). */
+  startedAt: number | null;
+}
+
+const BROWSER_TOOL = /desktop_browser_([a-z_]+)/;
+
+/** The desktop_browser_* verb of a tool name (the ACP path names the tool in its title), or null. */
+export function browserVerb(name: string): string | null {
+  return BROWSER_TOOL.exec(name)?.[1] ?? null;
+}
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+
+function hostOf(url: string): string {
+  try { return new URL(url).host || url; } catch { return url; }
+}
+
+/** One browser step in a few plain words («Open example.com» · «Click #buy» · «Read the page»). */
+export function browserStepWords(name: string, args: Record<string, unknown> | undefined): string {
+  const verb = browserVerb(name) ?? name;
+  const a = args ?? {};
+  const why = text(a.note) ?? text(a.reason) ?? text(a.intent);
+  const sel = text(a.selector);
+  switch (verb) {
+    case 'open': return `Open ${text(a.url) ? hostOf(text(a.url)!) : 'a page'}`;
+    case 'snapshot': return 'Read the page';
+    case 'screenshot': return 'Capture the page';
+    case 'click': return `Click ${why ?? sel ?? 'on the page'}`;
+    case 'type': return `Type into ${sel ?? 'a field'}`;
+    case 'scroll': return 'Scroll the page';
+    case 'evaluate': return 'Read the page with a script';
+    case 'pick': return 'Read the element you picked';
+    case 'handoff': return why ? `Hand the page to you · ${why}` : 'Hand the page to you';
+    case 'takeover': return 'Take the page back';
+    case 'state': return 'Check the browser';
+    case 'fill_credential': return 'Sign in with a saved sign-in';
+    case 'import_session': return 'Bring a sign-in over';
+    case 'fill_otp': return 'Fill the verification code';
+    default: return verb.replace(/_/g, ' ');
+  }
+}
+
+const record = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null);
+
+/**
+ * Pure: the page facts in one desktop_browser_* result (`rawOutput` of either chat path: the runtime's body itself, or an ACP
+ * `{ output, structured }` envelope). A capture is kept only when it is small enough to sit in the transcript.
+ */
+export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: number): BrowserFacts | null {
+  const top = record(rawOutput);
+  if (!top) return null;
+  const body = record(top.structured) ?? top;
+  const facts: BrowserFacts = {};
+  const url = text(body.url);
+  const title = text(body.title);
+  if (url) facts.url = url;
+  if (title) facts.title = title;
+  const b64 = text(body.dataB64);
+  if (b64 && b64.length <= maxCaptureChars) facts.capture = `data:image/png;base64,${b64}`;
+  const h = record(body.handoff);
+  const mode = h ? text(h.mode) : null;
+  // «handed-off» = the person's turn (sign-in · CAPTCHA · 2FA · the agent asked) · «returned» = the person pressed Done.
+  if (mode === 'handed-off') facts.handoff = text(h!.prompt) ?? text(h!.note) ?? 'The page needs you';
+  else if (mode) facts.handedBack = true;
+  return Object.keys(facts).length ? facts : null;
+}
+
+/** Pure: the turn's browser widget — null when the turn never used the browser (a simple answer stays a simple answer). */
+export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, now: number): BrowserWidgetData | null {
+  const tools = blocks.filter((b): b is ToolBlock => b.kind === 'tool_use' && browserVerb(b.name) !== null);
+  if (!tools.length) return null;
+  let url: string | null = null;
+  let title: string | null = null;
+  let capture: string | null = null;
+  let handoff: string | null = null;
+  const sources: string[] = [];
+  const steps: BrowserWidgetStep[] = [];
+  for (const t of tools) {
+    const f = t.browser;
+    const stepUrl = text(f?.url) ?? (browserVerb(t.name) === 'open' ? text(t.args?.url) : null);
+    // A new page: the old page's title and capture go with it (never one card mixing two pages).
+    if (stepUrl && stepUrl !== url) { title = null; capture = null; }
+    if (stepUrl) url = stepUrl;
+    // Sources = pages a step actually reached (a running or failed open is an attempt, not a page read).
+    if (stepUrl && t.status === 'done' && !sources.includes(stepUrl)) sources.push(stepUrl);
+    if (f?.title) title = f.title;
+    if (f?.capture) capture = f.capture;
+    // The person's turn lasts until a result says it is over (a step that says nothing about it keeps it).
+    if (f?.handoff) handoff = f.handoff;
+    else if (f?.handedBack) handoff = null;
+    steps.push({ id: t.id, text: browserStepWords(t.name, t.args), status: t.status, ...(stepUrl ? { url: stepUrl } : {}) });
+  }
+  const running = streaming ? tools.filter((t) => t.status === 'running').at(-1) : undefined;
+  const starts = tools.map((t) => t.startedAt).filter((v): v is number => typeof v === 'number');
+  const ends = tools.map((t) => t.endedAt ?? (streaming && t.status === 'running' ? now : undefined)).filter((v): v is number => typeof v === 'number');
+  const elapsedMs = starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
+  return {
+    title, url, capture, crop: null, chips: [], sources, steps,
+    live: !!running,
+    step: running ? browserStepWords(running.name, running.args) : steps.at(-1)?.text ?? null,
+    handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null,
+  };
+}
+
+/** Pure: how long the turn worked on its tool steps (first start → last end), or null when the steps carry no times. */
+export function workedForMs(blocks: readonly ChatBlock[]): number | null {
+  const tools = blocks.filter((b): b is ToolBlock => b.kind === 'tool_use');
+  const starts = tools.map((t) => t.startedAt).filter((v): v is number => typeof v === 'number');
+  const ends = tools.map((t) => t.endedAt).filter((v): v is number => typeof v === 'number');
+  if (!starts.length || !ends.length) return null;
+  return Math.max(0, Math.max(...ends) - Math.min(...starts));
+}
+
+/** «57s» · «2m 5s» · «1h 3m» — the «Worked for …» words. */
+export function durationWords(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
+  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`;
+}
+
+// ---- the chat ⇄ desktop words of the widget ----
+
+/** Window event: stop the running turn (the widget's Stop · the desktop browser toolbar's Stop) — ChatLayout listens. */
+export const CHAT_STOP_EVENT = 'elanous:chat-stop';
+/** Window event the desktop sends into the page: its side browser opened/closed (detail { open }) — the widget shrinks. */
+export const BROWSER_SIDE_EVENT = 'elanous:desktop-browser';
+/** The window property the desktop keeps current next to that event, so a card made later reads the state it missed. */
+export const BROWSER_SIDE_FLAG = '__elanousSideBrowserOpen';
+
+/** Whether the desktop's side browser is open now (false outside the desktop / before it said anything). */
+export function sideBrowserOpen(win: object | null = typeof window === 'undefined' ? null : window): boolean {
+  return !!win && (win as Record<string, unknown>)[BROWSER_SIDE_FLAG] === true;
+}
+/** Console line the desktop reads: open the side browser beside the chat on the agent's tab (the widget was clicked). */
+export const BROWSER_WIDGET_LINE = 'elanous-browser-widget ';
+
+export function requestChatStop(win: { dispatchEvent(e: Event): boolean; CustomEvent?: typeof CustomEvent } | null = typeof window === 'undefined' ? null : window): void {
+  if (!win) return;
+  // The window's own event class (a page in another realm refuses a foreign Event).
+  const Ctor = win.CustomEvent ?? CustomEvent;
+  win.dispatchEvent(new Ctor(CHAT_STOP_EVENT, { detail: { from: 'browser-widget' } }));
+}
+
+/** The line the widget writes for the desktop (it shows the side browser on the agent's tab). */
+export function browserWidgetLine(kind: 'expand'): string {
+  return `${BROWSER_WIDGET_LINE}${JSON.stringify({ kind })}`;
+}

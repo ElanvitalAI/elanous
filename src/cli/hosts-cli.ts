@@ -198,6 +198,16 @@ export function registerHostsCommands(program: Command, deps: HostsCliDeps = {})
       });
       if (outcome.outcome === 'sent') {
         write(`central-sent\t${outcome.host}\t${outcome.state}`);
+        // HOST-CHANGE-RECORD: the HQ answers again — machine changes queued while it was out of reach go now (fail-open).
+        try {
+          const hc = await import('../resource-ledger/host-change.js');
+          const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+          const queuePath = hc.changeQueuePath(elanousStateRoot());
+          if (hc.readChangeQueue(queuePath).length) {
+            const f = await hc.sendHostChangeRemote(null, { baseUrl, token: bearerToken!, queuePath });
+            write(`host-change-queue\t재전송 ${f.drained.sent} · 보류 ${f.drained.kept}`);
+          }
+        } catch { /* the next record or heartbeat retries */ }
         if (outcome.drained.sent || outcome.drained.kept)
           write(`central-queue\t재전송 ${outcome.drained.sent} · 보류 ${outcome.drained.kept}`);
       } else if (outcome.outcome === 'queued') {

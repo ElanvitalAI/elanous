@@ -16,7 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BURST_HOSTS, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
+  burstPoolHosts, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
   releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, writeBoard, type Lease,
 } from './burst.js';
 import { liveStepdownHold } from './od-stop-door.js';
@@ -30,6 +30,8 @@ export interface NodeContext {
   nodeInput?: Record<string, unknown>;
 }
 export interface NodeDeps {
+  /** BURST-POOL-FROM-REGISTRY seam — absent = the GUARDIAN registry's burst hosts (burst.ts burstPoolHosts) */
+  burstHosts?: () => string[];
   /** OD-STOP-ONE-DOOR seam — absent = the live step-down ledger (od-stop-door.ts) */
   stepdownHold?: (resRoot: string, host: string) => string | null;
   /** Explicit in-memory test universe only; never wired to a live actuator or production pools. */
@@ -95,6 +97,17 @@ export function refuseDryRun(step: string, res: { status: number | null; stdout:
   return res;
 }
 
+/** RES-LEASE-STOP-POLICY-REFUSAL: cloud-vm.sh `stop --apply` exits 3 only for a policy refusal (keep-on label via
+ *  keep-on-guard.sh · PROTECT row/name · always-on hand host); exit 4 (label unreadable) and 1 (probe/transition/cloud
+ *  failure) stay retryable. The dry-run guard above also maps to 3 — that one is a wiring fault, not a policy, so it
+ *  keeps the lease draining. Returns the refusal line, or null. */
+export function policyRefusal(res: { status: number | null; stdout: string; stderr: string }): string | null {
+  if (res.status !== 3) return null;
+  if (/was a dry run/.test(res.stderr)) return null;
+  const line = res.stderr.trim().split('\n').filter(Boolean).at(-1) ?? res.stdout.trim().split('\n').at(-1) ?? '';
+  return (line || 'stop refused by policy (exit 3)').slice(0, 200);
+}
+
 function ledgerRate(host: string, seat: string): number | null {
   // cloud-vm.sh map → type, cloud-rates.tsv → usd/hour. Unknown = null (no budget enforcement, never invented).
   try {
@@ -122,12 +135,15 @@ export function guardianBlockedHosts(r: string, now: Date): Map<string, string> 
 // ── ready pool ───────────────────────────────────────────────────────────────
 export function readyPick(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx);
-  const hosts = Array.isArray(ctx.nodeInput?.hosts) ? ctx.nodeInput!.hosts as string[] : [...BURST_HOSTS];
+  const hosts = Array.isArray(ctx.nodeInput?.hosts) ? ctx.nodeInput!.hosts as string[] : null;
+  // a list the graph names is narrowed to the registry pool — a retired or non-burst host is never started on its say-so
+  const pool = (deps.burstHosts ?? burstPoolHosts)();
+  const candidates = hosts ? hosts.filter(h => pool.includes(h)) : pool;
   const maxAge = typeof ctx.nodeInput?.max_age_days === 'number' ? ctx.nodeInput.max_age_days : READY_MAX_AGE_DAYS;
   // GUARDIAN-FULL-ELAN: a host the guardian holds (start → fail → stop loop · a start that failed for a known reason) or the
   // cloud no longer lists is not picked — 12-03 one cloud host was started, failed and stopped every 4 min for an hour.
   const blocked = guardianBlockedHosts(r, now);
-  const stale = staleHosts(r, hosts, maxAge, now).filter(s => !blocked.has(s.host));
+  const stale = staleHosts(r, candidates, maxAge, now).filter(s => !blocked.has(s.host));
   if (!stale.length) return { outcome: 'none', evidence: blocked.size ? `no stale burst host (held/absent: ${[...blocked.keys()].join(',')})` : 'no stale burst host' };
   const pick = stale[0]!;
   if (!live(ctx)) return shadow(ctx, { readyPool: pick.host, why: pick.why, steps: ['start', 'sanitize', 'catchup', 'auth', 'smoke', 'mark', 'stop'] }, now);
@@ -208,9 +224,9 @@ function incidentDoor(ctx: NodeContext, deps: NodeDeps): IncidentDoor | null {
   } catch { return null; }
 }
 /** Ready burst hosts now: the condition's list minus the stale ones (a host under a live lease counts as available). */
-function burstReadySnapshot(r: string, maxAgeDays: number, now: Date): { at: string; ready: number; total: number; maxAgeDays: number; notReady: Array<{ host: string; why: string }> } {
-  const notReady = staleHosts(r, BURST_HOSTS, maxAgeDays, now);
-  return { at: now.toISOString(), ready: BURST_HOSTS.length - notReady.length, total: BURST_HOSTS.length, maxAgeDays, notReady };
+function burstReadySnapshot(r: string, maxAgeDays: number, now: Date, pool: readonly string[]): { at: string; ready: number; total: number; maxAgeDays: number; notReady: Array<{ host: string; why: string }> } {
+  const notReady = staleHosts(r, [...pool], maxAgeDays, now);
+  return { at: now.toISOString(), ready: pool.length - notReady.length, total: pool.length, maxAgeDays, notReady };
 }
 
 function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', deps: NodeDeps, now: Date): boolean {
@@ -227,6 +243,15 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
   }
   const res = isLocal ? { status: 0, stdout: 'local lease: no stop', stderr: '' } : actuate(deps, 'stop', run.host, run.leaseId);
   revokePermit(r, run.host); unregisterBurstHost(r, run.host);
+  // RES-LEASE-STOP-POLICY-REFUSAL (12-06: gcp3 keep-on lease re-fired 74×/29h): exit 3 = cloud-vm.sh refused by policy
+  // (keep-on label · PROTECT · always-on hand host). A retry never changes that → end the lease like `held`, host left running.
+  const refused = policyRefusal(res);
+  if (refused) {
+    updateLease(r, run.leaseId, { state: final, stoppedAt: now.toISOString(), note: `lease ended · host left running: keep-on/protect refusal (${refused})` });
+    receipt(r, { kind: 'lease-end-policy-refused', lease: run.leaseId, host: run.host, exit: res.status, why: refused, final }, now);
+    writeBoard(r, now);
+    return true;
+  }
   const lease = loadLeases(r).find(l => l.id === run.leaseId);
   const spent = lease ? spentUsd(lease, now) : null;
   if (lease) updateLease(r, lease.id, { state: res.status === 0 ? final : 'draining', ...(res.status === 0 ? { stoppedAt: now.toISOString() } : { note: `stop exit ${res.status}` }) });
@@ -322,7 +347,7 @@ export function windowDone(ctx: NodeContext, deps: NodeDeps = {}): Out {
   // BURST-READY: the guardian's burst_hosts_ready KPI file (node input kpi_file · max_age_days — YAML, not code)
   const kpiFile = typeof ctx.nodeInput?.kpi_file === 'string' ? ctx.nodeInput.kpi_file.replaceAll('{stateRoot}', stateRoot(ctx)) : null;
   const age = typeof ctx.nodeInput?.max_age_days === 'number' && ctx.nodeInput.max_age_days > 0 ? ctx.nodeInput.max_age_days : READY_MAX_AGE_DAYS;
-  if (kpiFile) { const snap = burstReadySnapshot(root(ctx), age, now); mkdirSync(dirname(kpiFile), { recursive: true }); writeFileSync(kpiFile, `${JSON.stringify(snap)}\n`); return { outcome: 'ok', ledger, burstReady: snap.ready }; }
+  if (kpiFile) { const snap = burstReadySnapshot(root(ctx), age, now, (deps.burstHosts ?? burstPoolHosts)()); mkdirSync(dirname(kpiFile), { recursive: true }); writeFileSync(kpiFile, `${JSON.stringify(snap)}\n`); return { outcome: 'ok', ledger, burstReady: snap.ready }; }
   return { outcome: 'ok', ledger };
 }
 

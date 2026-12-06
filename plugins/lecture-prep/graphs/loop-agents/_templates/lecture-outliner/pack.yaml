@@ -1,0 +1,18 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: lecture-outliner
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "단위 목표가 준 강의 사실(날짜·총 시간·인원·도구)만 쓴다. 분 단위 시간표 합계가 총 시간과 같아야 한다."
+recipes:
+  - id: make-artifact
+    when: ["강의 개요 문서 작성"]
+    steps: ["단위 목표의 강의 사실 확인", "lecture.outline (doc, facts: lecture_date, duration_min, participants, module_count) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1", envelopes: true }
+examples: []

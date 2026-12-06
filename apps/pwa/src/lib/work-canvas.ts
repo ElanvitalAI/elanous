@@ -21,7 +21,7 @@ export interface WorkBoard {
   depts: Record<string, { label: string; color: string; elan: string | null }>;
   columns: { id: ColumnId; label: string; cards: BoardCard[]; total: number }[];
   progress: { done: number; total: number };
-  checks: { id: string; label: string; ok: boolean; detail: string | null }[];
+  checks: { id: string; label: string; ok: boolean | null; detail: string | null }[];
   dissolved: boolean; startedAt: string | null; lastAt: string | null; lastSeq: number;
 }
 export interface OrganSummary { organ: string; title: string | null; project: string | null; gen: number; lastSeq: number; lastAt: string | null; dissolved: boolean }

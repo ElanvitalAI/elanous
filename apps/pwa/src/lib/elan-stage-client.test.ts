@@ -1,6 +1,6 @@
 // DESKTOP-ELAN-STAGE — the page helpers of the chat's Elan stage. Literal expectations (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { nodeKindWord, organForChat, stageKey, stageMotion, tileElapsed, tileStatusWord } from './elan-stage-client';
+import { nodeKindWord, organForChat, organMoves, stageKey, stageMotion, tileElapsed, tileStatusWord } from './elan-stage-client';
 import type { OrganSummary } from './work-canvas';
 
 const organ = (over: Partial<OrganSummary>): OrganSummary => ({ organ: 'o', title: null, project: 'p', gen: 1, lastSeq: 1, lastAt: '2026-12-04T00:00:00.000Z', dissolved: false, ...over });
@@ -48,5 +48,20 @@ describe('Elan stage page helpers', () => {
     // a finished node stops at its end line, however far the organ's clock moves on
     expect(tileElapsed({ since: '2026-12-03T16:10:00.000Z', until: '2026-12-03T16:10:09.000Z', status: 'done' } as never, { clock: '2026-12-03T16:20:00.000Z' }, 2000)).toBe(9000);
     expect(tileElapsed({ since: null, status: 'idle' } as never, { clock: '2026-12-03T16:11:05.000Z' }, 0)).toBe(null);
+  });
+});
+
+describe('organ starts and ends on the list (DESKTOP-SIDE-PANEL-WORK)', () => {
+  test('the first read is the past · a new organ starts · a live one that ended dissolves · a new gen starts again', () => {
+    const first = organMoves(null, [organ({ organ: 'old' }), organ({ organ: 'gone', dissolved: true })]);
+    expect([first.started, first.dissolved]).toEqual([[], []]);
+    const a = organMoves(first.seen, [organ({ organ: 'old' }), organ({ organ: 'gone', dissolved: true }), organ({ organ: 'a', project: null })]);
+    expect([a.started, a.dissolved]).toEqual([['a'], []]);
+    const same = organMoves(a.seen, [organ({ organ: 'old' }), organ({ organ: 'a' })]);
+    expect([same.started, same.dissolved]).toEqual([[], []]);
+    const end = organMoves(same.seen, [organ({ organ: 'old', dissolved: true }), organ({ organ: 'a', dissolved: true })]);
+    expect([end.started, end.dissolved]).toEqual([[], ['old', 'a']]);
+    const again = organMoves(end.seen, [organ({ organ: 'a', gen: 2 })]);
+    expect([again.started, again.dissolved]).toEqual([['a'], []]);
   });
 });

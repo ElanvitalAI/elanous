@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { doPolicy } from './http.js';
+import { createFederation } from './federation.js';
 
 function core() {
   let stored: SpaceJournal = emptyJournal();
@@ -33,16 +34,49 @@ test('GET /els/ls lists this host and its panes from the owner journal', async (
     status: { state: 'IDLE', since: 1_700_000_000_000, source: 'derived' } }]);
 });
 
+test('federated unique-seat opens concurrent requests once on the receiving owner', async () => {
+  const { owner } = core();
+  const root = mkdtempSync(join(tmpdir(), 'els-http-seat-'));
+  const cwd = join(root, 'seats', 'H1');
+  const policy: ElsDoPolicy = { allows: source => source === '100.64.0.7', audit: () => {} };
+  const fed = createFederation({
+    localHost: 'local',
+    askLocal: async () => ({ exitCode: 1, message: 'unexpected local request' }),
+    registry: { hosts: [{ name: 'remote', baseUrl: 'http://100.64.0.8' }], rejected: [] },
+    fetchJson: async () => { throw new Error('unexpected GET'); },
+    postJson: async (_host, path, body) => {
+      const result = await routeElsHttp(owner, 'remote', 'POST', path, { source: '100.64.0.7', policy, body: JSON.stringify(body) });
+      return { status: result.status, body: JSON.parse(result.body) };
+    },
+  });
+  const target = fed.newTarget('remote/HQ');
+  expect(target).toBeDefined();
+  const open = (uniqueSeat: string) => fed.new(target, { ws: 'HQ', cwd, command: ['codex'], title: 'Remote worker', uniqueSeat }, 'els-up');
+  expect(await open('H2')).toMatchObject({ exitCode: 2, message: expect.stringContaining('invalid unique seat') });
+  const [created, existing] = await Promise.all([open('H1'), open('H1')]);
+  expect(created.exitCode).toBe(0);
+  expect(existing.exitCode).toBe(0);
+  const createdPane = JSON.parse(created.message);
+  expect(createdPane).toMatchObject({ host: 'remote', seat: 'H1' });
+  expect(JSON.parse(existing.message)).toMatchObject({ pane: createdPane.pane, address: createdPane.address, existing: true });
+  const listed = await routeElsHttp(owner, 'remote', 'GET', '/els/ls');
+  const seats = (JSON.parse(listed.body) as { panes: { seat: string; title: string }[] }).panes.filter(pane => pane.seat === 'H1');
+  expect(seats).toHaveLength(1);
+  expect(seats[0]?.title).toBe('Remote worker');
+});
+
 test('GET /els/read answers only for an address of this host that names exactly one pane', async () => {
-  const { owner, address } = core();
+  const { owner, address, stored } = core();
+  const before = stored();
   const [ws, tab, pane] = address.split('/');
   const read = (query: string) => routeElsHttp(owner, 'msb1', 'GET', `/els/read?address=${encodeURIComponent(query)}`);
-  expect(await read(address)).toEqual({ status: 200, body: JSON.stringify({ screen: 'live screen\n' }) });
+  expect(await read(address)).toEqual({ status: 200, body: JSON.stringify({ screen: 'live screen\n', screenState: 'running' }) });
   expect((await read(`msb1:${address}`)).status).toBe(200);
   expect((await read(`mshq:${address}`)).status).toBe(400);
   expect((await read(`${ws}/${tab}/pdeadbeef`)).status).toBe(404);
   expect((await read(`wdeadbeef/${tab}/${pane}`)).status).toBe(404);
   expect((await read('not an address')).status).toBe(400);
+  expect(stored()).toBe(before);
 });
 
 test('the window is read-only and has no other paths', async () => {

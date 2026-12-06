@@ -71,7 +71,9 @@ nodes:
     # The install adapter: hold .rail-now.lock across the pinned run, fail-closed DESIRED.prev.json backup + DESIRED.json pin
     # from origin/main (or enforce existing DESIRED when RAIL_USE_DESIRED=1), forward RAIL_SHA/RAIL_EXPECTED_SHA, and auto-rollback
     # DESIRED.json to DESIRED.prev.json on failure. Splitting per host (map child runs) is the next cell RAIL-HOSTS-MAP.
-    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --hosts "${RAIL_HOSTS:-all}" --rollback-on-fail -- zsh "${ELANOUS_RAIL_NOW_SCRIPT:-$OPS_SEAT_STATE/OP/tools/rail-now.sh}"', timeout_ms: 1800000 }
+    # RAIL-GRAPH-ACTOR (12-06): rail-now.sh forwards RAIL_ACTOR (not ELANOUS_ACTOR) to every self-update — without it each remote
+    # install was refused «rail ledger refused: no actor» and every graph rail ended failed (rail-regular-2h passes RAIL_ACTOR itself).
+    input: { run: 'RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --hosts "${RAIL_HOSTS:-all}" --rollback-on-fail -- zsh "${ELANOUS_RAIL_NOW_SCRIPT:-$OPS_SEAT_STATE/OP/tools/rail-now.sh}"', timeout_ms: 1800000 }
   - node_id: ledger-rc
     kind: agent
     recipe: 'cmd:ops-step'

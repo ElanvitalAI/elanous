@@ -74,6 +74,11 @@ export function downDesk(why: string): LandDesk {
   return { submit() { throw new Error(msg); }, open() { return []; }, collect() { return []; }, health() { return msg; } };
 }
 
+/** LAND-REFUSAL-PATTERN: the desk `collected` slot that remembers every re-gated identity (PR ⊕ head) · how many are kept. */
+export const REHOME_IDENTITY_BY = 'land-graph-rehome-identity';
+/** RECEIPT-SOURCE-REGATE: the desk regate token of the one security re-gate per head. */
+export const REHOME_SECURITY_TOKEN = 'security';
+const REHOME_IDENTITY_KEEP = 2000; // not-policy: a memory bound (open PRs × heads) — the identity rule itself has no number
 /** LAND-RECEIPT-REHOME: the re-gate port over the same desk (kind pregate-light · by land-graph-rehome · launchKey pr ⊕ head — the
  *  judge butler's pregate-light for the same head is the same job). `stranded` is the caller's ledger read (land-graph-cli). */
 export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number, stranded: (pr: number, head: string) => Stranded, nowMs: () => number = Date.now): ReceiptRehome {
@@ -88,8 +93,27 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
       const j = store.read(launchKey(kind, { pr: String(pr), head }));
       return j && !TERMINAL.has(j.status) ? toJob(j) : null;
     },
-    submit(pr, head, why) {
-      const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params: { pr: String(pr), head, why: why.slice(0, 400) } }, nowMs());
+    submit(pr, head, why, o) {
+      // LAND-REFUSAL-PATTERN (대표 12-06 09:4x «같은 identity 재게이트 금지»): one re-gate per (PR ⊕ head), ever — the desk gc drops a
+      // terminal job after keep_done_min and the next tick used to submit the same head again. The mark outlives the job (desk
+      // `collected` map · newest REHOME_IDENTITY_KEEP kept); a new head is a new identity.
+      // RECEIPT-SOURCE-REGATE (12-06 · land refusal #1 «Receipt source could not be verified» 110/h): a receipt the security check
+      // refuses gets its own ONE re-gate per head (identity `<pr>:<head>:security` · desk token regate=security) — even when the
+      // stranded re-gate of the same head already ran (its pre-#42911 receipt carries no source digest and was refused forever).
+      const id = o?.security ? `${pr}:${head}:security` : `${pr}:${head}`;
+      const marks = store.collected(REHOME_IDENTITY_BY);
+      const live = store.read(launchKey(kind, { pr: String(pr), head }));
+      // The security re-gate already ran (done · or failed): spent for EVERY path (security or stranded) — never a desk retry of it.
+      if (live && TERMINAL.has(live.status) && live.params.regate === REHOME_SECURITY_TOKEN) return { key: live.key, reused: true, terminal: true, status: live.status };
+      if ((!live || o?.security) && marks[id] !== undefined) return { key: `identity:${id}`, reused: true, terminal: true, status: 'identity-spent' };
+      // A head whose security re-gate already ran is re-gated by nothing else either (after the desk gc dropped that job too).
+      if (!o?.security && !live && marks[`${pr}:${head}:security`] !== undefined) return { key: `identity:${pr}:${head}:security`, reused: true, terminal: true, status: 'identity-spent' };
+      const params: Record<string, string> = { pr: String(pr), head, why: why.slice(0, 400), ...(o?.security ? { regate: REHOME_SECURITY_TOKEN } : {}) };
+      const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, nowMs());
+      if (!r.reused) {
+        const next = Object.entries({ ...marks, [id]: nowMs() }).sort((x, y) => y[1] - x[1]).slice(0, REHOME_IDENTITY_KEEP);
+        store.setCollected(REHOME_IDENTITY_BY, Object.fromEntries(next));
+      }
       return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status), status: r.job.status };
     },
     collect() { return collect(store, REHOME_BY).filter((j) => j.kind === REHOME_KIND).map(toJob); },

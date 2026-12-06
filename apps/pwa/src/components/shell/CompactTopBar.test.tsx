@@ -86,7 +86,7 @@ describe('CompactTopBar', () => {
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
     expect(sheet.findAllByType('button').filter((button) => THEMES.some((name) => button.findAllByType('span').some((span) => span.children.includes(name))))).toHaveLength(THEMES.length);
     expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Close sheet')).toHaveLength(1);
-    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === '공유용 캡처')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Share capture')).toHaveLength(1);
     expect(sheet.findAllByType('a').filter((link) => link.props['aria-label'] === 'voice')).toHaveLength(1);
     const settings = sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'settings');
     expect(settings).toHaveLength(1);
@@ -98,10 +98,10 @@ describe('CompactTopBar', () => {
     for (const name of THEMES) {
       expect(sheet.findAllByType('button').filter((button) => button.findAllByType('span').some((span) => span.children.includes(name)))).toHaveLength(1);
     }
-    const wakeLock = sheet.findAllByType('button').filter((button) => button.props.title === '화면 깨움 유지');
+    const wakeLock = sheet.findAllByType('button').filter((button) => button.props.title === 'Keep the screen awake');
     expect(wakeLock).toHaveLength(1);
     act(() => wakeLock[0]!.props.onClick());
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === '화면 깨움 해제')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Let the screen sleep')).toHaveLength(1);
     const theme = sheet.findAllByType('button').find((button) => button.findAllByType('span').some((span) => span.children.includes('catppuccin-latte')))!;
     act(() => theme.props.onClick());
     expect(store.get('elanous.pwa.theme')).toBe('catppuccin-latte');
@@ -212,25 +212,25 @@ describe('CompactTopBar', () => {
         createElement(AppShell, { activity: { kind: 'quiet' }, children: createElement('p', null, 'room') }))))); });
     const openSheet = () => act(() => renderer!.root.findByType(CompactTopBar).findByType('header').findAllByType('button')[1]!.props.onClick());
     openSheet();
-    await act(async () => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props.title === '화면 깨움 유지')!.props.onClick());
+    await act(async () => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props.title === 'Keep the screen awake')!.props.onClick());
     expect(requests).toBe(1);
     act(() => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props['aria-label'] === 'Close sheet')!.props.onClick());
     expect(releases).toBe(0);
     openSheet();
-    expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(true);
+    expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(true);
     const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.children.includes('Wide view'))!;
     act(() => wide.props.onClick());
-    expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(false);
+    expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(false);
     const settings = renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.props['aria-label'] === 'settings')!;
     act(() => settings.props.onClick());
-    expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(true);
+    expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(true);
     expect(releases).toBe(0);
-    act(() => renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.children.includes('간소하게 보기'))!.props.onClick());
+    act(() => renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.children.includes('Compact view'))!.props.onClick());
     openSheet();
-    expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').some((b) => b.props.title === '화면 깨움 해제')).toBe(true);
+    expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(true);
     expect(requests).toBe(1);
     expect(releases).toBe(0);
-    await act(async () => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props.title === '화면 깨움 해제')!.props.onClick());
+    await act(async () => renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.props.title === 'Let the screen sleep')!.props.onClick());
     expect(store.get('elanous.pwa.wakeLockOn')).toBe('0');
     expect(releases).toBe(1);
   });
@@ -294,7 +294,7 @@ describe('CompactTopBar', () => {
     act(() => wide.props.onClick());
     expect(renderer!.root.findAllByType(CompactTopBar)).toHaveLength(0);
     expect(renderer!.root.findAllByType(TopBar)).toHaveLength(1);
-    const compact = renderer!.root.findByType('header').findAllByType('button').find((button) => button.children.includes('간소하게 보기'))!;
+    const compact = renderer!.root.findByType('header').findAllByType('button').find((button) => button.children.includes('Compact view'))!;
     act(() => compact.props.onClick());
     expect(renderer!.root.findAllByType(CompactTopBar)).toHaveLength(1);
   });
@@ -354,10 +354,10 @@ describe('CompactTopBar', () => {
       createElement(ThemeProvider, null, createElement(TopBar, { onToggleSidebar() {}, sidebarOpen: false, onCompactView: () => { compactCalls += 1; } })))); });
     const bar = renderer!.root.findByType('header');
     expect(bar.props.className).toBe('flex h-9 shrink-0 items-center gap-1 border-b border-border bg-background px-2 text-xs');
-    expect(bar.findAllByType('button').some((button) => button.children.includes('간소하게 보기'))).toBe(false);
+    expect(bar.findAllByType('button').some((button) => button.children.includes('Compact view'))).toBe(false);
     width = COMPACT_MAX_WIDTH;
     act(() => listeners.get('resize')?.forEach((listener) => listener()));
-    const compactButton = renderer!.root.findByType('header').findAllByType('button').find((button) => button.children.includes('간소하게 보기'))!;
+    const compactButton = renderer!.root.findByType('header').findAllByType('button').find((button) => button.children.includes('Compact view'))!;
     expect(compactButton).toBeDefined();
     act(() => compactButton.props.onClick());
     expect(compactCalls).toBe(1);

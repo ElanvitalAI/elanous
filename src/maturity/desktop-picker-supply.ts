@@ -10,6 +10,7 @@
 //   - A launcher with no reported window says so (never 100%).
 
 import type { DesktopOverviewPolicy } from './desktop-overview';
+import { launcherFixLine, type DesktopTerminalLauncherStatus } from './desktop-terminal-launchers';
 
 export interface UsageRowFacts {
   readonly provider: string;
@@ -61,4 +62,43 @@ export function pickerSupply(usage: readonly UsageRowFacts[] | null, policy: Pic
             : `${r.percent}% left${best?.id === r.id ? ' — most left' : ''}`;
     return { id: r.id, label: r.label, command: r.command, percent: r.percent, low: isLow, recommended: r.id === 'eln', mostLeft: best?.id === r.id, note };
   });
+}
+
+/**
+ * DESKTOP-SPLIT-AGENT-PICK (DESKTOP-SHELL-REDESIGN §4b «one list everywhere» · «미설치/미로그인은 회색 + Fix») — the Overview
+ * chooser's items with the split picker's facts for the same launcher id (graphs/policies/desktop-terminal-launchers.yaml +
+ * GET /v1/desktop/terminal-launchers): its one-key shortcut, installed (a not-installed one cannot be picked and shows its
+ * install line), signed in. `statuses` null = the daemon has not answered: every item stays pickable, no key guessed.
+ */
+export interface PickerChoice extends PickerSupplyItem {
+  readonly key: string | null;
+  readonly installed: boolean;
+  readonly signedIn: boolean | null;
+  /** «Not installed — <install line>» · «Not signed in — …» · null when it opens as is. */
+  readonly fix: string | null;
+}
+
+export const PICKER_UNCHECKED_FIX = 'Could not check if it is installed — close and open the chooser to try again';
+
+/** `statuses` 'failed' = the daemon could not say: only the plain shell (nothing to install) can be picked. */
+export function pickerChoices(items: readonly PickerSupplyItem[], statuses: readonly DesktopTerminalLauncherStatus[] | null | 'failed'): PickerChoice[] {
+  if (statuses === 'failed') {
+    return items.map((item) => (item.command === ''
+      ? { ...item, key: null, installed: true, signedIn: null, fix: null }
+      : { ...item, key: null, installed: false, signedIn: null, fix: PICKER_UNCHECKED_FIX }));
+  }
+  return items.map((item) => {
+    const status = statuses?.find((candidate) => candidate.id === item.id) ?? null;
+    if (!status) return { ...item, key: null, installed: true, signedIn: null, fix: null };
+    return { ...item, key: status.key, installed: status.installed, signedIn: status.signedIn ?? null, fix: launcherFixLine(status) };
+  });
+}
+
+/** A key pressed in the chooser → the item it picks: its digit (installed only) · Enter = the recommended one when installed. */
+export function pickerChoiceForKey(choices: readonly PickerChoice[], key: string): string | null {
+  if (key === 'Enter') {
+    const first = choices.find((choice) => choice.recommended && choice.installed) ?? choices.find((choice) => choice.installed);
+    return first?.id ?? null;
+  }
+  return choices.find((choice) => choice.key === key && choice.installed)?.id ?? null;
 }

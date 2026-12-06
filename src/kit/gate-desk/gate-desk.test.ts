@@ -214,6 +214,9 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: merged PR head dispatches on pregate lane an
   expect(receipt!.status).toBe('LIGHT_PASS_NOT_FULL_GATE');
   expect(receipt!.focusedExit).toBe(0);
   expect(receipt!.tscExit).toBe(0);
+  expect(JSON.parse(readFileSync(join(receipt!.dir, 'receipt.json'), 'utf8')).security).toEqual({
+    status: 'REVIEW_REQUIRED', candidates: [], scanned: false,
+  });
   expect(receipt!.dir.endsWith(`PREGATE-GREEN/41190-${head.slice(0, 12)}-vm2`)).toBe(true);
   expect(existsSync(join(receipt!.dir, 'SUMMARY.json'))).toBe(true);
   expect(readFileSync(join(receipt!.dir, 'focused.raw'), 'utf8')).toBe(focusedRaw);

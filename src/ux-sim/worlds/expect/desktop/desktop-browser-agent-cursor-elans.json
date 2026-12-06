@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-ELAN-COLORS": {
+      "expect": "green",
+      "reason": "Each Elan draws its cursor marker in its own colour; the same Elan keeps it.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-CLEARS-AFTER-RECEIPT": {
+      "expect": "green",
+      "reason": "The marker goes shortly after the step receipt; an irreversible step keeps its stop marker.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-PERSON-TAKES-OVER": {
+      "expect": "green",
+      "reason": "The person taking the mouse removes the marker at once and the agent yields.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-TWO-ELANS-ONE-TAB": {
+      "expect": "green",
+      "reason": "Two Elans acting on one tab leave one whole marker and both steps run.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-NARROW-ZOOM": {
+      "expect": "green",
+      "reason": "A narrow or zoomed window keeps marker and click on one point and the bubble inside the window.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED": {
+      "expect": "green",
+      "reason": "Approving or declining the stop card removes its stop marker; a newer step's marker stays.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-STALE-DRAW": {
+      "expect": "green",
+      "reason": "An older step's late drawing never replaces or removes a newer step's marker.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

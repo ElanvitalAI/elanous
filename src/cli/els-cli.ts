@@ -2,6 +2,7 @@
 // it and never write the journal. Stage 2: `ls` and `read` also reach the remote hosts in els/hosts.json through their
 // read window (`serve --http`), read-only. attach·wait·close·send to remote hosts come later.
 
+import { sideCommand, type ClientLayout } from '../els/client-layout.js';
 import { blockedSeatsLine, blockedSeatsSummary, boardSpaceOf, filterPanesBySeatState, parsePaneSeatStatus, parseStateFilter, statusBoardLines, viewerSpaces, type HandsSpace } from '../els/seat-status.js';
 import { isWaiting, seatMarks } from '../els/seat-marks.js';
 import { wordOfSeatState } from '../els/status-vocab.js';
@@ -11,7 +12,7 @@ import { readWorkspaceFile, type WorkspaceConfig } from '../els/workspace-config
 import { workspaceUp } from '../els/workspace-up.js';
 import { createHash } from 'node:crypto';
 import { elsSkillText, type SkillVerb } from '../els/skill.js';
-import { formatPaneStatus, type PaneStatus } from '../els/pane-status.js';
+import { formatPaneStatus, UNRECOGNISED_PROMPT, type PaneStatus } from '../els/pane-status.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -24,7 +25,7 @@ import { readSubagentUxFromStore, type SubagentUxProjection } from '../nexus/wor
 import { liveStateRoot } from '../loop-agent/live.js';
 import { spawnElanous } from '../instance/spawn-elanous.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
-import type { Command } from 'commander';
+import { Help, type Command } from 'commander';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { AttachAppDeps } from '../els/attach-app.js';
 import { attachEls, isRestartAnnounced, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachHandlers } from '../els/attach-client.js';
@@ -42,6 +43,7 @@ import { configPopupStyleSource } from '../els/popup-style.js';
 import { parseStack } from '../els/overlay-stack.js';
 import { buildBadge, changedRowsPaint, createAppFrameWriter, createPaneViewMouse, createKeyDecoder, createPrefixFilter, drawView, ENTER_PANE_VIEW, ENTER_VIEW, fitCells, LEAVE_PANE_VIEW, LEAVE_VIEW, lastScreenText, statusLine } from '../els/attach-view.js';
 import { attachRemote } from '../els/remote-attach-client.js';
+import { copyText } from '../els/pane-selection.js';
 import { parseTileGrid, TILE_GRIDS } from '../els/tile-view.js';
 import { requestEls } from '../els/client.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
@@ -597,6 +599,27 @@ export function worktreeServeEntry(entry: string | undefined): boolean {
 
 export function registerElsCommands(program: Command): void {
   const side = program.command('side').description('Elanous Side (els) — workspaces, tabs and panes in one screen; the command is `els`. In a terminal, bare `els` opens the whole screen.');
+  side.configureHelp({ commandUsage: (command) => command === side
+    ? `els ${command.usage()}`
+    : new Help().commandUsage(command).replace(/^\S* side(?= |$)/, 'els') });
+  side.command('where').description('Show the screen layout of each attached els client')
+    .option('--json', 'print compact JSON')
+    .action(async (options: { json?: boolean }) => {
+      const result = await requestEls(elsSocketPath(), { op: 'where' });
+      if (result.exitCode !== 0 || options.json) { emit(result); return; }
+      const layouts = JSON.parse(result.message) as ClientLayout[];
+      emit({ ...result, message: layouts.length ? JSON.stringify(layouts, null, 2) : 'No els screen is attached.' });
+    });
+  const panel = side.command('side').description('Change the right panel of the attached els screen');
+  const changePanel = (raw: unknown): Promise<void> | void => {
+    const command = sideCommand(raw);
+    if (!command) { emit({ exitCode: 2, message: 'Use view <shell|files|obsidian> or width <cols|%>.' }); return; }
+    return ask({ op: 'side-panel', command });
+  };
+  panel.command('show').description('Show the right panel').action(() => changePanel({ action: 'show' }));
+  panel.command('hide').description('Hide the right panel').action(() => changePanel({ action: 'hide' }));
+  panel.command('view <view>').description('Show shell, files, or obsidian').action((view: string) => changePanel({ action: 'view', view }));
+  panel.command('width <width>').description('Set the right panel width in columns or percent of the terminal').action((width: string) => changePanel({ action: 'width', width }));
   // `els` with no arguments: make sure a server answers (supervisor, installed on first use), then show the spaces.
   // Stage 1 shows the list; the live pane view arrives with the attach stages.
   side.option('--list', 'print the panes as lines instead of opening the screen (also what a pipe gets)');
@@ -917,14 +940,29 @@ export function registerElsCommands(program: Command): void {
         adoptOwnerCredential();
         const config: WorkspaceConfig = declaration.config;
         const opened = new Set<string>();
+        const fed = Object.values(config.seats).some(seat => seat.host !== 'local' && seat.tab !== false)
+          ? federation() : undefined;
         const result = await workspaceUp(config, {
           request: request => requestEls(elsSocketPath(), request),
+          ...(fed ? { listRemote: () => fed.list() } : {}),
           confirm: askHitlOnTerminal(HITL_TIMEOUT_MS),
           print: text => process.stdout.write(text),
-          open: async (id, space) => {
+          open: async (id, space, launch) => {
             const seat = config.seats[id]!;
-            const r = await openSeat(id, resolveSeatStateRoot(), request => requestEls(elsSocketPath(), request), { ws: space, expectedRuntime: seat.runtime, expectedCwd: seat.cwd });
+            const r = await openSeat(id, resolveSeatStateRoot(), request => requestEls(elsSocketPath(), request), {
+              ws: space,
+              expectedRuntime: seat.runtime,
+              expectedCwd: seat.cwd,
+              ...(launch ? { title: launch.title, declaration: launch.seat } : {}),
+            });
             if (r.exitCode === 0) opened.add(id.toUpperCase());
+            return r;
+          },
+          openRemote: async (host, space, seat, launch) => {
+            const target = fed?.newTarget(`${host}/${space}`);
+            if (!fed || !target) return { exitCode: 1, message: `els new: host ${host} is not registered in els/hosts.json` };
+            const r = await fed.new(target, { ws: space, cwd: seat.cwd, command: launch.command, title: launch.title, uniqueSeat: seat.id }, 'els-up');
+            if (r.exitCode === 0) opened.add(seat.id.toUpperCase());
             return r;
           },
         });
@@ -1290,26 +1328,56 @@ export function registerElsCommands(program: Command): void {
       ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.ttl ? { ttlMs: Number(opts.ttl) } : {}),
       props: element === 'toast' ? { text: text.join(' '), ...(opts.level ? { level: opts.level } : {}) }
         : element === 'files' ? { dir: resolvePath(text[0] ?? process.cwd()) } : {} }));
-  // ELS-POPUP-TERM: `els term [command...]` — a popup terminal over the screen running the person's shell (or this command),
-  // through the normal `new` door (pane in the reserved workspace els-popup), shown as the `term` layer.
-  side.command('term [command...]').description('Popup terminal over the els screen: your shell, or a command (ctrl+b ` toggles · ctrl+b Esc hides · ctrl+b x closes)')
-    .action(async (command: string[]) => {
-      const { POPUP_WS } = await import('../els/elements/term.js');
-      const input = withNewDefaults({ command: command ?? [], ws: POPUP_WS, title: command?.length ? command.join(' ').slice(0, 40) : 'popup' }, process.env, process.cwd());
-      const made = await requestEls(elsSocketPath(), { op: 'new', ...input });
-      if (made.exitCode !== 0) { emit(made); return; }
-      const pane = (JSON.parse(made.message) as { pane?: string }).pane;
-      // A popup that cannot be shown (refused, or the request failed) must not leave an invisible process: close the pane
-      // just made (that one only) and say so.
-      let shown: Awaited<ReturnType<typeof requestEls>>;
-      try { shown = await requestEls(elsSocketPath(), { op: 'overlay', action: 'open', kind: 'term', props: { pane } }); }
-      catch (error) { shown = { exitCode: 1, message: `els term: could not show the popup (${error instanceof Error ? error.message : String(error)})` }; }
-      if (shown.exitCode !== 0 && pane) {
-        const closed = await requestEls(elsSocketPath(), { op: 'close', pane, confirmed: true }).catch((): { exitCode: number; message: string } => ({ exitCode: 1, message: 'unknown' }));
-        shown = { exitCode: shown.exitCode, message: `${shown.message}${closed.exitCode === 0 ? ' — the started pane was closed' : ` — close the pane ${pane} by hand (${closed.message})`}` };
-      }
-      emit(shown);
+  const openTerminal = async (command: string[], opts: { host?: string; cwd?: string }) => {
+    const { POPUP_WS } = await import('../els/popup-workspace.js');
+    const fed = federation();
+    const target = opts.host && opts.host !== elsHostName() ? fed.newTarget(opts.host) : undefined;
+    if (opts.host && opts.host !== elsHostName() && (!target || target.ws)) {
+      emit({ exitCode: 2, message: `Unknown popup terminal host: ${opts.host}` });
+      return;
+    }
+    const input = withNewDefaults({ command, ws: POPUP_WS, cwd: opts.cwd, title: 'Popup terminal' }, process.env, process.cwd());
+    const made = await fed.new(target, { ...input, ...(target ? { cwd: opts.cwd ?? '', command } : {}), showPopup: true },
+      process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown');
+    if (made.exitCode !== 0) { emit(made); return; }
+    const { address } = JSON.parse(made.message) as { address: string };
+    emit({ exitCode: 0, message: target ? address : `${elsHostName()}:${address}` });
+  };
+  const term = side.command('term').description('Open, type into, read, or close a popup terminal')
+    .argument('[command...]', 'Open a popup with this command')
+    .action((command: string[]) => openTerminal(command, {}));
+  term.command('open [command...]').description('Open a popup terminal and print its pane address')
+    .option('--host <host>', 'Open on a registered host')
+    .option('--cwd <folder>', 'Working directory')
+    .action(openTerminal);
+  term.command('send <id> <text>').description('Type into a popup terminal')
+    .option('--no-enter', 'Prepare text without pressing Enter')
+    .action(async (pane: string, text: string, opts: { enter: boolean }) => {
+      const open = { op: 'popup-terminal', action: 'send', pane, text, enter: opts.enter } as const;
+      const { loadSideShellPolicy } = await import('../els/side-shell-policy.js');
+      const timeout = opts.enter ? loadSideShellPolicy().cardTtlMs + HITL_TIMEOUT_MS : undefined;
+      emit(await federation().popup(open, request => requestEls(elsSocketPath(), request, timeout)));
     });
+  term.command('keys <id> <keys...>').description('Send editing keys to a popup terminal')
+    .action(async (pane: string, keys: string[]) =>
+      emit(await federation().popup({ op: 'popup-terminal', action: 'keys', pane, keys })));
+  term.command('read <id>').description('Read popup terminal output')
+    .option('--lines <count>', 'Return the last lines of the screen')
+    .action(async (pane: string, opts: { lines?: string }) =>
+      emit(await federation().popup({ op: 'popup-terminal', action: 'read', pane, ...(opts.lines === undefined ? {} : { lines: Number(opts.lines) }) })));
+  term.command('close <id>').description('Close a popup terminal')
+    .action(async (pane: string) => emit(await federation().popup({ op: 'popup-terminal', action: 'close', pane })));
+  // One request over the registered, host-key-pinned SSH connection from the owner surface.
+  term.command('owner-stdio', { hidden: true }).action(async () => {
+    const { isPopupOwnerSshSession, popupBrowserInput, popupOwnerRequest } = await import('../els/popup-owner-client.js');
+    if (!isPopupOwnerSshSession()) { emit({ exitCode: 1, message: 'Terminal owner access is required.' }); return; }
+    let value: unknown;
+    try { value = JSON.parse((await readPipedStdin({ isPiped: !process.stdin.isTTY })).trim()); } catch { /* invalid input */ }
+    const request = popupBrowserInput(value);
+    const result = request ? await popupOwnerRequest(elsSocketPath(), request) : { exitCode: 2, message: 'Invalid popup terminal input.' };
+    process.stdout.write(JSON.stringify(result) + '\n');
+  });
+
   overlayCmd.command('close <target>').description('Close the top layer of an element kind (obsidian · toast) or a layer id (ov…)')
     .action((target: string) => ask({ op: 'overlay', action: 'close', ...(/^ov\d+$/.test(target) ? { id: target } : { kind: target }) }));
   // ELS-POPUP-MOVE/RESIZE: nudge a layer by whole cells in a view of --cols × --rows (default: this terminal).
@@ -1449,9 +1517,12 @@ export function registerElsCommands(program: Command): void {
     .option('--json', 'the PaneStatus object as JSON')
     .action(async (pane: string, opts: { json?: boolean }) => {
       // STUCK-HAND-DETECTION ③: host:ws/tab/pane reads a remote pane (the HQ said «unknown pane» for minim5 · msb1 before)
-      const answer = await federation().status(pane);
+      const panes = federation();
+      const answer = await panes.status(pane);
       if (answer.exitCode !== 0 || opts.json) { emit(answer); return; }
-      emit({ exitCode: 0, message: formatPaneStatus(JSON.parse(answer.message) as PaneStatus) });
+      const status = JSON.parse(answer.message) as PaneStatus;
+      const screen = status.reason === UNRECOGNISED_PROMPT ? await panes.read(pane) : undefined;
+      emit({ exitCode: 0, message: formatPaneStatus(status, screen?.exitCode === 0 ? screen.message : undefined) });
     });
   side.command('grep <pattern>')
     .description('Search the last screen of every pane — this host, the registered hosts and the herdr rows — for a literal pattern (hits as JSON: address · line · text)')
@@ -1875,6 +1946,11 @@ function runAttachView(ref: string, remote?: FederatedHost, windowTarget?: { hos
           finish(1, reason === 'pane exited' ? 'els attach: the pane exited' : (exitCode === 0 ? `els attach: ${reason || 'the stream ended'}` : reason), reason === 'pane exited');
         },
         onError: (problem) => { note = problem; paint(last); },
+        // ELS-DRAG-COPY: the pane program's own copy (OSC 52) reaches the person's clipboard.
+        onClipboard: (text) => {
+          try { copyText(text, process.env, (bytes) => { process.stdout.write(bytes); }); note = `Copied ${[...text].length} characters`; } catch { note = 'Copy failed'; }
+          paint(last);
+        },
       };
       if (windowTarget) {
         attached = attachRemote(windowTarget.host, windowTarget.pane, paneSize(), handlers, `${elsHostName()}/${process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown'}`);
@@ -1977,7 +2053,8 @@ function liveSeatDisplay(): Pick<AttachAppDeps, 'seatDisplay'> {
   } catch { return {}; }
 }
 
-function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: AttachAppDeps['tile']): Promise<number> {
+async function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: AttachAppDeps['tile']): Promise<number> {
+  await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('els');
   const decodeKeys = createKeyDecoder();
   // One identity per attach session; watch reconnects retain it, separate clients never share it.
   const overlayViewerId = crypto.randomUUID();
@@ -2009,7 +2086,7 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     // ELS-ZAXIS: the server's overlay stack by push; clicks/Esc/keys go back as overlay acts; elements render here.
     overlays: {
       viewerId: overlayViewerId,
-      watch: (onStack) => watchOverlays(elsSocketPath(), onStack, overlayViewerId),
+      watch: (onStack, onSide) => watchOverlays(elsSocketPath(), onStack, overlayViewerId, onSide),
       // Acts go out ONE at a time, in key order: separate connections could land out of order («jjj» ending on row 2).
       act: (act) => {
         const sent = overlayActs.then(() => requestEls(elsSocketPath(), { op: 'overlay', action: act.action, viewerId: overlayViewerId, id: act.id, ...(act.props !== undefined ? { props: act.props } : {}), ...(act.frame ? { frame: act.frame } : {}),
@@ -2058,6 +2135,7 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     try { process.stdin.setRawMode(false); } catch { /* not a TTY any more */ }
     process.stdin.pause();
     leaveGuard.leave();
+    try { debug.flush(); } catch { /* the log sink is best effort */ }
     if (message) process.stderr.write(`${message}\n`);
     return code;
   });

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/STOP-FROM-TUI": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-STOP-DOOR (WORKER-UNIFY §2-7)",
+      "reason": "a person's task-stop IPC into the real Next TUI background bridge aborts the background task and leaves one {who:tui:<session>, target:task:<id>, reason} ledger row; a bare id is read as agent:<id> (seeds 1-2 · legacy+graph)."
+    },
+    "worker/STOP-FROM-ELS": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-STOP-DOOR (WORKER-UNIFY §2-7)",
+      "reason": "an els stop of a bare sh- id reaches the shell door (SIGTERM once); another session's request for the task is refused not-owner and recorded (seeds 1-2 · legacy+graph)."
+    },
+    "worker/STOP-FROM-TELEGRAM": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-STOP-DOOR (WORKER-UNIFY §2-7)",
+      "reason": "a Telegram stop (signal only) sends one abort and one row with the reason verbatim; an unknown kind answers not-found and an empty target missing-id with its own row (seeds 1-2 · legacy+graph)."
+    },
+    "worker/STOP-ALREADY-FINISHED": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ONE-STOP-DOOR (WORKER-UNIFY §2-7)",
+      "reason": "stopping a done task, a completed shell and a gone capsule sends no signal, answers alreadyEnded / not-found, and still records one row each (seeds 1-2 · legacy+graph)."
+    }
+  }
+}

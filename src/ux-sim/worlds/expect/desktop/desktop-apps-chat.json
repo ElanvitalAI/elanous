@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-APPS-CHAT": {
+      "expect": "green",
+      "reason": "The real app_card tool answers «Photo Booth» with one structured card; the real chat runtime turns it into exactly one app_card block (no raw text); Run asks «Uses: camera, files in this project», Allow installs through the real run route and the chat page gets the open request; asked again the card is installed (one click); an unknown name answers one clear line.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

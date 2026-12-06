@@ -72,6 +72,23 @@ export function appendOutcomeRows(policy: Pick<FleetDecomposePolicy, 'outcomesLe
   } catch { /* the ledger is observation — a write failure never fails the batch */ }
 }
 
+/** HOST-CLAIM-DOOR: ask the guardian's host door until granted, the deadline, or the stop signal. */
+export async function waitHostClaim(untilMs: number, signal: AbortSignal | undefined, everyMs: number,
+  claim: (kind: string) => ReturnType<typeof import('../kit/resource-facts/host-claims.js').claimHostSlot> = (k) => (require('../kit/resource-facts/host-claims.js') as typeof import('../kit/resource-facts/host-claims.js')).claimHostSlot(k),
+  now: () => number = Date.now, sleep: (ms: number) => Promise<void> = (ms) => new Promise<void>((res) => setTimeout(res, ms))): Promise<ReturnType<typeof import('../kit/resource-facts/host-claims.js').claimHostSlot>> {
+  let last = 'no host slot asked yet';
+  for (;;) {
+    if (signal?.aborted) return { granted: false, why: 'batch stopped while waiting for a host slot' };
+    if (now() > untilMs) return { granted: false, why: `host slot wait over — ${last}` };
+    const c = claim('decompose-sub');
+    // a claim granted after the stop or past the deadline is given back at once — such a batch never starts a sub-cell
+    if (c.granted && (signal?.aborted || now() > untilMs)) { c.release(); return { granted: false, why: signal?.aborted ? 'batch stopped while waiting for a host slot' : 'host slot granted past the wait — given back' }; }
+    if (c.granted) return c;
+    last = c.why;
+    await sleep(everyMs);
+  }
+}
+
 export interface LiveDecomposeOptions {
   readonly policy: FleetDecomposePolicy;
   readonly repo: string;
@@ -104,6 +121,19 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
   const ls = await run(['git', 'ls-files', '--', ...policy.scout.roots], repo);
   const scoutFiles = ls.ok ? ls.out.split('\n').filter((f) => f.trim()) : [];
   return {
+    onInfraRetry: (sub, cause) => {
+      const path = expandHomePath(policy.outcomesLedger);
+      const now = Date.now();
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        const rows = existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [];
+        const count = rows.reduce((n, line) => {
+          try { const row = JSON.parse(line); return n + (row.event === 'infra-retry' && Date.parse(row.at) > now - 60 * 60 * 1000 ? 1 : 0); } catch { return n; }
+        }, 1); // 출처: current retry is included in the rolling hour
+        appendFileSync(path, JSON.stringify({ event: 'infra-retry', cell: sub, at: new Date(now).toISOString(), cause, retriesPerHour: count,
+          cap: policy.fanOut.infraRetryHourlyCap, tripped: count >= policy.fanOut.infraRetryHourlyCap }) + '\n');
+      } catch (e) { process.stderr.write(`infra retry inspector failed: ${String(e)}\n`); }
+    },
     policy,
     fileExists: (p) => existsSync(join(repo, p)),
     pathState: (p) => { try { return statSync(join(repo, p)).isDirectory() ? 'dir' : 'file'; } catch { return 'missing'; } },
@@ -132,6 +162,12 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
         const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
         let r: { ok: boolean; out: string };
         let env: { state?: string; summary?: string } | undefined;
+        // HOST-CLAIM-DOOR (12-06 msb1 load 124 · 16 sub-cell batches at once): the guardian grants this host's slot first — every
+        // parent and lane in every process share one count (graphs/policies/host-claims.yaml kinds.decompose-sub) · refused = wait
+        // and ask again inside the same bounded wait; never granted = this try is «no slot», not a failure of the cell
+        const claim = await waitHostClaim(until, o.signal, policy.fanOut.noSlotWaitSec * 1000); // not-policy: s → ms
+        if (!claim.granted) return { ok: false, pr: null, summary: `no slot on this host: ${claim.why}` };
+        try {
         for (;;) {
           r = await eln(['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])]);
           try { env = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { envelopes?: { state?: string; summary?: string }[] }).envelopes?.[0]; } catch { env = undefined; }
@@ -142,6 +178,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
         const summary = env?.summary ?? r.out.slice(-600);
         const pr = childResultPr(summary, sub.id);
         return { ok: env?.state === 'done' && pr !== null, pr, summary };
+        } finally { claim.release(); }
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
     verifyParent: async () => ({ verdict: 'unverified', detail: 'the parent done-when is judged after the sub-cell PRs land (draft PRs are not on main)' }),

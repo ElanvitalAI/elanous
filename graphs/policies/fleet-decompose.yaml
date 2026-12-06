@@ -21,6 +21,10 @@ size:
     radius_files: 40       # named files ⊕ importers within radius_depth
     done_when_clauses: 3   # clauses of the CELL's own done-when line (the fleet wrapper's generic steps are not counted)
     title_scope_items: 4   # items the title lists (separated by title_separators · parentheses ignored)
+  # FLEET-BATCH-NO-REFUSE (대표 12-06 «끊임없는 공급»): a goal that LISTS its files (goals-file `files:`) and lists at most this many
+  # is launched as is — never sized big, never split (12-06 msb1: four two-file BSIM goals were sized big on comma counts in a
+  # one-line goal, every plan was rejected because the new files «do not exist» → 4/4 refused, 0 launched)
+  as_is_max_listed_files: 3
   title_separators: ['·', ',', '、']
   # the cell's own done-when line starts with one of these (case-insensitive)
   done_when_headers: ['Done-when (cell)', 'Done-when:', '완료 판정']
@@ -50,6 +54,8 @@ plan:
 # picks sub-cell files from these (12-04 05:5x live on gcp4: an ungrounded plan named src/enterprise/* · apps/desktop/src/pages/*,
 # none of which exist; the real code was src/nexus/members/* · apps/pwa/src/app/*). verify rejects a file that does not exist
 # when its directory does not exist either.
+# A file the goal itself lists (goals-file `files:` — new files included) or one in the same directory as a listed file is never
+# rejected for not existing: «does not exist» grounds the brain, it never refuses the goal's own new files.
 scout:
   roots: [src/, scripts/, apps/, graphs/]
   min_word_len: 3
@@ -60,6 +66,10 @@ scout:
 fan_out:
   # a sub-cell is launched at most this many times; then the parent is blocked with an autopsy
   subcell_attempts: 2
+  # Extra launches for graph runner infrastructure aborts, independent of goal attempts.
+  infra_retries: 1
+  infra_retry_hourly_cap: 10
+  infra_error_patterns: ["\\bgit\\b", "worktree", "provider", "network", "timeout", "timed out", "ECONN", "ENOTFOUND"]
   # lanes run at once (each lane = one map-reduce@1 shard · sub-cells inside a lane run in dependency order)
   max_parallel_lanes: 4
   # «no slot on <host>» (the nested batch found no RAM/CPU slot) is not a try: wait and ask again, up to the max, then it counts

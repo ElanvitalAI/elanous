@@ -1001,6 +1001,10 @@ test('app: sidebar clicks follow the drawn rows — a space row selects its firs
 // ---- ELS-MOUSE-RELEASE (JUD-B #111750): a release follows its press — pane press → release reaches the pane; consumed press → release swallowed --
 const PANE_PRESS = '\u001b[<0;50;10M';
 const PANE_RELEASE = '\u001b[<0;50;10m';
+// ELS-DRAG-SELECT-OFFSET (대표 12-06): the pane program gets them at PANE cells — x 50 − 29 (28 list columns + the divider),
+// y 10 − 1 (the tab row).
+const PANE_PRESS_AT = '\u001b[<0;21;9M';
+const PANE_RELEASE_AT = '\u001b[<0;21;9m';
 const releaseApp = async () => {
   const h = harness(listOf(row('w1', 'p1', 'one', 'idle'), row('w1', 'p2', 'two', 'idle')));
   await h.app.start();
@@ -1010,18 +1014,18 @@ test('app: a press in the pane and its release both reach the pane program (whol
   const h = await releaseApp();
   h.app.key(PANE_PRESS);
   h.app.key(PANE_RELEASE);
-  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS, PANE_RELEASE]);
+  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS_AT, PANE_RELEASE_AT]);
   h.app.key(PANE_PRESS);
   h.app.key('\u001b[<0;50');
   h.app.key(';10m');
-  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS, PANE_RELEASE, PANE_PRESS, PANE_RELEASE]);
+  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS_AT, PANE_RELEASE_AT, PANE_PRESS_AT, PANE_RELEASE_AT]);
 }, 10_000);
 
 test('app: the release of a pane press passes through wherever it lands (over the list or the tab row too) — the pane saw the press and needs it', async () => {
   const h = await releaseApp();
   h.app.key(PANE_PRESS);
   h.app.key('\u001b[<0;10;2m');
-  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS, '\u001b[<0;10;2m']);
+  expect(h.attachments[0]!.typed).toEqual([PANE_PRESS_AT, '\u001b[<0;1;1m']);   // let go over the list: clamped to the pane's corner
   expect(h.attachments).toHaveLength(1);                                     // the release did not select anything
 }, 10_000);
 
@@ -1036,7 +1040,7 @@ test('app: the release of a press the app consumed (tab click, list click, botto
   expect(h.attachments.every((a) => a.typed.length === 0)).toBe(true);        // no press and no release went to any pane
   h.app.key(PANE_PRESS);
   h.app.key(PANE_RELEASE);
-  expect(h.attachments.at(-1)!.typed).toEqual([PANE_PRESS, PANE_RELEASE]);
+  expect(h.attachments.at(-1)!.typed).toEqual([PANE_PRESS_AT, PANE_RELEASE_AT]);
 }, 10_000);
 
 // ---- ELS-NARROW-TAB-DROPDOWN: narrow width folds the side list into one top row «emoji tab ▾» that opens a tab list -----------

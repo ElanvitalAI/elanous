@@ -44,9 +44,34 @@ export type WorldHostProposalEvent = {
   event: 'world-host-proposal'; at: string; by: string; host: string; op: string; change: Record<string, unknown>; reason: string;
   result: 'proposed' | 'refused'; why: string;
 };
-export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent;
+/** HOST-CHANGE-RECORD (대표 12-06 18:0x · 18:1x · 18:2x) — one machine change (a cloud VM started / stopped / deleted, a machine
+ *  rebooted / enrolled / retired / updated) recorded through the one door (`eln world host record` · `eln guardian vm record` ·
+ *  POST /v1/world/hosts/change) or observed by GUARDIAN's reconcile (a console / cloud CLI change nobody recorded). `key` is the
+ *  dedupe identity: the same key is never written twice. Folded by src/resource-ledger/host-change.ts (not by foldWorld). */
+/** The HQ nexus route a machine that is not the HQ posts a change to (machine token) — client and server read this one constant. */
+export const HOST_CHANGE_ROUTE = '/v1/world/hosts/change';
+export const HOST_CHANGES = ['started', 'stopped', 'deleted', 'rebooted', 'enrolled', 'retired', 'updated'] as const;
+export type HostChange = typeof HOST_CHANGES[number];
+/** reported = a person / agent said it · out-of-band = reconcile saw the cloud differ from every record · door = reconcile carried
+ *  a cloud-vm.sh meter row (the official start/stop door) into the world ledger · baseline = the first observation of a host. */
+export const HOST_CHANGE_ORIGINS = ['reported', 'out-of-band', 'door', 'baseline'] as const;
+export type HostChangeOrigin = typeof HOST_CHANGE_ORIGINS[number];
+export type WorldHostChangeEvent = {
+  event: 'world-host-change'; at: string; by: string; host: string; change: HostChange; reason: string; source: string;
+  origin: HostChangeOrigin; key: string;
+  /** when the change happened (`--at` · the audit time · the meter row) — `at` is when it was recorded */
+  observedAt?: string; provider?: string; instanceId?: string;
+  /** the cloud audit log's principal for an out-of-band change (CloudTrail userIdentity · GCP principalEmail) */
+  actor?: string; actorAt?: string;
+};
+/** GUARDIAN's cognition of one change row (`changeKey`): what it understood and what it did · `no-action` names why. */
+export type WorldHostCognitionEvent = {
+  event: 'world-host-cognition'; at: string; by: string; host: string; changeKey: string; cognition: string; action: string;
+  result: 'acted' | 'no-action' | 'failed';
+};
+export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -77,6 +102,16 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
   if (row.event === 'world-host-proposal') {
     return text(row.host, 200) && text(row.op, 40) && isRec(row.change) && text(row.reason, 1000)
       && (row.result === 'proposed' || row.result === 'refused') && typeof row.why === 'string' && row.why.length <= 2000;
+  }
+  if (row.event === 'world-host-change') {
+    return text(row.host, 200) && (HOST_CHANGES as readonly string[]).includes(String(row.change)) && text(row.reason, 1000)
+      && text(row.source, 200) && (HOST_CHANGE_ORIGINS as readonly string[]).includes(String(row.origin)) && text(row.key, 400)
+      && (row.observedAt === undefined || ts(row.observedAt)) && optText(row.provider, 40) && optText(row.instanceId, 200)
+      && optText(row.actor, 300) && (row.actorAt === undefined || ts(row.actorAt));
+  }
+  if (row.event === 'world-host-cognition') {
+    return text(row.host, 200) && text(row.changeKey, 400) && text(row.cognition, 1000) && text(row.action, 1000)
+      && ['acted', 'no-action', 'failed'].includes(String(row.result));
   }
   if (row.event === 'world-control') {
     return text(row.actorId, 300) && typeof row.action === 'string' && (WORLD_CONTROL_ACTIONS as readonly string[]).includes(row.action)

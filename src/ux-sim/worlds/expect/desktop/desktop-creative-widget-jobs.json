@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CREATIVE-WIDGET-JOBS": {
+      "expect": "green",
+      "reason": "The chat creative job card, through the real widget route and executor against a scripted provider, shows queued, running and done, and stays sane when the job fails, is cancelled, reports lower progress, returns many images, or loses the connection and comes back.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

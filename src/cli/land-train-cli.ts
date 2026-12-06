@@ -57,6 +57,8 @@ export function registerLandTrainCommand(land: Command): void {
             releaseStacks({ ...stackStore, ...edges, queue, needsMerge: (child, base) => ports.ledger({ event: 'train.stack-needs-merge', child, base }), ledger: (e) => ports.ledger(e) });
           },
           resolve: (prs) => live.resolveCars(prs, paths),
+          landed: (pr) => edges.baseLanded(pr),
+          reviewSettled: live.liveReviewSettled(paths.stateRoot),
           repair: live.liveRepair(policy.check.timeoutSec * 1000),
           runTrain: (cars) => runLandTrain(cars, ports, policy),
           ledger: (e) => ports.ledger(e),

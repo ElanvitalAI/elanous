@@ -2,7 +2,10 @@
   "schema": 1,
   "entries": {
     "worker/BODY-PARITY": { "expect": "green", "reason": "Every body runs the same node through its door (mission · acp · child harness · native) and returns the same receipt with a ready sha256 handoff.", "greenSince": "2026-12-06" },
-    "worker/BODY-FALLBACK": { "expect": "green", "reason": "A body that is not installed or is rate-limited hands the node to the next body by copilot fit.", "greenSince": "2026-12-06" },
+    "worker/BODY-FALLBACK": { "expect": "green", "reason": "A body that is not installed or is rate-limited hands the node to the next body (mix.yaml body_fallback weight, then copilot fit).", "greenSince": "2026-12-06" },
+    "worker/BODY-PROBE-WHY": { "expect": "green", "reason": "A body that dies at its start names why in tried[].why (not-installed · not-logged-in · handshake-mismatch · env-missing) and hands the node to the mix.yaml body_fallback order (codex first · a capped codex window drops behind).", "greenSince": "2026-12-06" },
+    "worker/BODY-ENVELOPE-FALLBACK": { "expect": "green", "reason": "A maker that obeys «write only that file» and leaves no envelope gets one per deliverable from the harness (envelope_by) and its handoff is ready.", "greenSince": "2026-12-06" },
+    "worker/BODY-SHARED-FOLDER": { "expect": "green", "reason": "A second maker in a folder an earlier maker used hands over only its own files; the earlier envelope stays out of its handoff.", "greenSince": "2026-12-06" },
     "worker/BODY-HANDOFF-CHANGED": { "expect": "green", "reason": "A handed-over file changed after the maker finished is refused before any body runs.", "greenSince": "2026-12-06" },
     "worker/BODY-OUTPUT-LINE": { "expect": "green", "reason": "A reply past the inline line is written to a file and the receipt names its path instead of truncating it.", "greenSince": "2026-12-06" }
   }

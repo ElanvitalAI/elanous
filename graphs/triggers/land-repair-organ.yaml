@@ -1,0 +1,46 @@
+# ORGANS-LIVE-FROM-SOURCE (대표 12-06 10:5x «쉐도우 모드 제일 싫다 · 바로 실전 투입») — the land-repair Elan organ, live on the HQ. No shadow mode.
+# Every 30 min: `eln elan organs --run land-repair --json` forms its units from the organ's own form.source (land-ledger-refused ·
+# src/kit/elan-organ/form-source.ts): refused PRs in form.window_min that are NOT the train's own next step (next.owner land-graph =
+# finisher pregate) · NOT held by the repair lane (TRAIN-MANAGER `land repair run`) · open · not draft · head unchanged · no green
+# pregate receipt on that head (never re-gated) · not tried by the organ on that head. Fewer than form.units_at_least → no run
+# (ok). Otherwise the organ forms live: task Elans (land-repair-task) start through the one assignment door, run-doctor reaps a dead
+# one and the organ re-splits, the organ dissolves (budget · all done · idle) — every number is organ.yaml $policies.
+# Relation: run-doctor supervises the organ's run (organ.yaml supervisor.ref) · TRAIN-MANAGER owns land-train v2 (graphs/land/train.yaml)
+# and LANDS what the organ hands back (same-head pregate receipt ⊕ ready) — the organ never lands, never merges, picks no host itself
+# (its Elans' bodies come from the world · the assignment door · the host registry).
+# Nodes: agent (cmd) = the live run · judge = the run wrote its report and its outcome is ok · autopsy = a failed run's class row.
+graph_id: land-repair-organ
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: observer, scope: run, authority: [hitl] }
+loop:
+  title: 착지 수리 기관 · 실전 (거절 PR 몰림 → 과제 엘란 소집 → 같은 head 영수 ⊕ ready → 열차가 착지)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Every 30 min on the HQ: form the land-repair organ's units from the land ledger's refused PRs (window · threshold · budget from
+    organ.yaml), and when the surge is real run the organ live to dissolution — real task Elans through the assignment door, the
+    doctor reaps a dead one, the organ re-splits. Below the threshold the run records why and starts nothing. Landing stays the train's.
+  owner: RUN-DOCTOR
+  trigger:
+    cron: '7,37 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan/organs/land-repair/last-run.json'
+  failure:
+    goal_deadline_min: 200   # the organ's wall budget (organ.yaml wall_min 180) ⊕ margin
+    max_attempts: 1
+    backoff_sec: [120]
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: run, kind: agent, recipe: 'cmd:land-repair-organ-run', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:land-repair-organ-verify', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:land-repair-organ-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

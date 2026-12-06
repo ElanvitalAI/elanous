@@ -1,0 +1,124 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeReport, readLedger, runConductorNode, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+
+const scenarios = [
+  { name: 'local favors missions and explores capsules', spot: false, flip: false, silent: false },
+  { name: 'spot without relay uses capsules', spot: true, flip: false, silent: false },
+  { name: 'inspector flips deteriorating mission yield', spot: false, flip: true, silent: false },
+  { name: 'inspector stops mission placement when replies pile up', spot: false, flip: false, silent: true },
+];
+
+for (const scene of scenarios) test(scene.name, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-path-'));
+  try {
+    const now = new Date('2026-12-07T00:25:00Z');
+    const at = now.toISOString();
+    const goals: Ledger['goals'] = {};
+    const batches: Ledger['batches'] = {};
+    const policy = loadFleetConductorPolicy();
+    const hostClass = scene.spot ? 'spot' : 'local';
+    if (scene.flip) {
+      writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'previous', paths: {
+        local: { implement: 'mission' }, spot: {},
+      }, limited: {} }));
+    }
+    for (const [path, successes] of [['mission', scene.flip ? 6 : 50], ['capsule', scene.flip ? 50 : 6]] as const) {
+      const kinds: Record<string, string> = {};
+      const produced: Record<string, string> = {};
+      for (let i = 0; i < 100; i++) {
+        const id = `${path}-${i}`;
+        kinds[id] = 'implement';
+        if (i < successes) produced[id] = `pr:${id}`;
+      }
+      batches[path] = { id: path, host: 'old', at, state: 'harvested', account: null, goals: Object.keys(kinds),
+        executionPath: path, hostClass, goalKinds: kinds, produced, finishedAt: at };
+    }
+    if (scene.silent) for (let i = 0; i < policy.yield.maxSilentMissions; i++) {
+      const id = `silent-${i}`;
+      batches[id] = { id, host: id, at: new Date(now.getTime() - policy.yield.noReplyMin * 60_000).toISOString(),
+        state: 'placed', account: null, goals: [], executionPath: 'mission', hostClass };
+    }
+    const hosts = Array.from({ length: 100 }, (_, i) => `host-${i}`);
+    for (const host of hosts) {
+      const g: GoalRow = { id: host, title: host, version: 'test', kind: 'implement', world: 'ops', priority: 'P0',
+        done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [] };
+      goals[g.id] = g;
+    }
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+    let mission = 0;
+    let capsule = 0;
+    const ports = {
+      hosts: () => hosts,
+      preemptible: () => scene.spot,
+      missionAvailable: () => true,
+      accountPin: () => ({ account: null, why: '' }),
+      launch: (_host: string, _batch: string, rows: unknown[]) => { capsule += rows.length; return { ok: true, detail: '' }; },
+      launchMission: () => { mission++; return { ok: true, id: 'mission-id' }; },
+    } as unknown as ConductorPorts;
+    const d = { dir, now, policy, runId: 'r', ports };
+    await runConductorNode('execution', d);
+    nodePlace(d);
+    if (scene.spot || scene.silent) expect(mission).toBe(0);
+    else if (scene.flip) {
+      expect(capsule).toBeGreaterThanOrEqual(80);
+      expect(mission).toBeGreaterThanOrEqual(10);
+    } else {
+      expect(mission).toBeGreaterThanOrEqual(80);
+      expect(capsule).toBeGreaterThanOrEqual(10);
+    }
+    if (scene.flip || scene.silent) {
+      const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+      expect(events).toContainEqual(scene.flip
+        ? expect.objectContaining({ kind: 'execution-preference', from: 'mission', path: 'capsule', hostClass: 'local' })
+        : expect.objectContaining({ kind: 'execution-inspector', limited: true, hostClass: 'local' }));
+    }
+    expect(mission + capsule).toBe(100);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('harvest holds live missions and counts only verified PRs and moved repair heads', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-mission-harvest-'));
+  try {
+    const dir = join(root, 'fleet-conductor');
+    const now = new Date('2026-12-07T01:00:00Z');
+    const at = now.toISOString();
+    const policy = loadFleetConductorPolicy();
+    const goals: Ledger['goals'] = {};
+    const batches: Ledger['batches'] = {};
+    const head = 'abcdef1234567890abcdef1234567890abcdef12';
+    const ids = ['IMPLEMENT', 'LAND-REPAIR-42', 'LAND-REPAIR-43', 'RUNNING'];
+    for (const id of ids) {
+      const kind = id.startsWith('LAND') ? 'land-repair' : 'implement';
+      goals[id] = { id, kind, title: id, version: 'test', world: 'ops', priority: 'P0', done: '', route: 'goal', why: '',
+        status: 'placed', batch: id, host: id, attempts: 0, at, triedHosts: [] };
+      batches[id] = { id, at, host: id, executionPath: 'mission', hostClass: 'local', goalKinds: { [id]: kind },
+        state: 'placed', goals: [id], account: null, repairHeads: { [id]: id === 'LAND-REPAIR-43' ? head : 'earlier' } };
+    }
+    const ports = {
+      hosts: () => ids,
+      readMission: (_host: string, id: string) => id === 'RUNNING' ? { status: 'running', id: 'live-id', lastReplyAt: at } : {
+        status: 'done', summary: `CHILD_RESULT ${id} pr=${id === 'IMPLEMENT' ? 41 : id.split('-').at(-1)} head=${head.slice(0, 12)}`,
+      },
+      prView: () => ({ state: 'OPEN', isDraft: true, head }),
+    } as unknown as ConductorPorts;
+    const d = { dir, now, policy, runId: 'harvest', ports };
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+    expect(nodeHarvest(d).queued).toEqual([41, 42]);
+    expect(readLedger(d).batches.RUNNING).toMatchObject({ state: 'placed', lastReplyAt: at, missionId: 'live-id' });
+    expect(readLedger(d).goals['LAND-REPAIR-43']?.status).toBe('autopsy');
+    expect(nodeHarvest(d).queued).toEqual([]);
+    nodeReport(d);
+    const report = JSON.parse(readFileSync(join(root, policy.yield.home, policy.yield.file), 'utf8'));
+    expect(report.by_execution.local.implement.mission).toEqual({ goals: 1, outputs: 1, rate: 1 });
+    expect(report.by_execution.local['land-repair'].mission).toEqual({ goals: 2, outputs: 1, rate: 0.5 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

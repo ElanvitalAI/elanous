@@ -12,8 +12,20 @@ test('eln secret backup push, status and restore use member session and local id
   const store = createMemberStore({ path: join(dir, 'members.sqlite') });
   const route = createMemberCloudBackupRoute({ memberStore: store, dbPath: join(dir, 'backups.sqlite') });
   try {
+    // 'secrets' is explicit opt-in only (OP #130717 ①): provision perks plan for member A; unprovisioned free denies secrets.
+    store.provisionPlan({
+      plan: 'perks',
+      entitlements: {
+        'relay.connect': true,
+        'backup.sync': true,
+        'backup.maxSyncBytes': 268435456,
+        'backup.maxGenerations': 64,
+        'backup.dataKinds': ['sessions', 'memory', 'settings', 'secrets'],
+      },
+    });
     const profile = store.register({ sub: 'synthetic-cli', email: 'cli@example.test', emailVerified: true,
       name: 'CLI' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    store.assignPlan(profile.id, 'perks');
     const session = store.createSession(profile.id, '2026-11-14T00:00:00Z').token;
     const sessionFile = join(dir, 'session');
     const identityFile = join(dir, 'identity');
@@ -21,7 +33,7 @@ test('eln secret backup push, status and restore use member session and local id
     const logs: string[] = [];
     const errors: string[] = [];
     const exits: number[] = [];
-    const run = async (operation: 'push' | 'status' | 'restore') => {
+    const run = async (operation: 'push' | 'status' | 'restore', overrides?: { sessionFile?: string; identityFile?: string }) => {
       const program = new Command();
       const secret = program.command('secret');
       registerSecretBackupCommands(secret, {
@@ -38,7 +50,7 @@ test('eln secret backup push, status and restore use member session and local id
         }) as typeof fetch,
       });
       await program.parseAsync(['secret', 'backup', operation, '--url', 'https://api.example.test',
-        '--session-file', sessionFile, '--identity-file', identityFile], { from: 'user' });
+        '--session-file', overrides?.sessionFile ?? sessionFile, '--identity-file', overrides?.identityFile ?? identityFile], { from: 'user' });
     };
     await run('push');
     await run('status');
@@ -48,5 +60,19 @@ test('eln secret backup push, status and restore use member session and local id
     expect(logs.join('\n')).toContain('generation=1');
     expect(logs.join('\n')).toContain('restored\t1');
     expect(logs.join('\n')).not.toContain('SYNTHETIC-COMMAND-KEY');
+
+    // Unprovisioned free member must fail closed with retry/handoff reason and zero plaintext secret exposure.
+    const freeProfile = store.register({ sub: 'synthetic-cli-free', email: 'cli-free@example.test', emailVerified: true,
+      name: 'CLI Free' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    const freeSession = store.createSession(freeProfile.id, '2026-11-14T00:00:00Z').token;
+    const freeSessionFile = join(dir, 'free.session');
+    const freeIdentityFile = join(dir, 'free.identity');
+    writeFileSync(freeSessionFile, freeSession, { mode: 0o600 });
+    await run('push', { sessionFile: freeSessionFile, identityFile: freeIdentityFile });
+    expect(exits).toEqual([0, 0, 0, 1]);
+    expect(errors).toEqual([
+      'secret backup push failed · reason=BACKUP_UPLOAD_FAILED:403:backup-quota-exceeded:kind · retry=upgrade-or-provision-plan-then-retry',
+    ]);
+    expect(errors.join('\n')).not.toContain('SYNTHETIC-COMMAND-KEY');
   } finally { route.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -186,7 +186,8 @@ test('LIVE-NO-BODY: a department the door cannot open never «runs» — its uni
   expect(r.note?.reason).toBe('budget exhausted (8/8) — 1 unit(s) left');
   expect(r.elans.map(e => e.role)).toEqual(['mice', 'admin', 'promo']);
   const refused = r.events.filter(e => e.type === 'signal.sent' && e.kind === 'door-refused');
-  expect([refused.length, refused[0]?.to, refused[0]?.text]).toEqual([5, 'design', 'world offers none of the ladder rungs']);
+  // the refusal names a tile (no design Elan ever ran → the refused slot) and keeps the role in dept (ELAN-STAGE-UX §8a)
+  expect([refused.length, refused[0]?.to, refused[0]?.dept, refused[0]?.text]).toEqual([5, 'slot-2', 'design', 'world offers none of the ladder rungs']);
   expect(r.moves.filter(m => m.kind === 'decide').map(m => m.why)).toEqual(['elan.organ.budget-out → dissolve-keep-memory (rule-fallback) · no decide port · rule: dissolve.on_budget_exhausted']);
 });
 
@@ -258,6 +259,9 @@ test('LIVE-AGGREGATE: the captain merges · a conflict is decided (reassign admi
     const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
     expect(decided).toEqual(['elan.organ.aggregate-conflict:reassign-admin|accept-with-note|ask-owner']);
     expect(r.aggregates.map(a => a.outcome)).toEqual(['reassign', 'package-ok']);
+    expect(r.moves as readonly unknown[]).toContainEqual({ kind: 'aggregate', by: 'captain', why: 'Merged 4 parts', units: [], shadow: false, say: 'Merged 4 parts' });
+    expect(r.moves as readonly unknown[]).toContainEqual({ kind: 'reassign', by: 'captain', why: 'Please fix Booth area: mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 54', units: ['admin'], shadow: false, say: 'Please fix Booth area: mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 54' });
+    expect(r.moves as readonly unknown[]).toContainEqual({ kind: 'conflict-resolved', by: 'captain', why: 'Booth area resolved', units: ['booth-area'], shadow: false, say: 'Booth area resolved' });
     expect(r.aggregates[0]!.path).toEqual(['aggregate', 'check-booth-area', 'conflict', 'decide', 'reassign']);
     expect(r.aggregates[1]!.path).toEqual(['aggregate', 'check-booth-area', 'package-ok']);
     expect(r.aggregates[1]!.checks).toEqual([{ id: 'booth-area', label: 'Booth area', ok: true, detail: 'mice.out.booth_area_m2 = 36 eq admin.out.booth_area_m2 = 36' }]);

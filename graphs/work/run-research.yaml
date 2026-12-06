@@ -24,7 +24,7 @@ nodes:
     max_visits: 3
     call: verb-verify@1
     # HETERO-M1-VERB-PLAIN-DIR: in a plain folder verify receives the maker's elanous/handoff@1 (sha256) — not a diff
-    input: { context: { handoff_in: '$make-doc.evidence.handoff' } }
+    input: { context: { handoff_in: '$make-doc.evidence.handoff', handoff_ref: '$make-doc.evidence.handoff_ref' } }
     covers: [verify, execute]
     budget: { inner_steps: 16 }
     contract: { inputs: [ask, context, prior], tools: read-and-run-tests, outputs: [result, evidence] }

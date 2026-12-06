@@ -5,18 +5,22 @@
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { loadavg, cpus } from 'node:os';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { loadavg, cpus, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { defaultLandDeps, refreshLandLocalGit } from '../../cli/land-graph-cli.js';
 import { appendLedger, readHolds, readLedger, reviewHoldOf, vetoFor } from '../land-graph.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
-import { readSmartMergeReceipt } from '../smart-merge/body.js';
-import { spawnElanous } from '../../instance/spawn-elanous.js';
+import { readGreenSmartMergeParent } from '../smart-merge/body.js';
 import { parseTrainSituations, type TrainSituations } from './adapt.js';
 import { seatStateRoot } from '../../loops/trigger-cli.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import type { Car, LandTrainPolicy, ShardKind } from './plan.js';
+import { dispatchTrainReview, reviewSettledOn, trainReviewVerdict } from './review-dispatch.js';
+import { fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE, type ReviewLedgerProjection } from '../../kit/stage-ledger/review.js';
+import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
+import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
 import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor } from './body.js';
 
 export const LAND_TRAIN_POLICY = LAND_TRAIN_GRAPH.replace(/graphs\/land\/train\.yaml$/, 'graphs/policies/land-train.yaml');
@@ -60,7 +64,7 @@ function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.Proc
 }
 
 /** PR numbers → cars (same-head GREEN receipt = admission ticket · base main · not draft). Refusals come back with a reason. */
-export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths()): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean }[] }> {
+export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths()): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
   const d = defaultLandDeps();
   const refusals = new Map<number, number>();
   try { for (const r of readLedger(d.stateRoot)) if (r.event === 'refused' && !r.synthetic) refusals.set(r.pr, (refusals.get(r.pr) ?? 0) + 1); } catch { /* no ledger yet */ }
@@ -68,7 +72,7 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
   // refreshed it, and listPrs is refused during a GitHub cooldown → every PR was «pr unreadable». Refresh it here for exactly
   // these PRs (git fetch only, API 0 — works through a cooldown).
   try { refreshLandLocalGit(prs); } catch { /* prNow still fails closed on its own → transient skip */ }
-  const cars: Car[] = []; const skipped: { pr: number; why: string; transient?: boolean }[] = [];
+  const cars: Car[] = []; const skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] = [];
   // 12-04 14:0x live lesson: one fetch round trip per PR (24 per pick, synchronous) held the serve loop ~70 s per pick and the
   // trains in flight waited behind it (intake → compose 2+ min). All window heads come in ONE fetch; a miss falls back per PR.
   const fetched = fetchPrHeads(paths.repo, prs);
@@ -80,13 +84,21 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     if (pr.base !== 'main') { skipped.push({ pr: n, why: `base ${pr.base}` }); continue; }
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a land hold / JUD veto boards no train (the land graph honoured it; the train did not).
     const veto = vetoFor(d, readHolds(d.stateRoot), pr);
-    if (veto) { skipped.push({ pr: n, why: `held: ${veto}`.slice(0, 200) }); continue; }
+    if (veto) { skipped.push({ pr: n, why: `held: ${veto}`.slice(0, 200), hold: { head: pr.head } }); continue; }
     // The head is read fresh from GitHub's ref (a cached PR view may be minutes old · 12-04 07:21 lane lesson): the fetched ref wins.
     const head = fetched.get(n) ?? fetchPrHead(paths.repo, n);
     if (head === null) { skipped.push({ pr: n, why: 'PR head ref unreadable (fetch failed)', transient: true }); continue; }
     if (head !== pr.head) pr = { ...pr, head };
     const receipt = d.receipt(n, pr.head) ?? smartMergeCarried(d, n, pr.head);
-    if (!receipt) { skipped.push({ pr: n, why: `no same-head GREEN receipt @${pr.head.slice(0, 12)}` }); continue; }
+    if (!receipt) {
+      const admission = reviewHoldOf(d, pr, null);
+      if (admission && !admission.admit && admission.cls === 'receipt-security-repair') {
+        skipped.push({ pr: n, why: admission.why, transient: true });
+      } else {
+        skipped.push({ pr: n, why: `no same-head GREEN receipt @${pr.head.slice(0, 12)}` });
+      }
+      continue;
+    }
     const base = git(paths.repo, ['merge-base', 'origin/main', pr.head]);
     const stat = base.ok ? git(paths.repo, ['diff', '--numstat', base.out, pr.head]) : { ok: false, out: '' };
     const lines = stat.ok ? stat.out.split('\n').filter(Boolean).reduce((s, l) => s + (Number(l.split('\t')[0]) || 0) + (Number(l.split('\t')[1]) || 0), 0) : 0;
@@ -98,7 +110,12 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED (12-05 #42826 · #42831): a held mark or a FAIL on this head never boards (definitive skip:
     // the lane re-appends after a new head); no clearing review yet → the car boards and the review node reviews it first.
     const rh = reviewHoldOf(d, pr, receipt);
-    if (rh && !rh.admit && rh.cls !== 'review-required') { skipped.push({ pr: n, why: rh.why }); continue; }
+    if (rh && !rh.admit && rh.cls !== 'review-required' && rh.cls !== 'receipt-security-repair') {
+      // TRAIN-INTAKE-REVIEW-PARK: a review FAIL / hold mark can lift on this same head (waiver · policy · reader) — the serve keeps
+      // it queued and re-reads this admission every hold backoff instead of dropping it until a new head.
+      skipped.push({ pr: n, why: rh.why, hold: { head: pr.head } });
+      continue;
+    }
     cars.push({ pr: n, head: pr.head, files: pr.files.length ? pr.files : null, changedLines: lines, priorRefusals: refusals.get(n) ?? 0, receipt: receipt.dir,
       ...(rh && !rh.admit ? { reviewRequired: true } : {}) });
   }
@@ -109,14 +126,14 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
  *  focused on remote hosts) carries the same-head GREEN receipt of the head it merged into — the PR's own diff was proven there
  *  and the merge was verified on top (receipt survives a main merge · 대표 11-28). The train's combined check still runs on it. */
 export function smartMergeCarried(d: { stateRoot: string; receipt(pr: number, head: string): { dir: string } | null }, pr: number, head: string): { dir: string } | null {
-  const sm = readSmartMergeReceipt(join(d.stateRoot, 'land-graph'), pr, head);
-  if (!sm || sm.headAfter !== head || sm.verify.checks !== 'green') return null;
-  return d.receipt(pr, sm.headBefore) ?? smartMergeCarriedOnce(d, pr, sm.headBefore);
-}
-// One more hop (a car merged twice while parked) — never a loop.
-function smartMergeCarriedOnce(d: { stateRoot: string; receipt(pr: number, head: string): { dir: string } | null }, pr: number, head: string): { dir: string } | null {
-  const sm = readSmartMergeReceipt(join(d.stateRoot, 'land-graph'), pr, head);
-  return sm && sm.headAfter === head && sm.verify.checks === 'green' ? d.receipt(pr, sm.headBefore) : null;
+  const root = join(d.stateRoot, 'land-graph');
+  const parent = readGreenSmartMergeParent(root, pr, head);
+  if (!parent) return null;
+  const receipt = d.receipt(pr, parent);
+  if (receipt) return receipt;
+  // One more hop when a car merged twice while parked.
+  const grandparent = readGreenSmartMergeParent(root, pr, parent);
+  return grandparent ? d.receipt(pr, grandparent) : null;
 }
 
 /** Live edges of the stack-release node: base landed = a squash commit `(#N)` on origin/main · retarget = gh pr edit · green = a
@@ -252,6 +269,78 @@ async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKi
   return { verdict: 'red', detail, signature: JSON.stringify([kind, r.rc, failLines(r.out)]), failingFiles: [...new Set(namedFiles(r.out))] };
 }
 
+/** LAND-TRAIN-BATCH-RESTORE: the code revision this process LOADED (a file swapped under it later does not change it). */
+const LOADED_REVISION: string | null = (() => { try { return (require('../../version/code-revision.js') as typeof import('../../version/code-revision.js')).codeRevision() ?? null; } catch { return null; } })();
+
+
+/** LAND-REFUSAL-PATTERN: the guardian ledger's verdict on one host (receipt-rehome hostUnavailable · unreadable ledger = not ruled out). */
+function ledgerRulesOut(host: string): boolean {
+  try {
+    const { hostUnavailable } = require('../receipt-rehome.js') as typeof import('../receipt-rehome.js');
+    const rf = require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js');
+    return hostUnavailable(host, rf.resourceFacts().hosts, { unknown: 'rule-out' }) !== null;
+  } catch { return false; }
+}
+
+/** LAND-REFUSAL-PATTERN — the supervisor's live doors (body.ts TrainPorts.supervise): the land body's ledger tail · one signal-board
+ *  line per act (owner = the act's address · receptor vocabulary health.stall — the land lane stalls on one cause · subscribers =
+ *  the accountable ⊕ cross-check) · liaison-map up · the KPI file graphs/loop-agents/train-manager/agent.yaml reads. */
+function liveSupervise(stateRoot: string): NonNullable<TrainPorts['supervise']> {
+  // the accountable = the address of the supervisor train-situations.yaml names (loop:<id>@<n> → graphs/loop-agents/<id>/agent.yaml identity.address)
+  const accountable = supervisorAddress();
+  let actors: Record<string, { up?: string }> | null = null;
+  const upOf = (id: string): string | null => {
+    if (!actors) {
+      try { actors = ((parseYaml(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/liaison-map.yaml'), 'utf8')) ?? {}) as { actors?: Record<string, { up?: string }> }).actors ?? {}; }
+      catch { actors = {}; }
+    }
+    const u = actors[id]?.up; return typeof u === 'string' && u ? u : null;
+  };
+  const tail = (file: string, bytes: number): Record<string, unknown>[] => {
+    if (!existsSync(file)) return [];
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size; const len = Math.min(size, bytes); const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      const lines = buf.toString('utf8').split('\n'); if (len < size) lines.shift();
+      return lines.flatMap((l) => { if (!l.trim()) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
+    } finally { closeSync(fd); }
+  };
+  return {
+    accountable, upOf,
+    rows: () => tail(join(stateRoot, 'land-graph', 'ledger.jsonl'), 6_000_000), // not-policy: ~2 h of the land body's ledger (12-06: 9.5 MB/day)
+    post(act, detail) {
+      const { liveSignalBoardIo } = require('../../nexus/world/guide/live.js') as typeof import('../../nexus/world/guide/live.js');
+      const { minimalWorld } = require('../../nexus/world/guide/model.js') as typeof import('../../nexus/world/guide/model.js');
+      const { postSignal } = require('../../nexus/world/guide/signals.js') as typeof import('../../nexus/world/guide/signals.js');
+      const io = liveSignalBoardIo(stateRoot, accountable);
+      if (!io || !act.to) throw new Error('signal board unavailable');
+      const base = minimalWorld(act.to);
+      const subscribers = [...new Set([accountable, ...crossCheck()])].filter((x) => x !== act.to);
+      const model = { ...base, coordinator: upOf(accountable) ?? accountable,
+        signals: { ...base.signals, 'health.stall': { owner: act.to, subscribers, basis: 'train-situations.yaml refusals ⊕ liaison-map 착지-거절꼴' } } };
+      const r = postSignal(io, model, null, { kind: 'health.stall', elan: accountable, ref: `land-refusal-pattern:${act.code}:${act.step}`, detail, severity: 'P1' }, new Date());
+      if (r.outcome !== 'posted' && r.outcome !== 'merged') throw new Error(r.error ?? `signal ${r.outcome}`);
+      return r.key;
+    },
+    kpi(k, line) {
+      const file = join(stateRoot, 'loop-agents', 'train-manager', 'train-supervision.json');
+      mkdirSync(join(stateRoot, 'loop-agents', 'train-manager'), { recursive: true });
+      writeFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), kpi: k, line }, null, 2)}\n`);
+    },
+  };
+}
+function supervisorAddress(): string {
+  const ref = (() => { try { return loadTrainSituations().supervisor; } catch { return ''; } })();
+  const id = /^loop:([a-z0-9-]+)@/u.exec(ref)?.[1] ?? '';
+  try {
+    const y = parseYaml(readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents', id, 'agent.yaml'), 'utf8')) as { identity?: { address?: string } };
+    if (y?.identity?.address) return y.identity.address;
+  } catch { /* fall through */ }
+  return id.toUpperCase() || 'LAND-TRAIN';
+}
+function crossCheck(): string[] { try { return loadTrainSituations().refusals?.crossCheck.slice() ?? []; } catch { return []; } }
+
 /** The train manager's situations (graphs/land/train-situations.yaml). */
 export function loadTrainSituations(path = process.env.ELANOUS_LAND_TRAIN_SITUATIONS ?? LAND_TRAIN_SITUATIONS): TrainSituations { return parseTrainSituations(readFileSync(path, 'utf8')); }
 
@@ -323,7 +412,10 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     // Map-reduce shards: placed round robin on the policy's tsc hosts · empty = the capacity ranking (no facts = one pseudo host).
     shards: {
       async pool() {
-        if (tscPool.length) return tscPool;
+        // LAND-REFUSAL-PATTERN (대표 12-06 09:3x «꺼진 gcp3 — 머신 원장을 보고 결정»): a pinned host the guardian ledger rules out
+        // (unknown · retired · unhealthy · reserved) never takes a shard · all ruled out = the capacity ranking below.
+        const pinned = tscPool.filter((h) => !ledgerRulesOut(h.host));
+        if (pinned.length) return pinned;
         const ranked = capacityHosts().map((host) => ({ host, spot: policy.check.spotHosts.includes(host) }));
         return ranked.length ? ranked : [{ host: '', spot: false }];
       },
@@ -343,25 +435,36 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         .flatMap((l) => { try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
     },
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the intake's admission says whether this head still needs a review (land-review-hold.yaml).
+    async verifyReceipt(car) {
+      const pr = await d.prNow(car.pr).catch(() => null);
+      if (!pr || pr.head !== car.head) return { why: 'Pull request commit changed or could not be verified' };
+      const rh = reviewHoldOf(d, pr, { dir: car.receipt });
+      if (!rh) return { why: 'Receipt review information could not be verified' };
+      if (rh.admit) return { reviewRequired: false };
+      if (rh.cls === 'review-required') return { reviewRequired: true };
+      return { why: rh.why };
+    },
     securityRequired(car) { return car.reviewRequired === true; },
     async review(car): Promise<ReviewResult> {
-      await new Promise<void>((done) => {
-        const child = spawnElanous(['self', 'review', String(car.pr)], { stdio: 'ignore' });
-        const timer = setTimeout(() => child.kill('SIGTERM'), policy.check.timeoutSec * 1000);
-        child.on('close', () => { clearTimeout(timer); done(); });
-        child.on('error', () => { clearTimeout(timer); done(); });
-      });
-      const t = d.terra?.(car.pr, car.head) ?? null;
+      // REVIEW-REFUSAL-NOT-REVIEWER: «no usable reviewer in any tier» names the hold — it never stops the ask (#43148 review: the
+      // early return hid the head from REVIEW-LOOP, which owns reviewer choice, shortage cards and waiting).
+      let supplyEmpty: string | null = null;
+      try {
+        const { liveReviewDecision } = await import('../../kit/review-mix/live.js');
+        const dec = liveReviewDecision(car.pr, { stateRoot: paths.stateRoot });
+        if (dec.reviewer === null) supplyEmpty = dec.line;
+      } catch { /* the decision is unreadable: the ask below still goes to REVIEW-LOOP */ }
       // The verdict is the admission over EVERY review of this head (a FAIL stays a FAIL when a later reviewer clears · a CROWN/OP
       // waiver admits), not the latest record alone (12-05 #42831: Terra FAIL, then an ACP WARN on the same head boarded it).
       const pr = await d.prNow(car.pr).catch(() => null);
-      const rh = pr ? reviewHoldOf(d, { ...pr, head: car.head }, { dir: car.receipt }) : null;
-      const securityFindings = t?.securityFindings.filter(Boolean) ?? [];
-      const findings = t?.mustFix ?? [];
-      if (!rh) return { verdict: 'none', securityFindings, findings: ['PR unreadable after review'] };
-      if (rh.admit) return { verdict: 'PASS', securityFindings, findings };
-      if (rh.cls === 'review-required') return { verdict: 'none', securityFindings, findings };
-      return { verdict: 'FAIL', securityFindings, findings: [rh.why, ...findings] };
+      const admission = pr ? reviewHoldOf(d, { ...pr, head: car.head }, { dir: car.receipt }) : null;
+      const { liveReviewIo } = await import('../../kit/stage-ledger/review-live.js');
+      // TRAIN-REVIEW-SELF-DISPATCH: no clearing review on this head → ask REVIEW-LOOP once (the ONE review ledger · via land-train)
+      return trainReviewVerdict({
+        admission, terra: d.terra?.(car.pr, car.head) ?? null, supplyEmpty,
+        dispatch: () => dispatchTrainReview(liveReviewIo(paths.stateRoot), car.pr, car.head, new Date(), { refreshAfterMs: policy.intake.holdBackoffSec * 1000 }),
+        record: (disp) => this.ledger({ event: 'train.review-dispatch', pr: car.pr, head: car.head, state: disp.state, line: disp.line.slice(0, 240), host: hostname() }),
+      });
     },
     requestFix(car, findings) {
       // The land ledger's refusal row: the train manager (terminal owner of land refusals) cards the author for a stacked fix.
@@ -374,14 +477,42 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     },
     savePredictor(p) { try { writeFileSync(paths.predictorFile, JSON.stringify(p) + '\n'); } catch { /* the next run starts from the previous file */ } },
     situations: () => loadTrainSituations(),
+    supervise: liveSupervise(paths.stateRoot),
+    // the measuring code's identity: every ledger event of this process carries it (rev) · the supervisor reads only its own rev
+    codeRevision: () => LOADED_REVISION,
     lesson(line) { try { appendFileSync(paths.knowhowFile, line + '\n'); } catch (e) { log(`LAND_TRAIN lesson not written: ${String(e)}`); } },
     now: () => Date.now(),
     ledger(event) {
-      const line = JSON.stringify({ at: new Date().toISOString(), ...event });
+      const line = JSON.stringify({ at: new Date().toISOString(), ...event, ...(LOADED_REVISION ? { rev: LOADED_REVISION } : {}) });
       try { writeFileSync(paths.ledgerFile, line + '\n', { flag: 'a' }); } catch { /* ledger dir missing → stderr only */ }
       log(`LAND_TRAIN ${line}`);
     },
   };
 }
 
+/** The last «review placement failed: <why>» line of a `self review` stderr ('' = none). */
+export function placementFailureOf(stderr: string): string {
+  const line = stderr.split('\n').reverse().find(l => l.startsWith(`${REVIEW_PLACEMENT_FAILED}:`));
+  return line ? line.trim().slice(0, 240) : '';
+}
+
 export function loadLandTrainPolicyFile(path = process.env.ELANOUS_LAND_TRAIN_POLICY ?? LAND_TRAIN_POLICY): string { return readFileSync(path, 'utf8'); }
+
+/** TRAIN-REVIEW-READBACK-EARLY: the live «review settled on this head» port for serveQueue — the ONE review ledger, re-projected only
+ *  when the ledger file changed (size · mtime), so a parked car's per-pass check costs a stat. Unreadable = null (wait the backoff). */
+export function liveReviewSettled(stateRoot: string): (pr: number, head: string) => boolean | null {
+  let key = ''; let proj: ReviewLedgerProjection | null = null;
+  const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
+  return (pr, head) => {
+    try {
+      let k = 'absent';
+      try { const st = statSync(path); k = `${st.size}:${st.mtimeMs}`; } catch { /* no ledger yet */ }
+      if (k !== key || !proj) {
+        const read = fileReviewLedgerStore(stateRoot).read();
+        if (!read.ok) return null;
+        proj = projectReviewLedger(read.rows); key = k;
+      }
+      return reviewSettledOn(proj, pr, head);
+    } catch { return null; }
+  };
+}

@@ -12,6 +12,7 @@
 //   a unit leaves `pending` when its node finishes, the convener (captain Elan) is this live process.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { propHandlers } from './booth-prop.js';
 import { parse as parseYaml } from 'yaml';
 import { effectiveInstanceRoot, prodInstanceRoot, treeDerivedRootFor } from '../../src/instance/resolve.js';
 
@@ -192,7 +193,7 @@ function drainCodeEvents(): void {
   }
   codeEventLines = lines.length;
 }
-const raw = H.createKdHandlers(bag);
+const raw = { ...H.createKdHandlers(bag), ...propHandlers() };
 const wrapped: Record<string, import('../../src/graph-runner/in-process-registry.js').InProcessHandler> = {};
 for (const [name, h] of Object.entries(raw)) {
   wrapped[name] = async (ctx) => {

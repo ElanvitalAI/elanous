@@ -7,9 +7,8 @@
 //   write    (llm)       goal text = template ⊕ cell ⊕ the brain's 2–4 line brief (authoring door — never a raw CLI brain) ·
 //                        brain away → the cell title as the brief (recorded `brain: template`)
 //   verify   (verify)    goal contract (CHILD_RESULT line · branch · focused-test rule · no unfilled {{…}}) → verified | card
-//   place    (code)      ONE placement port — today the fleet batch path (ssh → `eln fleet batch` on a hand host by route
-//                        purpose, account pin from the llm-accounts route); tomorrow runFleetPool (UNIFIED-FLEET-POOL) behind
-//                        the same port                                                                                      [launch.sh]
+//   execution (decision) rolling yield by goal kind and host class → preferred path · the inspector limits silent hands
+//   place    (code)      a hand mission or capsule batch per host · exploration within the eligible host class
 //   harvest  (code)      batch.out → envelopes → CHILD_RESULT pr → pregate queue · slots 0 → goals placed again on the next
 //                        host (≤ retry_max) · failed envelopes → autopsy                                       [relaunch.sh · parse.py · harvest.sh]
 //   autopsy  (autopsy)   failed envelope → class (tool budget · isolation refusal · slots · done-without-artifact · blocked)
@@ -30,9 +29,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
 import { fleetBoards } from './release-line.js';
 import {
-  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, evidenceDone, nextPregateHost, parseBatchOut, parseFleetConductorPolicyText, pickCandidates,
+  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, parseBatchOut, parseFleetConductorPolicyText, pickCandidates,
   pregateVerdict, routeCandidate, shipBranchOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
 } from './index.js';
 
@@ -48,12 +48,23 @@ export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath()): Fle
 
 // ── ports (live = ssh · gh door · board CLI · authoring door · resource facts · msg store; sim = fakes) ─────────────
 export interface BatchGoalRow { readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId: string;
+  /** FLEET-DECOMPOSE-FLEET-FAILURES: the goal's spent attempts across the fleet → the host's goal-decompose size node */
+  readonly pastFailures?: number;
   /** the open PR this goal repairs on its own branch (`eln fleet batch` goals file `pr`) */
   readonly pr?: number }
 /** One board read: the cells, or why they could not be read. */
 export type BoardRead = BoardItem[] | { readonly error: string };
 const boardError = (r: BoardRead): string | null => (Array.isArray(r) ? null : r.error);
+type MissionRead =
+  | { status: 'running'; id?: string; lastReplyAt?: string }
+  | { status: 'done' | 'failed'; summary: string }
+  | { unreachable: string };
+
 export interface ConductorPorts {
+  missionAvailable?(host: string, hostClass: HostClass): boolean;
+  launchMission?(host: string, batchId: string, goal: string, hostClass: HostClass, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string };
+  readMission?(host: string, batchId: string, missionId?: string): MissionRead;
+  cancelMission?(host: string, batchId: string, missionId?: string): boolean;
   /** the boards to read: the working board, then the next `board.lookahead` scheduled boards (release line order) */
   boards(lookahead: number): string[] | { readonly error: string };
   /** lands in the last hour (git main first-parent «(#N)» · the throughput controller's row as fallback) and the hourly target ·
@@ -70,15 +81,22 @@ export interface ConductorPorts {
   brain(prompt: string): Promise<string | null>;
   /** eligible hosts for a resource-facts route purpose, in route order */
   hosts(purpose: string): string[];
+  /** FLEET-GATE-ROOM: a host's fresh 1-min load per core (resource facts) · null = unknown (never refused on a guess) */
+  loadPerCpu?(host: string): number | null;
   /** the account the llm-accounts route picks for a placement on this host · null = no pin (with why) · `env` = the brain env to
    *  launch with instead of the account pin (SPOT-IMPLEMENT-ROLE: a preemptible host runs the `placement.account.preemptible`
    *  provider — never a copied codex login) */
-  accountPin(host: string): { account: string | null; why: string; env?: Record<string, string> };
+  accountPin(host: string): { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain };
+  /** FLEET-CAPSULE-MIX: a capsule's result on a mix-drawn brain → the host's brain door (a host without the key is held there after
+   *  its first auth failure · a success clears it) · absent = not reported. */
+  brainReport?(host: string, brain: CapsuleBrain, result: { readonly ok: true } | { readonly ok: false; readonly error: string }): void;
   /** THE placement port — today `eln fleet batch` on the host (its fleet checkout made first when missing); the fleet pool later */
   launch(host: string, batchId: string, goals: readonly BatchGoalRow[], env: Readonly<Record<string, string>>): { ok: boolean; detail: string };
   /** the batch result text · null = not finished yet (or unreachable this tick) · `{ died }` = no batch process and no result,
    *  only an error (e.g. «setsid: command not found» on macOS 12-04) — nothing ran */
-  readBatch(host: string, batchId: string): string | null | { readonly died: string };
+  /** batch.out text · null = still running · `died` = no batch process and no output (FLEET-BATCH-LIVENESS: an empty batch.err no
+   *  longer reads as running) · `unreachable` = the host did not answer (ssh failed) */
+  readBatch(host: string, batchId: string): string | null | { readonly died: string } | { readonly unreachable: string };
   pregateStart(pr: number, host: string): { ok: boolean; detail: string };
   /** a finished pregate's exit code ⊕ last output line · null = still running */
   pregatePoll(pr: number): { rc: number; lastLine: string } | null;
@@ -92,6 +110,11 @@ export interface ConductorPorts {
    *  open one) with HQ's own git remote and gh · absent = this world cannot ship (the goal is carded) */
   shipToHq?(input: { readonly host: string; readonly branch: string; readonly goalId: string; readonly title: string; readonly body: string }):
     { readonly ok: true; readonly pr: number; readonly head: string } | { readonly ok: false; readonly detail: string };
+  /** FLEET-SPOT-IDLE-LOST-BATCH: the graph run that holds the lock has ended (done · failed) — a node killed at its recipe bound never
+   *  releases the lock · absent = only lock.stale_min frees it */
+  runEnded?(runId: string): boolean;
+  /** wall clock in ms (the ship budget) · absent = Date.now */
+  clock?(): number;
 }
 export interface ConductorDeps {
   readonly now: Date;
@@ -113,10 +136,19 @@ export interface GoalRow {
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: re-places after a host fault (never counted in `attempts`) · the revive's undo note */
+  /** FLEET-DECOMPOSE-FLEET-FAILURES: the one extra placement a spent goal got to be split by the host's goal-decompose graph */
+  splitTried?: string;
   infraRequeues?: number; revived?: { at: string; attempts: number; cls: string | null; host: string | null };
+  failureHistory?: string[] | null; failureHistoryComplete?: boolean;
 }
-export type BatchState = 'placed' | 'refused' | 'harvested' | 'unreadable';
-export interface BatchRow { id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean }
+export type BatchState = 'placed' | 'refused' | 'harvested' | 'unreadable' | 'lost';
+/** FLEET-CAPSULE-MIX: the brain a batch ran on (catalog route ⊕ usage payer) — harvest reports each capsule's result to the host's brain door. */
+export interface CapsuleBrain { route: string; payer: string }
+export interface BatchRow extends ExecutionBatch { id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean; brain?: CapsuleBrain;
+  /** FLEET-BATCH-LIVENESS: consecutive harvest ticks the host did not answer (reset by any answer) */
+  silentTicks?: number;
+  missionId?: string; lastReplyAt?: string; repairHeads?: Record<string, string>;
+}
 export type PregateState = 'queued' | 'running' | 'pass' | 'merged' | 'red' | 'error' | 'handled' | 'closed';
 export interface PregateRow {
   pr: number; cell: string | null; world: string | null; version: string | null; state: PregateState; tried: string[];
@@ -124,7 +156,7 @@ export interface PregateRow {
 }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
-export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold> }
+export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number> }
 type Out = Record<string, unknown> & { outcome: string };
 
 function readJson<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
@@ -132,7 +164,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {} };
+  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {} };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 function event(d: ConductorDeps, row: Record<string, unknown>): void {
@@ -146,6 +178,7 @@ const minutesSince = (now: Date, iso: string | undefined): number => (iso ? (now
 function holdHost(d: ConductorDeps, l: Ledger, host: string, why: string): void {
   const until = new Date(d.now.getTime() + d.policy.infraFailure.hostCooldownMin * 60_000).toISOString();   // 출처: minutes → ms (minutesSince 와 같은 환산)
   const holds = (l.hostHolds ??= {});
+  const counts = (l.hostHoldCounts ??= {}); counts[why] = (counts[why] ?? 0) + 1;
   if (!holds[host] || holds[host]!.until < until) holds[host] = { until, why: why.slice(0, 160), at: d.now.toISOString() };
   event(d, { kind: 'host-held', host, until, why: why.slice(0, 160) });
 }
@@ -167,7 +200,18 @@ function infraRequeue(d: ConductorDeps, l: Ledger, g: GoalRow, host: string | nu
   return g.status;
 }
 
-/** One-shot revive (`graph-nodes.ts revive-infra`): carded goals whose stored failure matches an infra pattern go back to `routed`
+/** Recover the legacy per-try reasons only when the entire summary parses. */
+function legacyTryReasons(summary: string, segment: RegExp): string[] {
+  const reasons: string[] = [];
+  for (const part of summary.split(' · ')) {
+    const reason = segment.exec(part.trim())?.groups?.reason;
+    if (!reason) return [];
+    reasons.push(reason);
+  }
+  return reasons;
+}
+
+/** One-shot revive (`graph-nodes.ts revive-infra`): carded goals with all-infra failure history go back to `routed`
  *  with attempts restored to 0 (their goal text is written again from the current template · the old attempts / class / host stay
  *  in `revived` as the undo note). Takes the conductor lock (a ticking conductor = busy, nothing changed). */
 export function reviveInfraCarded(d: ConductorDeps): Out {
@@ -181,7 +225,9 @@ export function reviveInfraCarded(d: ConductorDeps): Out {
     for (const g of Object.values(l.goals)) {
       if (g.status !== 'carded' || g.route !== 'goal' || !g.summary) continue;
       const pattern = infraFailureOf(g.summary, d.policy);
-      if (!pattern) continue;
+      const history = g.failureHistory ?? legacyTryReasons(g.summary, d.policy.infraFailure.legacyTrySegment);
+      if (g.failureHistory && !g.failureHistoryComplete) continue;
+      if (!pattern || !history.length || history.some(reason => !infraFailureOf(reason, d.policy))) continue;
       g.revived = { at: d.now.toISOString(), attempts: g.attempts, cls: g.cls ?? null, host: g.host ?? null };
       if (g.host) g.triedHosts = [...new Set([...g.triedHosts, g.host])];
       g.attempts = 0; g.infraRequeues = 0; g.status = 'routed'; g.cls = 'infra'; g.why = `revived: infra (${pattern})`;
@@ -208,8 +254,10 @@ export function takeLock(d: ConductorDeps): { ok: true } | { ok: false; holder: 
   const held = readJson<{ run?: string; at?: string } | null>(lockPath(d), null);
   if (held && held.run && held.run !== d.runId) {
     const age = minutesSince(d.now, held.at);
-    if (age < d.policy.lock.staleMin) return { ok: false, holder: held.run, ageMin: Math.round(age) };
-    event(d, { kind: 'lock-takeover', from: held.run, ageMin: Math.round(age) });
+    let ended = false;
+    try { ended = d.ports.runEnded?.(held.run) === true; } catch { ended = false; }
+    if (age < d.policy.lock.staleMin && !ended) return { ok: false, holder: held.run, ageMin: Math.round(age) };
+    event(d, { kind: 'lock-takeover', from: held.run, ageMin: Math.round(age), ...(ended ? { ended: true } : {}) });
   }
   writeJson(lockPath(d), { run: d.runId, at: d.now.toISOString() });
   return { ok: true };
@@ -303,37 +351,109 @@ export function nodeRoute(d: ConductorDeps): Out {
  *  files ungrounded against main) never reached a retry, and the fixes that landed later never reached those goals). A carded goal
  *  whose failure the CURRENT policy classifies differently, with a retry action and attempts left, is routed again — its goal is
  *  rewritten from the current template (never the text that was refused). At most placement.batch_goals_max per tick, P0 first. */
+/** FLEET-DECOMPOSE-FLEET-FAILURES (12-06 23:5x: 163 goals carded · 47 goal-timeout ⊕ 20 graph-error ⊕ 9 no-commit ⊕ 8 aborted «retries
+ *  spent» — a person's card nobody took). A class in autopsy.split_when_spent whose retries are spent gets ONE more placement: its
+ *  attempts (≥ the host's big_at.past_failures) reach the host's goal-decompose graph, which splits it into sub-cells before launch.
+ *  After that one try it is a card. */
+function splitsWhenSpent(d: ConductorDeps, g: GoalRow, cls: string): boolean {
+  if (g.splitTried || !(d.policy.autopsy.splitWhenSpent.includes(cls) || d.policy.autopsy.splitNow.includes(cls)) || repairPrOf(g.id, d.policy)) return false;
+  g.splitTried = d.now.toISOString(); g.cls = cls; g.status = 'verified'; g.why = `${cls} · retries spent → split on the host`;
+  event(d, { kind: 'split-placed', cell: g.id, cls, attempts: g.attempts });
+  return true;
+}
+
+/** FLEET-SALVAGE-TO-REPAIR: the goal's work lives on an open PR now → a repair goal on that PR (routed · written and placed like any
+ *  repair) and this goal ends `failed` naming it. A repair goal already in the ledger for that PR is left as it is (never a second
+ *  one) · no repair kind in the policy → false (the caller cards it). */
+function handToRepair(d: ConductorDeps, l: Ledger, g: GoalRow, pr: number, cls: string): boolean {
+  const cand = salvageRepairOf(g, pr, cls, d.policy);
+  if (!cand) return false;
+  const fresh = !l.goals[cand.id];
+  if (fresh) l.goals[cand.id] = { ...cand, route: 'goal', why: `${cls} of ${g.id}`, status: 'routed', attempts: 0, at: d.now.toISOString(), triedHosts: [] };
+  g.cls = cls; g.status = 'failed'; g.pr = pr; g.why = `${cls} → ${cand.id}`;
+  event(d, { kind: 'salvage-repair', cell: g.id, cls, pr, repair: cand.id, fresh });
+  return true;
+}
+
 function recardFixed(d: ConductorDeps, l: Ledger): string[] {
   const rank = (p: string): number => { const i = d.policy.board.priorities.indexOf(p); return i < 0 ? d.policy.board.priorities.length : i; };
-  const rows = Object.values(l.goals)
-    .filter(g => g.status === 'carded' && g.route === 'goal' && g.summary && g.attempts < d.policy.placement.retryMax)
-    .map(g => ({ g, c: classifyEnvelope(g.summary ?? '', d.policy) }))
-    .filter(({ g, c }) => c.action === 'retry' && c.cls !== g.cls)
+  const carded = Object.values(l.goals).filter(g => g.status === 'carded' && g.route === 'goal' && g.summary)
+    .map(g => ({ g, c: classifyEnvelope(g.summary ?? '', d.policy) }));
+  // FLEET-UNCLASSIFIED-RECLASSIFY: a class that says «nothing left to do» (`next` · the repair's PR already merged / closed) drops the
+  // goal — it was never a person's decision. Not bounded per tick: no host work follows.
+  for (const { g, c } of carded.filter(({ g, c }) => c.action === 'next' && c.cls !== g.cls)) {
+    event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, status: 'failed' });
+    g.cls = c.cls; g.status = 'failed'; g.why = `${c.cls} — dropped (nothing left to do)`;
+  }
+  // FLEET-SALVAGE-TO-REPAIR: a card whose work sits on an open PR becomes that PR's repair goal (not bounded per tick — the write
+  // node bounds the brain turns, the place node the hosts)
+  for (const { g, c } of carded.filter(({ g, c }) => g.status === 'carded' && c.action === 'repair' && c.pr)) handToRepair(d, l, g, c.pr!, c.cls);
+  // FLEET-DECOMPOSE-FLEET-FAILURES: spent cards of a split class get their one split placement (P0 first · ≤ recard_per_tick)
+  const splits = carded.filter(({ g, c }) => g.status === 'carded' && !g.splitTried && g.goal && ((c.action === 'retry' && g.attempts >= d.policy.placement.retryMax) || d.policy.autopsy.splitNow.includes(c.cls)))
+    .sort((a, b) => rank(a.g.priority) - rank(b.g.priority)).slice(0, d.policy.autopsy.recardPerTick)
+    .filter(({ g, c }) => splitsWhenSpent(d, g, c.cls));
+  const rows = carded
+    .filter(({ g, c }) => g.status === 'carded' && c.action === 'retry' && c.cls !== g.cls && g.attempts < d.policy.placement.retryMax)
     .sort((a, b) => rank(a.g.priority) - rank(b.g.priority))
-    .slice(0, d.policy.placement.batchGoalsMax);
+    .slice(0, d.policy.autopsy.recardPerTick);
   for (const { g, c } of rows) {
     event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls });
     g.cls = c.cls; g.attempts += 1; g.status = 'routed'; g.why = `recarded: ${c.cls}`;
     delete g.goal; delete g.brain;
   }
-  return rows.map(({ g }) => g.id);
+  // an «unclassified» card the current classes name (a person's class · or a retry class with no attempt left): the row says why now,
+  // it stays a card (no second mail)
+  for (const { g, c } of carded.filter(({ g, c }) => g.status === 'carded' && g.cls === 'unclassified' && c.cls !== 'unclassified')) {
+    g.cls = c.cls; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`;
+    event(d, { kind: 'reclassified', cell: g.id, cls: c.cls });
+  }
+  return [...rows.map(({ g }) => g.id), ...splits.map(({ g }) => g.id)];
 }
 
 // ── write (llm) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+/** FLEET-WRITE-PER-TICK (12-06: 71 routed goals · one unbounded brain turn each, in series → every write node since 12-05 21:04Z died at
+ *  its 600 s recipe timeout before the one ledger save, so nothing was written, verified or placed — the impl queue grew to 500+ while
+ *  spot hand workers idled). Now: P0 first, at most write.per_tick goals per tick, at most write.concurrency brain turns in flight —
+ *  a turn past write.brain_timeout_sec gives its goal the template brief but KEEPS its slot until it really settles (the authoring
+ *  door has no cancel), and a slot that stays full past the timeout ends the tick (the rest waits) — and the ledger is saved after
+ *  every goal, so a killed tick keeps what it wrote. */
 export async function nodeWrite(d: ConductorDeps): Promise<Out> {
-  const l = readLedger(d);
-  const rows = Object.values(l.goals).filter(g => g.status === 'routed');
-  for (const g of rows) {
-    const prompt = `${d.policy.write.instruction}\n\nCell ${g.id} (${g.version} · ${g.priority})\nTitle: ${g.title || '(none)'}\nDone-when: ${g.done || '(none)'}`;
-    let brain: string | null = null;
-    try { brain = await d.ports.brain(prompt); } catch { brain = null; }
+  const rank = (p: string): number => { const i = d.policy.board.priorities.indexOf(p); return i < 0 ? d.policy.board.priorities.length : i; };
+  const all = Object.values(readLedger(d).goals).filter(g => g.status === 'routed').sort((a, b) => rank(a.priority) - rank(b.priority) || a.at.localeCompare(b.at));
+  const pick = all.slice(0, d.policy.write.perTick);
+  const width = Math.max(1, d.policy.write.concurrency);
+  const timeoutMs = d.policy.write.brainTimeoutSec * 1000;
+  const inflight = new Set<Promise<unknown>>();
+  const sleep = (ms: number) => new Promise<void>(res => { const t = setTimeout(res, ms); (t as { unref?: () => void }).unref?.(); });
+  const written: string[] = [];
+  const save = (id: string, brain: string | null): void => {
+    const l = readLedger(d); const g = l.goals[id];
+    if (!g || g.status !== 'routed') return;
     const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world };
     g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
     g.status = 'written';
+    saveLedger(d, l);
+    written.push(`${g.id}:${g.brain}`);
+  };
+  const results: Array<Promise<void>> = [];
+  let stopped = false;
+  for (const g0 of pick) {
+    if (inflight.size >= width) {
+      // a slot frees only when a turn really settles — wait at most one brain timeout, then leave the rest for the next tick
+      await Promise.race([Promise.race(inflight), sleep(timeoutMs)]);
+      if (inflight.size >= width) { stopped = true; break; }
+    }
+    let turn: Promise<string | null>;
+    try { turn = Promise.resolve(d.ports.brain(`${d.policy.write.instruction}\n\nCell ${g0.id} (${g0.version} · ${g0.priority})\nTitle: ${g0.title || '(none)'}\nDone-when: ${g0.done || '(none)'}`)).catch(() => null); }
+    catch { turn = Promise.resolve(null); }
+    const held: Promise<unknown> = turn.finally(() => { inflight.delete(held); });
+    inflight.add(held);
+    results.push(Promise.race([turn, sleep(timeoutMs).then(() => null)]).then(brain => save(g0.id, brain)));
   }
-  saveLedger(d, l);
-  return rows.length ? { outcome: 'ok', written: rows.map(g => `${g.id}:${g.brain}`) } : { outcome: 'none' };
+  await Promise.all(results);
+  const left = all.length - written.length;
+  return written.length ? { outcome: 'ok', written, ...(left > 0 ? { left } : {}), ...(stopped ? { slotsHeld: inflight.size } : {}) } : { outcome: 'none', ...(stopped ? { slotsHeld: inflight.size } : {}) };
 }
 
 // ── verify ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -350,13 +470,81 @@ export function nodeVerify(d: ConductorDeps): Out {
   return { outcome: pass.length ? 'pass' : 'fail', pass, fail };
 }
 
-/** SPOT-IMPLEMENT-ROLE (pure): the placement pin of one host — a preemptible host (resource fact) asks the llm-accounts route for the
- *  `preemptible.provider` and launches with its brain env, never the codex account pin; any other host keeps the codex pin. */
+type PinPick = { verdict: string; provider: string | null; account: string | null; model: string | null; why: string; runtimeProvider?: string | null; alias?: string | null };
+/** FLEET-CAPSULE-MIX: the live draw for one host — payers in the order the mix.yaml row (base × pace rubric) drew them, and the brain
+ *  door's answer for a picked non-codex brain on that host (null = it can think there · a reason = skip it on this host). */
+export interface CapsuleDraw { readonly order: readonly string[]; readonly hostRefusal: (payer: string, pick: PinPick) => string | null }
+
+/** SPOT-IMPLEMENT-ROLE ⊕ FLEET-CAPSULE-MIX (pure): the placement pin of one host — a preemptible host (resource fact) asks the
+ *  llm-accounts route for the `preemptible.provider` and launches with its brain env, never the codex account pin. A permanent host
+ *  walks the drawn payers (`draw.order` ∩ `mix.payers`): codex = the account pin · another payer = its brain env when the route picks
+ *  it (window open) and the host's brain door lets it think there · every one refused = the codex pin (the reasons say why). */
 export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['placement']['account'],
-  pick: (provider: string) => { verdict: string; provider: string | null; account: string | null; model: string | null; why: string }): { account: string | null; why: string; env?: Record<string, string> } {
+  pick: (provider: string) => PinPick, draw?: CapsuleDraw, relay?: RelayPinFacts): { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain } {
+  if (preemptible && acc.preemptible.provider === ACP_HQ_RELAY) return relayPin(acc.preemptible, pick, relay);
   if (preemptible) return preemptiblePin(pick(acc.preemptible.provider), acc.preemptible);
-  const p = pick(acc.provider);
-  return p.verdict !== 'refused' && p.account && SAFE.test(p.account) ? { account: p.account, why: p.why } : { account: null, why: p.why };
+  const codexPin = (): { account: string | null; why: string } => {
+    const p = pick(acc.provider);
+    return p.verdict !== 'refused' && p.account && SAFE.test(p.account) ? { account: p.account, why: p.why } : { account: null, why: p.why };
+  };
+  const mix = acc.mix;
+  if (!mix || !draw) return codexPin();
+  const skipped: string[] = [];
+  for (const payer of draw.order) {
+    if (!mix.payers.includes(payer)) continue;
+    if (payer === acc.provider) {
+      const pin = codexPin();
+      if (pin.account) return { account: pin.account, why: `mix ${mix.use} → ${payer} · ${pin.why}` };
+      skipped.push(`${payer}: ${pin.why}`); continue;
+    }
+    const p = pick(payer);
+    const runtime = p.runtimeProvider ?? p.provider;
+    if (p.verdict === 'refused' || !p.model || !runtime || !/^[A-Za-z0-9._:/-]+$/.test(p.model) || !SAFE.test(runtime)) { skipped.push(`${payer}: ${p.why}`); continue; }
+    const held = draw.hostRefusal(payer, p);
+    if (held) { skipped.push(`${payer}: ${held}`); continue; }
+    return { account: null, why: `mix ${mix.use} → ${payer} ${p.model} · ${p.why}`, env: { [mix.providerEnv]: runtime, [mix.modelEnv]: p.model }, brain: { route: p.alias ?? runtime, payer } };
+  }
+  const pin = codexPin();
+  return { ...pin, why: skipped.length ? `${skipped.join(' · ')} → ${pin.why}` : pin.why };
+}
+
+/** FLEET-CAPSULE-MIX (live): the mix.yaml row drawn for this host now (seeded by host ⊕ minute — two hosts in one tick may differ) →
+ *  payers in order (mix.yaml payers · first appearance) · the brain door asked for the picked route on this host. Never throws:
+ *  no mix.yaml / no row = the codex payer only. */
+export function liveCapsuleDraw(acc: FleetConductorPolicy['placement']['account'], host: string): CapsuleDraw | undefined {
+  const mixCfg = acc.mix;
+  if (!mixCfg) return undefined;
+  let order: string[] = [acc.provider];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const m = require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js');
+    const { policy } = m.loadMix();
+    const weights = (m.MIX_USES as readonly string[]).includes(mixCfg.use) ? m.liveMixWeights(mixCfg.use as import('../resource-facts/llm-mix.js').MixUse) : null;
+    if (policy && weights) {
+      const members = Object.keys(weights);
+      const drawn = m.mixedOrder(members, x => x, weights, `${host}:${new Date().toISOString().slice(0, 16)}`).order;
+      order = [...new Set(drawn.filter(x => (weights[x] ?? 0) > 0).map(x => policy.payers[x] ?? x))];
+    }
+  } catch { order = [acc.provider]; }
+  return {
+    order,
+    hostRefusal: (_payer, p) => {
+      try {
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
+        /* eslint-enable @typescript-eslint/no-require-imports */
+        const door = live.liveBrainDoor();
+        const { policy } = door.policy();
+        const c = policy && p.alias ? live.catalogCandidate(policy, p.alias) : null;
+        if (!policy || !c) return null;   // no catalog route to ask about — the capsule's result reports back (brainReport)
+        // the codex brain rides along as the door's fallback: a held GLM is a skip, never an «all out» card (codex is still there)
+        const fallback = door.candidatesFor(mixCfg.brainRole).filter(x => x.id !== c.id);
+        const choice = door.ask({ role: mixCfg.brainRole, host, candidates: [c, ...fallback] });
+        if (choice.ok && choice.id === c.id) return null;
+        return (choice.skipped.find(x => x.id === c.id)?.why ?? (choice.ok ? `${c.id} not chosen on ${host}` : choice.refused)).slice(0, 200);
+      } catch { return null; }
+    },
+  };
 }
 
 /** SPOT-IMPLEMENT-ROLE (pure): the pin of a preemptible host — the provider/model the llm-accounts route picked, as the capsule's brain
@@ -367,7 +555,68 @@ export function preemptiblePin(pick: { verdict: string; provider: string | null;
   return { account: null, why: `preemptible host · ${pe.provider} ${pick.model} · ${pick.why}`, env: { [pe.providerEnv]: pe.provider, [pe.modelEnv]: pick.model } };
 }
 
+/** HQ-ACP-RELAY: the `preemptible.provider` that means «brain = a session HQ holds, tools here» (WORKER-UNIFY §20). */
+export const ACP_HQ_RELAY = 'acp-hq-relay';
+/** What the live port knows about HQ's relay now: its URL (written by `eln brain relay serve`) and the first backend of hq_relay.order. */
+export interface RelayPinFacts { readonly url: string | null; readonly backend: string | null; readonly why: string }
+
+/** HQ-ACP-RELAY (pure): the pin of a preemptible host when the relay is the spot brain — model `hq:<backend>` ⊕ the relay URL ⊕ the
+ *  fallback brain (the `fallback_provider` pick) for a refused / failed relayed turn. No relay up = the fallback pin alone (as before). */
+export function relayPin(pe: FleetConductorPolicy['placement']['account']['preemptible'],
+  pick: (provider: string) => { verdict: string; provider: string | null; model: string | null; why: string }, relay?: RelayPinFacts): { account: null; why: string; env?: Record<string, string> } {
+  const fbProvider = pe.fallbackProvider ?? 'openrouter';
+  const fb = preemptiblePin(pick(fbProvider), { ...pe, provider: fbProvider });
+  if (!relay?.url || !relay.backend || !/^[a-z][a-z0-9-]{0,31}$/.test(relay.backend) || !/^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/.test(relay.url))
+    return { ...fb, why: `${fb.why} · HQ relay not used: ${relay?.why ?? 'no relay facts'}` };
+  return {
+    account: null,
+    why: `preemptible host · brain hq:${relay.backend} via HQ relay · fallback ${fb.env ? `${fbProvider} ${fb.env[pe.modelEnv]}` : 'none'}`,
+    env: {
+      [pe.providerEnv]: fb.env?.[pe.providerEnv] ?? fbProvider,
+      [pe.modelEnv]: `hq:${relay.backend}`,
+      ELANOUS_BRAIN_RELAY_URL: relay.url,
+      ...(fb.env?.[pe.modelEnv] ? { ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fb.env[pe.modelEnv]! } : {}),
+    },
+  };
+}
+
 // ── place (the one placement port) ──────────────────────────────────────────────────────────────────────────────────
+type ExecutionPlan = {
+  run: string;
+  paths: Record<HostClass, Record<string, ExecutionPath>>;
+  limited: Record<HostClass, boolean>;
+};
+
+const executionPlanPath = (d: ConductorDeps): string => join(d.dir, 'execution.json');
+const hostClassOf = (d: ConductorDeps, host: string): HostClass => d.ports.preemptible?.(host) ? 'spot' : 'local';
+const yieldSince = (d: ConductorDeps): string => new Date(d.now.getTime() - d.policy.yield.windowMin * 60_000).toISOString();
+
+export function nodeExecution(d: ConductorDeps): Out {
+  const l = readLedger(d);
+  const batches = Object.values(l.batches);
+  const rates = executionYield(batches, yieldSince(d));
+  const previous = readJson<ExecutionPlan | null>(executionPlanPath(d), null);
+  const plan: ExecutionPlan = { run: d.runId, paths: { local: {}, spot: {} }, limited: { local: false, spot: false } };
+  const kinds = new Set(Object.values(l.goals).filter(g => g.status === 'verified').map(g => g.kind));
+  for (const hostClass of ['local', 'spot'] as const) {
+    const silent = batches.filter(b => b.executionPath === 'mission' && b.hostClass === hostClass && b.state === 'placed'
+      && minutesSince(d.now, b.lastReplyAt ?? b.at) >= d.policy.yield.noReplyMin);
+    plan.limited[hostClass] = silent.length >= d.policy.yield.maxSilentMissions;
+    if (plan.limited[hostClass] || previous?.limited[hostClass]) {
+      event(d, { kind: 'execution-inspector', hostClass, limited: plan.limited[hostClass],
+        why: 'missions past no-reply threshold', batches: silent.map(b => b.id) });
+    }
+    for (const kind of new Set([...kinds, ...Object.keys(rates[hostClass]), ...Object.keys(previous?.paths[hostClass] ?? {})])) {
+      const prior = previous?.paths[hostClass][kind];
+      const pick = preferredExecution(rates[hostClass][kind], prior, d.policy.yield);
+      plan.paths[hostClass][kind] = pick.path;
+      if (pick.path !== prior) event(d, { kind: 'execution-preference', hostClass, goalKind: kind, from: prior, ...pick });
+    }
+  }
+  writeJson(executionPlanPath(d), plan);
+  return { outcome: 'ok', ...plan };
+}
+
 export function nodePlace(d: ConductorDeps): Out {
   const l = readLedger(d);
   // priority first (P0 from any board before P1), then oldest, then the order the read node merged them in (ledger order)
@@ -377,8 +626,12 @@ export function nodePlace(d: ConductorDeps): Out {
   const busy = new Set(Object.values(l.batches).filter(b => b.state === 'placed').map(b => b.host));
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
-  const free = d.ports.hosts(d.policy.placement.purpose).filter(h => !busy.has(h) && !held.has(h));
-  if (!free.length) return { outcome: 'none', why: `no free host for ${d.policy.placement.purpose}` };
+  // FLEET-GATE-ROOM (12-06 msb1 load 37–42/32 cores · fleet batches starved pregate's ratchet → RED twice on #42935): a host whose
+  // load per core is at/above placement.host_load_per_cpu_max takes no new batch — its room is the gates' (overflow goes to spot).
+  const hot = (h: string): boolean => { const l = d.ports.loadPerCpu?.(h); return typeof l === 'number' && l >= d.policy.placement.hostLoadPerCpuMax; };
+  const eligible = d.ports.hosts(d.policy.placement.purpose).filter(h => !busy.has(h) && !held.has(h));
+  const free = eligible.filter(h => !hot(h));
+  if (!free.length) return { outcome: 'none', why: eligible.length ? `every free host is hot (load/cpu ≥ ${d.policy.placement.hostLoadPerCpuMax}) — gate room kept` : `no free host for ${d.policy.placement.purpose}` };
   // hosts these goals were not refused on come first (a refused batch moves on). Every free host takes one batch while verified
   // goals are left (capacity follows the target — the read node already sized the queue); a launch that fails on one host moves
   // the same batch to the next free host in the same tick — one host down never ends the placement.
@@ -386,21 +639,92 @@ export function nodePlace(d: ConductorDeps): Out {
   let remaining = queue;
   const failed: Array<{ host: string; detail: string }> = [];
   const placed: Array<{ host: string; batch: string; goals: number }> = [];
+  const plan = readJson<ExecutionPlan | null>(executionPlanPath(d), null);
+  const ordinal = { local: new Map<string, number>(), spot: new Map<string, number>() };
+  const count = (hostClass: HostClass, kind: string) => ordinal[hostClass].get(kind) ?? 0;
+  const bump = (hostClass: HostClass, kind: string) => ordinal[hostClass].set(kind, count(hostClass, kind) + 1);
+  for (const b of Object.values(l.batches)) {
+    if (!b.hostClass) continue;
+    for (const kind of b.explored ?? []) bump(b.hostClass, kind);
+  }
   const started = Date.now();
   for (const host of order) {
     if (!remaining.length) break;
-    if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;   // the next tick places the rest
-    const goals = mixBatch(remaining, d.policy.placement.batchGoalsMax, g => !isRepairKind(g.kind, d.policy), d.policy);
+    if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;
+    const hostClass = hostClassOf(d, host);
+    const ship = hostClass === 'spot';
+    const pool = ship ? remaining.filter(g => !isRepairKind(g.kind, d.policy)) : remaining;
+    if (!pool.length) continue;
+    const canChoose = plan?.run === d.runId && !plan.limited[hostClass] &&
+      (!ship || d.policy.yield.spotMissionRelay) && d.ports.launchMission && d.ports.missionAvailable?.(host, hostClass);
+    const mixed = mixBatch(pool, d.policy.placement.batchGoalsMax, g => !isRepairKind(g.kind, d.policy), d.policy);
+    const goals: GoalRow[] = [];
+    const explored: string[] = [];
+    let executionPath: ExecutionPath = 'capsule';
+    for (const g of mixed) {
+      const preferred = plan?.paths[hostClass][g.kind] ?? 'capsule';
+      const path = canChoose
+        ? dispatchPath(preferred, count(hostClass, g.kind) + explored.filter(kind => kind === g.kind).length, d.policy.yield.explorationShare)
+        : 'capsule';
+      if (path === 'mission' && goals.length) break;
+      goals.push(g);
+      if (canChoose) explored.push(g.kind);
+      executionPath = path;
+      if (path === 'mission') break;
+    }
     const batchId = `fc-${d.now.toISOString().replace(/[-:T]/g, '').slice(0, 12)}-${goals.length}${Object.keys(l.batches).length + failed.length}`;
-    const pin = d.ports.accountPin(host);
-    // SPOT-SHIP-VIA-HQ: a preemptible host (resource fact) never pushes or opens a PR — the capsule runs with `ship.env` and its
-    // goal loses the push / PR step; HQ ships the branch at harvest
-    const ship = d.ports.preemptible?.(host) === true;
+    const repairHeads: Record<string, string> = {};
+    for (const g of goals) {
+      const pr = repairPrOf(g.id, d.policy);
+      const baseline = pr && d.ports.prView?.(pr);
+      if (baseline) repairHeads[g.id] = baseline.head;
+    }
+    const pin = executionPath === 'capsule' ? d.ports.accountPin(host) : { account: null, why: 'mission runtime' };
     const env: Record<string, string> = { ...(pin.env ?? (pin.account ? { [d.policy.placement.account.env]: pin.account } : {})), ...(ship ? d.policy.ship.env : {}) };
+    const batch: BatchRow = {
+      id: batchId, host, goals: goals.map(g => g.id), at: d.now.toISOString(), state: 'placed',
+      account: pin.account, executionPath, hostClass, explored, goalKinds: Object.fromEntries(goals.map(g => [g.id, g.kind])),
+      repairHeads, ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
+    };
+    const reserve = () => {
+      l.batches[batchId] = batch;
+      for (const g of goals) { g.status = 'placed'; g.batch = batchId; g.host = host; }
+    };
     let r: { ok: boolean; detail: string };
-    try { r = d.ports.launch(host, batchId, goals.map(g => { const pr = repairPrOf(g.id, d.policy); const text = g.goal ?? ''; return { id: g.id, goal: ship ? shipGoalText(text, d.policy) : text, files: [], cellId: g.id, ...(pr ? { pr } : {}) }; }), env); }
-    catch (e) { r = { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
+    try {
+      if (executionPath === 'mission') {
+        reserve();
+        saveLedger(d, l); // A process loss after dispatch leaves a recoverable host and receipt locator.
+        const g = goals[0]!;
+        const text = ship ? shipGoalText(g.goal ?? '', d.policy) : g.goal ?? '';
+        const pr = repairPrOf(g.id, d.policy);
+        const hand = pr
+          ? `Repair PR #${pr}. This worktree starts at its PR head. Push the changed head to the actual PR head branch yourself and verify it before reporting.
+
+`
+          : '';
+        const launched = d.ports.launchMission!(host, batchId, `${hand}${text}
+
+Submit the result line as your final mission reply.
+`, hostClass, pr);
+        if (launched.ok) { batch.missionId = launched.id; r = { ok: true, detail: 'mission launched' }; }
+        else r = launched;
+      } else {
+        r = d.ports.launch(host, batchId, goals.map(g => {
+          const pr = repairPrOf(g.id, d.policy);
+          const text = g.goal ?? '';
+          return { id: g.id, goal: ship ? shipGoalText(text, d.policy) : text, files: [], cellId: g.id, ...(pr ? { pr } : {}),
+            ...(!pr && (g.attempts > 0 || g.splitTried) ? { pastFailures: g.splitTried ? Math.max(g.attempts, d.policy.placement.retryMax) : g.attempts } : {}) };
+        }), env);
+      }
+    } catch (e) { r = { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
     if (!r.ok) {
+      if (executionPath === 'mission') {
+        batch.state = 'refused';
+        batch.finishedAt = d.now.toISOString();
+        for (const kind of explored) bump(hostClass, kind);
+        for (const g of goals) { g.status = 'verified'; delete g.batch; delete g.host; }
+      }
       for (const g of goals) g.triedHosts = [...new Set([...g.triedHosts, host])];
       const infra = infraFailureOf(r.detail, d.policy);
       if (infra) holdHost(d, l, host, `launch: ${infra}`);
@@ -408,12 +732,12 @@ export function nodePlace(d: ConductorDeps): Out {
       event(d, { kind: 'launch-failed', host, batch: batchId, detail: r.detail.slice(0, 300), next: order[order.indexOf(host) + 1] ?? null });
       continue;
     }
-    l.batches[batchId] = { id: batchId, host, goals: goals.map(g => g.id), at: d.now.toISOString(), state: 'placed', account: pin.account, ...(ship ? { ship: true } : {}) };
-    for (const g of goals) { g.status = 'placed'; g.batch = batchId; g.host = host; }
+    reserve();
+    for (const kind of explored) bump(hostClass, kind);
     remaining = remaining.filter(g => !goals.includes(g));
     placed.push({ host, batch: batchId, goals: goals.length });
     saveLedger(d, l);
-    event(d, { kind: 'placed', host, batch: batchId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
+    event(d, { kind: 'placed', host, batch: batchId, executionPath, hostClass, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
       ...(failed.length ? { after: failed.map(f => f.host) } : {}) });
   }
   saveLedger(d, l);
@@ -422,6 +746,16 @@ export function nodePlace(d: ConductorDeps): Out {
 }
 
 const isCellGoal = (d: ConductorDeps, g: GoalRow): boolean => !d.policy.board.kinds.some(k => k.kind === g.kind && k.repairsPr);
+
+function recordOutput(l: Ledger, g: GoalRow, pr: number, head: string | null, repair: boolean): void {
+  const batch = l.batches[g.batch ?? ''];
+  if (!batch?.executionPath) return;
+  if (repair) {
+    const baseline = batch.repairHeads?.[g.id];
+    if (!baseline || !head || head === baseline) return;
+  }
+  (batch.produced ??= {})[g.id] = repair ? `head:${pr}:${head}` : `pr:${pr}`;
+}
 
 function queuePregate(d: ConductorDeps, l: Ledger, g: GoalRow, cr: ChildResult, queued: number[]): void {
   const pr = cr.pr!;
@@ -445,7 +779,12 @@ function markShip(d: ConductorDeps, g: GoalRow, host: string): boolean {
  *  PR · a failure is tried again next tick, then carded (`ship.retry_max`). Returns goal → PR number or the failure. */
 function shipPending(d: ConductorDeps, l: Ledger, queued: number[]): Record<string, string> {
   const out: Record<string, string> = {};
+  const clock = d.ports.clock ?? Date.now;
+  const start = clock();
   for (const g of Object.values(l.goals).filter(x => x.status === 'ship' && x.ship)) {
+    // FLEET-SPOT-IDLE-LOST-BATCH: no new ship past ship.budget_sec (the rest ship next tick) · each ship is saved as it ends
+    if ((clock() - start) / 1000 >= d.policy.ship.budgetSec) { event(d, { kind: 'ship-deferred', cell: g.id, budgetSec: d.policy.ship.budgetSec }); continue; }
+    if (Object.keys(out).length) saveLedger(d, l);
     const s = g.ship!;
     const firstLine = (g.goal ?? g.title).trim().split('\n')[0]!.slice(0, 90);
     const r = d.ports.shipToHq ? d.ports.shipToHq({
@@ -460,6 +799,7 @@ function shipPending(d: ConductorDeps, l: Ledger, queued: number[]): Record<stri
       s.pr = r.pr; s.head = r.head; delete s.why;
       const isCell = isCellGoal(d, g);
       queuePregate(d, l, g, { id: g.id, pr: r.pr, head: r.head, world: isCell ? g.world : null, cell: isCell ? g.id : null }, queued);
+      recordOutput(l, g, r.pr, r.head, false);
       event(d, { kind: 'hq-shipped', cell: g.id, host: s.host, branch: s.branch, pr: r.pr, head: r.head });
       out[g.id] = `#${r.pr}`;
       continue;
@@ -489,10 +829,56 @@ export function nodeHarvest(d: ConductorDeps): Out {
     // SPOT-SHIP-VIA-HQ: a carded goal from a preemptible host whose summary names a branch it left there (and never shipped) → ship it
     if (!g.ship && g.host && markShip(d, g, g.host)) event(d, { kind: 'ship-found', cell: g.id, host: g.host, branch: g.ship!.branch, from: g.cls ?? null });
   }
+  let live: Set<string> | null;
+  try { live = new Set(d.ports.hosts(d.policy.placement.purpose)); } catch { live = null; }   // unknown = no batch is called lost
   for (const b of Object.values(l.batches).filter(x => x.state === 'placed')) {
-    const text = d.ports.readBatch(b.host, b.id);
-    if (text === null) continue;   // still running (or the host is unreachable this tick)
-    const died = typeof text === 'object' ? text.died : null;
+    // FLEET-SPOT-IDLE-LOST-BATCH: the host left the placement purpose (a reclaimed spot) long ago — the batch is gone with it; its goals
+    // are placed again without an attempt (a host fault) and the host is never read again
+    if (live && !live.has(b.host) && minutesSince(d.now, b.at) > d.policy.placement.lostAfterMin) {
+      b.state = 'lost';
+      if (b.executionPath === 'mission') b.finishedAt = d.now.toISOString();
+      for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, 'host gone from placement'); }
+      event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)) });
+      continue;
+    }
+    let text: ReturnType<ConductorPorts['readBatch']>;
+    if (b.executionPath === 'mission') {
+      const mission = d.ports.readMission?.(b.host, b.id, b.missionId) ?? { unreachable: 'mission status port unavailable' };
+      if ('unreachable' in mission) text = mission;
+      else if (mission.status === 'running') {
+        b.missionId = mission.id ?? b.missionId;
+        b.lastReplyAt = mission.lastReplyAt ?? b.lastReplyAt;
+        delete b.silentTicks;
+        if (minutesSince(d.now, b.at) < d.policy.yield.missionDeadlineMin) continue;
+        if (!d.ports.cancelMission?.(b.host, b.id, b.missionId)) {
+          event(d, { kind: 'mission-cancel-deferred', host: b.host, batch: b.id, missionId: b.missionId });
+          continue;
+        }
+        event(d, { kind: 'mission-cancelled', host: b.host, batch: b.id, why: 'mission deadline exceeded' });
+        text = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: b.goals[0], state: 'failed', summary: 'mission deadline exceeded' }] });
+      } else {
+        text = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: b.goals[0], state: mission.status, summary: mission.summary }] });
+      }
+    } else text = d.ports.readBatch(b.host, b.id);
+    // FLEET-BATCH-LIVENESS (12-07 00:0x: msb1 batch 6122 had no process yet stayed `placed` · jzey 6125 never answered — both waited
+    // for lost_after_min 180): a host that does not answer placement.unreachable_ticks harvest ticks in a row loses the batch now
+    if (text !== null && typeof text === 'object' && 'unreachable' in text) {
+      b.silentTicks = (b.silentTicks ?? 0) + 1;
+      if (b.silentTicks < d.policy.placement.unreachableTicks) continue;
+      if (b.executionPath === 'mission') {
+        if (b.silentTicks === d.policy.placement.unreachableTicks) {
+          event(d, { kind: 'mission-unreachable', batch: b.id, host: b.host, why: text.unreachable.slice(0, 160) });
+        }
+        continue; // Keep its slot while the host is eligible and the hand may still be working.
+      }
+      b.state = 'lost';
+      for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, `host silent ${b.silentTicks} ticks`); }
+      event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)), why: `unreachable ${b.silentTicks} ticks · ${text.unreachable.slice(0, 160)}` });
+      continue;
+    }
+    if (b.silentTicks) delete b.silentTicks;
+    if (text === null) continue;   // still running
+    const died = typeof text === 'object' ? (text as { died: string }).died : null;
     if (died === null && !(text as string).trim()) continue;
     // a batch that died before it ran holds its host forever unless it is released: nothing ran → the next host
     const out = died !== null ? { slots: 0, envelopes: [] } : parseBatchOut(text as string);
@@ -505,32 +891,68 @@ export function nodeHarvest(d: ConductorDeps): Out {
     }
     if (out.slots === 0) {   // the host had no slot — nothing ran: place the same goals again on the next host
       b.state = 'refused'; refused.push(b.id);
-      const infra = died !== null ? infraFailureOf(died, d.policy) : null;   // FLEET-INFRA-FAILURE-NO-ATTEMPT
+      // FLEET-INFRA-FAILURE-NO-ATTEMPT · FLEET-SPOT-IDLE-LOST-BATCH: a host with no slot is the host's state, never the goal's — no
+      // attempt is spent (12-06 mbp refused 4 batches in 2 h at load 0.8/core, each one burning an attempt of 6 goals) and the host
+      // leaves placement for infra_failure.host_cooldown_min, so the next tick places on a host with room
+      const infra = (died !== null ? infraFailureOf(died, d.policy) : null) ?? 'no slots';
       for (const id of b.goals) {
         const g = l.goals[id]; if (!g) continue;
-        if (infra) { infraRequeue(d, l, g, b.host, infra); continue; }
-        g.attempts += 1; g.triedHosts = [...new Set([...g.triedHosts, b.host])];
-        if (g.attempts <= d.policy.placement.retryMax) g.status = 'verified';
-        else { g.status = 'card'; g.cls = 'slots-refused'; g.why = `no slots on ${g.triedHosts.join(', ')}`; }
+        infraRequeue(d, l, g, b.host, infra);
       }
       event(d, { kind: 'batch-refused', batch: b.id, host: b.host });
       continue;
     }
-    b.state = 'harvested'; harvested.push(b.id);
+    b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
+    const seen = new Set<string>();
     for (const e of out.envelopes) {
-      const g = l.goals[e.id]; if (!g) continue;
+      const g = l.goals[e.id];
+      if (!g || g.batch !== b.id || !b.goals.includes(e.id) || seen.has(e.id)) continue;
+      seen.add(e.id);
       g.summary = e.summary.slice(-600);
-      const cr = childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
-      if (e.state === 'done' && cr?.pr) {
-        queuePregate(d, l, g, cr, queued);
-        continue;
+      const cr = b.executionPath === 'mission'
+        ? childResultOf(e.summary.trim().split('\n').at(-1)?.match(/^CHILD_RESULT .*/)?.[0] ?? '')
+        : childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
+      const repairPr = repairPrOf(g.id, d.policy);
+      if (e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
+        const needsView = b.executionPath === 'mission' || !!repairPr;
+        const actual = needsView ? d.ports.prView?.(cr.pr) : null;
+        const matchesHead = !!actual && !!cr.head && /^[a-f0-9]{7,40}$/i.test(cr.head) && actual.head.startsWith(cr.head);
+        const validRepair = !repairPr || (repairPr === cr.pr && !!b.repairHeads?.[g.id] && actual?.head !== b.repairHeads[g.id]);
+        if (b.executionPath !== 'mission' || (actual?.state === 'OPEN' && matchesHead && validRepair)) {
+          if (validRepair && (!repairPr || !!actual && (!cr.head || matchesHead))) {
+            recordOutput(l, g, cr.pr, actual?.head ?? cr.head, !!repairPr);
+          }
+          const existing = l.pregates[String(cr.pr)];
+          if (repairPr && validRepair && actual?.head && existing && existing.head !== actual.head &&
+            (existing.state === 'red' || existing.state === 'error' || existing.state === 'handled')) {
+            delete l.pregates[String(cr.pr)];
+          }
+          queuePregate(d, l, g, cr, queued);
+          continue;
+        }
+        g.summary = `mission PR/head could not be verified: ${g.summary}`;
       }
       // SPOT-SHIP-VIA-HQ: no PR from a preemptible host is the contract there — its branch is shipped by HQ below
       if (markShip(d, g, b.host)) { event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: g.ship!.branch, state: e.state }); continue; }
+      if (!g.failureHistory) { g.failureHistory = []; g.failureHistoryComplete = g.attempts === 0; }
+      g.failureHistory.push(g.summary);
       g.status = 'autopsy'; failures.push(g.id);
+    }
+    for (const id of b.goals) {
+      const g = l.goals[id];
+      if (seen.has(id) || !g || g.batch !== b.id || g.status !== 'placed') continue;
+      g.summary = 'batch finished without an envelope for this goal';
+      g.status = 'autopsy';
+      failures.push(id);
+    }
+    // FLEET-CAPSULE-MIX: every capsule on a mix-drawn brain tells the host's brain door how it went (the door classifies the error —
+    // a task that failed on its own merits holds nothing · a missing key holds that brain on that host)
+    if (b.brain && d.ports.brainReport) for (const e of out.envelopes) {
+      try { d.ports.brainReport(b.host, b.brain, e.state === 'done' ? { ok: true } : { ok: false, error: e.summary.slice(-300) }); } catch { /* the report never blocks harvest */ }
     }
     event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length });
   }
+  saveLedger(d, l);   // FLEET-SPOT-IDLE-LOST-BATCH: what was harvested is kept even if a ship below outruns the node's bound
   const shipped = shipPending(d, l, queued);
   saveLedger(d, l);
   const out = { harvested, refused, failures, queued, ...(Object.keys(shipped).length ? { shipped } : {}) };
@@ -548,8 +970,12 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     const c = classifyEnvelope(g.summary ?? '', d.policy);
     g.cls = c.cls;
     if (c.organ) event(d, { kind: 'organ-evidence', organ: c.organ, cell: g.id, cls: c.cls, summary: (g.summary ?? '').slice(-200) });
+    if (c.action === 'repair' && c.pr && handToRepair(d, l, g, c.pr, c.cls)) { decided[g.id] = `${c.cls}→repair #${c.pr}`; continue; }
+    // FLEET-DECOMPOSE-FLEET-FAILURES: the child's own «needs-decompose» verdict → the split placement now (never the same goal again)
+    if (d.policy.autopsy.splitNow.includes(c.cls) && splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
     if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) { g.attempts += 1; g.status = 'verified'; }
-    else if (c.action === 'retry' || c.action === 'human') { g.status = 'card'; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`; }
+    else if (splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
+    else if (c.action === 'retry' || c.action === 'human' || c.action === 'repair') { g.status = 'card'; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`; }
     else g.status = 'failed';   // organ (the row above is the evidence) · next (take the next goal)
     decided[g.id] = `${c.cls}→${g.status}`;
   }
@@ -681,6 +1107,15 @@ export function nodeReport(d: ConductorDeps): Out {
   };
   const line = { ts: d.now.toISOString(), run: d.runId, goals: count(Object.values(l.goals)), batches: count(Object.values(l.batches)), pregates: count(Object.values(l.pregates)) };
   writeJson(join(d.dir, 'last.json'), line);
+  // FLEET-YIELD-KPI: the funnel → the owner's agent home (its agent.yaml kpis read it · a write failure never fails the report)
+  try {
+    const evText = existsSync(join(d.dir, 'events.jsonl')) ? readFileSync(join(d.dir, 'events.jsonl'), 'utf8') : '';
+    const events = evText.split('\n').flatMap(x => { try { return x.trim() ? [JSON.parse(x) as { ts?: string; kind?: string; batch?: string; envelopes?: number }] : []; } catch { return []; } });
+    writeJson(join(dirname(d.dir), d.policy.yield.home, d.policy.yield.file), {
+      ...fleetYield({ events, batches: l.batches, goals: l.goals, pregates: Object.values(l.pregates) }, d.policy, d.now),
+      by_execution: executionYield(Object.values(l.batches), yieldSince(d)),
+    });
+  } catch { /* the KPI stays at its last value — unmeasured past its age */ }
   const held = readJson<{ run?: string } | null>(lockPath(d), null);
   if (held?.run === d.runId) rmSync(lockPath(d), { force: true });
   return { outcome: 'ok', ...line };
@@ -692,6 +1127,7 @@ export async function runConductorNode(command: string, d: ConductorDeps): Promi
     case 'route': return nodeRoute(d);
     case 'write': return nodeWrite(d);
     case 'verify': return nodeVerify(d);
+    case 'execution': return nodeExecution(d);
     case 'place': return nodePlace(d);
     case 'harvest': return nodeHarvest(d);
     case 'autopsy': return nodeAutopsy(d);
@@ -745,7 +1181,7 @@ export function liveShipToHq(input: { host: string; branch: string; goalId: stri
   const sh = policy.ship;
   if (!SAFE.test(input.host) || !SAFE.test(input.goalId) || !/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.includes('..')) return { ok: false, detail: 'unsafe host, goal or branch' };
   const git = (args: string[], env: Record<string, string> = {}) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000, env: { ...process.env, ...env } });
-  const why = (step: string, r: ReturnType<typeof git>): string => `${step}: ${String(r.stderr || r.error || `exit ${r.status}`).trim().split('\n').slice(-2).join(' ').slice(0, 240)}`;
+  const why = (step: string, r: ReturnType<typeof git>): string => `${step}: ${String(r.stderr || r.error || `exit ${r.status}${r.signal ? ` signal ${r.signal}` : ''}`).trim().split('\n').slice(-2).join(' ').slice(0, 240)}`;
   const ref = `${sh.fetchRefPrefix}${input.goalId}`;
   const repo = policy.placement.remoteRepo.replace(/^~\//, '');
   const f = git(['fetch', '-q', `${input.host}:${repo}`, `+refs/heads/${input.branch}:${ref}`], { GIT_SSH_COMMAND: sh.gitSsh });
@@ -781,6 +1217,13 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
   const at = (t: string): string => t.replace('{seatState}', seatState);
   const pl = policy.placement;
   const remote = (host: string, cmd: string, timeoutSec: number) => spawnSync(pl.sshArgv[0]!, [...pl.sshArgv.slice(1), host, cmd], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: timeoutSec * 1000 });
+  const missionPath = (batchId: string) => remoteHomePath(`${pl.remoteWork}/${batchId}`);
+  const missionPathEnv = 'export PATH="$HOME/.local/share/elanous/bin:$HOME/.bun/bin:$PATH"';
+  const missionIdValid = (id: string | undefined): id is string => !!id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+  const spotRelayFacts = () => {
+    const relay = require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js');
+    return relay.liveRelayPinFacts();
+  };
   const pgDir = join(dir, 'pregate');
   const ports: ConductorPorts = {
     boards: (lookahead) => {
@@ -846,6 +1289,12 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
       return rf.isRoutePurpose(purpose) ? rf.hostsFor(purpose) : [];
     },
+    loadPerCpu: (host) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      const f = rf.resourceFacts().hosts.find(h => h.host === host);
+      return f && typeof f.load1 === 'number' && f.ncpu ? f.load1 / f.ncpu : null;
+    },
     accountPin: (host) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { livePick } = require('../resource-facts/llm-pick.js') as typeof import('../resource-facts/llm-pick.js');
@@ -854,7 +1303,100 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       const use = pl.account.use as Parameters<typeof livePick>[0]['use'];
       // SPOT-IMPLEMENT-ROLE: the resource fact says whether the host is disposable (the guardian's spot row) — never its name
       const preemptible = rf.resourceFacts().hosts.some(h => h.host === host && h.preemptible === true);
-      return accountPinFor(preemptible, pl.account, (provider) => livePick({ use, provider, host }));
+      // HQ-ACP-RELAY: the relay's URL and first backend are read only when a preemptible host asks for the relay brain
+      const relay = preemptible && pl.account.preemptible.provider === ACP_HQ_RELAY
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        ? (require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js')).liveRelayPinFacts()
+        : undefined;
+      return accountPinFor(preemptible, pl.account, (provider) => livePick({ use, provider, host }), preemptible ? undefined : liveCapsuleDraw(pl.account, host), relay);
+    },
+    brainReport: (host, brain, result) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
+      live.liveBrainDoor().report({ host, candidate: { id: brain.route, provider: brain.payer }, result, consumer: 'fleet-capsule' });
+    },
+    missionAvailable: (host, hostClass) => {
+      if (!SAFE.test(host)) return false;
+      if (hostClass === 'spot' && (!policy.yield.spotMissionRelay || !spotRelayFacts().url)) return false;
+      const probe = hostClass === 'spot'
+        ? 'eln mission run --help | grep -q acp-hq-relay'
+        : 'command -v eln >/dev/null && command -v codex >/dev/null';
+      return remote(host, `${missionPathEnv}
+${probe}`, pl.readTimeoutSec).status === 0;
+    },
+    launchMission: (host, batchId, goal, hostClass, repairPr) => {
+      if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
+      const relayUrl = hostClass === 'spot' ? spotRelayFacts().url : null;
+      if (hostClass === 'spot' && (!policy.yield.spotMissionRelay || !relayUrl)) return { ok: false, detail: 'spot mission relay unavailable' };
+      const work = missionPath(batchId);
+      const local = join(dir, 'batches', `${batchId}.prompt.txt`);
+      mkdirSync(dirname(local), { recursive: true });
+      writeFileSync(local, goal);
+      const mk = remote(host, `mkdir -p ${work}`, pl.readTimeoutSec);
+      if (mk.status !== 0) return { ok: false, detail: 'mission work directory unavailable' };
+      const target = `${host}:${pl.remoteWork.replace(/^~\//, '')}/${batchId}/prompt.txt`;
+      const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, target], { encoding: 'utf8', timeout: pl.readTimeoutSec * 1000 });
+      if (cp.status !== 0) return { ok: false, detail: 'mission prompt upload failed' };
+      const base = repairPr ? 'FETCH_HEAD' : 'origin/main';
+      const fetchRepair = repairPr ? `git fetch -q origin pull/${repairPr}/head || exit 1` : ':';
+      const agent = relayUrl ? ACP_HQ_RELAY : 'codex';
+      const launch = [
+        missionPathEnv,
+        `w=${work}`,
+        fleetCheckoutScript(policy),
+        fetchRepair,
+        `git worktree add -q --detach "$w/tree" ${base} || exit 1`,
+        'cd "$w/tree" || exit 1',
+        '[ ! -e "$w/cancel" ] || exit 1',
+        `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ` : ''}eln mission run --agent ${agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`,
+        'mv "$w/receipt.tmp" "$w/receipt.json"',
+      ].join('\n');
+      const body = `(sh -c ${shellQuote(launch)} || touch ${work}/failed) > ${work}/launch.log 2>&1`;
+      const script = `if mkdir ${work}/starting 2>/dev/null; then nohup sh -c ${shellQuote(body)} </dev/null >/dev/null 2>&1 & echo $! > ${work}/launch.pid; fi`;
+      const result = remote(host, script, pl.readTimeoutSec);
+      // A disconnected SSH may have started the worker. Let harvest recover the receipt.
+      if (result.status === 0 || result.status === 255 || result.error) return { ok: true };
+      return { ok: false, detail: 'mission startup shell failed' };
+    },
+    readMission: (host, batchId, missionId) => {
+      if (!SAFE.test(host) || !SAFE.test(batchId)) return { unreachable: 'invalid mission locator' };
+      const work = missionPath(batchId);
+      const read = (cmd: string) => remote(host, `${missionPathEnv}
+${cmd}`, pl.readTimeoutSec);
+      try {
+        if (!missionIdValid(missionId)) {
+          const receipt = read(`if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; elif [ -e ${work}/failed ]; then echo failed; elif [ -s ${work}/launch.pid ]; then
+            pid=$(cat ${work}/launch.pid)
+            case "$pid" in *[!0-9]*|'') ;; *) kill -0 "$pid" 2>/dev/null || { if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; else echo failed; fi; } ;; esac
+          fi`);
+          if (receipt.status !== 0) return { unreachable: 'could not read mission receipt' };
+          const raw = String(receipt.stdout).trim();
+          if (raw === 'failed') return { status: 'failed', summary: 'mission startup failed before receipt' };
+          if (!raw) return { status: 'running' };
+          missionId = JSON.parse(raw).missionId;
+          if (!missionIdValid(missionId)) return { status: 'failed', summary: 'invalid mission receipt' };
+        }
+        const result = read(`eln mission status ${missionId} --json`);
+        if (result.status !== 0) return { unreachable: 'could not read mission status' };
+        const status = JSON.parse(String(result.stdout)) as {
+          status?: string; result?: string; body?: string; doneReceived?: boolean; replies?: Array<{ createdAt?: string; done?: boolean; text?: string }>;
+        };
+        if (status.status === 'running') return { status: 'running', id: missionId, lastReplyAt: status.replies?.at(-1)?.createdAt };
+        const reply = status.replies?.find(event => event.done)?.text;
+        if (status.status === 'done' && status.doneReceived && reply) return { status: 'done', summary: reply };
+        return { status: 'failed', summary: status.body ?? 'mission ended without a verified final reply' };
+      } catch {
+        return { unreachable: 'unreadable mission status or receipt' };
+      }
+    },
+    cancelMission: (host, batchId, missionId) => {
+      if (!SAFE.test(host) || !SAFE.test(batchId)) return false;
+      const work = missionPath(batchId);
+      const cmd = missionIdValid(missionId)
+        ? `eln mission cancel ${missionId} --json`
+        : `mkdir -p ${work} && touch ${work}/cancel && test ! -d ${work}/starting`;
+      return remote(host, `${missionPathEnv}
+${cmd}`, pl.readTimeoutSec).status === 0;
     },
     launch: (host, batchId, goals, env) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
@@ -877,8 +1419,11 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return null;
       const work = `${pl.remoteWork}/${batchId}`;
       // «[f]leet» keeps pgrep from matching this very shell's command line
-      const r = remote(host, `if [ -s ${work}/batch.out ]; then cat ${work}/batch.out; elif [ -s ${work}/batch.err ] && ! pgrep -f '[f]leet batch --goals-file .*/${batchId}/goals.json' >/dev/null 2>&1; then echo '${DIED}'; tail -c 400 ${work}/batch.err; fi`, pl.readTimeoutSec);
+      // FLEET-BATCH-LIVENESS: no output ⊕ no batch process = died, whether or not it wrote to batch.err (12-07 msb1 6122)
+      const r = remote(host, `if [ -s ${work}/batch.out ]; then cat ${work}/batch.out; elif ! pgrep -f '[f]leet batch --goals-file .*/${batchId}/goals.json' >/dev/null 2>&1; then echo '${DIED}'; tail -c 400 ${work}/batch.err 2>/dev/null; fi`, pl.readTimeoutSec);
       const out = String(r.stdout ?? '');
+      // ssh's own failure (exit 255 · a timeout) = the host did not answer — never «still running»
+      if (r.status === 255 || r.error) return { unreachable: String(r.stderr || r.error || 'ssh 255').trim() };
       if (r.status !== 0 || !out.trim()) return null;
       return out.startsWith(DIED) ? { died: out.slice(DIED.length).trim() || 'batch process gone' } : out;
     },
@@ -924,6 +1469,12 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       return rf.resourceFacts().hosts.some(h => h.host === host && h.preemptible === true);
     },
     shipToHq: ({ host, branch, goalId, title, body }) => liveShipToHq({ host, branch, goalId, title, body }, policy, at(policy.ship.cwd)),
+    // FLEET-SPOT-IDLE-LOST-BATCH: the graph runner's own run record (graph-runs/fleet-conductor/<run>.json) — ended = done · failed
+    runEnded: (runId) => {
+      if (!SAFE.test(runId)) return false;
+      const st = readJson<{ status?: string } | null>(join(stateRoot, 'graph-runs', 'fleet-conductor', `${runId}.json`), null)?.status;
+      return st === 'done' || st === 'failed';
+    },
   };
   return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports };
 }

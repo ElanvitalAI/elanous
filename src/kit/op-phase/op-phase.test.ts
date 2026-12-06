@@ -12,6 +12,7 @@ import {
   readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
 } from './live.js';
 import { calibrate } from './calibrate.js';
+import { routeCalibration } from './delegate.js';
 import { liveFastWindow } from '../stage-slots/live.js';
 
 const T0 = Date.parse('2026-12-01T12:00:00.000Z');
@@ -138,7 +139,7 @@ describe('calibration — FAST opened, lands unchanged, judge waits → COS name
     // before ACCEL: land-slots 8/h · after: still 8/h and the hourly verdict moved to the judge (green-judge)
     verdicts([[T0 - 50 * MIN, 'land-slots', 8, 3], [T0 - 20 * MIN, 'land-slots', 8, 3], [T0 + 20 * MIN, 'green-judge', 8, 3], [T0 + 50 * MIN, 'green-judge', 8, 2]]); // 출처: 내부 문서 `OP-PHASE` §6
   };
-  test('effect «효과 없음» · bottleneck judge → JUDGE-BUTLER · best plan raises e4_runs_per_tick (sim-world · seeds 1–5)', () => {
+  test('effect «효과 없음» · bottleneck judge → v4 best plan picks GATE-DESK/evidence-cmd knob and excludes e4_runs_per_tick (sim-world · seeds 1–5)', () => {
     synth();
     const { policy, active, rows: rs } = liveActive(root, T0 + 60 * MIN); // 출처: 내부 문서 `OP-PHASE` §6
     const defs = liveAgentDefs(policy);
@@ -150,15 +151,48 @@ describe('calibration — FAST opened, lands unchanged, judge waits → COS name
     expect(out.row.effect!.verdict).toBe('no-effect');
     expect(out.row.effect!.deltaPct).toBe(0);
     expect(out.row.bottleneck).toEqual({ stage: 'judge', owner: 'JUDGE-BUTLER', from: 'verdict green-judge' });
-    expect(out.row.diff!['JUDGE-BUTLER']!.e4_runs_per_tick!.from).toBe(3); // 출처: graphs/loop-agents/judge-butler/agent.yaml policies e4_runs_per_tick 3 — 국면 손잡이 아님(구독 확장) · sim_knobs 교체는 OP-PHASE-CALIBRATE-V4-KNOBS
-    expect(out.row.diff!['JUDGE-BUTLER']!.e4_runs_per_tick!.to).toBeGreaterThan(3); // 출처: 내부 문서 `OP-PHASE` §6
+    // OP-PHASE-CALIBRATE-V4-KNOBS: e4_runs_per_tick (in-tick livelock risk) must NEVER appear in candidates or diff
+    expect(out.row.plans!.some(p => p.name.includes('e4_runs_per_tick') || p.knobs['JUDGE-BUTLER']?.e4_runs_per_tick !== undefined)).toBe(false);
+    expect(out.row.diff!['JUDGE-BUTLER']?.e4_runs_per_tick).toBeUndefined();
+    const v4DiffKeys = Object.entries(out.row.diff ?? {}).flatMap(([a, kv]) => Object.keys(kv).map(k => `${a}.${k}`));
+    expect(v4DiffKeys.length).toBeGreaterThan(0);
+    expect(v4DiffKeys.every(k => ['GATE-DESK.scale_slots_max', 'GATE-DESK.prio_shift_e4_evidence', 'BRD.evidence_cmd_share'].includes(k))).toBe(true);
     const best = out.row.plans!.find(p => p.name === out.row.best)!;
     const now = out.row.plans!.find(p => p.name === '결정값(지금)')!;
     expect(best.seeds).toEqual([1, 2, 3, 4, 5]);
-    expect(best.lands.mean).toBeGreaterThan(now.lands.mean);
+    expect(best.greens.mean).toBeGreaterThan(now.greens.mean);
     expect(out.row.facts!.some(f => f.name.startsWith('세계 맞춤 judgeAutoShare'))).toBe(true);
     expect(out.row.facts!.find(f => f.name === '자원 계획(서명)')!.value.startsWith('⚠ 서명된 자원 계획 없음')).toBe(true);
     expect(out.table).toContain('eln phase calibrate --adopt');
+  });
+  test('OP-PHASE-CALIBRATE-V4-KNOBS: signed resource plan unlocks GATE-DESK.scale_slots_max up to cap while keeping e4_runs_per_tick excluded even if proposed', () => {
+    stageSlots(8, 5);
+    set('NORMAL', { land: 20, green: 10 }, T0); // 출처: 내부 문서 `OP-PHASE` §6
+    const plan = resourcePlanRow(root, new Date(T0 + 1 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
+    const bumpedPlan = { ...plan, plans: { ...plan.plans, NORMAL: { ...plan.plans.NORMAL, 'GATE-DESK': { scale_slots_max: 16 } } } }; // 출처: 내부 문서 `OP-PHASE` §6
+    appendRow(root, bumpedPlan);
+    signResourcePlans(root, new Date(T0 + 2 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
+    // Even if a stale proposal tries to raise JUDGE-BUTLER.e4_runs_per_tick, calibrate drops it
+    appendRow(root, { v: 1, id: 'proposal-stale-e4', type: 'proposal', at: new Date(T0 + 3 * MIN).toISOString(), by: 'JUDGE-BUTLER', why: 'stale v3 proposal', actor: 'JUDGE-BUTLER', phase: 'NORMAL', knobs: { e4_runs_per_tick: 7 }, evidence: {} }); // 출처: 내부 문서 `OP-PHASE` §6
+    const { policy, active, rows: rs } = liveActive(root, T0 + 10 * MIN); // 출처: 내부 문서 `OP-PHASE` §6
+    const defs = liveAgentDefs(policy);
+    const out = calibrate({ policy, active, rows: rs, subs: defs.subs, bases: defs.bases, verdicts: [
+      { at: new Date(T0 + 5 * MIN).toISOString(), verdict: 'green-judge', lands: 8, greens: 2 }], now: new Date(T0 + 10 * MIN), sources: { verdicts: 'v', ledger: 'l' } }); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(out.row.plans!.some(p => p.name.includes('GATE-DESK.scale_slots_max'))).toBe(true);
+    const deskShifts = out.row.plans!.flatMap(p => p.knobs['GATE-DESK']?.prio_shift_e4_evidence ?? []);
+    expect(deskShifts).toContain(-2); // Source: GATE-DESK agent.yaml SURGE preset.
+    expect(deskShifts.every(shift => shift >= -2)).toBe(true); // Source: GATE-DESK agent.yaml SURGE preset.
+    const scheduling = { ...out.row, best: 'Earlier E4', diff: { 'GATE-DESK': { prio_shift_e4_evidence: { from: 0, to: -2 } } } }; // Source: GATE-DESK agent.yaml NORMAL and SURGE presets.
+    const route = (to: number) => routeCalibration({
+      ...scheduling, diff: { 'GATE-DESK': { prio_shift_e4_evidence: { from: 0, to } } },
+    }, rs, policy, active, { lands: 8, greens: 2 }, T0 + 10 * MIN); // Source: synthetic verdict above.
+    expect(route(-2).kind).toBe('delegate'); // Source: GATE-DESK agent.yaml SURGE preset.
+    expect(route(-3).kind).toBe('op'); // Source: one step past the GATE-DESK SURGE preset.
+
+    expect(out.row.plans!.some(p => p.name.includes('e4_runs_per_tick') || p.knobs['JUDGE-BUTLER']?.e4_runs_per_tick !== undefined)).toBe(false);
+    expect(out.row.diff!['JUDGE-BUTLER']?.e4_runs_per_tick).toBeUndefined();
+    const v4DiffKeys = Object.entries(out.row.diff ?? {}).flatMap(([a, kv]) => Object.keys(kv).map(k => `${a}.${k}`));
+    expect(v4DiffKeys.every(k => ['GATE-DESK.scale_slots_max', 'GATE-DESK.prio_shift_e4_evidence', 'BRD.evidence_cmd_share'].includes(k))).toBe(true);
   });
   test('v4: COS tick submits (fire & forget) → the job runs apart → the next tick collects → OP adopts → desired with knobs', async () => {
     synth();
@@ -174,7 +208,10 @@ describe('calibration — FAST opened, lands unchanged, judge waits → COS name
     const recId = t2.collected[0]!;
     const d = adoptCalibration(root, recId, 'OP', new Date(T0 + 72 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
     expect([d.phase, d.calibration, d.until]).toEqual(['ACCEL', recId, iso(240)]);
-    expect(d.knobs!['JUDGE-BUTLER']!.e4_runs_per_tick).toBeGreaterThan(3); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(d.knobs!['JUDGE-BUTLER']?.e4_runs_per_tick).toBeUndefined();
+    const adoptedKeys = Object.entries(d.knobs ?? {}).flatMap(([a, kv]) => Object.keys(kv).map(k => `${a}.${k}`));
+    expect(adoptedKeys.length).toBeGreaterThan(0);
+    expect(adoptedKeys.every(k => ['GATE-DESK.scale_slots_max', 'GATE-DESK.prio_shift_e4_evidence', 'BRD.evidence_cmd_share'].includes(k))).toBe(true);
     expect(rows().filter(r => r.type === 'calibration').map(r => r.type === 'calibration' && r.decision)).toEqual(['recommended', 'approved']);
   });
   test('supervisor proposal rides the next calibration as its own plan · adoption counted', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/RLA-SUPERVISOR-ARG-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-06 RLA-SUPERVISOR-ARG-GRAPH",
+      "reason": "RLA primary and macrophage healer declare supervisors on release-loop, reuse edge vocabulary and macrophage subscriber, run ARG lifecycle (observe->propose->validate->apply rev+1->verify) with shared action-ledger entries, MRTR input_required wait, rollback on verify fail, escalation on silence, and fail-closed error handling."
+    }
+  }
+}

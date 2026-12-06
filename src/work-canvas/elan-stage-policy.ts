@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import type { StagePolicy } from './elan-stage.js';
+import { EFFECT_KINDS, type StagePolicy } from './elan-stage.js';
 import type { WorkCanvasPolicy } from './work-policy.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const ELAN_STAGE_POLICY_PATH = resolve(repoRoot, 'graphs', 'policies', 'elan-stage.yaml');
 
-const EFFECT_DURATIONS = ['bloom', 'join', 'pulse', 'fly', 'ripple', 'beam', 'divide', 'checks', 'flash', 'shelf', 'autopsy', 'collapse'] as const;
+const EFFECT_DURATIONS = ['bloom', 'join', 'pulse', 'fly', 'ripple', 'beam', 'divide', 'checks', 'flash', 'shelf', 'autopsy', 'collapse', 'decision', 'shake', 'handoff', 'question', 'answer', 'reject', 'wait', 'signal'] as const;
 const COLORS = ['fail', 'ask', 'ok', 'doctor', 'down', 'captainGlow', 'fallback'] as const;
 
 const fail = (where: string, what: string): never => { throw new Error(`elan-stage policy: ${where} ${what}`); };
@@ -62,6 +62,21 @@ export function parseElanStagePolicy(text: string, work: Pick<WorkCanvasPolicy, 
   const start = unit(p, 'start', 'tiles.progress');
   const cap = unit(p, 'cap', 'tiles.progress');
   if (start > cap) fail('tiles.progress', 'start must not pass cap');
+  const g = map(doc.grammar, 'grammar');
+  const gk = map(g.kinds, 'grammar.kinds');
+  for (const k of Object.keys(gk)) if (!(EFFECT_KINDS as readonly string[]).includes(k)) fail(`grammar.kinds.${k}`, 'is not an effect kind');
+  const kinds = Object.fromEntries(EFFECT_KINDS.map((k) => [k, typeof gk[k] === 'boolean' ? gk[k] : fail(`grammar.kinds.${k}`, 'must be true or false')])) as StagePolicy['grammar']['kinds'];
+  const petals = map(g.petals, 'grammar.petals');
+  const ix = map(g.interactions, 'grammar.interactions');
+  const words = (key: string): string[] => {
+    const v = ix[key];
+    return Array.isArray(v) && v.length && v.every((w) => typeof w === 'string' && w) ? [...v as string[]] : fail(`grammar.interactions.${key}`, 'must be a non-empty list of words');
+  };
+  const questionKinds = words('questionKinds');
+  const answerKinds = words('answerKinds');
+  const waitKinds = words('waitKinds');
+  const dup = [...questionKinds, ...answerKinds, ...waitKinds].find((w, i, all) => all.indexOf(w) !== i);
+  if (dup) fail('grammar.interactions', `names the signal kind «${dup}» twice`);
   const minSize = posNum(pulse, 'minSize', 'effects.pulse');
   const maxSize = posNum(pulse, 'maxSize', 'effects.pulse');
   if (minSize > maxSize) fail('effects.pulse', 'minSize must not pass maxSize');
@@ -86,6 +101,21 @@ export function parseElanStagePolicy(text: string, work: Pick<WorkCanvasPolicy, 
     link: { sideMinWidthPx: posInt(link, 'sideMinWidthPx', 'link'), sideWidthPct, flashMs: posInt(link, 'flashMs', 'link'), embedQuery },
     colors: Object.fromEntries(COLORS.map((k) => [k, hex(c, k, 'colors')])) as StagePolicy['colors'],
     nodeKinds: { kinds: [...work.board.kinds], toolKind: { ...work.board.toolKind } },
+    grammar: {
+      kinds,
+      petals: { fromScale: unit(petals, 'fromScale', 'grammar.petals'), staggerMs: posInt(petals, 'staggerMs', 'grammar.petals') },
+      foldBack: { toScale: unit(map(g.foldBack, 'grammar.foldBack'), 'toScale', 'grammar.foldBack') },
+      shake: { px: posNum(map(g.shake, 'grammar.shake'), 'px', 'grammar.shake') },
+      assignChipsMax: posInt(g, 'assignChipsMax', 'grammar'),
+      decisionLabelMax: posInt(g, 'decisionLabelMax', 'grammar'),
+      summaryChipsMax: posInt(g, 'summaryChipsMax', 'grammar'),
+      interactions: {
+        timelineMax: posInt(ix, 'timelineMax', 'grammar.interactions'),
+        wiresMax: posInt(ix, 'wiresMax', 'grammar.interactions'),
+        labelMax: posInt(ix, 'labelMax', 'grammar.interactions'),
+        questionKinds, answerKinds, waitKinds,
+      },
+    },
   };
 }
 

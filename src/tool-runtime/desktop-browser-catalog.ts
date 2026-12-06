@@ -11,6 +11,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_screenshot',
   'desktop_browser_click',
   'desktop_browser_type',
+  'desktop_browser_scroll',
   'desktop_browser_evaluate',
   'desktop_browser_pick',
   // DESKTOP-BROWSER-SPACES-HANDOFF (0.4.5)

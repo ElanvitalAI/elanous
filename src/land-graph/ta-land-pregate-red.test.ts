@@ -102,6 +102,29 @@ describe('TA-LAND-LAND-PREGATE-RED upstream fixes', () => {
     expect(posts.filter(p => p.includes('pregate-red'))).toEqual([]);
   });
 
+  test('infra-error-only RED is unmeasured and schedules finisher pregate instead of main pregate-red', async () => {
+    const infraReceipt = rc(41230, hx(41230), { red: { failed: [{ name: 'infra-error', exit: 1 }] } });
+    expect(redVerdict(infraReceipt)?.kind).toBe('infra-only');
+    const pr = mk(41230);
+    const facts: Facts = { org: { path: ORG }, pr, receipt: infraReceipt, olderReceiptHead: null, focused: null, hold: null, security: [], landedBefore: false };
+    const dec = decide(facts);
+    expect([dec.action, dec.cls]).toEqual(['wait', 'no-receipt']);
+    expect(dec.why).toContain('infra-error');
+
+    const stateRoot = tmp('tpr-infra-');
+    const launched: number[] = [];
+    const deps: LandDeps = {
+      now: () => new Date('2026-12-01T05:00:00Z'), stateRoot, mode: 'live', slots: 2, org: { path: ORG },
+      listPrs: async () => [pr], prNow: async () => pr,
+      receipt: () => infraReceipt, olderReceiptHead: () => null, focused: () => 'unreadable', security: () => [],
+      land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+      finisher: { launchPregate: (p) => { launched.push(p.number); return { ok: true, pid: 42 }; }, alive: () => false, refresh: () => ({ result: 'error' }) },
+    };
+    const tick = await tickLand(deps);
+    expect(tick.decisions[0]).toMatchObject({ pr: 41230, action: 'wait', cls: 'no-receipt', next: { owner: 'land-graph', action: 'finisher pregate' } });
+    expect(launched).toEqual([41230]);
+  });
+
   test('extractLandRefusalDeaths filters launcher-exit-before-dispatch and finisher-healed merge-main=1 while keeping real pregate-red deaths', () => {
     expect(isLauncherInfraFailure('pregate RED: no failed step recorded (launcher-exit-before-dispatch)')).toBe(true);
     expect(isLauncherInfraFailure('pregate RED: changed-tsc=1')).toBe(false);

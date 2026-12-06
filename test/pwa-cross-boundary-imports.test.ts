@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 /** ⛔⭐⭐⭐ 2026-08-21 실측(`[F]` 15차): ***`main` 의 PWA 빌드가 깨져 있었다.***
  *
@@ -52,12 +52,81 @@ function crossBoundaryImports(): { file: string; specifier: string }[] {
   return found;
 }
 
+/** ⛔📏 2026-12-07 실측(0.4.7 컷 전 · 새 체크아웃 mbpo `self-update --dev`): ***한 단계 «안쪽»이 깨졌다.***
+ *
+ *  ```
+ *  Module not found: Can't resolve './copilot-view.js'   (src/copilot/entry.ts)
+ *  ```
+ *  PWA → `src/copilot/entry` 는 확장자 없이 들어와 위 시험을 통과했다. 그런데 entry.ts 가 ***같은 폴더 안에서***
+ *  `./copilot-view.js` 를 «값»으로 import 했다 — webpack 은 그 파일도 묶으므로 거기서 깨진다.
+ *  ⭐ 그래서 경계를 넘은 파일에서 출발해 ***webpack 이 실제로 따라가는 상대 import 전부***(값 import · 재수출 · 동적 import)를 잰다.
+ *  `import type` / `export type` 은 SWC 가 지우므로 그래프에 없다 — 세지 않는다. */
+const RELATIVE_VALUE_SPECIFIER = /^\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+['"`](\.{1,2}\/[^'"`]+)['"`]|import\(\s*['"`](\.{1,2}\/[^'"`]+)['"`]\s*\)/gm;
+
+function resolveTs(fromFile: string, specifier: string): string | null {
+  const base = resolve(dirname(fromFile), specifier.replace(/\.js$/, ''));
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]) {
+    try { if (statSync(candidate).isFile()) return candidate; } catch { /* next */ }
+  }
+  return null;
+}
+
+/** 경계를 넘은 src 파일에서 출발한 상대 값-import 의 닫힘(webpack 이 묶는 저장소 src 쪽 그래프). */
+function bundledSrcImports(): { file: string; specifier: string }[] {
+  const repoRoot = resolve(import.meta.dir, '..');
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  const appFiles = sourceFiles(PWA_SRC).filter((file) => !/\.(test|spec)\.tsx?$/.test(file));
+  // test-devices/ 는 apps/pwa/tsconfig 가 빼는 시험 장치다 — 페이지가 `@/test-devices/<이름>` 으로 부르는 것만 번들에 든다.
+  const pulledDevices = new Set<string>();
+  for (const file of appFiles) {
+    if (relative(PWA_SRC, file).startsWith('test-devices')) continue;
+    for (const m of readFileSync(file, 'utf8').matchAll(/['"`]@\/test-devices\/([^'"`]+)['"`]/g)) pulledDevices.add(m[1]!.replace(/\.tsx?$/, ''));
+  }
+  for (const file of appFiles) {
+    const rel = relative(PWA_SRC, file);
+    if (rel.startsWith('test-devices') && !pulledDevices.has(rel.slice('test-devices/'.length).replace(/\.tsx?$/, ''))) continue;
+    // 씨앗도 «값» import 만 — PWA 쪽 `import type` 은 SWC 가 지워 webpack 이 그 파일을 열지 않는다.
+    for (const match of readFileSync(file, 'utf8').matchAll(RELATIVE_VALUE_SPECIFIER)) {
+      const specifier = (match[1] ?? match[2])!;
+      if (!/^(?:\.\.\/)+src\//.test(specifier)) continue;
+      const target = resolveTs(file, specifier);
+      if (target && !seen.has(target)) { seen.add(target); queue.push(target); }
+    }
+  }
+  const found: { file: string; specifier: string }[] = [];
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    for (const match of readFileSync(file, 'utf8').matchAll(RELATIVE_VALUE_SPECIFIER)) {
+      const specifier = (match[1] ?? match[2])!;
+      found.push({ file: relative(repoRoot, file), specifier });
+      const target = resolveTs(file, specifier);
+      if (target && !seen.has(target)) { seen.add(target); queue.push(target); }
+    }
+  }
+  return found;
+}
+
 describe('PWA → repo src imports must be resolvable by the bundler, not only by bun', () => {
   it('never carries a .js extension — webpack does not map it back to .ts', () => {
     const offenders = crossBoundaryImports().filter((entry) => entry.specifier.endsWith('.js'));
     // ⛔ 이 단언이 깨지면 「시험이 까다롭다」가 아니라 ***「PWA 빌드가 깨졌다」***로 읽는다.
     //   그 상태에서는 `nexus build` 가 실패하고 데몬은 «옛 번들»을 계속 서빙한다.
     expect(offenders.map((entry) => `${entry.file} → ${entry.specifier}`)).toEqual([]);
+  });
+
+  it('never carries a .js extension deeper in — a src file the PWA bundles imports its neighbours extensionless too', () => {
+    const offenders = bundledSrcImports().filter((entry) => entry.specifier.endsWith('.js'));
+    // ⛔ 깨지면 «새 체크아웃의 PWA 빌드가 깨졌다» — 옛 out/ 을 쓰는 호스트는 모른다(2026-12-07 mbpo).
+    expect(offenders.map((entry) => `${entry.file} → ${entry.specifier}`)).toEqual([]);
+  });
+
+  it('the deeper sweep sees the copilot entry → copilot-view edge (denominator) and skips type-only imports', () => {
+    const edges = bundledSrcImports().map((entry) => `${entry.file} → ${entry.specifier}`);
+    expect(edges).toContain('src/copilot/entry.ts → ./copilot-view');
+    const typeOnly = `import type { X } from './a.js';\nexport type { Y } from './b.js';\nimport { Z } from './c.js';\nconst m = await import('./d.js');`;
+    const hits = [...typeOnly.matchAll(new RegExp(RELATIVE_VALUE_SPECIFIER.source, 'gm'))].map((m) => m[1] ?? m[2]);
+    expect(hits).toEqual(['./c.js', './d.js']);
   });
 
   it('measures a denominator, so a green result cannot mean the sweep found nothing to look at', () => {

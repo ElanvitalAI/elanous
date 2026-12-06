@@ -28,12 +28,14 @@ scenarios:
   - { id: SM-L3-LIGHT-LAND, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-REHEARSAL-REGRESSION-CELL, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SUP-SMART-MERGE-ONE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-CLEAN-MERGE-NO-WORKTREE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SNAPSHOT-5SEATS, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SECONDARY-COOLDOWN, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-HEAD-MOVED-MID-REFRESH, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SEAT-BUDGET, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-BUDGET-ACTOR-ISOLATION, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-REST-QUOTA-ZERO, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-GH-PR-VIEW-SNAPSHOT, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-MIRROR-20FETCH, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-MIRROR-STALE-FALLBACK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SHIM-COOLDOWN-VIEW, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
@@ -41,6 +43,7 @@ scenarios:
   - { id: SM-LATEST-LOCAL-GIT-SOURCE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-LATEST-LOCAL-GIT-FAIL-STALE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-LATEST-LOCAL-GIT-ONE-REFRESHER, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-GLOBAL-GRAPHQL-CAP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-FOUR-READY, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-BISECT, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

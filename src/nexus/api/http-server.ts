@@ -1,3 +1,6 @@
+import { isEnterpriseBucketPath } from '../members/enterprise-bucket.js';
+import { SPACE_HOME_PATH } from '../members/space-home-contract.js';
+import { isOrgMarketPath } from '../members/org-market-api.js';
 // NEXUS · HTTP API server (Phase N-1 PR δ — read-only)
 //
 // Bun.serve mounting:
@@ -15,6 +18,8 @@
 // Port policy (N1-2 decision): auto-pick from 31415 upward. Actual port
 // is recorded in runtime.json + printed in boot banner.
 
+import { CREATIVE_WIDGET_ROUTE } from "../../creative/widget-contract.js";
+import { handleCreativeWidget } from "./creative-widget-route.js";
 import { forwardCompanySpaceJoin } from "../members/company-space-join.js";
 import { readTuiMemberSession, tuiMemberSessionPath } from "../../tui/member-session-contract.js";
 import { bareCapabilitiesMetaTag } from "../../relay/bare-surface.js";
@@ -33,6 +38,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { listProjects } from "../../project/project-store.js";
 import { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
+import { handleAppCatalog, isAppCatalogPath } from "../apps/app-catalog.js";
 export { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
 import type { OrgMarketApi } from "../members/org-market-api.js";
@@ -534,6 +540,7 @@ import { handleIntakePipelineCommitPost } from "./intake-pipeline-commit.js";
 import { handleIntakeRoutePost } from "./intake-route.js";
 import { corsPreflight, jsonResponse } from "./json-response.js";
 import { projectRemoteElsHosts } from "../worker-registry/els-projection.js";
+import { ELS_POPUP_TERMINAL_PATH } from "./rest-route-paths.js";
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH, elsAgentsRoute } from "./els-agents-route.js";
 import type { SubagentUxProjection } from "../worker-registry/subagent-ux.js";
 import type { WorkerRegistrySnapshot } from "../worker-registry/types.js";
@@ -753,6 +760,7 @@ import {
   parseShowroomLayoutPath,
 } from "./showroom-layouts.js";
 import { createAppHostScopedResolver } from "./app-host-scoped-resolver.js";
+import { HOST_CHANGE_ROUTE } from "../../resource-ledger/world-ledger-events.js";
 
 /** Process-wide DRAFT-METRIC cache (one background collection per TTL, shared by every page load). */
 let sharedDraftMetrics: DraftMetricsSource | undefined;
@@ -792,6 +800,25 @@ interface WebChatPinQueryEntry {
 }
 const membersApiWebChatPinQueryCache = new WeakMap<object, Map<string, WebChatPinQueryEntry>>();
 /** OP #105017 ⓐ① — relay 가 핀을 확인(accepted)한 순간 질의 캐시를 예열한다. */
+// DESKTOP-SPLIT-AGENT-PICK — the picker's «signed in?» per launcher. Provider detection runs `claude auth status` (≤5 s),
+// so one answer serves the pickers for the policy's sign_in.cache_seconds and a detection in flight is shared; a failure
+// answers «not known».
+let desktopLauncherSignInCache: { at: number; value: Promise<Readonly<Record<string, boolean | null>>> } | null = null;
+function desktopLauncherSignIn(cacheMs: number): Promise<Readonly<Record<string, boolean | null>>> {
+  const now = Date.now();
+  if (desktopLauncherSignInCache && now - desktopLauncherSignInCache.at < cacheMs) return desktopLauncherSignInCache.value;
+  const value = (async () => {
+    const [{ detectProviders }, { launcherSignIn }, { getCapturedEnv }] = await Promise.all([
+      import("../../llm/provider-detect.js"),
+      import("../../maturity/desktop-terminal-launchers.js"),
+      import("../../shell-env-bootstrap.js"),
+    ]);
+    return launcherSignIn(await detectProviders({ env: { ...process.env, ...(getCapturedEnv() as NodeJS.ProcessEnv) } }));
+  })().catch(() => ({}));
+  desktopLauncherSignInCache = { at: now, value };
+  return value;
+}
+
 function seedWebChatPinQueryCache(appHost: object, handle: string, memberId: string): void {
   const cache =
     membersApiWebChatPinQueryCache.get(appHost) ??
@@ -2064,6 +2091,8 @@ export interface NexusHttpServerOpts {
   ) => Response | undefined | Promise<Response | undefined>)[];
   /** Stable, non-identifying install-derived owner label used by the proposed simulation preview host. */
   appPreviewUserSlug?: string;
+  /** DESKTOP-APPS-FIND-RUN — instance root of the desktop «Apps» catalogue (app-catalog/); default = the effective instance root. */
+  appCatalogRoot?: string;
   /** P-2D.2 — runtime mutable ref for the dev-proxy upstream.
    *  Replaced the static `devProxy: {upstream}` option so admin
    *  HTTP calls (`POST /v1/nexus/admin/pwa-dev-proxy`) can flip the
@@ -2951,6 +2980,12 @@ export async function routeRequest(
     }
   }
 
+  // DESKTOP-APPS-FIND-RUN — the desktop «Apps» screen: search three sources · run (consent once) · docs §5h.
+  if (isAppCatalogPath(requestPath)) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleAppCatalog(req, opts.appCatalogRoot ?? effectiveInstanceRoot());
+  }
   if (requestPath === "/v1/apps") {
     if (req.method !== "GET")
       return jsonResponse({ error: "method-not-allowed" }, 405);
@@ -3448,6 +3483,24 @@ retry.addEventListener('click',async()=>{
     return handleResourceLedgerHostReadinessPost(req, machine);
   }
 
+  // HOST-CHANGE-RECORD: a machine change recorded from another machine lands in the HQ ledger (machine token · same as the heartbeat).
+  if (pathname === HOST_CHANGE_ROUTE) {
+    if (method !== "POST")
+      return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!isResourceLedgerTransportSecure(req, opts, server))
+      return jsonResponse({ error: "secure-transport-required" }, 403);
+    const offered = req.headers.get("authorization");
+    const presented = offered?.startsWith("Bearer ")
+      ? offered.slice(7).trim()
+      : "";
+    const machine = presented
+      ? machineForExpiringToken(presented, effectiveInstanceRoot())
+      : undefined;
+    if (!machine) return jsonResponse({ error: "unauthorized" }, 401);
+    const { handleHostChangePost } = await import("../world/hosts-api.js");
+    return handleHostChangePost(req, machine);
+  }
+
   // Installed-sha host heartbeats land in the central hosts list; identity comes from the expiring machine token.
   if (pathname === "/v1/hosts/heartbeat") {
     if (method !== "POST")
@@ -3637,12 +3690,14 @@ retry.addEventListener('click',async()=>{
       /^\/v1\/orgs\/[a-zA-Z0-9_-]{1,64}\/market\/(index\.json|marketplace\.json|index\.sig)$/.test(
         pathname,
       ));
+  const enterpriseMemberRoute = pathname === SPACE_HOME_PATH || isOrgMarketPath(pathname) || isEnterpriseBucketPath(pathname);
   if (
     method !== "OPTIONS" &&
     pathname.startsWith("/v1/") &&
     !isPublicRoute(method, pathname, { setupMode: false }) &&
     !graphWebhookSelfVerified &&
     !orgMarketRoute &&
+    !enterpriseMemberRoute &&
     !(
       pathname === "/v1/events" &&
       (() => {
@@ -3713,6 +3768,12 @@ retry.addEventListener('click',async()=>{
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
   }
+  if (pathname === ELS_POPUP_TERMINAL_PATH) {
+    if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
+      return jsonResponse({ error: "Terminal owner access is required." }, 403);
+    const { handleElsPopupTerminal } = await import("./els-popup-terminal-route.js");
+    return handleElsPopupTerminal(req, effectiveInstanceRoot());
+  }
   // DESKTOP-AGENTS-ROUTE — the desktop Agents list (slice 1 model over the federated els ls) and its stop door.
   // GET passed the /v1 default gate above; stop also needs the operator (the els door allows a seatless caller).
   if (pathname === ELS_AGENTS_PATH) {
@@ -3771,6 +3832,7 @@ retry.addEventListener('click',async()=>{
     if (response) return response;
   }
   if (
+    enterpriseMemberRoute ||
     pathname.startsWith("/v1/members") ||
     pathname.startsWith("/v1/member/keys") ||
     pathname.startsWith("/v1/member/tokens")
@@ -4217,6 +4279,11 @@ retry.addEventListener('click',async()=>{
     });
   }
 
+  if (pathname === CREATIVE_WIDGET_ROUTE && method === "POST") {
+    return handleCreativeWidget(req, (request) =>
+      !!opts.metaApi && checkAuth(request, opts.metaApi) && ownerCredentialAuth(request));
+  }
+
   if (pathname === MCP_WIDGET_CALL_ROUTE_PATH && method === "POST") {
     if (!opts.metaApi)
       return jsonResponse({ error: "mcp-widget-call-route-not-wired" }, 503);
@@ -4637,6 +4704,15 @@ retry.addEventListener('click',async()=>{
       ? handleProjectsGet()
       : handleProjectsPost(req, opts.projectFolderRoots);
   }
+  // DESKTOP-PROJECT-CONTEXT — the Project screen's context files ⊕ «Read: <file>» evidence (project-context-route.ts).
+  if (pathname.startsWith("/v1/projects/") && pathname.includes("/context")) {
+    const { isProjectContextPath, handleProjectContext } = await import("./project-context-route.js");
+    if (isProjectContextPath(pathname)) {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+        return jsonResponse({ error: "unauthorized" }, 401);
+      return handleProjectContext(req, pathname);
+    }
+  }
   // DESKTOP-PROJECT-KNOWLEDGE — Project panel: instructions + knowledge files (project-knowledge-route.ts).
   if (pathname.startsWith("/v1/projects/") && pathname.includes("/knowledge")) {
     const { isProjectKnowledgePath, handleProjectKnowledge } = await import("./project-knowledge-route.js");
@@ -4789,6 +4865,7 @@ retry.addEventListener('click',async()=>{
       authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
       policy: () => loadDesktopTerminalLaunchers(),
       which: (command: string) => findOnPath(command, getCapturedEnv() as NodeJS.ProcessEnv),
+      signIn: () => desktopLauncherSignIn(loadDesktopTerminalLaunchers().signIn.cacheMs),
     });
   }
   // DESKTOP-TERM-SPLIT — the desktop panes' shells: alive and last output (the sidebar's status dots).
@@ -4802,9 +4879,10 @@ retry.addEventListener('click',async()=>{
   }
   // DESKTOP-COPILOT-VIEW — the copilot door for the desktop view (copilot-route.ts): start a goal run in-process on this
   // universe, follow its events.jsonl by seq, open an artifact's preview copy, cancel. Answers go through /v1/decisions.
-  if (pathname === "/v1/copilot/runs" || pathname.startsWith("/v1/copilot/runs/") || pathname === "/v1/copilot/practice") {
+  if (pathname === "/v1/copilot/runs" || pathname.startsWith("/v1/copilot/runs/") || pathname === "/v1/copilot/practice" || pathname === "/v1/copilot/draft") {
     if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
-    const { handleCopilot, liveCopilotStart } = await import("./copilot-route.js");
+    const { handleCopilot, liveCopilotStart, liveCopilotDraft } = await import("./copilot-route.js");
+    const { getProject: copilotProject } = await import("../../project/project-store.js");
     const { loadCopilotPolicy } = await import("../../copilot/goal.js");
     const stateRoot = effectiveInstanceRoot();
     return handleCopilot(req, {
@@ -4812,6 +4890,9 @@ retry.addEventListener('click',async()=>{
       stateRoot,
       modes: () => Object.keys(loadCopilotPolicy().modes),
       start: liveCopilotStart(stateRoot),
+      // COPILOT-ABSORB — the entry line (first screen · chat) drafts the checks and runs in the chat's project folder.
+      draft: liveCopilotDraft(stateRoot),
+      projectFolder: (id: string) => copilotProject(id)?.primaryFolder ?? null,
     });
   }
   // DESKTOP-UTILITIES-MENU · Notes — Markdown notes in the folder the person picked (Obsidian vault or any plain folder ·
@@ -4844,6 +4925,7 @@ retry.addEventListener('click',async()=>{
           return project?.primaryFolder ?? null;
         },
         defaultFolder: live.defaultPaneFolder,
+        paneFolder: async (terminalId: string) => (await live.listDesktopPanes()).find((p) => p.terminalId === terminalId)?.cwd ?? null,
         spawnPane: live.spawnDesktopPane,
       });
     }

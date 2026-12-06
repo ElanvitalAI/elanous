@@ -52,6 +52,7 @@ import {
   type AcpAuthState,
 } from './acp-v2-shapes.js';
 import { AcpProtocolVersionError, checkProtocolVersion } from './capabilities.js';
+import { V1AsV2Link, type AcpTurnState, type V1ShimOpts } from './acp-v1-v2-shim.js';
 
 export type { ForkSessionResponse };
 
@@ -69,6 +70,8 @@ export interface AcpLinkHost {
   requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
   extNotification(method: string, params: Rec): void;
   authState?(state: AcpAuthState): void;
+  /** Turn state (v2 `state_update`; synthesized for v1 peers by the shim). */
+  turnState?(sessionId: SessionId, state: AcpTurnState): void;
 }
 
 export interface AcpPromptOutcome {
@@ -114,6 +117,8 @@ export interface OpenAcpLinkOpts {
   host: AcpLinkHost;
   /** Backend id for logs. */
   backendId: string;
+  /** ACP-V1-PEER-V2-SHIM — what the v2 surface needs from a v1 peer (effort suffixes, the vendor's sign-in check). */
+  shim?: V1ShimOpts;
 }
 
 /** Thrown when the peer ends the stream before answering `initialize`. */
@@ -142,7 +147,9 @@ export async function openAcpLink(raw: Stream, opts: OpenAcpLinkOpts): Promise<A
     : checkProtocolVersion(acp1.PROTOCOL_VERSION, peer);
   if (versionErr) throw versionErr;
   const stream = probe.release();
-  return peer >= 2 ? V2Link.open(stream, response, opts) : V1Link.open(stream, response, opts);
+  // ACP-V1-PEER-V2-SHIM: a v1 peer is seen through the v2 surface; a v2 peer needs no shim (auto-off).
+  if (peer >= 2) return V2Link.open(stream, response, opts);
+  return V1AsV2Link.open(response, opts.host, opts.shim ?? {}, (host) => V1Link.open(stream, response, { ...opts, host }));
 }
 
 /** The offer: v2 spells `info`/`capabilities`; the v1 spellings ride along so a v1 peer reads its own and answers 1. */
@@ -331,6 +338,15 @@ class V2Link implements AcpLink {
 
   private onUpdate(sessionId: string, update: Rec): void {
     if (update.sessionUpdate === 'state_update') {
+      if (update.state === 'running' || update.state === 'idle' || update.state === 'requires_action') {
+        try {
+          this.opts.host.turnState?.(sessionId, {
+            state: update.state,
+            ...(typeof update.stopReason === 'string' ? { stopReason: update.stopReason } : {}),
+            ...(isRec(update.usage) ? { usage: update.usage } : {}),
+          });
+        } catch { /* an observer never breaks the turn */ }
+      }
       const turn = this.turns.get(sessionId);
       if (!turn) return;
       if (update.state === 'running' || update.state === 'requires_action') { turn.started = true; return; }
@@ -427,8 +443,12 @@ function withV1ConfigOptions(result: Rec): Rec {
   return Array.isArray(result.configOptions) ? { ...result, configOptions: v1ConfigOptions(result.configOptions) } : result;
 }
 
-/** A JSON-RPC «invalid request / parse / params» error (-32600…-32700) — how a v1-only peer refuses a v2 initialize. */
+/** ACP v2 «protocol version mismatch» (v2 Preview 2.0.0-beta.1) — a peer that cannot speak the offered version says so with it. */
+export const ACP_VERSION_MISMATCH = -32022;
+
+/** A JSON-RPC «invalid request / parse / params» error (-32600…-32700) or the v2 version-mismatch error (-32022) — how a v1-only
+ *  peer refuses a v2 initialize (HQ-ACP-RELAY · ACP-BACKENDS-STATUS 12-06 ⑤: -32022 is asked again offering 1). */
 export function isJsonRpcRequestError(error: unknown): boolean {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
-  return typeof code === 'number' && code <= -32600 && code >= -32700;
+  return typeof code === 'number' && ((code <= -32600 && code >= -32700) || code === ACP_VERSION_MISMATCH);
 }

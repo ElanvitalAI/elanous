@@ -28,6 +28,9 @@ export function toOrganEvents(events: readonly KdEvent[], meta: { organ: string;
   const artifactIds = new Map<string, number>();
   let artifacts = 0;
   let showcased = false;
+  // Nodes finished ok so far — a wait is only written for what is still to come (ELAN-STAGE-UX §8a).
+  const finished = new Set<string>();
+  const deptOfNode = (node: string): string | undefined => meta.nodes.find((n) => n.id === node)?.dept;
   for (const e of events) {
     const dept = deptOfElan(e.elan);
     const d = e.data as Record<string, unknown> | undefined;
@@ -50,12 +53,30 @@ export function toOrganEvents(events: readonly KdEvent[], meta: { organ: string;
         const units = (d?.units as string[] | undefined) ?? [];
         const to = e.to?.elan ?? 'elan-captain';
         push(e, 'assign', { from: 'elan-captain', to, tasks: units, text: e.note }, to === 'elan-captain' ? undefined : `캡틴이 ${DEPTS[deptOfElan(to) ?? 'captain']!.label}에 일을 나눕니다: ${units.join(', ')}`);
+        // The Elan's units that need another Elan's node first: one wait line per Elan waited on (from = the waiting Elan ·
+        // to = the Elan it waits on · on = those nodes) — the stage draws it dashed until they are done or handed over.
+        const waits = new Map<string, { on: string[]; nodes: string[] }>();
+        for (const u of units) {
+          for (const dep of meta.nodes.find((n) => n.id === u)?.deps ?? []) {
+            const other = DEPTS[deptOfNode(dep) ?? '']?.elan;
+            if (!other || other === to || finished.has(dep)) continue;
+            const w = waits.get(other) ?? { on: [], nodes: [] };
+            if (!w.on.includes(dep)) w.on.push(dep);
+            if (!w.nodes.includes(u)) w.nodes.push(u);
+            waits.set(other, w);
+          }
+        }
+        for (const [other, w] of waits) {
+          push(e, 'signal.sent', { from: to, to: other, kind: 'wait', nodes: w.nodes, on: w.on, text: `${w.nodes.join(', ')} waits on ${w.on.join(', ')}` },
+            `${DEPTS[deptOfElan(to) ?? 'captain']!.label}은(는) ${DEPTS[deptOfElan(other) ?? 'captain']!.label}의 ${w.on.join(', ')}을(를) 기다립니다.`);
+        }
         break;
       }
       case 'node.started':
         push(e, 'node.started', { node: e.node, dept, note: e.need }, e.need ? `${e.elanName} — ${e.need}` : undefined);
         break;
       case 'node.finished':
+        if (d?.outcome === 'ok' && e.node) finished.add(e.node);
         push(e, (d?.outcome === 'ok' ? 'node.done' : 'node.failed'), { node: e.node, dept, note: e.note });
         break;
       case 'signal':
@@ -63,7 +84,8 @@ export function toOrganEvents(events: readonly KdEvent[], meta: { organ: string;
         else push(e, 'signal.sent', { from: e.elan, to: 'organ', text: e.note });
         break;
       case 'handoff':
-        push(e, 'handoff', { from: e.from?.elan, to: e.to?.elan, text: e.note, ...(e.artifact ? { artifact: e.artifact } : {}), node: e.to?.node }, `${DEPTS[deptOfElan(e.from?.elan) ?? 'captain']!.label} → ${DEPTS[deptOfElan(e.to?.elan) ?? 'captain']!.label}: ${e.note}`);
+        // fromNode = the sender's node the item comes out of (the stage clears exactly that dependency of a wait · §8a).
+        push(e, 'handoff', { from: e.from?.elan, to: e.to?.elan, text: e.note, ...(e.artifact ? { artifact: e.artifact } : {}), node: e.to?.node, ...(e.from?.node ? { fromNode: e.from.node } : {}) }, `${DEPTS[deptOfElan(e.from?.elan) ?? 'captain']!.label} → ${DEPTS[deptOfElan(e.to?.elan) ?? 'captain']!.label}: ${e.note}`);
         break;
       case 'artifact.produced': {
         const path = e.artifact ?? '';
@@ -120,8 +142,11 @@ export function toOrganEvents(events: readonly KdEvent[], meta: { organ: string;
       }
       default: break;
     }
-    if (e.kind === 'artifact.produced' && e.artifact && /^https?:/u.test(e.artifact)) push(e, 'shared', { target: e.artifact, text: e.note }, '제안 패키지를 공유했습니다.');
-    if (e.kind === 'artifact.produced' && e.node === 'share-remember' && typeof (e.data as { url?: string } | undefined)?.url === 'string') push(e, 'shared', { target: (e.data as { url: string }).url, text: e.note }, '제안 패키지를 사내 공간에 올렸습니다.');
+    // Shared out: from = the Elan that shared (only when the event names it — never a guessed sharer) · to = the whole organ
+    // (the stage draws radial lines from it · §8a).
+    const sharer = e.elan ? { from: e.elan, to: 'organ' } : {};
+    if (e.kind === 'artifact.produced' && e.artifact && /^https?:/u.test(e.artifact)) push(e, 'shared', { ...sharer, target: e.artifact, text: e.note }, '제안 패키지를 공유했습니다.');
+    if (e.kind === 'artifact.produced' && e.node === 'share-remember' && typeof (e.data as { url?: string } | undefined)?.url === 'string') push(e, 'shared', { ...sharer, target: (e.data as { url: string }).url, text: e.note }, '제안 패키지를 사내 공간에 올렸습니다.');
   }
   return out;
 }

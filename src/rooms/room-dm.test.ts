@@ -56,4 +56,17 @@ describe('direct messages', () => {
     const ghost = ledger.openDm(alice, { with: 'human:zed' });
     expect(ghost.ok ? 'ok' : ghost.error).toBe('person-not-found');
   });
+  test('DMs have fixed participants and reject out-of-policy agent DMs', () => {
+    const { ledger } = setup();
+    const outOfPolicy = ledger.openDm(alice, { with: '@rogue' });
+    expect(outOfPolicy.ok ? 'ok' : [outOfPolicy.status, outOfPolicy.error]).toEqual([403, 'agent-not-allowed']);
+    const humanDm = ledger.openDm(alice, { with: 'human:bob' });
+    if (!humanDm.ok) throw new Error(humanDm.message);
+    const expand = ledger.invite(alice, humanDm.value.id, 'codex');
+    expect(expand.ok ? 'ok' : [expand.status, expand.error]).toEqual([403, 'dm-fixed-participants']);
+    const agentDm = ledger.openDm(alice, { with: '@codex' });
+    if (!agentDm.ok) throw new Error(agentDm.message);
+    const remove = ledger.removeAgent(alice, agentDm.value.id, 'agent:codex');
+    expect(remove.ok ? 'ok' : [remove.status, remove.error]).toEqual([403, 'dm-fixed-participants']);
+  });
 });

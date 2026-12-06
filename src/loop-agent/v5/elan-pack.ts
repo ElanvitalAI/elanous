@@ -14,7 +14,13 @@ import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-imple
 import { resolveVerb, shippedVerbCatalog } from '../../graph-runner/verb-catalog.js';
 
 export interface ElanRecipe { readonly id: string; readonly when: readonly string[]; readonly steps: readonly string[]; readonly rung: string | null }
-export interface ElanJudge { readonly describe: string; readonly resultContains: string | null }
+export interface ElanJudge {
+  readonly describe: string;
+  readonly resultContains: string | null;
+  /** ELAN-ENVELOPE-JUDGE: done = a valid elan-artifact@1 envelope this attempt wrote in the run's bodies (read from the files —
+   *  the copilot's rule «checked on the files, never on the reply»). When set, result_contains is not read. */
+  readonly envelopes: boolean;
+}
 export interface ElanPackBase {
   readonly domain: string;
   readonly knowledge: readonly string[];
@@ -62,7 +68,7 @@ export function parseElanPack(text: string, domain: string): { pack: ElanPackBas
   if (isObj(j.judges)) for (const [k, v] of Object.entries(j.judges)) {
     const o = isObj(v) ? v : {};
     if (!str(o.describe)) errors.push(`judges.${k}.describe is required (what «done» means)`);
-    judges[k] = { describe: str(o.describe), resultContains: str(o.result_contains) || null };
+    judges[k] = { describe: str(o.describe), resultContains: str(o.result_contains) || null, envelopes: o.envelopes === true };
   }
   const verbs: Record<string, string> = {};
   if (isObj(j.verbs)) {

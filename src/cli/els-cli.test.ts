@@ -152,13 +152,14 @@ test('stage 2: ls and read reach a registered host through its read window; a ho
   const created = await sideAt(hostB, ['new', '--ws', 'GATE', '--cwd', hostB, '--', 'sh'], 'hostb');
   expect(created.exitCode, created.stderr).toBe(0);
   const bPane = JSON.parse(created.stdout) as { address: string; pane: string };
-  await sideAt(hostB, ['send', bPane.pane, 'echo from-host-b\n'], 'hostb', bOwner);
+  const sent = await sideAt(hostB, ['send', bPane.pane, "printf '%s%s\\n' from-host- b"], 'hostb', bOwner);
+  expect(sent.exitCode, sent.stderr).toBe(0);
   // Host A registers B (and a public URL, which is rejected).
   mkdirSync(join(hostA, 'els'), { recursive: true });
   writeFileSync(join(hostA, 'els', 'hosts.json'), JSON.stringify({ hosts: [
     { name: 'hostb', baseUrl: `http://127.0.0.1:${port}` }, { name: 'pub', baseUrl: 'https://example.com' }] }));
   const listed = JSON.parse((await sideAt(hostA, ['ls'], 'hosta')).stdout) as {
-    hosts: { name: string; reach: string }[]; rejectedHosts: string[]; panes: { address: string; reach: string }[] };
+    hosts: { name: string; reach: string }[]; rejectedHosts: string[]; panes: { address: string; reach: string; state: string }[] };
   expect(listed.hosts.map((host) => [host.name, host.reach])).toEqual([['hosta', 'local'], ['hostb', 'up']]);
   expect(listed.rejectedHosts).toEqual(['pub: baseUrl is not a tailnet or loopback http(s) URL']);
   expect(listed.panes.map((pane) => [pane.address, pane.reach])).toEqual([[`hostb:${bPane.address}`, 'up']]);
@@ -167,7 +168,13 @@ test('stage 2: ls and read reach a registered host through its read window; a ho
     screen = (await sideAt(hostA, ['read', `hostb:${bPane.address}`], 'hosta')).stdout;
     if (!screen.includes('from-host-b')) await Bun.sleep(100);
   }
-  expect(screen).toContain('from-host-b');
+  expect(screen).toMatch(/^from-host-b\s*$/m);
+  const snapshot = await simCli(['pty', 'snapshot', `hostb:${bPane.address}`], {
+    mode: 'spawn', injectTestFlag: false, allowPaths: [['pty', 'snapshot']], stateRoot: hostA,
+    env: { ELANOUS_ELS_HOST: 'hosta' },
+  });
+  expect(snapshot.exitCode, snapshot.stderr).toBe(0);
+  expect(snapshot.stdout).toMatch(/^from-host-b\s*$/m);
   // Host B dies: A still lists it, as down; reading it says ? with the reason.
   b.kill();
   await b.exited;
@@ -177,12 +184,12 @@ test('stage 2: ls and read reach a registered host through its read window; a ho
   const failed = await sideAt(hostA, ['read', `hostb:${bPane.address}`], 'hosta');
   expect(failed.exitCode).toBe(1);
   expect(failed.stderr).toContain('hostb ?');
-  // Host B restarts on the same window: A sees it up again, with B's pane (its pty gone after the restart).
+  // Host B restarts on the same window and reattaches the holder. Reads did not change the pane's recorded activity.
   const bAgain = await serve(hostB, ['--http', `127.0.0.1:${port}`], { ELANOUS_ELS_HOST: 'hostb' });
   expect(bAgain.output()).toContain('listening on');
   const back = JSON.parse((await sideAt(hostA, ['ls'], 'hosta')).stdout) as { hosts: { name: string; reach: string }[]; panes: { address: string; state: string }[] };
   expect(back.hosts.map((host) => [host.name, host.reach])).toEqual([['hosta', 'local'], ['hostb', 'up']]);
-  expect(back.panes.map((pane) => [pane.address, pane.state])).toEqual([[`hostb:${bPane.address}`, 'idle']]);
+  expect(back.panes.map((pane) => [pane.address, pane.state])).toEqual([[`hostb:${bPane.address}`, listed.panes[0]!.state]]);
   expect((await sideAt(hostA, ['read', `hostb:${bPane.address}`], 'hosta')).stdout).toContain('from-host-b');
 }, 120_000);
 
@@ -471,7 +478,7 @@ test('both help screens — `els --help` and `elanous side --help` — show the 
   // --test state, NODE_ENV=development, COLUMNS) and pasted verbatim — they are not
   // assembled from implementation constants. The old negative check ('Alias of the els
   // bin' absent) is subsumed by the whole-screen equality below.
-  const sideHelpScreen = `Usage: elanous side [options] [command]
+  const sideHelpScreen = `Usage: els [options] [command]
 
 Elanous Side (els) — workspaces, tabs and panes in one screen; the command is
 \`els\`. In a terminal, bare \`els\` opens the whole screen.
@@ -484,18 +491,23 @@ Options:
   -h, --help                                               display help for command
 
 Commands:
+  where [options]                                          Show the screen layout of each attached els client
+  side                                                     Change the right panel of the attached els screen
   worktree [sub] [path]                                    Git worktrees: list panes per worktree, open one in a pane, or remove an empty one
-  seat [seat]                                              Open a seat tab, or register OP with \`els seat set OP\`
+  seat [options] [seat]                                    Open a seat tab, or register OP with \`els seat set OP\`
   baton                                                    Delegate or return the OP acting lease
   supervisor                                               The launchd user agent that keeps the els server running: on · off · status
   serve [options]                                          Run the els server: the one owner of the journal and the pane PTYs (run once, by a supervisor)
   mcp                                                      els as an MCP server
   acp                                                      els as an ACP agent
+  project                                                  Onboard and inspect self-contained project spaces (1 coordinator + N hands)
+  hook-state [options] [payload]                           Ingest Claude Code hook (stdin) or Codex CLI notify payload and emit structured state to els
   up                                                       Review and apply a workspace declaration after terminal confirmation
   ls [options]                                             List workspaces, tabs and panes as JSON: this host and the hosts in els/hosts.json (a host that does not answer is listed as down)
   status-board [options]                                   One table of seats: seat, state, reason, since, model (a space coordinator sees its own spaces; OP every space)
   update-seat [options] <seat>                              Move one seat to the current install in place (same pane, same session) at its next turn boundary
   update-all [options]                                     Catch up registered ELS hosts to desiredSha, migrate seat tabs at their turn boundary, and print one result row per tab
+  update-hold [options] <action>                           Block seat/hand tab moves (els update-seat · els update-all) while a broken build is out — reason · until · owner ledger, auto-released at the deadline
   new [options] [command...]                               Open a pane: the server spawns a PTY and records ws/tab/pane + cwd in the journal. No command → $SHELL, no --cwd → this folder, no --ws → the folder name. Options go BEFORE --
   fanout [options] <command...>                             Open one tab per item in a workspace («<prefix>·<i>»), each running the command with {item} (shell-quoted) and {i}; --max K queues the rest until earlier tabs exit. Prints the run record (runId) for \`els gather\`
   gather [options] <runId>                                  Fold a fanout run into JSON per tab: item · status (queued/running/exited/failed) · exit code · duration · last N screen lines (or a per-item --file)
@@ -529,6 +541,7 @@ Commands:
   import                                                   Bring another layout into els
 
 Agents: run \`els --skill\` for the usage guide (verbs, rules, what not to do).
+
 `;
   const rootHelpScreen = `Usage: elanous [options] [command]
 
@@ -540,8 +553,8 @@ Options:
   -r, --remote [name]                          원격 북마크로 붙는다. \`-r\` 만 쓰면 default 북마크(값을 받지 않는다), 이름을 대려면 \`--remote <name>\`. 처음 1회 \`elanous nexus connect <host> --default\`.
   --test                                       격리 테스트 인스턴스로 실행 — cwd 의 git 트리(worktree 포함)에서 \`<트리>/.elanous-test\` 를 루트로 잡고 state·config 두 축을 함께 격리한다. config 사본이 없으면 자동 물질화. \`--test=<dir>\` 로 루트 직접 지정 가능(값 문법은 \`=\` 형태 하나 — 모호함 없음). ELANOUS_STATE_DIR/--config-dir 을 손으로 줄 필요가 없다.
   --name <name>                                대시보드 TUI 의 PTY 행(tui:<pid>)에 별명을 달고 뜬다 — \`elanous pty list\` 에 보이고 \`pty snapshot <name>\` 으로 부른다. 뜬 뒤 바꾸려면 \`elanous pty rename <ref> <name>\`.
-  --legacy                                     기존 대시보드 TUI로 시작한다(--tui classic 의 짧은 표기). 기본 진입은 classic 이다.
-  --tui <mode>                                 루트 TUI를 명시한다(classic|next). 로컬·원격 기본은 classic 이고 next 는 --tui next 로 연다. --legacy는 classic의 짧은 표기다.
+  --legacy                                     은퇴한 classic 선택 옵션 — 안내 후 Next TUI를 연다.
+  --tui <mode>                                 루트 TUI 선택(next|classic). classic은 은퇴하여 안내 후 Next TUI를 연다.
   --provider <name>                            Next TUI 세션 한정 provider 선택(전역 config 불변)
   --model <id>                                 --provider와 함께 Next TUI 세션 모델 선택
   --help-all                                   시스템 명령을 제외한 모든 최상위 명령 표시
@@ -552,6 +565,7 @@ Commands:
   pty                                          PTY control — <ref> is an id, nickname, or unique prefix (see 'pty list')
   pane                                         Pane compatibility entry via els
   side [options]                               Elanous Side (els) — workspaces, tabs and panes in one screen; the command is \`els\`. In a terminal, bare \`els\` opens the whole screen.
+  input                                        Hand files or text to an eln tab's input line (never Enter): attach · paste · draft · state
   pr                                           PR landing commands
   repo                                         명시적 로컬 저장소 GitHub 비공개 발행
   role                                         관제부 Primary 임대 조회 및 수동 넘김
@@ -563,6 +577,7 @@ Commands:
   shadow                                       git 아닌 폴더의 이력을 인스턴스 밖 그림자 저장소에 남긴다
   llm [options] [text...]                      Ask a model without Elanous context, tools, or a session; use \`detect\` to inspect providers
   orchestrate                                  Goal-driven orchestration: plan a goal into an orchestration/v1 spec, run it across eln/codex/claude workers in els tiles
+  api                                          앱 API 로컬·시뮬 시험 도구
   storage                                      저장소 공급자
   leader                                       은퇴한 리더 트리 명령
   pod                                          Pod 명령 Job — 하니스 없이 명령 하나를 돌리고 산출을 돌려받는다
@@ -571,7 +586,7 @@ Commands:
   questions                                    AskUserQuestion 대기를 조회하고 파일 답을 기록한다
   usage [options]                              계정마다 행으로 「지금 쓸 수 있는 것이 얼마나 남았나」를 본다 (크레딧 축 ≠ 구독 축)
   live                                         Live 상세 관측 스위치
-  research [options] <query...>                여러 웹 검색 엔진으로 조사 (사용 가능한 provider 를 병렬 검색)
+  research [options] [query...]                여러 웹 검색 엔진으로 조사 (사용 가능한 provider 를 병렬 검색)
   rfc                                          RFC registry (list/show initialize the database when absent)
   release                                      공개 배포 한 판 — prepare(로컬) → publish(--yes) → verify (docs/manual/MANUAL-versioning-and-release-2026-09-25.md)
   know [options] <words...>                    대표 지시 · 결정 · 판 칸 · 교훈을 한 질문으로 검색
@@ -592,6 +607,7 @@ Commands:
   hooks                                        외부 웹훅 수신·재전송
   setup [options]                              Check OpenAI Codex setup and guide each missing credential step
   member                                       Manage member credentials and approved app-session handoffs.
+  members                                      Platform-admin commands for member and enterprise spaces.
   start [options]                              Discover LLM, ensure Nexus is healthy, and open the GUI or TUI
   grounding                                    그라운딩 출처 레지스트리
   graph                                        Run a declared command graph or inspect its latest run
@@ -614,11 +630,17 @@ Commands:
   steward                                      Steward loop controls
   work                                         PULL work: claim your next READY cell
   pulse                                        OP structural pulse — phase · rhythm · gaps · burst (replaces the pinned standing goal)
+  phase                                        OP phase ledger — one desired row (CEO «가속» · 숫자) every supervisor converges on · observed ⊕ capacity · COS calibration (sim-world) → OP decision
+  risk                                         Risk-phase protocol (COS) — when the speed drops: one precise snapshot · one report request to every sub-coordinator · one observe-only dry-run · one diagnosis card to OP
   recipe                                       Recipe book — signal → check → device → manual fix (graphs/recipes · read only)
   coach                                        Coach action ledger — what the coach did outside eln OP (rides the OP WORLD block)
   op                                           OP world model
   world                                        World registry — every actor (seats · loops · supervisors · launchd · cron · hosts · processes · fuel · credentials) on the lease ledger
+  signal                                       Elan signals — post a need · status · result to the shared board; the owner comes from the world guide
   route                                        Route work to resources from the world registry (no fixed lists)
+  brain                                        Brain door (수호자 두뇌 공급): which brain can think on which host now · one door for every consumer · failures feed it back
+  job                                          GATE-DESK (게이트 접수처) — submit a gate job and collect its receipt later: submit · status · collect · cancel (kinds: graphs/policies/job-kinds.yaml)
+  hand                                         Hand folders (kit hand-workspace · graphs/policies/hand-workspace.yaml): one root per host, <root>/<SEAT>/{work,tmp,logs,worktrees}
   policy                                       Policy packs (graphs/policies/*.yaml ⊕ live overlay) — llm-accounts: credits · caps · route order · levels · phases · overrides
   alloc                                        ALLOCATION-BUDGET — LLM·머신 할당(신원·목적·기간·실사용) ⊕ 예산 — 임대 장부 위
   hold                                         HOLD ledger — a HOLD is an object {id · owner · cells · reason · expiry · unlock}; unregistered HOLDs surface to OP after 30 min
@@ -645,6 +667,7 @@ Commands:
   inspect [options]                            Inspect remote targets without syncing
   retro                                        Read-only retrospective facts from existing logs
   memory                                       Persistent memories injected into every chat turn (user / feedback / project / reference)
+  memory-backfill [options]                    Retroactively backfill crown directives into seat memory, verify recall, and write MEMORY-BACKFILL.md
   decide [options] <question>                  Jev(System One)에게 «확률이 붙은» 판정 하나를 묻는다 — 기본 예/아니오. 📚 docs/manual/MANUAL-typesafe-jev-system-one-2026-09-20.md
   ax-screen [options] <tasks.json>             업무 목록을 Jev 로 스크리닝해 자동화 후보 순위를 낸다. 📚 docs/manual/MANUAL-ax-task-screening-2026-09-20.md
   decide-recipe [options] <name> <state.json>  이름 붙은 레시피로 판정한다. 질문은 recipes/<name>.json 에 «고정»되어 있다 — 매번 짓지 않는다.
@@ -654,6 +677,7 @@ Commands:
   harness                                      dev-harness worktree 수명 — 워크트리 생성(worktree add)·조회(worktrees)·정리(clean)·프로세스 관찰(processes)
   context                                      외부 에이전트 맥락 이벤트
   coord                                        조율 채널 맥락 원장
+  incident                                     Codified P0/P1 emergency incident mode (open · assign · report · close · status)
   self                                         Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상
   factcheck [options] <query...>               팩트체크 — 내부(발송 리포트/대화) 먼저 검색 → 없으면 외부(X/레딧/웹) 에스컬레이션
   provider|providers                           Show the currently active LLM provider + model + auth status
@@ -669,6 +693,7 @@ Commands:
   watch                                        Watch the watchers: heartbeats, DEAD/BLIND/BROKEN verdicts, deduped OP cards
   intake                                       바깥 사실·문서를 elanous 현재와 대조하거나 태스크로 받는다
   logs [options]                               전 서피스 로그 조회/실시간 tail (adb logcat 동형) — level/surface/category/grep 필터
+  turn                                         턴 생애 관측 — 조회 전용
   credentials                                  Encrypted host credential backup and restore preflight.
   cred                                         Inventory credential metadata without displaying credential values.
   secret                                       Store and manage API keys without displaying their values.
@@ -680,6 +705,7 @@ Commands:
   lesson                                       교훈 · 재발 로컬 원장
   directives                                   사람 발화 로컬 색인·검색·내보내기
   fleet                                        멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. \`logs instances\` 일반화(kubectl get nodes 등가). 연합 조회는 \`session list --all-instances\` 등.
+  copilot                                      Copilot goal conductor — one goal → done-when with receipts, any mix of bodies (Elanous · codex · claude · agy)
   ops                                          운영 관측·수복 — 미션·태스크·계약 루프·오케스트레이터 상태와 카드 기반 heal. --json 프로그래매틱.
   catalog                                      서명된 LLM 모델 카탈로그 관리
   hosts                                        원격 호스트 설치본(installedSha) 원장
@@ -701,9 +727,13 @@ Commands:
   tasks|task                                   TOX 태스크 조회 및 승인 · TASK-AGENT 과제 넘기기(hand)
   brief                                        대표 브리핑 항목 원장과 슬롯 발송
   burst-board [options]                        Burst Board — calm ↔ burst resource board (live · --replay demo · prewarm)
+  workers-board [options]                      Agents/Workers Board — every worker: body · progress · asks pending (read-only)
   demo                                         Demo scenes
   labels                                       PR 라벨 등록표 조회·GitHub 동기화
   msg                                          Durable seat-addressed messages
+  room                                         Rooms — chat with members of your space and invited agents (@codex · @claude · elan/seat/hand)
+  artifacts                                    Artifacts — everything your Elans and agents produced (the Work shelf)
+  organs                                       Organs — Elan teams at work (the Work board)
   autopilot                                    Session autopilot (seat goal)
   announce                                     Federation announces — how far each seat took one in (uptake levels)
   commitment                                   Commitment ledger (beta) — list commitments and close them done or blocked with evidence
@@ -712,7 +742,7 @@ Commands:
   q [options] <request...>                     Print one shell command for a natural-language request; never runs it
   ask [options] <text...>                      Ask one question with Elanous context, then print the reply
   do [options] <text...>                       Investigate a task and execute it in this terminal (the execution mode); destructive commands require y/N.
-  onboarding [options] [step]                  Run the first-run wizard. Pass a step name (llm|skills|obsidian|telegram|discord|voice-ai) to run only that step.
+  onboarding [options] [step] [service]        Run the first-run wizard. Pass a step name (llm|skills|obsidian|telegram|discord|voice-ai) to run only that step. \`sign-in [chatgpt|claude|google|grok|glm|openrouter]\` signs in with what you already have and makes it the brain.
   login                                        Authenticate to an LLM provider via OAuth
   session                                      Manage conversation sessions
   chat [options] [text...]                     Send one message in a new session (or a continued one with --continue/--resume/--session) and print the reply
@@ -720,6 +750,7 @@ Commands:
   agent [options] [text...]                    Single-turn agent — same as \`chat\` but with the tool loop on by default (Read/Grep/Glob/ListDir/Edit/Write + Bash). Use this when the LLM needs to inspect files / run commands / debug itself.
   registry                                     모델 카탈로그(catalog/=SSoT) 관측 — 라우팅 맵 drift 감사
   tier                                         LLM tier→모델 SSOT 조회 — provider별 budget/balanced/better/best/loaded 사다리(llm-tier-map). "grok low" 같은 별칭 흡수.
+  elan                                         Elans — task agents with their own body: wake on a goal, grow organs as needed, finish by done-when, clean up, remember, sleep
   local                                        Local OpenAI-compatible LLM — ping, list, test, setup
   scheduler|sched [args...]                    Retired — scheduling is now a workflow-runtime Schedule Trigger node (\`elanous wf\`)
   attach [options]                             ACP client for the running elanous daemon. Three modes: handshake-only (default), one-shot (--message), interactive REPL (--interactive). Local (unix socket) or remote (--host / --url) over Tailscale.
@@ -743,7 +774,6 @@ ACP server (Agent Client Protocol)
   --no-auth                               Disable websocket token authentication
 
   Zed setup and connection check: docs/manual/MANUAL-zed-acp.md
-
 
 `;
   expect(words(sideHelpScreen)).toContain(confirmed);

@@ -1,0 +1,18 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: slide-drafter
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "슬라이드는 --- 로 나눈 Markdown 이다. 슬라이드마다 제목·요점 셋 이하·발표 메모 한 줄."
+recipes:
+  - id: make-artifact
+    when: ["슬라이드 초안 작성"]
+    steps: ["단위 목표의 강의 사실 확인", "slides.draft (doc, facts: lecture_date, slide_count) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1", envelopes: true }
+examples: []

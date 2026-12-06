@@ -65,6 +65,13 @@ els new --ws api --title tests -- npm test
 - For `obsidian`, confirm `obsidian.vault` is configured.
 - For `fed-board`, confirm the host-specific board script is installed on that machine.
 
+### The right side panel does not appear
+
+- The panel stays hidden when the terminal cannot keep the main pane at 60 columns, even if you asked to show it.
+- Widen the terminal window. The panel returns when there is room.
+- **ctrl+b e** shows or collapses the panel once the window is wide enough.
+- **ctrl+b >** narrows a panel that is already showing. It does not reveal a panel hidden by a narrow window.
+
 ### A shortcut behaves differently than expected
 
 - Press **ctrl+b ?** inside ELS to view the context-ordered [keyboard shortcuts](els-shortcuts.md) popup.

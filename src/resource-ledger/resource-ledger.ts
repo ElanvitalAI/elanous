@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import type { TrainWorkerPolicy } from './train-worker-policy.js';
 import { parseMachinePoolDeclarations, type MachinePoolDeclaration } from './machine-pool-inventory.js';
 import { dirname, join } from 'node:path';
@@ -310,9 +310,64 @@ export function resourceLedgerPath(stateDir = elanousStateRoot()): string {
 
 export interface UnknownResourceLedgerEventObservation { eventType: string; count: number }
 
+// RESOURCE-LEDGER-TAIL-CACHE (12-07 01:1x P0 · REVIEW-LOOP ticks 5–16 min): events.jsonl is append-only and reached 147 MB; three readers
+// of one loop tick (world actors · LLM policy events · lane hosts) each re-read and re-parsed the whole file — the largest CPU share of
+// a tick on a starved HQ (a 23 s-CPU tick took 5 min wall at load 95). Now one process keeps the parsed events per path and parses
+// only the bytes appended since (same file identity · grown · the old tail unchanged); anything else (rotated · truncated · rewritten)
+// re-reads whole. Opt-in (readResourceLedgerShared): the events are deep-frozen and shared — the hot readers only fold them.
+const tailCache = new Map<string, { dev: number; ino: number; size: number; tailSig: string; events: readonly ResourceLedgerEvent[] }>();
+const TAIL_SIG_BYTES = 256; // 출처: #43194 enough bytes of the head and the tail to tell an appended file from a rewritten one
+export function resetResourceLedgerCache(): void { tailCache.clear(); }
+
+function readSlice(fd: number, start: number, len: number): Buffer {
+  const buf = Buffer.alloc(len);
+  let off = 0;
+  while (off < len) { const n = readSync(fd, buf, off, len - off, start + off); if (n <= 0) break; off += n; }
+  return off === len ? buf : buf.subarray(0, off);
+}
+
 export function readResourceLedger(path = resourceLedgerPath()): ResourceLedgerEvent[] {
   if (!existsSync(path)) return [];
   return parseResourceLedgerEvents(readFileSync(path, 'utf8'));
+}
+
+function deepFreeze<T>(v: T): T {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.freeze(v); for (const k of Object.keys(v as object)) deepFreeze((v as Record<string, unknown>)[k]); }
+  return v;
+}
+
+/** The shared, read-only view for hot readers (#43194 review: the plain reader keeps fresh objects per call — 84 callers, some may
+ *  mutate). Events are deep-frozen and shared across calls of this process; only appended whole lines are parsed. */
+export function readResourceLedgerShared(path = resourceLedgerPath()): readonly ResourceLedgerEvent[] {
+  if (!existsSync(path)) { tailCache.delete(path); return []; }
+  let fd: number;
+  try { fd = openSync(path, 'r'); } catch { return parseResourceLedgerEvents(readFileSync(path, 'utf8')).map(deepFreeze); }
+  try {
+    const st = fstatSync(fd);
+    const prev = tailCache.get(path);
+    // the head and the tail of the cached range: an in-place rewrite changes at least one of them (appends change neither)
+    const sigOf = (end: number): string => end <= 0 ? '' : `${readSlice(fd, 0, Math.min(TAIL_SIG_BYTES, end)).toString('base64')}:${readSlice(fd, Math.max(0, end - TAIL_SIG_BYTES), Math.min(TAIL_SIG_BYTES, end)).toString('base64')}`;
+    let base: readonly ResourceLedgerEvent[] = [];
+    let from = 0;
+    if (prev && prev.dev === st.dev && prev.ino === st.ino && st.size >= prev.size && sigOf(prev.size) === prev.tailSig) {
+      if (st.size === prev.size) return prev.events;
+      base = prev.events; from = prev.size;
+    }
+    const chunk = readSlice(fd, from, st.size - from);
+    // only whole lines: a writer mid-append leaves a partial last line — it is parsed on the next read
+    // (a complete last line with no newline — a hand-written file — still counts: it parses as JSON)
+    const lastNl = chunk.lastIndexOf(0x0a);
+    const rest = chunk.subarray(lastNl + 1).toString('utf8').trim();
+    let restComplete = false;
+    if (rest) { try { JSON.parse(rest); restComplete = true; } catch { restComplete = false; } }
+    const whole = restComplete || !rest ? chunk.length : lastNl + 1;
+    const parsed = whole > 0 ? parseResourceLedgerEvents(chunk.subarray(0, whole).toString('utf8')).map(deepFreeze) : [];
+    const events = from === 0 ? parsed : base.concat(parsed);
+    const end = from + whole;
+    Object.freeze(events);
+    tailCache.set(path, { dev: st.dev, ino: st.ino, size: end, tailSig: sigOf(end), events });
+    return events;
+  } finally { closeSync(fd); }
 }
 
 export function latestTrainWorkerPolicy(events: readonly ResourceLedgerEvent[]): TrainWorkerPolicy | undefined {
@@ -1078,6 +1133,9 @@ export function reassignResourcePools(fromHost: string, toHost: string, now = ne
   return updated;
 }
 
+/** RESOURCE-LEDGER-COMPACT: the one ledger lock for a writer outside this module (the compactor's tail copy ⊕ rename). */
+export function withResourceLedgerLock(path: string, action: () => void): void { withLedgerLock(path, action); }
+
 function withLedgerLock(path: string, action: () => void): void {
   const dir = dirname(path);
   if (refuseProductionLedgerWriteInTest(dir, 'resource-ledger')) return;
@@ -1135,6 +1193,17 @@ export function recordLlmPolicyEvent(event: LlmPolicyLedgerEvent, path = resourc
     }
     appendFileSync(path, line, { encoding: 'utf8', flag: 'a' });
   });
+}
+
+/** SPEND-METER-APPEND-ONLY — append settled alloc rows (validated first) under the ledger lock WITHOUT reading the ledger.
+ *  For rows whose id is fresh (random) there is nothing to decide against: 12-06 the ledger was 132 MB / 378k rows and every
+ *  LLM call's spend record read ⊕ folded all of it inside the ONE lock (≈4 s each · ~25/min) — every lock user queued behind it
+ *  (judge-butler tick timed out at 600 s for 2.5 h). */
+export function recordAllocEvents(path: string, events: readonly AllocLedgerEvent[]): void {
+  if (events.length === 0) return;
+  const text = events.map(event => JSON.stringify(event)).join('\n') + '\n';
+  parseResourceLedgerEvents(text);
+  withLedgerLock(path, () => appendFileSync(path, text, { encoding: 'utf8', flag: 'a' }));
 }
 
 /** ALLOCATION-BUDGET — read the ledger, build alloc rows from it, validate and append them, all under one ledger lock

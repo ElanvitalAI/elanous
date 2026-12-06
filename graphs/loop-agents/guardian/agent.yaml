@@ -85,6 +85,8 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   sub_tick_budget_sec: 60   # GUARDIAN-V4: one sub's tick is bounded by this — past it only that sub is marked failed (the body and the others go on)
   sub_retry_max: 1   # GUARDIAN-V4: a sub that threw / ran out of budget is retried this many times in the same tick, then it is an incident
   sub_detached: 0   # GUARDIAN-V4: 1 = the due subs leave the pulse as children (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
+  pulse_budget_sec: 240   # GUARDIAN-PULSE-BUDGET: past this no further sub or brain turn starts this pulse (deferred → due next pulse) · the trigger node kills at 600 s (graphs/triggers/recipes.yaml guardian-pulse) — 240 + one running sub + two brain turns (brain_timeout_sec) stays under it
+  secret_scan_every_min: 30   # GUARDIAN-PULSE-BUDGET: the exposure scan (24 h of logs.db · 61 s under load on 12-06) runs at most this often · between runs the last result is read
   # ── 연료관 · 열쇠지기 ──
   fuel_pace_min_window_min: 15   # minimum observation window for credit spend trend
   fuel_pace_trend_multiple: 2   # spend/hour limit relative to daily budget / 24
@@ -386,6 +388,7 @@ supervises:
   - { graph: gh-mirror, kpis: [subs_kpi_breached] }                  # 연료(fuel) · GitHub 예산 · 미러
   - { graph: codex-mirror, kpis: [subs_kpi_breached] }               # 연료(fuel) · HOSTS-FROM-REGISTRY-TAGS — codex 접근 토큰 미러(대상 = 원장 태그 role:codex-mirror · 고정 목록 없음)
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
+  - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
   # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──
@@ -412,10 +415,12 @@ supervises:
   - { graph: kpi-capacity-autoscale, kpis: [lands_per_hour_deficit] }   # 용량 조절기 · KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25) — 목표 → 측정 → 지렛대(FAST·스팟·주인 사건) → 다음 시간 결과 · 정책 밖 = 카드
   - { graph: guardian-spot-stepdown, kpis: [host_load_per_cpu] }   # 임대관(lease) · 승인된 단계 축소 — KPI 관문 하나씩(착지/h · 게이트 대기 · 로컬 여유) · 정지만(삭제 없음)
   - { graph: guardian-spot-status, kpis: [host_load_per_cpu] }     # 임대관(lease) · 스팟 상시 의무 — 30분 상황(스팟 수 · $/h · 월말 페이스 · 시간당 착지)
+  - { graph: resource-ledger-compact, kpis: [host_load_per_cpu] }   # 임대관(lease) · RESOURCE-LEDGER-COMPACT — 닫힌 지 오래된 할당 행 → 보관 조각 (원장 전체 읽기 락 대기 해소)
   - { graph: vm-roster, kpis: [host_load_per_cpu] }               # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
   - { graph: world-sweep, kpis: [unnormalized_cases] }               # 세계 원장 스윕
   - { graph: host-liveness-absent, kpis: [unnormalized_cases] }      # HOST-LIVENESS-ONE-PROBE · 단일 생존 탐침(world-sweep) 부재 감시
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
+  - { graph: brain-supply, file: ops/brain-supply.yaml, kpis: [unnormalized_cases] }   # BODY-SIGNIN-PROBE (12-06) · 몸별 로그인 사실(claude·agy·codex·grok × 호스트) → 두뇌 문 · 한 번도 등록 안 돼 원격 호스트 사실 0
   # ── HQ-STANDBY-READINESS-GRAPH (대표 12-01 08:4x «본부 이사 점검 태세») — 대기 본부 준비도 ⊕ 주간 전환 연습 (each graph names loop:guardian@1 back) ──
   - { graph: hq-standby, kpis: [subs_kpi_breached] }                 # 대기 본부 준비도 6칸 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv

@@ -11,8 +11,10 @@
 //                               tool list (initialize → tools/list) before answering session/new · session/resume
 //   FAKE_ACP_LLM_MCP_DROP=<n>   claude flavor: the first n session opens skip that read — as Claude Code does when our bridge
 //                               misses its ~1 s connect bound — and the session's tool calls fail «No such tool available»
+//   FAKE_ACP_LLM_REJECT_MCP=1   session/new|resume|load rejects non-empty mcpServers (-32602 mcpServers not supported)
+//   FAKE_ACP_LLM_MCP_FAIL=<http-read|http-write|stdio-read|stdio-write>  inject read/write failure on the MCP transport during tools/call
 // PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
-// MARK:attach (echo the prompt block kinds), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
+// MARK:attach (echo the prompt block kinds), MARK:late-cancel (late chunk after cancel), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,7 +30,7 @@ const fail = (id: unknown, code: number, message: string): void => out({ jsonrpc
 
 let sessionSeq = 0;
 type McpEntry = { type?: string; name: string; url?: string; headers?: Array<{ name: string; value: string }>; command?: string; args?: string[]; env?: Array<{ name: string; value: string }> };
-type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; forkedFrom?: string; noMcp?: boolean };
+type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; cancel?: () => void; forkedFrom?: string; noMcp?: boolean };
 const sessions = new Map<string, FakeSession>();
 const persist = (sid: string, s: FakeSession): void => { if (STATE) writeFileSync(join(STATE, `session-${sid}.json`), JSON.stringify({ history: s.history, goal: s.goal ?? null })); };
 const restore = (sid: string): { history: string[]; goal: string | null } | null => {
@@ -110,6 +112,40 @@ async function mcpTool(sid: string, s: FakeSession, name: string, args: Record<s
   await mcpRequest(entry, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' } });
   const listed = await mcpRequest(entry, 'tools/list', {}) as { result?: { tools?: Array<{ name: string }> } };
   if (!listed.result?.tools?.some((t) => t.name === name)) return `NO TOOL ${name}`;
+  const failMode = process.env.FAKE_ACP_LLM_MCP_FAIL;
+  if (failMode === 'http-read' && entry.url) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json', ...(Object.fromEntries((entry.headers ?? []).map((h) => [h.name, h.value]))) };
+    const bad = await fetch(entry.url, { method: 'POST', headers, body: '{"jsonrpc":"2.0",truncated' });
+    const parsed = await bad.json() as { error?: { code?: number; message?: string } };
+    throw new Error(`http transport read failed: ${parsed.error?.code ?? bad.status} ${parsed.error?.message ?? ''}`);
+  }
+  if (failMode === 'http-write' && entry.url) {
+    const ac = new AbortController();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json', ...(Object.fromEntries((entry.headers ?? []).map((h) => [h.name, h.value]))) };
+    setTimeout(() => ac.abort(new Error('http socket write abort')), 20);
+    await fetch(entry.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }), signal: ac.signal });
+    throw new Error('http transport write failed: unexpected completion');
+  }
+  if (failMode === 'stdio-read' && !entry.url) {
+    const key = `${entry.command} ${(entry.args ?? []).join(' ')} ${JSON.stringify(entry.env)}`;
+    const c = stdioClients.get(key)!;
+    const errLine = await new Promise<{ error?: { code?: number; message?: string } }>((resolve) => {
+      const onData = (d: Buffer): void => {
+        const line = d.toString('utf8').split('\n').find((l) => l.includes('-32700'));
+        if (line) { c.child.stdout.off('data', onData); resolve(JSON.parse(line) as { error?: { code?: number; message?: string } }); }
+      };
+      c.child.stdout.on('data', onData);
+      c.child.stdin.write('{"jsonrpc":"2.0",broken\n');
+    });
+    throw new Error(`stdio transport read failed: ${errLine.error?.code} ${errLine.error?.message}`);
+  }
+  if (failMode === 'stdio-write' && !entry.url) {
+    const key = `${entry.command} ${(entry.args ?? []).join(' ')} ${JSON.stringify(entry.env)}`;
+    const c = stdioClients.get(key)!;
+    c.child.stdin.destroy();
+    const ok = c.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++c.seq, method: 'tools/call', params: { name, arguments: args } })}\n`);
+    throw new Error(`stdio transport write failed: writable=${ok}`);
+  }
   const r = await mcpRequest(entry, 'tools/call', { name, arguments: args }) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
   upd(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...label });
   return `${r.result?.isError ? 'ERR:' : ''}${r.result?.content?.map((c) => c.text).join('') ?? ''}`;
@@ -123,10 +159,15 @@ const ask = (method: string, params: unknown): Promise<unknown> => new Promise((
 });
 const USAGE = { inputTokens: 21654, outputTokens: 29, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 27, totalTokens: 21683 };
 const end = (id: unknown, stopReason = 'end_turn'): void => answer(id, { stopReason, usage: USAGE });
+let lateFor: string | null = null;
+/** MARK:late-cancel bookkeeping the test reads (FAKE_ACP_LLM_STATE): proves cancel arrived and the late chunk was sent. */
+const mark = (name: string): void => { if (STATE) writeFileSync(join(STATE, name), String(Date.now())); };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Record<string, unknown>> }): Promise<void> {
   const sid = params.sessionId;
+  // The late chunk of a cancelled MARK:late-cancel turn lands while the NEXT prompt is in flight (worst case for a leak).
+  if (lateFor) { text(lateFor, 'LATE-LEAK'); mark('late-sent'); lateFor = null; }
   const s = sessions.get(sid)!;
   if (s.how === 'forked-unresumed') return fail(id, -32603, 'Internal error');
   s.prompts++;
@@ -143,6 +184,16 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
   }
   if (text0.includes('MARK:goal')) { text(sid, `goal=${s.goal ?? 'none'}`); return end(id); }
   if (text0.includes('MARK:effort')) { text(sid, `effort=${s.effort ?? 'none'}`); return end(id); }
+  // MARK:late-cancel (agy 1.5.25 · mshq test universe 12-06): a cancelled turn ends `cancelled`, then agy still sends a chunk
+  // for that session («session update … with no pending turn — dropping»). The next call must not see it.
+  if (text0.includes('MARK:late-cancel')) {
+    text(sid, 'partial ');
+    const cancelled = await new Promise<boolean>((resolve) => { s.cancel = () => resolve(true); setTimeout(() => resolve(false), 3_000); });
+    delete s.cancel;
+    if (cancelled) { mark('cancel-received'); lateFor = sid; }
+    end(id, 'cancelled');
+    return;
+  }
   if (text0.includes('MARK:steer')) {
     const steered = await new Promise<string | null>((resolve) => { s.steer = resolve; setTimeout(() => resolve(null), 3_000); });
     delete s.steer;
@@ -154,10 +205,15 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     return end(id);
   }
   if (text0.includes('MARK:mcp')) {
-    const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });
-    const time = await mcpTool(sid, s, 'get_time', { city: 'Seoul' });
-    text(sid, `Seoul: ${weather} · ${time}`);
-    return end(id);
+    try {
+      const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });
+      const time = await mcpTool(sid, s, 'get_time', { city: 'Seoul' });
+      text(sid, `Seoul: ${weather} · ${time}`);
+      return end(id);
+    } catch (err) {
+      upd(sid, { sessionUpdate: 'tool_call_update', toolCallId: `call_err_${s.prompts}`, status: 'failed', rawOutput: String((err as Error).message) });
+      return fail(id, -32603, (err as Error).message);
+    }
   }
   if (body.includes('MARK:stream')) {
     for (const piece of ['one ', 'two ', 'three']) text(sid, piece);
@@ -261,6 +317,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         if (process.env.FAKE_ACP_LLM_AUTH === '1') { fail(m.id, -32000, 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}'); break; }
         const sessionId = `fake-session-${process.pid}-${++sessionSeq}`;
         const mcp = (m.params?.mcpServers ?? []) as McpEntry[];
+        if (process.env.FAKE_ACP_LLM_REJECT_MCP === '1' && mcp.length > 0) { fail(m.id, -32602, 'mcpServers not supported'); break; }
         const id = m.id;
         void attachMcp(mcp).then((attached) => {
         sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? {} : { noMcp: true }) });
@@ -333,7 +390,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         break;
       }
       case 'session/prompt': void prompt(m.id, m.params as never); break;
-      case 'session/cancel': break;
+      case 'session/cancel': sessions.get(String(m.params?.sessionId))?.cancel?.(); break;
       default: if (m.id !== undefined) fail(m.id, -32601, `Method not found: ${m.method}`);
     }
   }

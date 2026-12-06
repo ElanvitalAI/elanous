@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/MISSION-BODY-SWAP": {
+      "expect": "green",
+      "reason": "A handshake failure retries the same mission on codex and records both attempts and one swap event.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

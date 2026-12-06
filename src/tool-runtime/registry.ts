@@ -228,6 +228,42 @@ export interface ToolDoorCall {
   readonly signal?: AbortSignal;
   /** Names the table does not hold (session runtime · message tools · plugins). Absent → `{ error }` value. */
   readonly fallback?: () => Promise<unknown>;
+  /** ONE-TOOL-DISPATCH (§2-4) — listed in the unknown-tool answer when no fallback exists (what the model may call). */
+  readonly exposedToolNames?: readonly string[];
+}
+
+/** The ONE unknown-tool answer (REPL · skills · continuation alike). A value, never a throw. */
+export function unknownToolError(name: string, scope: string, exposed: readonly string[] = []): { error: string; code: 'UNKNOWN_TOOL'; tool: string } {
+  const list = exposed.length > 0 ? ` — exposed tools: ${exposed.slice(0, 40).join(', ')}${exposed.length > 40 ? ', …' : ''}.` : '.';
+  return { error: `Tool '${name}' not available in ${scope}${list}`, code: 'UNKNOWN_TOOL', tool: name };
+}
+
+/** Is `name` reachable outside a surface table: the native catalog (aliases included) or a registered ToolRuntime. */
+export function isRegistryKnownTool(name: string): boolean {
+  return findNativeTool(name) !== undefined || getToolRuntime(name) !== undefined;
+}
+
+/**
+ * ONE-TOOL-DISPATCH — the session-runtime fallback's registry hooks for a surface (was `getToolRuntime: () => undefined`
+ * in the Next TUI REPL and the continuation runner): a registered catalog-less ToolRuntime runs through
+ * `dispatchToolByName`, the same function (guardian · audit · verifier — once per call) every other surface uses.
+ */
+export function registryRuntimeDeps(surface: ToolSurface, signal?: () => AbortSignal | undefined): {
+  getToolRuntime: (name: string) => ToolRuntime<Record<string, unknown>, ToolRunResult> | undefined;
+  dispatchToolRuntime: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+} {
+  return {
+    // A native-catalog tool keeps the session runtime's own native path (it carries this surface's session id, host tool
+    // catalog and approvers — a global runtime cannot); only catalog-less runtimes (MCP proxies · plugins · late
+    // registrations) resolve here, so the same name reaches the same handler from every surface.
+    getToolRuntime: (name) => (findNativeTool(name) === undefined
+      ? getToolRuntime(name) as ToolRuntime<Record<string, unknown>, ToolRunResult> | undefined
+      : undefined),
+    dispatchToolRuntime: async (name, args) => {
+      const live = signal?.();
+      return dispatchToolByName(name, args, { surface, ...(live ? { signal: live } : {}) });
+    },
+  };
 }
 
 /** Dispatch one call of a surface-owned tool table through the registry door (audit line first, fail-open). */
@@ -237,7 +273,7 @@ export async function dispatchThroughToolDoor(call: ToolDoorCall): Promise<unkno
   try {
     debug.log('tool-runtime.dispatch', 'invoked', { tool: call.name, requested: call.name, surface: call.surface, scope: call.scope, route });
   } catch { /* fail-open */ }
-  if (route === 'missing') return { error: `No tool '${call.name}' in ${call.scope}` };
+  if (route === 'missing') return unknownToolError(call.name, call.scope, call.exposedToolNames ?? [...call.table.keys()]);
   return doorAudit.run({ name: call.name, consumed: false }, () =>
     handler ? handler(call.args, call.signal) : call.fallback!());
 }

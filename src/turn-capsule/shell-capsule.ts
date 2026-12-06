@@ -18,6 +18,7 @@
  */
 import { seatFromEnv } from '../acp/turn-budget.js';
 import { judgeStop } from '../agent/stop-door.js';
+import { recordStop, stopTargetId } from '../agent/stop-request.js';
 import type { StopOutcome } from '../agent/stop-door.js';
 import { globalTaskNotificationQueue, TASK_NOTIFICATION_OUTPUT_CAP, type TaskNotificationQueue } from '../agent/task-notification.js';
 import { redactSecretText } from '../debug/log.js';
@@ -98,13 +99,19 @@ export function stopDetachedShellCapsule(capsuleId: string, requester?: string):
 }
 
 /** STOP-DOOR-ONE — same verdict shape as the other three doors; `stopDetachedShellCapsule` stays the boolean alias. */
-export function stopDetachedShellCapsuleOutcome(capsuleId: string, requester = sink?.sessionId): StopOutcome {
+export function stopDetachedShellCapsuleOutcome(capsuleId: string, requester = sink?.sessionId,
+  opts: { readonly who?: string; readonly ledger?: boolean; readonly reason?: string } = {}): StopOutcome {
   const record = detached.get(capsuleId);
   const verdict = judgeStop({
     kind: 'capsule', id: capsuleId, exists: record !== undefined, ended: record?.stop.signal.aborted ?? false,
     owner: record?.ownerSessionId, requester,
   });
   if (verdict.stopped) record?.stop.abort();
+  // ONE-STOP-DOOR — one ledger row per request (requestStop records its own when it calls this door).
+  if (opts.ledger !== false) {
+    recordStop({ who: opts.who ?? `capsule-door:${requester ?? 'unknown'}`, reason: opts.reason ?? 'stop capsule',
+      target: { kind: 'capsule', id: capsuleId, target: capsuleId ? stopTargetId('capsule', capsuleId) : '(empty)' } }, verdict);
+  }
   return verdict;
 }
 

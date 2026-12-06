@@ -176,3 +176,7 @@ export function useDaemon(): DaemonContextValue {
   if (!ctx) throw new Error('useDaemon must be used inside <DaemonProvider>');
   return ctx;
 }
+
+export function useOptionalDaemon(): DaemonContextValue | null {
+  return useContext(DaemonContext);
+}

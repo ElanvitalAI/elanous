@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ELAN-STAGE-EFFECTS": {
+      "expect": "green",
+      "reason": "Replaying the KD demo organ run (170 organ-event@1 lines) through the real stage policy and reducer: every effect names a real line of a grammar type; bloom, crown, joins, assign chips, ask/reply, the red decision card, the send-back shake, two check sweeps, beams, shelf cards, done rings and the collapse each fire on their own events; lines outside the grammar and a quiet stretch draw nothing; every kind switched off in the YAML draws nothing while the tiles and the shelf end the same.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

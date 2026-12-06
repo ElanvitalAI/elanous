@@ -52,6 +52,10 @@ describe('hand failure classes', () => {
     expect(classifyHandFailure(new Error('RESOURCE_EXHAUSTED: quota will reset after 30s'), now))
       .toEqual({ class: 'usage_limit', message: 'RESOURCE_EXHAUSTED: quota will reset after 30s', resetAt: '2026-12-01T00:00:30.000Z' });
     expect(classifyHandFailure(new Error('429 Too Many Requests'), now)).toEqual({ class: 'usage_limit', message: '429 Too Many Requests' });
+    // Live 12-05 13:00Z (claude-agent-acp): the weekly wall as JSON-RPC -32603 — usage_limit, not protocol.
+    const wall = { code: -32603, message: "Internal error: You've hit your weekly limit · resets Dec 9 at 11am (Asia/Seoul)" };
+    expect(classifyHandFailure(wall, now).class).toBe('usage_limit');
+    expect(classifyHandFailure({ code: -32603, message: 'Internal error' }, now).class).toBe('protocol');
   });
   test('auth · timeout · protocol · crash', () => {
     expect(classifyHandFailure({ code: -32000, message: 'Authentication required' }).class).toBe('auth');

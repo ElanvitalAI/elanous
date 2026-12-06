@@ -97,6 +97,13 @@ cards:
 write:
   role: review                              # the authoring door's role (src/kit/authoring-llm · same as the goal author)
   brief_lines_max: 4
+  # FLEET-WRITE-PER-TICK (12-06): 71 routed goals × one unbounded brain turn each, in series, outran the 600 s write recipe every tick
+  # since 12-05 21:04Z — nothing reached place. Per tick: per_tick goals (P0 first = board.goals_per_tick_max), concurrency brain
+  # turns at a time, each past brain_timeout_sec = the template brief. 24 ÷ 6 waves × 60 s = 240 s < the 600 s recipe bound; the
+  # ledger is saved after every wave and the rest waits for the next tick.
+  per_tick: 24
+  concurrency: 6
+  brain_timeout_sec: 60
   instruction: >-
     Rewrite this release-board cell as a concrete task statement for a coding agent, in English, 2 to 4 lines.
     Say what must be true when it is done. No steps, no commands, no markdown.
@@ -130,7 +137,7 @@ placement:
   purpose: ta-launch                        # resource-facts route purpose (role hand) — no host names here
   batch_goals_max: 6
   retry_max: 3                              # a batch refused (no slots) is placed again, on the next host, up to this many times
-  # the llm-accounts route picks the pin. SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도»): on a host whose resource fact
+  # the llm-accounts route picks the pin (FLEET-CAPSULE-MIX: `provider` = the codex pin when the mix draws codex or nothing else fits). SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도»): on a host whose resource fact
   # says `preemptible` (the guardian's spot row — never a host name) no codex login is pinned or copied; the same route is asked for
   # `preemptible.provider` (llm/roles.yaml hand-hard filtered to OpenRouter: GLM · gemini) and the capsule's brain rides these two env
   # names (kept by elan-workdir.yaml env.keep). The OpenRouter key reaches the host only as an `eln secret lease` (guardian onboard).
@@ -139,19 +146,41 @@ placement:
     env: ELANOUS_CODEX_ACCOUNT
     use: implement
     provider: openai-codex
-    preemptible: { provider: openrouter, provider_env: ELANOUS_LLM_PROVIDER, model_env: ELANOUS_LLM_MODEL }
+    # HQ-ACP-RELAY (대표 12-06 13:0x·13:1x · WORKER-UNIFY §20): `acp-hq-relay` = the capsule thinks with a session HQ holds (mix.yaml
+    # hq_relay order: claude → codex → agy → grok) and runs its tools here; `fallback_provider` is the brain a refused / failed relayed
+    # turn goes to (the pick above). No relay running on HQ (no <state>/brain-relay/url) = the fallback pin alone, as before.
+    preemptible: { provider: acp-hq-relay, fallback_provider: openrouter, provider_env: ELANOUS_LLM_PROVIDER, model_env: ELANOUS_LLM_MODEL }
+    # FLEET-CAPSULE-MIX (대표 12-06 12:4x «GLM 으로도 구현 많이» ⊕ 13:2x «비율은 루브릭 하나»): a permanent host's capsule brain is no
+    # longer codex by default — each batch draws the payer from the mix.yaml row below (base share × the pace rubric: an idle window
+    # goes up, a hot / at-cap one goes down or out) among `payers`. codex = the account pin (env above) · zai = the GLM plan through
+    # the brain env (provider_env ⊕ model_env · the llm-accounts route picks the model and judges the window) — only where the host's
+    # brain door says that brain can think (a host without the key is held there after its first auth failure · no key is copied).
+    # Nothing picked → the codex pin. Spot hosts keep `preemptible` (the HQ relay brain · OpenRouter by secret lease as its fallback). Review / authoring never come here.
+    mix: { use: hand-medium, payers: [openai-codex, zai], provider_env: ELANOUS_LLM_PROVIDER, model_env: ELANOUS_LLM_MODEL, brain_role: hand-medium }
   remote_repo: '~/fleet-repo'               # fleet checkout outside the HQ work tree (HINTS 01:5x — the HQ heavy-typecheck refusal)
   # a host without the checkout gets one on its first launch: a worktree of its HQ bare repo (the `eln hq seat` layout ·
   # resource-facts DEFAULT_HQ_REPO_SEGMENTS) when it has one, else a clone of repo_url (12-04 a hand host had no ~/fleet-repo —
   # every launch there died «cd: no such file or directory» and ended the placement).
   repo_url: https://github.com/joosung80/elanous-agent.git
   place_budget_sec: 600                     # a failed launch moves to the next host; no new host is started past this
+  # FLEET-GATE-ROOM (12-06 12:5x: msb1 at load 37–42 on 32 cores with fleet batches — pregate's full-scan ratchet overran its 5 s/30 s
+  # bound and went RED twice on #42935). A free host at/above this 1-min load per core takes no new batch; overflow waits for spot.
+  host_load_per_cpu_max: 0.8
   remote_work: '~/fleet-work'
   ssh_argv: [ssh, -n, -o, ConnectTimeout=15, -o, BatchMode=yes]
   scp_argv: [scp, -q, -o, ConnectTimeout=15, -o, BatchMode=yes]
   launch_timeout_sec: 300
   spawn_max_buffer_bytes: 268435456 # large board/batch output; avoid spawnSync ENOBUFS
   read_timeout_sec: 60
+  # FLEET-SPOT-IDLE-LOST-BATCH (12-06 18:3x: three batches on spots the guardian had already reclaimed — one since 12-04 — stayed
+  # `placed`, their 18 goals never came back and every harvest spent an ssh timeout on each). A placed batch older than this whose
+  # host is no longer in the placement purpose is lost: its goals are placed again (no attempt) and the host is not read again.
+  lost_after_min: 180
+  # FLEET-BATCH-LIVENESS (12-07 00:0x: msb1 batch 6122 had no batch process yet stayed placed · spot jzey 6125 never answered — both
+  # waited for lost_after_min): liveness, not age — a host with no batch process and no output = died now (goals placed again, no
+  # attempt) · a host whose ssh fails this many harvest ticks in a row (≈ 10 min each) = lost now. lost_after_min stays for a host
+  # that left placement and is never read.
+  unreachable_ticks: 2
 
 # ── ship (a preemptible capsule's branch → HQ push ⊕ draft PR) ──────────────────────────────────────────────────────
 # SPOT-SHIP-VIA-HQ (12-04 live: spot capsule spot-aws-…-imux · batch fc-202612041328-1spot passed implement · gate · judge on the
@@ -182,7 +211,12 @@ ship:
   labels: ['elanous:keep']
   title_prefix: 'fleet:'
   retry_max: 3                              # a fetch / push / PR failure is tried again on the next ticks, then carded
-  timeout_sec: 300
+  # FLEET-SPOT-IDLE-LOST-BATCH (12-06 09:15Z: four ships in one harvest, one push «exit null» after 300 s → the harvest node hit its
+  # 600 s recipe bound before its one ledger save — three spot batches stayed `placed` and the conductor lock stayed 30 min, so the
+  # four idle spots got nothing). Each git step ≤ timeout_sec · no new ship starts past budget_sec of the harvest node (the rest ship
+  # next tick) · the ledger is saved before the first ship and after each one.
+  timeout_sec: 120
+  budget_sec: 240
 
 # ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
 # class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ
@@ -200,14 +234,54 @@ autopsy:
     #   ungrounded = goal elaboration found PR-only paths against main — a repair now starts on the PR head (#42710). Retried.
     #   goal-conflict = goal elaboration found the goal text contradicting itself (land-repair template vs the capsule repair note
     #              — fixed below). Retried with the goal rewritten.
+    # FLEET-SALVAGE-TO-REPAIR: the child's own verdict «needs-decompose» (CHILD_RESULT … needs-decompose · 12-06 3 h: 19 of 78 runs
+    # ended `aborted` with that verdict and were retried with the same text) — a person's card when the words reach the summary,
+    # never the same goal again. Before `aborted`.
+    - { class: child-needs-decompose, match: '(?i)CHILD_RESULT \S+ pr=none\b.*needs-decompose|needs-decompose:', action: human }
     - { class: aborted, match: '(?i)terminal aborted', action: retry }
     - { class: ungrounded, match: 'goal-elaboration-ungrounded-path', action: retry }
     - { class: goal-conflict, match: 'goal-elaboration-(fixed-layer|scope)-conflict', action: retry }
     #   no-commit = a repair capsule ended with the PR branch where it started (12-04 minih batch 614 · 6/6: Codex owner mirror
     #              missing-file #42745 · PWA gate EACCES on a stale sealed deps store #42752). Host faults, both fixed — retried.
     - { class: no-commit, match: 'repair: no commit reached', action: retry }
+    # FLEET-UNCLASSIFIED-RECLASSIFY (12-06 대표 «스팟에 개발 미션을 왜 안 주나»: 138 of 160 carded goals were «unclassified» — machine
+    # failures no class named, so the default sent each to a person and nobody ever placed them again). Read from the 138 summaries:
+    #   repair-target-gone   = the PR the repair names is already MERGED / CLOSED (20) — nothing to do: dropped, never a card.
+    #   repair-pr-unreadable = the capsule could not read the PR or its head (13, a gh / fetch blip) — retried.
+    #   salvaged-draft       = the capsule ran out of time but salvaged its work to a draft PR — now its repair goal (below).
+    #   goal-timeout         = the capsule's goal timeout (≈40) — retried (attempts still bound it).
+    #   graph-error          = the child graph ended on a non-terminal stage error / «graph error» reply — retried.
+    #   parked               = the child graph parked with no named cause — retried.
+    #   gate-failed          = the child's own gate failed after its rework rounds — a person's card (after `blocked`), now named.
+    #   salvage-push-failed  = the timeout salvage could not push — retried.
+    #   hq-unknown           = the HQ write guard could not tell the HQ generation — retried.
+    #   needs-decompose      = the decompose graph asked for a person (13) — a real card, now named.
+    - { class: repair-target-gone, match: 'repair target #\d+ is (MERGED|CLOSED)', action: next }
+    - { class: repair-pr-unreadable, match: 'repair target #\d+: the PR could not be read|repair: the head of \S+ could not be read', action: retry }
+    - { class: needs-decompose, match: 'decompose \S+: needs a person', action: human }
+    # FLEET-SALVAGE-TO-REPAIR (12-06 23:2x 대표 «공급도 무한하게 · 플릿 연합»): 17 salvaged drafts sat carded to a person and nobody
+    # continued them (3 h funnel: 8 of 78 capsule runs ended this way). `repair` = the first group is the PR the work now lives on →
+    # a `LAND-REPAIR-<pr>` goal on that PR (the repair template · a non-preemptible hand host) → pregate → ready → the train.
+    - { class: salvaged-draft, match: 'pull/(\d+) \(draft · capsule/', action: repair }
+    - { class: goal-timeout, match: 'stopped: (goal timeout: )?over \d+ min', action: retry }
+    - { class: graph-error, match: 'stage error is not a terminal of the graph|last reply: graph error', action: retry }
+    - { class: parked, match: 'terminal parked \(failed\)', action: retry }
+    - { class: salvage-push-failed, match: 'salvage push failed', action: retry }
+    - { class: hq-unknown, match: '본부는 unknown gen unknown', action: retry }
     - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
+    - { class: gate-failed, match: 'terminal gate-failed \(failed\)', action: human }
   default_action: human
+  # FLEET-UNCLASSIFIED-RECLASSIFY: carded goals the current classes send back per tick (route node · P0 first). A `retry` class with
+  # attempts left = routed again · a `next` class = dropped · a person's class over an «unclassified» row = the row named, still carded.
+  recard_per_tick: 24
+  # FLEET-DECOMPOSE-FLEET-FAILURES (12-06 23:5x: 163 carded · 47 goal-timeout ⊕ 20 graph-error ⊕ 9 no-commit ⊕ 8 aborted «retries
+  # spent» — cards nobody took · «카드는 돈/보안/대표 원문일 때만»): every placement carries the goal's fleet-wide attempts to the host's
+  # goal-decompose size node (fleet-decompose.yaml big_at.past_failures); a goal of these classes whose retries are spent gets ONE more
+  # placement, where that count makes the host split it into sub-cells before launch. Then a card.
+  split_when_spent: [goal-timeout, graph-error, no-commit, aborted, parked, ungrounded]
+  # … and these classes take that split placement at once (the child itself said the cell is too big) — the placement then carries
+  # at least placement.retry_max as the fleet failures, so the host's size node routes it to decompose
+  split_now: [child-needs-decompose]
 
 # ── infra failure (a host fault is not a goal fault) ────────────────────────────────────────────────────────────────
 # FLEET-INFRA-FAILURE-NO-ATTEMPT (12-05: 157 goals carded · 72 «No space left on device» · 11 «child-harness spawn: Command
@@ -218,12 +292,18 @@ autopsy:
 # Checked before the autopsy classes. `bun src/kit/fleet-conductor/graph-nodes.ts revive-infra` = the one-shot revive of carded
 # goals already dead this way (back to routed, attempts restored to 0).
 infra_failure:
+  # Legacy per-try summary, split on the recorded " · " separator before matching.
+  legacy_try_segment: '^[^\s:]+-\d+:\s+(?<reason>[\s\S]+)$'
   patterns:
     - '(?i)no space left on device'
     - '\bENOSPC\b'
     - 'child-harness spawn: Command failed: git '
+    - '(?i)review fallback: GLM review is prohibited'
+    - '(?i)git worktree (add|base sync) failed'
+    - '(?i)salvage push failed:[^\n]*git status --porcelain'
     - '(?i)ssh: connect to host \S+ port \d+: (operation timed out|connection timed out|connection refused|no route to host)'
     - '(?i)ssh: could not resolve hostname'
+    - '본부는 unknown gen unknown'          # FLEET-DECOMPOSE-FLEET-FAILURES: the HQ write guard could not read the HQ generation — a host fact (12 cards «hq-unknown · retries spent»)
   host_cooldown_min: 60
   requeue_max: 6
 
@@ -254,6 +334,22 @@ notify:
 # ── concurrency ─────────────────────────────────────────────────────────────────────────────────────────────────────
 lock:
   stale_min: 30                             # a conductor lock older than this (or held by a dead pid) is taken over
+
+# ── yield (the owner's KPI) ─────────────────────────────────────────────────────────────────────────────────────────
+# FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 엘라누스 연방에 의해 돌아가게끔»): every report writes the implement funnel —
+# capsule runs harvested → PRs queued for pregate, over window_min (ratio) and short_window_min (PR count) ⊕ the top failure classes —
+# into the owner's agent home (liaison-map 구현-공급 · A = DSP · graphs/loop-agents/dsp/agent.yaml kpis fleet_*).
+yield:
+  window_min: 180
+  short_window_min: 30
+  exploration_share: 0.15
+  flip_margin: 0.05
+  no_reply_min: 40
+  max_silent_missions: 2
+  mission_deadline_min: 90
+  spot_mission_relay: false # Enable only with a deployed MISSION-ACP-RELAY-BRAIN capability on the worker.
+  home: dsp
+  file: fleet-yield.json
 
 # ── goal templates ({{…}} = cell fields · the write node fills {{brief}}) ──────────────────────────────────────────
 templates:

@@ -86,3 +86,25 @@ describe('the unit graph and the TS door', () => {
     } finally { delete process.env.ELANOUS_SUBAGENT_DEPTH; }
   });
 });
+
+test('remote dispatch carries the map parent universe in the shard envelope', async () => {
+  const stamp = { kind: 'test', headSha: 'fixture-head', baseSha: 'fixture-base', patchHash: null,
+    patchBytes: 0, configDirId: 'fixture-config', stateRootName: 'fixture-state' } as const;
+  const envelopes: unknown[] = [];
+  const result = await runMapReduce({
+    split: { items: ['shard'] },
+    run: { kind: 'agent', prompt: 'Check {shard}' },
+    ports: {
+      parentUniverse: async () => ({ stamp, patch: null }),
+      localCeiling: 0,
+      hosts: () => [{ name: 'fixture-worker', target: 'child-harness', online: true, freeSlots: 1 }],
+      runLocal: async () => { throw new Error('Expected remote dispatch'); },
+      runRemote: async (env) => {
+        envelopes.push(env.universe);
+        return { ok: true, output: 'done' };
+      },
+    },
+  });
+  expect(result.outcome).toBe('pass');
+  expect(envelopes).toEqual([stamp]);
+});

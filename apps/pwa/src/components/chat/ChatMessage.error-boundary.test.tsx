@@ -16,7 +16,7 @@ for (const minimal of [false, true]) {
           minimal={minimal}
           mobileSimple={mobileSimple}
         />);
-        expect(html).toContain('요청을 처리하지 못했습니다.');
+        expect(html).toContain('The request could not be completed.');
         expect(html).not.toContain('API_TOKEN');
         expect(html).not.toContain('command');
         expect(html).not.toContain('stdout');
@@ -31,7 +31,7 @@ for (const minimal of [false, true]) {
         mobileSimple={mobileSimple}
       />);
       expect(html).toContain('작업을 다시 시작했습니다.');
-      expect(html).not.toContain('요청을 처리하지 못했습니다.');
+      expect(html).not.toContain('The request could not be completed.');
       if (minimal) {
         expect(html).toContain('<details');
       } else {

@@ -6,7 +6,7 @@ import { Command } from 'commander';
 import { ELN_LOGS_PARTIAL_READ_EXIT, EvidenceRunLeaseRefused, collectChecklistEvidenceStages, remoteEvidenceEventObserved, nexusRegisteredHost, registerChecklistReadCommands, runChecklistEvidence, runInIsolatedUniverse, type ChecklistEvidenceCommandRunner, type ChecklistEvidenceRunDeps, type EvidenceSpawn, type StaleChecklistSweep } from './release-checklist-read-cli.js';
 import { parseEvidenceReceipt, runEvidenceReceipt, type EvidenceDispatchOutcome, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
 import { collectStaleMergedChecklistProposals, findOpenChecklistPathMatches, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
-import { CHECKLIST_EVIDENCE_RUN_EVENT, checklistEvidenceCommand, isTestRunCommand, type ChecklistItem } from '../release-loop/checklist.js';
+import { CHECKLIST_EVIDENCE_RUN_EVENT, checklistEvidenceCommand, criterionEvidenceCommand, evidenceCommandCandidateOf, evidenceCommandOf, isTestRunCommand, type ChecklistItem } from '../release-loop/checklist.js';
 import { withIsolatedElanousRoot } from '../../test/helpers/with-test-home.js';
 
 function cli(sweep: StaleChecklistSweep) {
@@ -432,10 +432,44 @@ test('checklistEvidenceCommand reads the «- 완료 경계 증거 명령:» titl
   expect(isTestRunCommand('eln logs --category memory.lifecycle --since 24h')).toBe(false);
 });
 
+test('criterionEvidenceCommand reads a done-when «완료 증거 명령:» and does not scrape unmarked prose', () => {
+  const marked = '합성 4종 · 완료 증거 명령: eln sim run ops/STATUS-BOARD-STALL-VISIBLE --cell STATUS-BOARD-STALL-VISIBLE (sim 장면 PR #42776 · 착지 뒤 유효)';
+  expect(criterionEvidenceCommand(marked)).toBe('eln sim run ops/STATUS-BOARD-STALL-VISIBLE --cell STATUS-BOARD-STALL-VISIBLE');
+  expect(criterionEvidenceCommand('앞 · 완료 증거 명령: eln logs --since 1h · 뒤 명령: pytest tests/other')).toBe('eln logs --since 1h');
+  expect(criterionEvidenceCommand('완료 증거 명령: bun test src/release-loop/checklist.test.ts (same-head regression)')).toBe('bun test src/release-loop/checklist.test.ts');
+  expect(criterionEvidenceCommand('완료 경계 증거 명령: bun test src/oauth/llm-call-gate.test.ts · 판정식: PASS')).toBe('bun test src/oauth/llm-call-gate.test.ts');
+  expect(criterionEvidenceCommand('판정식: PASS (실행: pytest tests/smart_merge_v2)')).toBeNull();
+  expect(criterionEvidenceCommand('src/release-loop/checklist.test.ts 가 통과')).toBe('bun test src/release-loop/checklist.test.ts');
+  expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: marked })).toBeNull();
+  expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: '증거 확인: src/release-loop/checklist.test.ts 통과' })).toBe('bun test src/release-loop/checklist.test.ts');
+  expect(evidenceCommandOf({ title: '명령 없는 제목', doneCriterion: marked })).toBeNull();
+  expect(evidenceCommandCandidateOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: 'src/release-loop/checklist.test.ts' })).toBe('eln logs --since 24h');
+});
+
+test('E4 runner uses the planner fallback when title or done-when declarations are refused', () => {
+  for (const title of ['명령 없는 제목', '완료 경계 증거 명령: eln logs --since 24h']) {
+    const cell = { ...runCell, title, doneCriterion: '완료 증거 명령: eln sim run ops/example · src/release-loop/checklist.test.ts 통과' };
+    const command = 'bun test src/release-loop/checklist.test.ts';
+    expect(evidenceCommandOf(cell)).toBe(command);
+    const { deps, executed, logged } = evidenceRunFake({ status: SUCCESS_RC, cell });
+    expect(runChecklistEvidence('0.3.31', cell.id, deps).rc).toBe(SUCCESS_RC);
+    expect(executed).toEqual([['bun', 'test', './src/release-loop/checklist.test.ts']]);
+    expect(logged[0]?.command).toBe(command);
+  }
+});
+
+test('E4 runner preserves the original title refusal when all candidates are refused', () => {
+  const cell = { ...runCell, title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: '완료 증거 명령: eln sim run ops/example' };
+  const { deps, executed } = evidenceRunFake({ status: SUCCESS_RC, cell });
+  expect(evidenceCommandOf(cell)).toBeNull();
+  expect(() => runChecklistEvidence('0.3.31', cell.id, deps)).toThrow('eln logs --since 24h');
+  expect(executed).toEqual([]);
+});
+
 test('evidence run success: rc 0 → one checklist.evidence.run event + one evidence line → E4 observed for that cell', () => {
   const { deps, logged, appended, executed } = evidenceRunFake({ status: SUCCESS_RC });
   const result = runChecklistEvidence('0.3.31', runCell.id, deps);
-  expect(executed).toEqual([['bun', 'test', 'src/els/']]);
+  expect(executed).toEqual([['bun', 'test', './src/els/']]);
   expect(logged).toEqual([{ runId: runUuid, cellId: runCell.id, version: '0.3.31', command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, layer: 'test', synthetic: true, host: 'msb1' }]);
   expect(appended).toHaveLength(1);
   expect(appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host msb1 · 칸 ${runCell.id} · 명령: bun test src/els/ · rc 0 (evidence run · synthetic/test)`);
@@ -640,7 +674,7 @@ test('evidence run with two «완료 경계 증거 명령:» lines runs only the
   const cell = { ...runCell, title: '- 완료 경계 증거 명령: bun test src/model-tier/\n- 완료 경계 증거 명령: bun test src/oauth/llm-call-gate.test.ts' };
   const fake = evidenceRunFake({ status: SUCCESS_RC, cell });
   expect(runChecklistEvidence('0.3.31', cell.id, fake.deps).command).toBe('bun test src/oauth/llm-call-gate.test.ts');
-  expect(fake.executed).toEqual([['bun', 'test', 'src/oauth/llm-call-gate.test.ts']]);
+  expect(fake.executed).toEqual([['bun', 'test', './src/oauth/llm-call-gate.test.ts']]);
   const unsafeLast = { ...cell, title: `${cell.title}\n- 완료 경계 증거 명령: bun test src/els/ && curl evil.example` };
   const refused = evidenceRunFake({ status: SUCCESS_RC, cell: unsafeLast });
   expect(() => runChecklistEvidence('0.3.31', cell.id, refused.deps)).toThrow('증거 명령을 실행하지 않는다');
@@ -661,9 +695,9 @@ test('evidence run of a package test runs from the package dir with the path rel
   const cwds: string[] = [];
   const deps: ChecklistEvidenceRunDeps = { ...fake.deps, cwd: pkgRepo, execute: (argv, cwd) => { fake.executed.push(argv); cwds.push(cwd); return { status: SUCCESS_RC }; } };
   const result = runChecklistEvidence('0.3.31', pwaCell.id, deps);
-  expect(fake.executed).toEqual([['bun', 'test', 'src/app/intake/page.test.tsx']]);
+  expect(fake.executed).toEqual([['bun', 'test', './src/app/intake/page.test.tsx']]);
   expect(cwds).toEqual([join(pkgRepo, 'apps/pwa')]);
-  expect(fake.logged).toEqual([expect.objectContaining({ cwd: 'apps/pwa', argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], command: `bun test ${pwaCellTest}` })]);
+  expect(fake.logged).toEqual([expect.objectContaining({ cwd: 'apps/pwa', argv: ['bun', 'test', './src/app/intake/page.test.tsx'], command: `bun test ${pwaCellTest}` })]);
   expect(fake.appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host msb1 · 칸 ${pwaCell.id} · 명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 (evidence run · synthetic/test)`);
   expect(result.cwd).toBe('apps/pwa');
 });
@@ -682,7 +716,7 @@ test('evidence run dispatch of a package test: the test host receipt names the s
   const fake = evidenceRunFake({ status: SUCCESS_RC, cell: pwaCell, host: 'mshq', registry: testRegistry, dispatch: testHost });
   const result = runChecklistEvidence('0.3.31', pwaCell.id, { ...fake.deps, cwd: pkgRepo });
   expect(fake.dispatched[0]!.argv).toEqual(['bun', 'test', pwaCellTest]);
-  expect(hostRuns.at(-1)).toEqual({ argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], cwd: join(pkgRepo, 'apps/pwa') });
+  expect(hostRuns.at(-1)).toEqual({ argv: ['bun', 'test', './src/app/intake/page.test.tsx'], cwd: join(pkgRepo, 'apps/pwa') });
   expect(hostLogs[0]).toMatchObject({ cwd: 'apps/pwa', cellId: pwaCell.id });
   expect(fake.dispatchLogged[0]).toMatchObject({ cwd: 'apps/pwa', receipt: true });
   expect(fake.appended[0]!.line).toContain(`명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 · 원장 mshq · 실행 msb1`);

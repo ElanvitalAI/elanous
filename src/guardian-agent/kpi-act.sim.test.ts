@@ -5,15 +5,16 @@
 //     the supervised graphs that write them when the registry has no row (the 12-03 root cause).
 // Every expectation is an independent literal (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from './body.js';
 import { runResidentPulse, type PulseDeps } from './pulse.js';
 import type { HostProbe } from './hosts.js';
-import { planReviewHostCaps, reviewHostBound, type ReviewHostCapsPolicy, type ReviewHostIn } from '../kit/review-host-caps/index.js';
+import { loadReviewHostCapsPolicy, parseReviewHostCapsPolicy, planReviewHostCaps, reviewHostBound, type ReviewHostCapsPolicy, type ReviewHostIn } from '../kit/review-host-caps/index.js';
 import { liveSetReviewHostCap } from '../kit/review-host-caps/live.js';
+import { liveStageSlotsPolicy } from '../kit/stage-slots/live.js';
 import { liveRegisterSupervised, liveSupervisedGraphs } from '../kit/supervised-graphs/index.js';
 import { lintAgentDir } from '../loop-agent/v3/agent-yaml.js';
 import { listedRow } from '../loop-agent/v3/listed.js';
@@ -101,6 +102,33 @@ describe('(a) review_slot_wait_p50 violation → per-host review cap rebalance',
     runResidentPulse(h.deps(at(20)));
     expect(h.raises).toEqual(['msb1 8→9', 'minim5 6→7']);
     expect(h.bus).toHaveLength(1);
+  });
+
+  test('shipped review-host-caps.yaml aligns with official review gate 1-8 and caps 18-core/128GiB mbp at 8', () => {
+    const reviewStage = liveStageSlotsPolicy().stages.review;
+    expect(reviewStage?.floor).toBe(1);
+    expect(reviewStage?.ceiling).toBe(8);
+    const real = loadReviewHostCapsPolicy();
+    expect(real.maxCap).toBeLessThanOrEqual(8);
+    expect(real.maxCap).toBe(8);
+    expect(real.maxCap).toBeLessThanOrEqual(reviewStage!.ceiling);
+    expect(reviewHostBound({ ncpu: 18, ramGiB: 128 }, real)).toBe(8);
+    const clamped = parseReviewHostCapsPolicy({
+      pool_caps_file: '/tmp/POOL-CAPS.json', sync_tool: '/tmp/caps-sync.py', sync_timeout_sec: 10, route_purpose: 'pregate',
+      bounds: { min_cap: 1, max_cap: 16, cores_per_slot: 2, ram_gib_per_slot: 8 },
+      step: 1, hosts_per_tick_max: 2, idle_load_per_cpu_max: 0.5, busy_load_per_cpu_min: 1.0,
+    }, { min: reviewStage!.floor, max: reviewStage!.ceiling });
+    expect(clamped.maxCap).toBe(8);
+    expect(reviewHostBound({ ncpu: 18, ramGiB: 128 }, clamped)).toBe(8);
+    const plan = planReviewHostCaps({ waitP50: 18, target: 2, hosts: [{ host: 'mbp', ncpu: 18, ramGiB: 128, load1: 1.8, cap: 8 }], policy: real });
+    expect(plan.raises).toEqual([]);
+    expect(plan.rows[0]?.status).toBe('at-bound');
+    const dir = mkdtempSync(join(tmpdir(), 'review-caps-gate-'));
+    const file = join(dir, 'POOL-CAPS.json');
+    writeFileSync(file, JSON.stringify({ review_cap: { mbp: 8 } }));
+    const blocked = liveSetReviewHostCap('mbp', 8, 9, { ...real, poolCapsFile: file }, { sync: () => ({ rc: 0, line: 'should not sync' }) });
+    expect(blocked.ok).toBe(false);
+    expect(JSON.parse(readFileSync(file, 'utf8')).review_cap).toEqual({ mbp: 8 });
   });
 });
 

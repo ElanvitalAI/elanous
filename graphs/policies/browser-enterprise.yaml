@@ -1,0 +1,3 @@
+version: 1
+default_decision: ask
+audit_file: browser-enterprise-audit.jsonl

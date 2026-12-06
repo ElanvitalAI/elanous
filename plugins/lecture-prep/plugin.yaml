@@ -1,0 +1,14 @@
+# Organ pack lecture-prep (ELAN-STAGE-LIVE-RUN · 대표 12-06 17:5x «지금 있는 엘란 연합으로 정식 제품 · 실제 미션»). One lecture in, one
+# checked teaching package out: course outline · lab sheet · slide draft · attendee notice — four department Elans on mixed brains
+# (codex · claude · agy), the captain checks that the date · length · headcount agree, the owner signs off on one card.
+# YAML only — no src/ edit per organ (ELAN-ORGAN-PLUGIN-PACK). Install: eln plugin add plugins/lecture-prep --yes
+# Run: eln elan organs --run lecture-prep --units <units.json> --folder <mission folder>   (units = [{id, role, goal, checks?}])
+# plugin.json is GENERATED (bun scripts/plugins/generate-plugin-json.ts --plugin-dir plugins/lecture-prep).
+apiVersion: elanous.dev/plugin/v2
+id: lecture-prep
+name: Lecture prep organ
+version: 0.1.0
+description: "One lecture in, one checked teaching package out — outline, lab sheet, slides and notice Elans, one consistency check, one sign-off"
+organ: graphs/loop-agents/_organs/lecture-prep/organ.yaml
+trust: builtin
+capabilities: [proc:elanous]

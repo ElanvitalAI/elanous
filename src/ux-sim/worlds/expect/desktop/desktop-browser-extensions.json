@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-EXTENSIONS": {
+      "expect": "green",
+      "reason": "The Elanous extension loads in the built-in browser with a per-permission report (works · Elanous does it · not available) and its side panel opens as a tab; folders, .crx packages and the Chrome Web Store page install extensions per profile; bad manifests and non-CRX files are refused; off/on/remove and restarts keep only enabled extensions.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

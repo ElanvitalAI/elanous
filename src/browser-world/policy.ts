@@ -46,7 +46,7 @@ export interface WorldPolicy {
   readonly promote: { readonly kinds: Readonly<Record<PromoteKind, Readonly<Record<string, unknown>>>>; readonly maxVisits: number };
   readonly cli: { readonly bin: string; readonly timeoutMs: number };
   readonly shell: { readonly timeoutMs: number; readonly outputChars: number };
-  readonly desktop: { readonly drawerHeightRatio: number; readonly drawerMinPx: number; readonly pageMinPx: number; readonly chatPrefix: string };
+  readonly desktop: { readonly timelineLimit: number; readonly timelinePreview: number; readonly thumbnailMaxPx: number; readonly screenshotMaxBytes: number; readonly drawerHeightRatio: number; readonly drawerMinPx: number; readonly pageMinPx: number; readonly chatPrefix: string };
   readonly verbs: readonly WorldVerb[];
 }
 
@@ -167,7 +167,12 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
     promote: { kinds, maxVisits: num(promote, 'max_visits', 'promote') },
     cli: { bin: str(cli, 'bin', 'cli'), timeoutMs: num(cli, 'timeout_ms', 'cli') },
     shell: { timeoutMs: num(shell, 'timeout_ms', 'shell'), outputChars: num(shell, 'output_chars', 'shell') },
-    desktop: { drawerHeightRatio: ratio as number, drawerMinPx: num(desktop, 'drawer_min_px', 'desktop'), pageMinPx: num(desktop, 'page_min_px', 'desktop'), chatPrefix: str(desktop, 'chat_prefix', 'desktop') },
+    desktop: {
+      timelineLimit: num(desktop, 'timeline_limit', 'desktop'),
+      timelinePreview: num(desktop, 'timeline_preview', 'desktop'),
+      thumbnailMaxPx: num(desktop, 'thumbnail_max_px', 'desktop'),
+      screenshotMaxBytes: num(desktop, 'screenshot_max_bytes', 'desktop'),
+      drawerHeightRatio: ratio as number, drawerMinPx: num(desktop, 'drawer_min_px', 'desktop'), pageMinPx: num(desktop, 'page_min_px', 'desktop'), chatPrefix: str(desktop, 'chat_prefix', 'desktop') },
     verbs,
   };
 }

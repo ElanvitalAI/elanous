@@ -314,12 +314,14 @@ export interface ReviewSignals {
  *  error, so it stayed half of the mix while the review stage waited 18 on 8 slots): per reviewer, its last `runs` results (the review
  *  stage ledger, oldest → newest) all failed and none was an overload → out until `blockMin` after the last. Then one run probes it
  *  again: a fourth failure keeps the streak and blocks it once more. Only the mix's own reviewer names count. */
-export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean }>,
+export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean; readonly refused?: boolean }>,
   streak: { readonly runs: number; readonly blockMin: number } | undefined, now: number): Partial<Record<Reviewer, string>> {
   const out: Partial<Record<Reviewer, string>> = {};
   if (!streak) return out;
   for (const r of REVIEWERS) {
-    const mine = results.filter((x) => x.reviewer === r).sort((a, b) => a.at - b.at).slice(-streak.runs);
+    // REVIEW-REFUSAL-NOT-REVIEWER: a refused PR (delta-base-invalid · waiver-needed) says nothing about the reviewer — neither a
+    // failure nor a success; it never enters the streak (12-06 16:2x: terra ⊕ claude-acp out 60 min on refusals alone).
+    const mine = results.filter((x) => x.reviewer === r && x.refused !== true).sort((a, b) => a.at - b.at).slice(-streak.runs);
     if (mine.length < streak.runs || !mine.every((x) => x.failed && !x.overload)) continue;
     const last = mine[mine.length - 1]!.at;
     if (now - last < streak.blockMin * 60_000) out[r] = `${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;

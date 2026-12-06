@@ -1,0 +1,222 @@
+// kit/compute-grant — the grant ledger (SQLite on the sharer's machine). 🔗 내부 문서 `COMPUTE-GRANT` §3
+//
+// Five tables: grants · share codes (seat tickets) · seats (one per redeeming install) · money ledger (hold → settle ⊕ release,
+// append-only, idempotent on (grant, job_ref, kind)) · nothing else. The provider key is never a column — only the
+// `eln secret` id it is read from at run time on this machine. Amounts are integer micro-USD.
+//
+// 세 얼굴: 관측 = `eln grant usage` (this store) ⊕ audit.jsonl / 판단 근거 = `admitRun` (one transaction: check + hold) /
+// 수복과 인계 = `revoke*` (refuses at once) · `settle` releases what a run did not use · open holds older than the job deadline
+// are closed at the full hold by `sweepStaleHolds`, which also pauses the grant (a relay that died mid-run may have left a GPU billing).
+import { Database } from 'bun:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { newId, newSeatToken, newShareCode, sha256 } from './policy.js';
+
+export type GrantStatus = 'active' | 'paused' | 'revoked';
+export interface GrantRow {
+  id: string; label: string; provider: string; secret_ref: string;
+  budget_micros: number; per_seat_micros: number; expires_at: string; allow_json: string;
+  runs_per_hour: number; concurrent: number; status: GrantStatus; created_at: string; revoked_at: string | null;
+}
+export interface CodeRow { code: string; grant_id: string; seats: number; expires_at: string | null; created_at: string; revoked_at: string | null }
+export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null }
+
+export type RefusalCode =
+  | 'unknown-code' | 'code-revoked' | 'code-expired' | 'seats-full' | 'already-redeemed'
+  | 'unknown-seat' | 'seat-revoked' | 'grant-revoked' | 'grant-expired' | 'grant-paused'
+  | 'job-not-allowed' | 'job-not-ready' | 'budget-exhausted' | 'seat-cap-reached' | 'rate-limited' | 'busy';
+
+export class GrantStore {
+  readonly db: Database;
+  constructor(path: string, private readonly now: () => Date = () => new Date()) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new Database(path, { create: true });
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS compute_grants (
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, secret_ref TEXT NOT NULL,
+        budget_micros INTEGER NOT NULL, per_seat_micros INTEGER NOT NULL, expires_at TEXT NOT NULL, allow_json TEXT NOT NULL,
+        runs_per_hour INTEGER NOT NULL, concurrent INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT);
+      CREATE TABLE IF NOT EXISTS compute_grant_codes (
+        code TEXT PRIMARY KEY, grant_id TEXT NOT NULL, seats INTEGER NOT NULL, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT);
+      CREATE TABLE IF NOT EXISTS compute_grant_seats (
+        id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, code TEXT NOT NULL, install_hash TEXT NOT NULL, name TEXT NOT NULL,
+        token_sha256 TEXT NOT NULL UNIQUE, redeemed_at TEXT NOT NULL, revoked_at TEXT, UNIQUE (grant_id, install_hash));
+      CREATE TABLE IF NOT EXISTS compute_grant_ledger (
+        entry_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, seat_id TEXT NOT NULL, job_ref TEXT NOT NULL, job TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('hold','settle','release')), delta_micros INTEGER NOT NULL, seconds REAL,
+        created_at TEXT NOT NULL, UNIQUE (grant_id, job_ref, kind));
+      CREATE INDEX IF NOT EXISTS compute_grant_ledger_seat ON compute_grant_ledger (seat_id, created_at);
+    `);
+    // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
+    try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
+  }
+  private iso(): string { return this.now().toISOString(); }
+
+  createGrant(g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; allow: string[]; runsPerHour: number; concurrent: number }): GrantRow {
+    const id = newId('grant');
+    this.db.query(`INSERT INTO compute_grants VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,NULL)`).run(
+      id, g.label, g.provider, g.secretRef, g.budgetMicros, g.perSeatMicros, g.expiresAt, JSON.stringify(g.allow), g.runsPerHour, g.concurrent, this.iso());
+    return this.grant(id)!;
+  }
+  grant(id: string): GrantRow | null { return this.db.query<GrantRow, [string]>('SELECT * FROM compute_grants WHERE id = ?').get(id) ?? null; }
+  grants(): GrantRow[] { return this.db.query<GrantRow, []>('SELECT * FROM compute_grants ORDER BY created_at DESC').all(); }
+
+  share(grantId: string, seats: number, expiresAt: string | null): CodeRow {
+    if (!this.grant(grantId)) throw new Error(`no grant ${grantId}`);
+    for (let i = 0; i < 5; i++) {
+      const code = newShareCode();
+      if (this.code(code)) continue;
+      this.db.query('INSERT INTO compute_grant_codes VALUES (?,?,?,?,?,NULL)').run(code, grantId, seats, expiresAt, this.iso());
+      return this.code(code)!;
+    }
+    throw new Error('could not mint a unique code');
+  }
+  code(code: string): CodeRow | null { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE code = ?').get(code) ?? null; }
+  codes(grantId: string): CodeRow[] { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE grant_id = ?').all(grantId); }
+  seatsUsed(code: string): number { return this.db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM compute_grant_seats WHERE code = ?').get(code)!.n; }
+  seats(grantId: string): SeatRow[] { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? ORDER BY redeemed_at').all(grantId); }
+  seatByToken(token: string): SeatRow | null { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE token_sha256 = ?').get(sha256(token)) ?? null; }
+
+  /** Why a code cannot be used now (null = usable). Does not consume a seat. */
+  codeRefusal(code: string): RefusalCode | null {
+    const c = this.code(code);
+    if (!c) return 'unknown-code';
+    const g = this.grant(c.grant_id);
+    if (!g) return 'unknown-code';
+    if (c.revoked_at) return 'code-revoked';
+    if (g.status === 'revoked') return 'grant-revoked';
+    const now = this.now().getTime();
+    if (Date.parse(g.expires_at) <= now) return 'grant-expired';
+    if (c.expires_at && Date.parse(c.expires_at) <= now) return 'code-expired';
+    if (this.seatsUsed(code) >= c.seats) return 'seats-full';
+    return null;
+  }
+
+  /** One seat for one install · returns the seat token (only its hash is kept). Atomic against the last free seat.
+   *  The same install asking again with the same retry key (its answer was lost) gets the same seat with a fresh token. */
+  redeem(code: string, installId: string, name: string, redeemKey?: string): { ok: true; seat: SeatRow; token: string; retried: boolean } | { ok: false; refusal: RefusalCode } {
+    return this.db.transaction(() => {
+      const c = this.code(code);
+      if (!c) return { ok: false as const, refusal: 'unknown-code' as const };
+      const installHash = sha256(`install:${installId}`);
+      const mine = this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, installHash);
+      const refusal = this.codeRefusal(code);
+      if (mine) {
+        const retry = !!redeemKey && mine.redeem_key_sha256 === sha256(`redeem:${redeemKey}`) && mine.code === code && !mine.revoked_at && (refusal === null || refusal === 'seats-full');
+        if (!retry) return { ok: false as const, refusal: refusal && refusal !== 'seats-full' ? refusal : 'already-redeemed' as const };
+        const token = newSeatToken();
+        this.db.query('UPDATE compute_grant_seats SET token_sha256 = ? WHERE id = ?').run(sha256(token), mine.id);
+        return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
+      }
+      if (refusal) return { ok: false as const, refusal };
+      const token = newSeatToken();
+      const id = newId('seat');
+      this.db.query('INSERT INTO compute_grant_seats (id, grant_id, code, install_hash, name, token_sha256, redeemed_at, revoked_at, redeem_key_sha256) VALUES (?,?,?,?,?,?,?,NULL,?)')
+        .run(id, c.grant_id, code, installHash, name.slice(0, 60) || 'member', sha256(token), this.iso(), redeemKey ? sha256(`redeem:${redeemKey}`) : null);
+      return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(id)!, token, retried: false };
+    }).immediate();
+  }
+
+  revokeGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='revoked', revoked_at=? WHERE id=? AND status IN ('active','paused')`).run(this.iso(), id).changes > 0; }
+  /** No new run until `resume` (a run could not confirm its GPU stopped). */
+  pauseGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='paused' WHERE id=? AND status='active'`).run(id).changes > 0; }
+  resumeGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='active' WHERE id=? AND status='paused'`).run(id).changes > 0; }
+  revokeSeat(grantId: string, seatId: string): boolean { return this.db.query('UPDATE compute_grant_seats SET revoked_at=? WHERE id=? AND grant_id=? AND revoked_at IS NULL').run(this.iso(), seatId, grantId).changes > 0; }
+  revokeCode(grantId: string, code: string): boolean { return this.db.query('UPDATE compute_grant_codes SET revoked_at=? WHERE code=? AND grant_id=? AND revoked_at IS NULL').run(this.iso(), code, grantId).changes > 0; }
+
+  /** Money committed: settled cost ⊕ holds still open (a hold is open until its settle or release row lands). */
+  committed(grantId: string, seatId?: string): number {
+    const where = seatId ? 'grant_id = ? AND seat_id = ?' : 'grant_id = ?';
+    const args = seatId ? [grantId, seatId] : [grantId];
+    // closed run = its real settled cost (even past its hold) · open run = its whole hold.
+    const w = seatId ? 'h.grant_id = ? AND h.seat_id = ?' : 'h.grant_id = ?';
+    const r = this.db.query<{ settled: number; open: number }, string[]>(
+      `SELECT (SELECT COALESCE(SUM(-delta_micros),0) FROM compute_grant_ledger WHERE kind='settle' AND ${where}) settled,
+              (SELECT COALESCE(SUM(-h.delta_micros),0) FROM compute_grant_ledger h WHERE h.kind='hold' AND ${w}
+                 AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger s WHERE s.grant_id=h.grant_id AND s.job_ref=h.job_ref AND s.kind='settle')) open`).get(...args, ...args)!;
+    return r.settled + r.open;
+  }
+  spent(grantId: string, seatId?: string): number {
+    const where = seatId ? 'grant_id = ? AND seat_id = ?' : 'grant_id = ?';
+    const args = seatId ? [grantId, seatId] : [grantId];
+    return this.db.query<{ s: number }, string[]>(`SELECT COALESCE(SUM(-delta_micros),0) s FROM compute_grant_ledger WHERE kind='settle' AND ${where}`).get(...args)!.s;
+  }
+  private openHolds(seatId: string): number {
+    return this.db.query<{ n: number }, [string]>(
+      `SELECT COUNT(*) n FROM compute_grant_ledger h WHERE h.seat_id = ? AND h.kind='hold'
+         AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger s WHERE s.grant_id = h.grant_id AND s.job_ref = h.job_ref AND s.kind='settle')`).get(seatId)!.n;
+  }
+  private runsSince(seatId: string, sinceIso: string): number {
+    return this.db.query<{ n: number }, [string, string]>(`SELECT COUNT(*) n FROM compute_grant_ledger WHERE seat_id = ? AND kind='hold' AND created_at >= ?`).get(seatId, sinceIso)!.n;
+  }
+
+  /** The one admission door: every check and the hold in one write transaction (two seats cannot both take the last dollar). */
+  admitRun(token: string, job: { id: string; runnable: boolean; holdMicros: number }):
+    { ok: true; grant: GrantRow; seat: SeatRow; jobRef: string } | { ok: false; refusal: RefusalCode; grant?: GrantRow; seat?: SeatRow } {
+    return this.db.transaction(() => {
+      const seat = this.seatByToken(token);
+      if (!seat) return { ok: false as const, refusal: 'unknown-seat' as const };
+      const grant = this.grant(seat.grant_id)!;
+      const no = (refusal: RefusalCode) => ({ ok: false as const, refusal, grant, seat });
+      if (seat.revoked_at) return no('seat-revoked');
+      if (grant.status === 'revoked') return no('grant-revoked');
+      if (grant.status === 'paused') return no('grant-paused');
+      const now = this.now();
+      if (Date.parse(grant.expires_at) <= now.getTime()) return no('grant-expired');
+      if (!(JSON.parse(grant.allow_json) as string[]).includes(job.id)) return no('job-not-allowed');
+      if (!job.runnable) return no('job-not-ready');
+      if (this.committed(grant.id) + job.holdMicros > grant.budget_micros) return no('budget-exhausted');
+      if (this.committed(grant.id, seat.id) + job.holdMicros > grant.per_seat_micros) return no('seat-cap-reached');
+      if (this.openHolds(seat.id) >= grant.concurrent) return no('busy');
+      if (this.runsSince(seat.id, new Date(now.getTime() - 3600_000).toISOString()) >= grant.runs_per_hour) return no('rate-limited');
+      const jobRef = newId('run');
+      this.db.query(`INSERT INTO compute_grant_ledger VALUES (?,?,?,?,?,'hold',?,NULL,?)`).run(newId('led'), grant.id, seat.id, jobRef, job.id, -job.holdMicros, now.toISOString());
+      return { ok: true as const, grant, seat, jobRef };
+    }).immediate();
+  }
+
+  /** Close a run: settle the real cost — an overrun past the hold is kept in the ledger (it counts against the budget, so the
+   *  next admission sees it) — and release what the run did not use. Idempotent. */
+  settle(grantId: string, jobRef: string, costMicros: number, seconds: number): { settled: number; released: number; overrun: number } {
+    return this.db.transaction(() => {
+      const hold = this.db.query<{ seat_id: string; job: string; delta_micros: number }, [string, string]>(`SELECT seat_id, job, delta_micros FROM compute_grant_ledger WHERE grant_id=? AND job_ref=? AND kind='hold'`).get(grantId, jobRef);
+      if (!hold) throw new Error(`no hold ${jobRef}`);
+      const held = -hold.delta_micros;
+      const settled = Math.max(0, Math.round(costMicros));
+      const released = Math.max(0, held - settled);
+      const iso = this.iso();
+      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger VALUES (?,?,?,?,?,'settle',?,?,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, -settled, seconds, iso);
+      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger VALUES (?,?,?,?,?,'release',?,NULL,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, released, iso);
+      return { settled, released, overrun: Math.max(0, settled - held) };
+    }).immediate();
+  }
+
+  /** A run whose GPU could not be confirmed stopped: the whole hold is charged and the grant paused in one transaction
+   *  (a crash between the two can never leave money spent with the grant still open). */
+  settleFullAndPause(grantId: string, jobRef: string, seconds: number): void {
+    this.db.transaction(() => {
+      const hold = this.db.query<{ delta_micros: number }, [string, string]>(`SELECT delta_micros FROM compute_grant_ledger WHERE grant_id=? AND job_ref=? AND kind='hold'`).get(grantId, jobRef);
+      if (!hold) throw new Error(`no hold ${jobRef}`);
+      this.settle(grantId, jobRef, -hold.delta_micros, seconds);
+      this.pauseGrant(grantId);
+    }).immediate();
+  }
+
+  /** Holds whose run cannot still be going (older than maxAgeMs) are closed at the full hold and their grant paused — the conservative answer. */
+  sweepStaleHolds(maxAgeMs: number): number {
+    const cutoff = new Date(this.now().getTime() - maxAgeMs).toISOString();
+    const open = this.db.query<{ grant_id: string; job_ref: string; delta_micros: number }, [string]>(
+      `SELECT grant_id, job_ref, delta_micros FROM compute_grant_ledger h WHERE kind='hold' AND created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger s WHERE s.grant_id=h.grant_id AND s.job_ref=h.job_ref AND s.kind='settle')`).all(cutoff);
+    // the relay died mid-run: the GPU may still be billing → charge the whole hold and pause the grant until the sharer checks
+    for (const h of open) this.settleFullAndPause(h.grant_id, h.job_ref, 0);
+    return open.length;
+  }
+
+  runs(grantId: string): Array<{ seat_id: string; job: string; job_ref: string; cost: number; seconds: number | null; at: string }> {
+    return this.db.query<{ seat_id: string; job: string; job_ref: string; cost: number; seconds: number | null; at: string }, [string]>(
+      `SELECT seat_id, job, job_ref, -delta_micros cost, seconds, created_at at FROM compute_grant_ledger WHERE grant_id=? AND kind='settle' ORDER BY created_at`).all(grantId);
+  }
+  close(): void { this.db.close(); }
+}

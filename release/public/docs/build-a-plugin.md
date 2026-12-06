@@ -4,16 +4,16 @@ This walks through the plugin format and the publishing tool, using a real packa
 
 ## Loop-agent plugins
 
-A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` contains:
+A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. The manifest is `plugin.yaml`. A `loopAgent` pointer names that definition:
 
 ```yaml
 apiVersion: elanous.dev/plugin/v2
-loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+loopAgent: ../../graphs/loop-agents/<agent>/agent.yaml
 trust: builtin
 capabilities: [proc:elanous]
 ```
 
-The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
+This checkout does not include `plugins/supervisor-auditor/plugin.yaml`. Do not install that path. The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
 
 ## 1. The folder
 

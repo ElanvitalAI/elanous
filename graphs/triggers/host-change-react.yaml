@@ -1,0 +1,42 @@
+graph_id: host-change-react
+version: 1
+# HOST-CHANGE-RECORD (대표 12-06 18:2x «저 경로를 통할 때에는 수호자도 해당 사실을 인지하게끔»).
+# A machine change recorded through the one door (`eln world host record` · `eln guardian vm record` · POST /v1/world/hosts/change)
+# emits `host.changed`; this graph wakes on it and runs GUARDIAN's reaction for every change row it has not seen (the record door
+# already reacted inline — this is the backstop for a reaction that crashed or a row written by another writer). The 30-min
+# host-registry-reconcile reacts too (and records what the clouds did that nobody recorded). Idempotent: one cognition row per change.
+# Node kinds: code (agent · cmd) = react (cognition ⊕ registry write ⊕ meter row · src/resource-ledger/host-change.ts) · judge = verify
+# (no pending change left · no failed reaction this run). No shadow mode.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Machine change → GUARDIAN cognition (registry health · retire · onboarding · meter)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    On every host.changed event: GUARDIAN reads each machine change it has not reacted to, writes one cognition row («인지 → 행동»),
+    moves the registry (stopped → health down so no route places work there · deleted/retired → retire · enrolled → onboarding)
+    and adds the cloud meter row when the meter lacks it.
+  owner: GUARDIAN
+  trigger:
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: host.changed } }
+      cooldown_min: 1
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/host-registry/react/last.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: react
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: react, kind: agent, recipe: 'cmd:host-change-react', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:host-change-react-verify', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: react, on: outcome, map: { ok: verify, fail: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed, error: failed } }

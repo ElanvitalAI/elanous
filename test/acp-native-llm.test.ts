@@ -2,7 +2,7 @@
 // Scenes A1–A11 run against a fake ACP server process (test/fixtures/fake-acp-llm-server.ts)
 // whose frames follow the 2026-12-03 captures. Expectations are literals, not product constants.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcpBackendSpec } from '../src/acp/backend-registry';
@@ -138,6 +138,9 @@ describe('error classes (status for the fallback layer · English sentence · ra
     expect(classifyAcpLlmError(agy, new Error('ACP handshake timeout (5000ms)'), 'handshake').kind).toBe('handshake_hang');
     expect(classifyAcpLlmError(agy, new Error('ACP answer timeout (300000ms)'), 'prompt').kind).toBe('timeout');
     expect(classifyAcpLlmError(agy, { code: -32601, message: 'Method not found' }, 'prompt').kind).toBe('protocol');
+    // Live 12-05 13:00–13:11Z: the claude weekly wall (-32603) was read as protocol 502 → no route-away to the next provider.
+    const wall = classifyAcpLlmError(ACP_LLM_BACKENDS.claude, { code: -32603, message: "Internal error: You've hit your weekly limit · resets Dec 9 at 11am (Asia/Seoul)" }, 'prompt');
+    expect([wall.kind, wall.status]).toEqual(['quota', 429]);
   });
 });
 
@@ -313,6 +316,32 @@ describe('scenes A1–A11 against the fake ACP server', () => {
     expect(text).toBe('images=1 mime=image/png');
   }, 15_000);
 
+  test('A12 cancel mid-answer → aborted; agy\'s late chunk for that session never reaches the next call', async () => {
+    // Live 12-06 (agy 1.5.25 · test universe): Esc during an agy turn → `session update … with no pending turn — dropping`.
+    // The fixture sends that late chunk while the NEXT prompt is in flight, and records both cancel and send.
+    const state = mkdtempSync(join(tmpdir(), 'acp-llm-a12-'));
+    const { provider, metrics } = setup('agy', { env: { FAKE_ACP_LLM_STATE: state } });
+    const before = JSON.parse(textOf(await collect(provider.streamChat!([user('MARK:echo')], {}))));
+    const ctl = new AbortController();
+    const seen: string[] = [];
+    let error: unknown = null;
+    try {
+      for await (const e of provider.streamChat!([user('MARK:late-cancel')], { signal: ctl.signal })) {
+        if (e.type === 'text') { seen.push((e as { delta: string }).delta); ctl.abort(); }
+      }
+    } catch (err) { error = err; }
+    expect(seen.join('')).toBe('partial ');
+    expect(error instanceof AcpLlmError && error.kind === 'aborted').toBe(true);
+    for (let i = 0; i < 40 && !existsSync(join(state, 'cancel-received')); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(join(state, 'cancel-received'))).toBe(true);
+    const after = textOf(await collect(provider.streamChat!([user('MARK:echo')], {})));
+    expect(existsSync(join(state, 'late-sent'))).toBe(true);
+    expect(after).not.toContain('LATE-LEAK');
+    const got = JSON.parse(after);
+    expect(got.pid).toBe(before.pid);
+    expect(metrics.at(-1)!.permissionDenied).toBe(0);
+  }, 15_000);
+
   test('capabilities are read from the backend\'s initialize answer', async () => {
     const { provider, pool } = setup('agy');
     expect(acpLlmCapabilities('agy', pool).images).toBeNull();
@@ -320,7 +349,8 @@ describe('scenes A1–A11 against the fake ACP server', () => {
     const caps = acpLlmCapabilities('agy', pool);
     expect(caps).toMatchObject({ route: 'acp:agy', protocolVersion: 1, images: true, embeddedContext: true, systemPrompt: 'append', vendorToolsOff: 'deny', authMethods: ['oauth-personal'] });
     expect(caps.session).toEqual({ load: true, resume: true, fork: false, close: true });
-    expect(caps.extensions).toEqual(['antigravity']);
+    // ACP-V1-PEER-V2-SHIM: agy (v1) is seen through the v2 surface — steering is part of it.
+    expect(caps.extensions).toEqual(['antigravity', 'steering']);
   }, 15_000);
 });
 

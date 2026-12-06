@@ -1,59 +1,91 @@
-// ELS-GIT-AWARENESS-HERDR (OP #139752): branch · ahead/behind · dirty labels and the git worktree root for a pane's
-// cwd — computed outside the server main thread (async child processes), cached per resolved cwd, and debounced so a
-// listing never runs or waits for git on the request path (#39546 lesson: the keyboard may never queue behind the
-// server's own inspections; typing latency stays zero).
-// Pattern re-implemented from herdr (Apache-2.0) — src/app/git_refresh.rs (background refresh keyed by the resolved
-// identity cwd; the cached result is served to the UI) and src/workspace/git/status.rs (fixed-input keys; a git that
-// fails answers «unknown» and is asked again only after a window). No herdr code is copied (RESEARCH §5 provenance).
-
-import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { execGit } from '../git-fs/dirty.js';
+import { findGitDir } from '../git-fs/locate.js';
 
 export interface GitLabel {
   readonly branch: string;
   readonly ahead: number;
   readonly behind: number;
   readonly dirty: boolean;
-  /** `git rev-parse --show-toplevel` — the worktree root this cwd belongs to (null when git could not answer). */
+  /** The resolved worktree root (null when git could not answer). */
   readonly root: string | null;
 }
 
-export type GitLabelRunner = (cwd: string) => Promise<GitLabel | null>;
+export type GitLabelRunner = (root: string) => Promise<GitLabel | null>;
 
-/** One repo is asked again at most this often (herdr's refresh period); between refreshes the cached label is served. */
-const REFRESH_MS = 5_000;
-/** One background git answer may take this long before it is killed (label stays unknown, retried after REFRESH_MS). */
-const RUN_TIMEOUT_MS = 5_000;
+// SIDE-SERVE-GIT-STATUS-POLL: share a 30-second floor across all panes in a checkout.
+const REFRESH_MS = 30_000;
 
 export interface GitLabels {
-  /** The cached label for a cwd — a synchronous map read; never starts, waits for or blocks on git. */
+  /** Cache read only, so a pane listing never waits for Git. */
   labelFor(cwd: string): GitLabel | undefined;
-  /** Ask for a refresh at most once per window per cwd; answers land in the cache on a later macrotask. */
+  /** Request a background refresh for panes in a client listing. */
   refresh(cwds: readonly string[]): void;
 }
 
-export function createGitLabels(run: GitLabelRunner, now: () => number = Date.now): GitLabels {
-  const cache = new Map<string, GitLabel>();
-  const asked = new Map<string, number>();
+function worktreeRoot(cwd: string): string | null {
+  try { return findGitDir(realpathSync(cwd))?.root ?? null; }
+  catch { return null; }
+}
+
+interface WorktreeLabel {
+  startedAt: number;
+  running: boolean;
+  label?: GitLabel;
+}
+
+export function createGitLabels(
+  run: GitLabelRunner,
+  now: () => number = () => performance.now(),
+  resolveRoot: (cwd: string) => string | null = worktreeRoot,
+): GitLabels {
+  const worktrees = new Map<string, WorktreeLabel>();
+  const paths = new Map<string, { root: string | null; checkedAt: number }>();
   const queue = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   const drain = (): void => {
     timer = undefined;
     const cwds = [...queue];
     queue.clear();
     for (const cwd of cwds) {
-      asked.set(cwd, now());
-      void run(cwd).then((label: GitLabel | null) => { if (label) cache.set(cwd, label); },
-        () => { /* git could not answer: unknown; asked again after the window */ });
+      const checkedAt = now();
+      const root = resolveRoot(cwd);
+      paths.set(cwd, { root, checkedAt });
+      if (!root) continue;
+      const existing = worktrees.get(root);
+      if (existing && (existing.running || checkedAt - existing.startedAt < REFRESH_MS)) continue;
+
+      const entry: WorktreeLabel = { startedAt: now(), running: true, label: existing?.label };
+      worktrees.set(root, entry);
+      void (async () => {
+        try {
+          const label = await run(root);
+          if (label) entry.label = label;
+        } catch {
+          // Keep the last answer and allow the next eligible listing to retry.
+        } finally {
+          entry.running = false;
+        }
+      })();
     }
   };
   return {
-    labelFor(cwd: string): GitLabel | undefined { return cache.get(cwd); },
-    refresh(cwds: readonly string[]): void {
+    labelFor(cwd) {
+      const path = paths.get(cwd);
+      return path?.root ? worktrees.get(path.root)?.label : undefined;
+    },
+    refresh(cwds) {
       const at = now();
       for (const cwd of cwds) {
         if (!cwd) continue;
-        const seen = asked.get(cwd);
-        if (seen !== undefined && at - seen < REFRESH_MS) continue;   // debounce: one ask per window, hit or miss
+        const path = paths.get(cwd);
+        if (path?.root) {
+          const entry = worktrees.get(path.root);
+          if (entry && (entry.running || at - entry.startedAt < REFRESH_MS)) continue;
+        } else if (path && at - path.checkedAt < REFRESH_MS) {
+          continue;
+        }
         queue.add(cwd);
       }
       if (queue.size === 0 || timer !== undefined) return;
@@ -63,30 +95,8 @@ export function createGitLabels(run: GitLabelRunner, now: () => number = Date.no
   };
 }
 
-/** `git -C <cwd> …` as an async spawn (never spawnSync), killed after the timeout; null when git could not answer. */
-function runGit(args: readonly string[], cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    let child: ReturnType<typeof spawn>;
-    try { child = spawn('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] }); }
-    catch { resolve(null); return; }
-    let out = '';
-    child.stdout?.on('data', (chunk: Buffer) => { out += chunk.toString('utf8'); });
-    let settled = false;
-    const finish = (answer: string | null): void => { if (!settled) { settled = true; clearTimeout(timer); resolve(answer); } };
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } finish(null); }, RUN_TIMEOUT_MS);
-    timer.unref?.();
-    child.on('error', () => finish(null));
-    child.on('close', (code) => finish(typeof code === 'number' && code === 0 ? out : null));
-  });
-}
-
-/** One `git status --porcelain=v1 --branch` call carries branch + upstream tracking + dirty in a single answer;
- *  `rev-parse --show-toplevel` names the worktree root. Both run in parallel — child processes, off the request path. */
-export const gitLabelRunner: GitLabelRunner = async (cwd: string): Promise<GitLabel | null> => {
-  const [status, root] = await Promise.all([
-    runGit(['status', '--porcelain=v1', '--branch'], cwd),
-    runGit(['rev-parse', '--show-toplevel'], cwd),
-  ]);
+const readWorktreeLabel: GitLabelRunner = async (root) => {
+  const status = await execGit(root, ['--no-optional-locks', 'status', '--porcelain=v1', '--branch', '--untracked-files=no'], 5_000, 2 * 1024 * 1024);
   if (status === null) return null;                     // not a git repo, or git could not answer: no label
   const lines = status.split('\n');
   const header = (lines[0] ?? '').replace(/^## /, '');
@@ -101,8 +111,12 @@ export const gitLabelRunner: GitLabelRunner = async (cwd: string): Promise<GitLa
   let behind = 0;
   const counts = /\[ahead (\d+)(?:, behind (\d+))?\]|\[behind (\d+)\]/.exec(tracking);
   if (counts) { ahead = Number(counts[1] ?? 0); behind = Number(counts[2] ?? counts[3] ?? 0); }
-  return { branch, ahead, behind, dirty, root: root !== null ? root.trim() || null : null };
+  return { branch, ahead, behind, dirty, root };
 };
 
-/** The server's single label store (core owns it like the mail badge cache; refreshes come from the listing path). */
-export function gitLabelsOf(): GitLabels { return createGitLabels(gitLabelRunner); }
+export const gitLabelRunner: GitLabelRunner = async (cwd) => {
+  const root = worktreeRoot(cwd);
+  return root ? readWorktreeLabel(root) : null;
+};
+
+export function gitLabelsOf(): GitLabels { return createGitLabels(readWorktreeLabel); }

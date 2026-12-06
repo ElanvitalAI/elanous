@@ -10,6 +10,7 @@
 
 import { artifactRef, type OrganDept, type OrganEvent, type OrganNodeDecl } from './organ-event.js';
 import type { BoardColumnId, CardStatus, NodeKind, WorkCanvasPolicy } from './work-policy.js';
+import { checkItemsOf } from './elan-stage.js';
 
 export interface BoardOwner {
   readonly kind: 'elan' | 'human' | 'agent';
@@ -70,7 +71,8 @@ export interface WorkBoard {
   readonly depts: Readonly<Record<string, { label: string; color: string; elan: string | null }>>;
   readonly columns: readonly { readonly id: BoardColumnId; readonly label: string; readonly cards: readonly BoardCard[]; readonly total: number }[];
   readonly progress: { readonly done: number; readonly total: number };
-  readonly checks: readonly { readonly id: string; readonly label: string; readonly ok: boolean; readonly detail: string | null }[];
+  /** The organ's checklist (newest status per check · ok null = not checked yet) — the same shape as the stage's StageCheckItem. */
+  readonly checks: readonly { readonly id: string; readonly label: string; readonly ok: boolean | null; readonly detail: string | null }[];
   readonly dissolved: boolean;
   readonly startedAt: string | null;
   readonly lastAt: string | null;
@@ -116,7 +118,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
   const deptsRaw: Record<string, OrganDept> = {};
   const members = new Map<string, { name: string; dept: string | null; role: string | null }>();
   const nodes = new Map<string, Mutable>();
-  const checks = new Map<string, { id: string; label: string; ok: boolean; detail: string | null }>();
+  const checks = new Map<string, { id: string; label: string; ok: boolean | null; detail: string | null }>();
 
   const node = (id: string, dept: string | null): Mutable => {
     let n = nodes.get(id);
@@ -254,11 +256,9 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
         log(n, e, str(e.text));
         break;
       }
-      case 'consistency-check': {
-        for (const c of Array.isArray(e.checks) ? (e.checks as Record<string, unknown>[]) : []) {
-          const id = str(c?.id);
-          if (id) checks.set(id, { id, label: str(c.label) ?? id, ok: c.ok === true, detail: str(c.detail) });
-        }
+      case 'consistency-check': case 'checks.declared': case 'check.result': {
+        // the same items, identity and label rule as the stage's checklist (elan-stage.ts checkItemsOf) — one list on both screens
+        for (const c of checkItemsOf(e as unknown as Record<string, unknown>) ?? []) checks.set(c.id ?? c.label, { id: c.id ?? c.label, label: c.label, ok: c.ok, detail: c.detail ?? null });
         break;
       }
       case 'organ.dissolved':

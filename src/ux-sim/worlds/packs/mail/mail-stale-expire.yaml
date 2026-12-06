@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: MAIL-STALE-EXPIRE
+    module: src/ux-sim/sim-world/mail/mail-stale-expire.ts

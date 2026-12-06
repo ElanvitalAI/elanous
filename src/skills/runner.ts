@@ -13,7 +13,7 @@ import { LOCAL_SKILLS_DIR } from '../config.js';
 import { parseSkillMd } from './skill-manifest.js';
 export { parseSkillMd, frontmatterText } from './skill-manifest.js';
 import { applyToolPolicy } from '../tool-runtime/tool-policy.js';
-import { dispatchThroughToolDoor, type ToolDoorHandler } from '../tool-runtime/registry.js';
+import { dispatchThroughToolDoor, dispatchToolByName, getToolRuntime, unknownToolError, type ToolDoorHandler } from '../tool-runtime/registry.js';
 import { getProvider, resolveDefaultProvider, isModelCompatible, streamLLM, streamLLMWithTools, buildMessagesWithContext, isLikelyVisionModel, type LLMMessage, type LLMProvider } from '../llm.js';
 import { loadAllAttachments } from '../extractors.js';
 import { listAttachments, type ContextRegistry } from '../context.js';
@@ -797,9 +797,14 @@ export async function dispatchSkillToolThroughRegistry(opts: SkillRegistryDoorOp
     name: resolvedName,
     args: opts.args,
     ...(opts.signal ? { signal: opts.signal } : {}),
-    fallback: async () => ({
-      error: `Tool '${opts.name}' not available — exposed tools: ${opts.exposedToolNames.join(', ')}.`,
-    }),
+    exposedToolNames: opts.exposedToolNames,
+    // ONE-TOOL-DISPATCH (§2-4) — an exposed tool the table does not hold runs through the registry (same handler the
+    // REPL and the continuation runner reach); anything not exposed gets the ONE unknown-tool answer.
+    fallback: async () => {
+      const exposed = opts.exposedToolNames.includes(resolvedName) || opts.exposedToolNames.includes(opts.name);
+      if (exposed && getToolRuntime(resolvedName)) return dispatchToolByName(resolvedName, opts.args, { surface: 'skill', ...(opts.signal ? { signal: opts.signal } : {}) });
+      return unknownToolError(opts.name, 'skills', opts.exposedToolNames);
+    },
   });
 }
 

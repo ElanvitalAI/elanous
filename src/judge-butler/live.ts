@@ -32,7 +32,10 @@ const refValue = (refs: readonly string[] | undefined, prefix: string): string |
 
 export interface LiveContext { readonly view: ButlerView; readonly ports: ButlerPorts; readonly inbox: VoiceInbox; readonly store: MsgStore; readonly stateRoot: string; close(): void }
 
-export function liveContext(now: Date = new Date()): LiveContext {
+/** JUDGE-COLLECT-BUDGET: the tick's collect budget (agent.yaml collect_budget_sec · collect_carry_max_min) · absent = unbudgeted. */
+export interface LiveContextOpts { readonly collect?: { readonly budgetSec: number; readonly hardBudgetSec: number; readonly carryMaxMin: number } }
+
+export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}): LiveContext {
   const stateRoot = effectiveInstanceRoot();
   // TARGET-VERSION (11-27 · same class as #40339): the release in play is release.graph.version read from config.json on
   // every call — never the plan/package fallback while the graph target is set — and a published release is never acted on.
@@ -97,7 +100,12 @@ export function liveContext(now: Date = new Date()): LiveContext {
     security: (pr, head) => landDeps.security(pr, head),
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
   };
-  const prFacts = collectPrFacts(prs, collectorDeps);
+  // JUDGE-COLLECT-BUDGET: the tick's view pass is budgeted (stalest first · past the budget the last facts carry); the fresh read
+  // before a sign (freshFacts below) is not — a carried fact never signs on its own
+  const prFacts = collectPrFacts(prs, opts.collect && opts.collect.budgetSec > 0 ? { ...collectorDeps, budget: {
+    budgetMs: opts.collect.budgetSec * 1000, hardBudgetMs: opts.collect.hardBudgetSec * 1000, carryMaxMs: opts.collect.carryMaxMin * 60_000,
+    onPass: (row) => { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.collect', 'pass', row, { level: row.ms > opts.collect!.budgetSec * 1000 * 2 ? 'warn' : 'info' }); } catch { /* observation only */ } },
+  } } : collectorDeps);
   const store = openMsgStore(defaultMsgStorePath());
   const ladder = loadFederationLadder();
   const hands: HandIn[] = openHands(store, { now: now.getTime(), ladder, windowMs: 24 * 3_600_000 }).map(h => ({

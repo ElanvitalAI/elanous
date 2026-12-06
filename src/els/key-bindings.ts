@@ -100,7 +100,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['M'], action: 'memo', label: 'Memo pad', group: 'Views' }),
   row({ keys: ['\t'], action: 'cycle-focus', label: 'Move the keys: popups ↔ tab', group: 'Views', context: 'overlay' }),
   row({ keys: ['r'], action: 'move-layer', label: 'Move / resize the focused popup', group: 'Views', context: 'overlay' }),
-  // Side panel (ELS-RIGHT-SIDETAB · 대표 12-02): the right column — shell / files. e shows or collapses it (b is the left list);
+  // Side panel (ELS-RIGHT-SIDETAB · 대표 12-02): the right column — shell / files / obsidian (right-views/index.ts RIGHT_VIEWS). e shows or collapses it (b is the left list);
   // < > move its border like tmux resize-pane -L / -R (repeat < > without ctrl+b for a moment after); Tab moves the keys.
   row({ keys: ['e'], action: 'right-toggle', label: 'Show or collapse', group: 'Side panel' }),
   row({ keys: ['E'], action: 'right-cycle', label: 'Next view', group: 'Side panel' }),

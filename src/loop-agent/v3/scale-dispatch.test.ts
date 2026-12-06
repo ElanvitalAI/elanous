@@ -1,12 +1,12 @@
 // JUDGE-SCALE-OUT-WIRE — the dispatch node over its deps (persisted state across wakes · worker_hosts registration · one L0 card
 // per budget episode · work sources) and the shared door's body walk. Literal expectations · neutral host names.
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { lintAgentDir } from './agent-yaml.js';
 import { KIND_RUNNERS, runAgentBody } from './kind-runners.js';
-import { guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
+import { breakerProbeFor, gateOpenPrHeads, guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
 import { createLiveCapsuleDoorRunner, type CapsuleDoorRunnerContext } from '../../kit/loop-scale-out/capsule-executor.js';
 import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
 import { fileMemory } from '../../judge-butler/memory.js';
@@ -25,9 +25,9 @@ function deps(over: Partial<ScaleDispatchDeps> & Pick<ScaleDispatchDeps, 'regist
 }
 
 test('judgeQueueItems: sign/missing/security rows → judge-candidate/e4-run/security-review · entry time stands in for the head', () => {
-  const items = judgeQueueItems({ queue: [
+  const items = judgeQueueItems({ scaleQueue: [
     { cell: 'CELL-A', reason: 'sign', since: '2026-12-01T08:50:00.000Z' },
-    { cell: 'CELL-B', reason: 'missing', since: '2026-12-01T08:55:00.000Z' },
+    { cell: 'CELL-B', reason: 'missing', since: '2026-12-01T08:55:00.000Z', evidenceCommandPresent: true },
     { cell: 'CELL-C', reason: 'security', since: '2026-12-01T08:58:00.000Z' },
     { cell: 'CELL-D', reason: 'other' },
   ] }, T0, 120_000);
@@ -51,7 +51,7 @@ test('judge queue dispatch retains the bound PR and landed head', () => {
 });
 
 test('judge tick carries bound merged PR facts into scale dispatch', async () => {
-  const cell = { id: 'CELL-A', status: 'yellow', evidence: '#40494' };
+  const cell = { id: 'CELL-A', status: 'yellow', evidence: '#40494', title: '완료 경계 증거 명령: bun test src/loop-agent/v3/scale-dispatch.test.ts' };
   const facts = new Map([[40494, { pr: 40494, merged: true, landedHead: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', files: ['src/a.ts'], securityFindings: [], receipt: null, binding: { declared: ['CELL-A'], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } }]]);
   const ports: ButlerPorts = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'judge-scale-head-'))), merged: new Set([40494]), freshFacts: () => facts, readCell: () => cell, sign: () => {}, expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
   const tick = await runTick({ now: new Date('2026-12-01T09:00:00Z'), version: '0.3.38', cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
@@ -67,7 +67,7 @@ test('actual judge queue reasons dispatch signable work without bypassing human 
     { cell: 'CELL-D', reason: 'veto', since: '2026-12-01T08:49:00.000Z' },
     { cell: 'CELL-E', reason: 'security-4', since: '2026-12-01T08:49:00.000Z' },
   ] }, T0, 120_000);
-  expect(items.map(i => [i.cell, i.kind])).toEqual([['CELL-A', 'judge-candidate'], ['CELL-B', 'e4-run']]);
+  expect(items.map(i => [i.cell, i.kind])).toEqual([['CELL-A', 'judge-candidate']]);
 });
 
 test('reviewWaitItems: PR@head → security-review with the PR number', () => {
@@ -203,4 +203,26 @@ test('the shared door walks past a failed entry node to the dispatch node and st
   } });
   expect(ran).toEqual(['tick', 'scale:judge-butler']);
   expect([out.failed?.message, out.runs.map((r) => `${r.node}:${r.outcome}`)]).toEqual(['tick failed', ['tick:error', 'scale:ok']]);
+});
+
+describe('SCALE-POISON-PARK breaker (capsule_success_ratio_min acts)', () => {
+  test('opens (probe 1) only when the window is full, ratio < min and the latest capsule failed · a success closes it', () => {
+    expect(breakerProbeFor({ successRatio: 0.02, window: 50, failStreak: 3 }, 50, 0.8)).toBe(1);
+    expect(breakerProbeFor({ successRatio: 0.02, window: 50, failStreak: 0 }, 50, 0.8)).toBeNull(); // the probe succeeded → full fan-out
+    expect(breakerProbeFor({ successRatio: 0.9, window: 50, failStreak: 2 }, 50, 0.8)).toBeNull();
+    expect(breakerProbeFor({ successRatio: 0, window: 10, failStreak: 10 }, 50, 0.8)).toBeNull(); // window not full yet
+    expect(breakerProbeFor({ successRatio: null, window: 0, failStreak: 0 }, 50, 0.8)).toBeNull();
+  });
+});
+
+describe('SCALE-HEAD-GATE (open-PR snapshot · 0 GitHub calls)', () => {
+  test('closed PRs and moved heads are dropped · cell rows and skipped (head unknown) PRs stay · no snapshot keeps all', () => {
+    const mk = (id: string, pr: number | undefined, head: string) => ({ id, kind: 'security-review' as const, cell: id, head, ...(pr ? { pr } : {}), enqueuedAtMs: 0, estDurationMs: 1, estCostUsd: 0 });
+    const items = [mk('open-same', 1, 'a'.repeat(40)), mk('closed', 2, 'b'.repeat(40)), mk('moved', 3, 'c'.repeat(40)), mk('cell-only', undefined, 'd'.repeat(12)), mk('skipped', 4, 'e'.repeat(40))];
+    const heads = new Map<number, string | null>([[1, 'a'.repeat(40)], [3, 'f'.repeat(40)], [4, null]]);
+    const r = gateOpenPrHeads(items, heads);
+    expect(r.kept.map((i) => i.id)).toEqual(['open-same', 'cell-only', 'skipped']);
+    expect([r.closed, r.staleHead]).toEqual([1, 1]);
+    expect(gateOpenPrHeads(items, null).kept.length).toBe(5);
+  });
 });

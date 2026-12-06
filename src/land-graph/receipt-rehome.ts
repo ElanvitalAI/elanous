@@ -14,6 +14,11 @@
 //    `receipt_rehome_per_tick_max`; the desk's launchKey (pr ⊕ head) makes a second tick reuse the same job. Reading a raw never
 //    ssh's a host the ledger rules out (reason `host-unavailable`).
 //
+// RECEIPT-SOURCE-REGATE (12-06): a head the security check refuses (receipt-security-repair · e.g. a pre-#42911 desk receipt whose
+//   SUMMARY names no source digest) gets ONE more re-gate of its own — identity `<pr>:<head>:security`, desk param regate=security,
+//   which re-runs the head's spent (done) job once. After it (done or failed) the head is re-gated by no path again; the new
+//   receipt is the newest same-head dir and carries its digest. Rows: src/land-graph/receipt-security-seen.ts (one per head per window).
+//
 // 세 얼굴: 관측 = last-tick.json `rehome` (requested · in-flight · capped · done) ⊕ the decision why ⊕ `eln job status --by
 //   land-graph-rehome` / 판단 근거 = the guardian ledger (`eln world facts get host.<h>` · hosts.pregate) / 수복과 인계 = the desk
 //   job's own receipt (a GREEN dir with focused.raw) is read by the next tick; a failed job is the desk's retry (max_attempts) —
@@ -24,11 +29,15 @@ export const HOST_UNAVAILABLE = 'host-unavailable';
 export const REHOME_BY = 'land-graph-rehome';
 export const REHOME_KIND = 'pregate-light';
 
-/** Pure: why the guardian ledger rules this host out (unhealthy · reserved · declared off → unhealthy) · null = not ruled out.
- *  A host the ledger does not know is not ruled out (a receipt may name a seat host the registry never listed). */
-export function hostUnavailable(host: string, hosts: ReadonlyArray<Pick<HostFact, 'host' | 'health' | 'note'>>): string | null {
+/** Pure: why the guardian ledger rules this host out (unhealthy · reserved · declared off → unhealthy · registry state retired/removed)
+ *  · null = not ruled out. A host the ledger does not know is not ruled out by default (a receipt may name a seat host or an alias
+ *  the registry never listed — receipt source checks read it). LAND-REFUSAL-PATTERN (대표 12-06 09:3x «꺼진 gcp3 를 계속 찾음 — 머신
+ *  원장을 보고 결정해야»): `unknown: 'rule-out'` = a place to RUN work (a train shard host) must be in the ledger. */
+export function hostUnavailable(host: string, hosts: ReadonlyArray<Pick<HostFact, 'host' | 'health' | 'note'> & { readonly state?: string }>, o: { unknown?: 'allow' | 'rule-out' } = {}): string | null {
   const f = hosts.find(h => h.host.toLowerCase() === host.toLowerCase());
-  if (!f || (f.health !== 'unhealthy' && f.health !== 'reserved')) return null;
+  if (!f) return o.unknown === 'rule-out' ? `${HOST_UNAVAILABLE} ${host} (not in ledger)` : null;
+  if (f.state && f.state !== 'active') return `${HOST_UNAVAILABLE} ${f.host} (registry ${f.state})`;
+  if (f.health !== 'unhealthy' && f.health !== 'reserved') return null;
   return `${HOST_UNAVAILABLE} ${f.host} (${f.health}${f.note ? ` · ${f.note.slice(0, 60)}` : ''})`;
 }
 
@@ -61,8 +70,8 @@ export interface ReceiptRehome {
   stranded(pr: number, head: string): Stranded;
   /** The desk job for (pr, head) that is not terminal · null = none. */
   open(pr: number, head: string): RehomeJob | null;
-  /** Submit (idempotent by the desk launchKey pr ⊕ head). */
-  submit(pr: number, head: string, why: string): { key: string; reused: boolean; terminal: boolean; status: string };
+  /** Submit (idempotent by the desk launchKey pr ⊕ head). `security` = the one security re-gate of this head (RECEIPT-SOURCE-REGATE). */
+  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string };
   /** This requester's terminal jobs not yet collected (collecting lets the desk gc them after keep_done_min). */
   collect(): RehomeJob[];
 }
@@ -70,15 +79,15 @@ export interface ReceiptRehome {
 export type RehomeAction = 'requested' | 'in-flight' | 'capped' | 'spent' | 'not-stranded' | 'error';
 export interface RehomeOutcome { readonly pr: number; readonly head: string; readonly action: RehomeAction; readonly why: string; readonly key?: string }
 
-/** One focused-unreadable head: in-flight job → wait on it · stranded → submit (under the per-tick cap) · else nothing. */
-export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number): RehomeOutcome {
+/** One head: reuse an open job; security repair explicitly needs a new receipt even if its host is available. */
+export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string): RehomeOutcome {
   try {
     const open = r.open(pr, head);
     if (open) return { pr, head, action: 'in-flight', why: `re-gate ${open.key} ${open.status}${open.host ? ` on ${open.host}` : ''}`, key: open.key };
-    const s = r.stranded(pr, head);
+    const s = securityRepairWhy !== undefined ? { stranded: true, why: securityRepairWhy } : r.stranded(pr, head);
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
     if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
-    const sub = r.submit(pr, head, s.why);
+    const sub = securityRepairWhy !== undefined ? r.submit(pr, head, s.why, { security: true }) : r.submit(pr, head, s.why);
     if (sub.reused && sub.terminal) return { pr, head, action: 'spent', why: `${s.why} · re-gate ${sub.key} already ${sub.status} (desk retries spent)`, key: sub.key };
     return { pr, head, action: sub.reused ? 'in-flight' : 'requested', why: `${s.why} · re-gate ${sub.key}${sub.reused ? ' (reused)' : ''}`, key: sub.key };
   } catch (e) {

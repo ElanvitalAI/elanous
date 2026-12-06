@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-STUDIO-M1
+    module: src/ux-sim/sim-world/desktop/booth-studio-m1.ts

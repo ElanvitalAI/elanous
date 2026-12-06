@@ -1,0 +1,271 @@
+// LAND-REFUSAL-PATTERN — the train manager's supervision of the LAND-TRAIN v2 graph (12-06 night replay · synthetic ledgers ·
+// expectations are independent literals) ⊕ the R&R lint. Scenes: S1 digest-less receipts flood → receipt → GATE-DESK at once ·
+// S2 not halved → COS (60 min) → OP (120 min) · S3 halved → cleared · S4 gcp3 off the ledger → host → reroute (avoid gcp3) ⊕
+// GUARDIAN · S5 unmeasured-high moved the same knob 3× without effect → that situation dropped ⊕ hitl to COS · S6 unknown code →
+// one brain turn, remembered in the run ledger · S7 ready but zero lands runs counted · host filter never re-admits a dead host.
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { parseTrainSituations } from './adapt.js';
+import { trainHandlers, type TrainPorts, type TrainRunResult } from './body.js';
+import { parseLandTrainPolicy } from './plan.js';
+import { codeOf, readyButZeroRuns, superviseRefusals, type Row } from './refusals.js';
+import { hostUnavailable } from '../receipt-rehome.js';
+import { rankHostsByCapacity } from '../../kit/resource-facts/capacity.js';
+
+const ROOT = resolve(import.meta.dir, '../../..');
+const SIT = parseTrainSituations(readFileSync(join(ROOT, 'graphs/land/train-situations.yaml'), 'utf8'));
+const T = SIT.refusals!;
+const POLICY = parseLandTrainPolicy(readFileSync(join(ROOT, 'graphs/policies/land-train.yaml'), 'utf8'));
+const T0 = Date.parse('2026-12-06T01:00:00Z');
+// 출처: #42921 — 1분(ms) · 시뮬 시계 단위
+const MIN = 60_000;
+const UP: Record<string, string> = { 'TRAIN-MANAGER': 'COS', COS: 'OP', OP: 'CROWN' };
+const upOf = (id: string) => UP[id] ?? null;
+
+function rows(n: number, fromMs: number, spanMin: number, prs: number, shape: Row): Row[] {
+  return Array.from({ length: n }, (_, i) => ({ at: new Date(fromMs + Math.floor((i * spanMin * MIN) / n)).toISOString(), pr: 42800 + (i % prs), head: `h${i % prs}`, ...shape }));
+}
+const sup = (land: Row[], history: Row[], nowMs: number, extra: Partial<Parameters<typeof superviseRefusals>[0]> = {}) =>
+  superviseRefusals({ rows: [...history, ...land], history, t: T, nowMs, accountable: 'TRAIN-MANAGER', upOf, ...extra });
+/** what the adapt node writes back for each act (the memory of the next run) */
+const asLedger = (acts: ReturnType<typeof sup>['acts'], nowMs: number): Row[] => acts.map(a => ({ at: new Date(nowMs).toISOString(), event: 'train.supervise', ...a }));
+
+describe('codes — structured fields only', () => {
+  test('cls · event · event:verdict · host token', () => {
+    expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-required' }, T)).toEqual({ code: 'review-required', host: null });
+    expect(codeOf({ event: 'decision', action: 'land', cls: 'ready' }, T)).toBeNull();
+    expect(codeOf({ event: 'train.check', verdict: 'unmeasured' }, T)).toEqual({ code: 'train.check:unmeasured', host: null });
+    expect(codeOf({ event: 'train.shard', verdict: 'green', host: 'msb1' }, T)).toBeNull();
+    expect(codeOf({ event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · host-unavailable gcp3 (not in hosts.pregate)' }, T))
+      .toEqual({ code: 'host-unavailable', host: 'gcp3' });
+    expect(codeOf({ event: 'train.stack-retarget-failed' }, T)).toBeNull();
+  });
+});
+
+describe('12-06 night replay — supervision acts', () => {
+  test('S1 · S2 · S3 — GATE-DESK at once · COS after 60 min · OP after 120 min · halved → cleared', () => {
+    let land = rows(600, T0 - 60 * MIN, 60, 25, { event: 'receipt.security-repair', why: 'Receipt source could not be verified' });
+    let history: Row[] = [];
+    const s1 = sup(land, history, T0);
+    expect(s1.acts.map(a => [a.act, a.to, a.category])).toEqual([['repair', 'GATE-DESK', 'receipt']]);
+    expect(s1.kpi.land_regate_same_identity).toBe(575);   // 25 identities × 24 rows each · identity_repeat_max 1 → 25 × 23
+    history = [...history, ...asLedger(s1.acts, T0)];
+
+    land = [...land, ...rows(600, T0, 60, 25, { event: 'receipt.security-repair' })];
+    expect(sup(land, history, T0 + 30 * MIN).acts).toEqual([]);            // the hour has not passed — no second line
+    const s3 = sup(land, history, T0 + 61 * MIN);
+    expect(s3.acts.map(a => [a.act, a.to, a.step])).toEqual([['hitl', 'COS', 1]]);
+    expect(s3.kpi.land_refusal_top1_cleared_1h).toBe(0);
+    history = [...history, ...asLedger(s3.acts, T0 + 61 * MIN)];
+
+    land = [...land, ...rows(600, T0 + 60 * MIN, 61, 25, { event: 'receipt.security-repair' })];
+    const s4 = sup(land, history, T0 + 121 * MIN);
+    expect(s4.acts.map(a => [a.act, a.to, a.step])).toEqual([['hitl', 'OP', 2]]);
+    history = [...history, ...asLedger(s4.acts, T0 + 121 * MIN)];
+
+    land = rows(10, T0 + 240 * MIN, 59, 5, { event: 'receipt.security-repair' });
+    const s5 = sup(land, history, T0 + 300 * MIN);
+    expect(s5.acts.map(a => [a.act, a.code, a.reason])).toEqual([['cleared', 'receipt.security-repair', '600 → 10']]);
+  });
+
+  test('S2b — stuck at the top step: after its window the pattern expires so a new top-1 is supervised', () => {
+    const land = rows(600, T0 + 120 * MIN, 61, 25, { event: 'receipt.security-repair' });
+    const history: Row[] = [
+      { at: new Date(T0).toISOString(), event: 'train.supervise', act: 'repair', code: 'receipt.security-repair', category: 'receipt', step: 0, count: 600 },
+      { at: new Date(T0 + 61 * MIN).toISOString(), event: 'train.supervise', act: 'hitl', code: 'receipt.security-repair', category: 'receipt', step: 1 },
+      { at: new Date(T0 + 121 * MIN).toISOString(), event: 'train.supervise', act: 'hitl', code: 'receipt.security-repair', category: 'receipt', step: 2 },
+    ];
+    const s = sup(land, history, T0 + 181 * MIN);
+    expect(s.acts.map(a => [a.act, a.to])).toEqual([['cleared', null], ['repair', 'GATE-DESK']]);
+  });
+
+  test('S4 — gcp3 off the ledger: host category → reroute (avoid gcp3) to GUARDIAN', () => {
+    const land = rows(45, T0 - 60 * MIN, 60, 9, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · host-unavailable gcp3 (not in hosts.pregate)' });
+    const s = sup(land, [], T0);
+    expect(s.acts.map(a => [a.act, a.to, a.category])).toEqual([['reroute', 'GUARDIAN', 'host']]);
+    expect(s.avoidHosts).toEqual(['gcp3']);
+  });
+
+  test('S5 — a knob moved 3× in the hour without effect is dropped ⊕ one hitl («the knob is not the cause»)', () => {
+    const history: Row[] = [0, 10, 20].map(m => ({ at: new Date(T0 - (50 - m) * MIN).toISOString(), event: 'train.adapt', situation: 'unmeasured-high', knob: 'train.target_green', from: 0.8, to: 0.85, signal: 0.8 }));
+    const pending = [{ situation: 'unmeasured-high', knob: 'train.target_green' as const, from: 0.8, to: 0.85, reason: 'r', signal: 0.87 }];
+    const s = sup([], history, T0, { pendingAdjust: pending });
+    expect(s.droppedSituations).toEqual(['unmeasured-high']);
+    expect(s.acts.map(a => [a.act, a.to, a.code])).toEqual([['hitl', 'COS', 'situation:unmeasured-high']]);
+    // the same hour again: still dropped, no second hitl line
+    const again = sup([], [...history, ...asLedger(s.acts, T0)], T0 + 5 * MIN, { pendingAdjust: pending });
+    expect(again.droppedSituations).toEqual(['unmeasured-high']);
+    expect(again.acts).toEqual([]);
+  });
+
+  test('S7 — ready but zero: consecutive runs that carried cars and landed none', () => {
+    const done = (landed: number[], sentBack: number[]) => ({ event: 'train.done', landed, culprits: [], sentBack, human: [] });
+    expect(readyButZeroRuns([done([1], []), done([], [2]), done([], []), done([], [3])])).toBe(2);
+  });
+});
+
+describe('S6 — inside the v2 graph: the adapt node supervises (brain learns an unknown code once · drop · reroute)', () => {
+  function ports(history: Row[], land: Row[], brain: string[]) {
+    const ledger: Row[] = []; const posts: { to: string | null; detail: string }[] = []; const kpis: Record<string, number>[] = [];
+    const p = {
+      now: () => T0, ledger: (e: Row) => { ledger.push(e); }, history: () => history, situations: () => SIT,
+      brain: async (prompt: string) => { brain.push(prompt); return 'host'; },
+      supervise: { accountable: 'TRAIN-MANAGER', rows: () => land, upOf, post: (a: { to: string | null }, detail: string) => { posts.push({ to: a.to, detail }); return `sig:${posts.length}`; }, kpi: (k: Record<string, number>) => { kpis.push(k); } },
+    } as unknown as TrainPorts;
+    return { p, ledger, posts, kpis };
+  }
+  const out = (): TrainRunResult => ({ status: '', path: [], runId: undefined, trains: [], landed: [], culprits: [], sentBack: [], deferred: [], human: [], adjustments: [], speculation: { started: 0, kept: 0, discarded: 0 }, kpis: {} } as unknown as TrainRunResult);
+
+  test('unknown code → one brain turn → learn line · its category acts · next run asks no brain', async () => {
+    const land = rows(40, T0 - 60 * MIN, 60, 8, { event: 'decision', action: 'wait', cls: 'brand-new-reason' });
+    const brain: string[] = [];
+    const w = ports([], land, brain);
+    await trainHandlers([], w.p, POLICY, out())['land-train-adapt']!({} as never);
+    expect(brain.length).toBe(1);
+    expect(w.ledger.filter(e => e.event === 'train.supervise').map(e => [e.act, e.category, e.to ?? null])).toEqual([['learn', 'host', null], ['reroute', 'host', 'GUARDIAN']]);
+    expect(w.posts.map(x => x.to)).toEqual(['GUARDIAN']);
+    expect(w.kpis.length).toBe(1);
+    const w2 = ports(w.ledger.map(e => ({ at: new Date(T0).toISOString(), ...e })), land, brain);
+    await trainHandlers([], w2.p, POLICY, out())['land-train-adapt']!({} as never);
+    expect(brain.length).toBe(1);
+  });
+});
+
+describe('host filter — the ledger decides', () => {
+  test('unknown · retired · unhealthy · reserved never reach a pick', () => {
+    const ledger = [{ host: 'msb1', health: 'healthy' as const, note: null }, { host: 'old', health: 'healthy' as const, note: null, state: 'retired' }];
+    expect(hostUnavailable('gcp3', ledger, { unknown: 'rule-out' })).toBe('host-unavailable gcp3 (not in ledger)');
+    expect(hostUnavailable('gcp3', ledger)).toBeNull();   // receipt reading keeps aliases readable
+    expect(hostUnavailable('old', ledger)).toBe('host-unavailable old (registry retired)');
+    expect(hostUnavailable('msb1', ledger)).toBeNull();
+    const r = rankHostsByCapacity([{ host: 'gcp3', health: 'unhealthy' }, { host: 'msb1', health: 'reserved' }], { minFreeCores: 2, maxLoadPerCpu: 0.9, maxFactAgeMin: 10 }, T0);
+    expect(r.ordered).toEqual([]);
+  });
+});
+
+describe('R&R lint — situations table · liaison map · routing · KPIs agree', () => {
+  const map = parse(readFileSync(join(ROOT, 'graphs/policies/liaison-map.yaml'), 'utf8')) as { actors: Record<string, unknown>; rnr: { domains: Record<string, { A: string; R: string[]; C?: string[]; kpis?: string[] }> } };
+  const dom = map.rnr.domains['착지-거절꼴']!;
+  test('every category R is an R of 착지-거절꼴 and an actor · A = the graph supervisor', () => {
+    expect(dom.A).toBe('TRAIN-MANAGER');
+    expect(SIT.supervisor).toBe('loop:train-manager@1');
+    for (const c of Object.values(T.categories)) { expect(dom.R).toContain(c.r); expect(Object.keys(map.actors)).toContain(c.r); }
+    for (const c of T.crossCheck) expect(dom.C ?? []).toContain(c);
+  });
+  test('decision kind · agent KPIs', () => {
+    const dr = parse(readFileSync(join(ROOT, 'graphs/policies/decision-routing.yaml'), 'utf8')) as { kinds: Record<string, { owner: string; domain: string }> };
+    expect(dr.kinds['land-refusal-pattern']).toMatchObject({ owner: 'TRAIN-MANAGER', domain: '착지-거절꼴' });
+    const agent = parse(readFileSync(join(ROOT, 'graphs/loop-agents/train-manager/agent.yaml'), 'utf8')) as { kpis: { name: string }[] };
+    for (const k of dom.kpis ?? []) expect(agent.kpis.map(x => x.name)).toContain(k);
+  });
+});
+
+describe('edges added 12-06 10:1x — the night\'s other shapes ⊕ the land-repair organ hand-off', () => {
+  test('slot probe unmeasured on every macOS gate host → the checker (code · TC), never «avoid every host»', () => {
+    const land = [
+      ...rows(30, T0 - 60 * MIN, 60, 6, { event: 'train.shard', verdict: 'unmeasured', host: 'msb1' }),
+      ...rows(30, T0 - 60 * MIN, 60, 6, { event: 'train.shard', verdict: 'unmeasured', host: 'mbp' }),
+    ];
+    const s = sup(land, [], T0);
+    expect(s.acts.map(a => [a.act, a.to, a.category])).toEqual([['repair', 'TC', 'code']]);
+    expect(s.avoidHosts).toEqual([]);
+    expect(s.acts[0]!.reason).toContain('on 2 hosts at once — the checker, not the hosts');
+    expect(s.acts[0]!.organ).toBe('land-repair');
+  });
+  test('receipt carry «no merge-base» flood → receipt · GATE-DESK (no organ — the desk re-issues)', () => {
+    const land = rows(80, T0 - 60 * MIN, 60, 20, { event: 'receipt.unmeasured', kind: 'pregate-green', why: 'old: no merge-base with main' });
+    const s = sup(land, [], T0);
+    expect(s.acts.map(a => [a.act, a.to, a.category, a.organ])).toEqual([['repair', 'GATE-DESK', 'receipt', null]]);
+  });
+  test('organ hand-off: a code-category act names its PRs → the land-repair organ units · cleared drops them', async () => {
+    const { supervisedUnits } = await import('./refusals.js');
+    const line = (o: Row) => JSON.stringify({ event: 'train.supervise', ...o });
+    const txt = [
+      line({ at: '2026-12-06T01:00:00.000Z', act: 'repair', code: 'train.shard:unmeasured', category: 'code', organ: 'land-repair', prIds: [42895, 42913] }),
+      line({ at: '2026-12-06T01:00:00.000Z', act: 'repair', code: 'receipt.security-repair', category: 'receipt', organ: null, prIds: [42889] }),
+      line({ at: '2026-12-06T02:01:00.000Z', act: 'hitl', code: 'train.shard:unmeasured', category: 'code', step: 1 }),
+      'torn {',
+    ].join('\n');
+    expect(supervisedUnits(txt, 'land-repair')).toEqual([{ id: '42895', since: '2026-12-06T02:01:00.000Z' }, { id: '42913', since: '2026-12-06T02:01:00.000Z' }]);
+    const cleared = `${txt}\n${line({ at: '2026-12-06T03:00:00.000Z', act: 'cleared', code: 'train.shard:unmeasured', category: 'code' })}`;
+    expect(supervisedUnits(cleared, 'land-repair')).toEqual([]);
+  });
+});
+
+describe('review FAIL fixes (12-06 11:xx)', () => {
+  test('reroute holds on every run while the pattern is open · cleared = the host comes back', () => {
+    const land = rows(45, T0 - 60 * MIN, 60, 9, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · host-unavailable wk-dead (unhealthy)' });
+    const s1 = sup(land, [], T0);
+    expect(s1.avoidHosts).toEqual(['wk-dead']);
+    const history = asLedger(s1.acts, T0);
+    const s2 = sup([...land, ...rows(45, T0, 20, 9, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'host-unavailable wk-dead (unhealthy)' })], history, T0 + 20 * MIN);
+    expect(s2.acts).toEqual([]);
+    expect(s2.avoidHosts).toEqual(['wk-dead']);
+    const s3 = sup(rows(2, T0 + 70 * MIN, 5, 1, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'host-unavailable wk-dead (unhealthy)' }), history, T0 + 80 * MIN);
+    expect(s3.acts.map(a => a.act)).toEqual(['cleared']);
+    expect(s3.avoidHosts).toEqual([]);
+  });
+
+  test('a spent re-gate (identity-spent) is still a refusal the supervisor counts → receipt · GATE-DESK', () => {
+    const land = rows(30, T0 - 60 * MIN, 60, 5, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · re-gate identity:42800:h0 already identity-spent (desk retries spent)' });
+    expect(sup(land, [], T0).acts.map(a => [a.act, a.to, a.category])).toEqual([['repair', 'GATE-DESK', 'receipt']]);
+  });
+
+  test('all-busy fallback keeps unknown hosts (an unreadable ledger never empties the check hosts) · drops unhealthy/reserved', () => {
+    const pol = { minFreeCores: 2, maxLoadPerCpu: 0.9, maxFactAgeMin: 10 };
+    expect(rankHostsByCapacity([{ host: 'a', health: 'unknown' }, { host: 'b', health: 'unhealthy' }], pol, T0).ordered).toEqual(['a']);
+  });
+});
+
+describe('the brain answers «unknown»: remembered, never asked twice', () => {
+  test('unknown answer → learn line (category unknown) · the next run asks no brain', async () => {
+    const land = rows(40, T0 - 60 * MIN, 60, 8, { event: 'decision', action: 'wait', cls: 'odd-reason' });
+    const prompts: string[] = []; const ledger: Row[] = [];
+    const mk = (history: Row[]) => ({
+      now: () => T0, ledger: (e: Row) => { ledger.push({ at: new Date(T0).toISOString(), ...e }); }, history: () => history, situations: () => SIT,
+      brain: async (p: string) => { prompts.push(p); return 'no idea'; },
+      supervise: { accountable: 'TRAIN-MANAGER', rows: () => land, upOf, post: () => 'sig', kpi: () => {} },
+    } as unknown as TrainPorts);
+    const out = () => ({ adjustments: [] } as unknown as TrainRunResult);
+    await trainHandlers([], mk([]), POLICY, out())['land-train-adapt']!({} as never);
+    expect(ledger.filter(e => e.act === 'learn').map(e => e.category)).toEqual(['unknown']);
+    await trainHandlers([], mk([...ledger]), POLICY, out())['land-train-adapt']!({} as never);
+    expect(prompts.length).toBe(1);
+  });
+});
+
+describe('LAND-REFUSAL-TOPN — the top 3 patterns each go to their own R · tsc-timeout refined by its reason', () => {
+  test('12-06 live: 1st receipt.security-repair → GATE-DESK AND 2nd tsc-timeout (no reason, no host) → TC — both on the first run', () => {
+    const land = [
+      ...rows(119, T0 - 60 * MIN, 60, 39, { event: 'receipt.security-repair', why: 'Receipt source could not be verified' }),
+      ...rows(24, T0 - 60 * MIN, 60, 7, { event: 'refused', cls: 'tsc-timeout', why: 'STOP tsc-preflight rc=2 (land-enqueue 와 같은 main-delta 타입검사)' }),
+    ];
+    const s = sup(land, [], T0);
+    expect(s.acts.map(a => [a.act, a.to, a.code, a.reason.split(' of ')[0]])).toEqual([
+      ['repair', 'GATE-DESK', 'receipt.security-repair', 'top-1'],
+      ['repair', 'TC', 'tsc-timeout', 'top-2'],
+    ]);
+    // the next run: both open, nothing new · the 2nd clears on its own
+    const history = asLedger(s.acts, T0);
+    expect(sup(land, history, T0 + 10 * MIN).acts).toEqual([]);
+    const later = [...rows(119, T0, 60, 39, { event: 'receipt.security-repair' }), ...rows(2, T0 + 50 * MIN, 5, 1, { event: 'refused', cls: 'tsc-timeout' })];
+    expect(sup(later, history, T0 + 61 * MIN).acts.map(a => [a.act, a.code])).toEqual([['hitl', 'receipt.security-repair'], ['cleared', 'tsc-timeout']]);
+  });
+
+  test('reason tokens: slots-unmeasured / runner stale → the checker (TC) · no-free-slot → the hosts (GUARDIAN)', () => {
+    const tsc = (why: string) => codeOf({ event: 'refused', cls: 'tsc-timeout', why }, T)!.code;
+    expect(tsc('STOP tsc-preflight rc=2 · reason=slots-unmeasured')).toBe('tsc-timeout:slots-unmeasured');
+    expect(tsc('STOP tsc-preflight rc=2 · reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)')).toBe('tsc-timeout:runner-stale');
+    expect(tsc('STOP tsc-preflight rc=2 · reason=no-free-slot waited=120s')).toBe('tsc-timeout:no-free-slot');
+    // only listed codes, only known values
+    expect(tsc('STOP tsc-preflight rc=2 · runner=fresh reason=no-free-slot')).toBe('tsc-timeout:no-free-slot');
+    expect(tsc('STOP tsc-preflight rc=2 · reason=something-new')).toBe('tsc-timeout');
+    expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-required', why: 'reason=no-free-slot runner=stale(x)' }, T)!.code).toBe('review-required');
+    expect(codeOf({ event: 'receipt.security-repair', why: 'reason=slots-unmeasured' }, T)!.code).toBe('receipt.security-repair');
+    const cat = (why: string) => sup(rows(30, T0 - 60 * MIN, 60, 5, { event: 'refused', cls: 'tsc-timeout', why }), [], T0).acts.map(a => [a.to, a.category]);
+    expect(cat('reason=slots-unmeasured')).toEqual([['TC', 'code']]);
+    expect(cat('reason=no-free-slot waited=120s')).toEqual([['GUARDIAN', 'host']]);
+  });
+});

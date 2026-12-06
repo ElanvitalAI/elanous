@@ -291,7 +291,7 @@ export function readWorldActors(ledgerPath?: string, now = new Date()): { actors
     const w = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
     const path = ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
     if (!existsSync(path)) return { actors: null, warning: `world ledger missing (${path})` };
-    return { actors: w.foldWorld(r.readResourceLedger(path), now).actors, warning: null };
+    return { actors: w.foldWorld(r.readResourceLedgerShared(path), now).actors, warning: null };
   } catch (e) {
     return { actors: null, warning: `world ledger unreadable (${(e as Error).message.slice(0, 80)})` };
   }

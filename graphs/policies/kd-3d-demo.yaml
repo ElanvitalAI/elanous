@@ -1,0 +1,39 @@
+{
+  "blender": "blender",
+  "timeout_ms": 180000,
+  "scale_tolerance_mm": 0.1,
+  "render": {
+    "resolution": [
+      640,
+      480
+    ],
+    "samples": 12,
+    "azimuth_deg": [
+      -30,
+      0,
+      40
+    ],
+    "elevation_deg": 18,
+    "camera_distance": 3.4,
+    "camera_frame": 1.8,
+    "floor_size": 200,
+    "wall_gap": 1.1,
+    "wall_height": 2.5,
+    "wall_width": 200,
+    "light_position": [
+      -1.8,
+      -2.2,
+      3
+    ],
+    "light_watts_per_square_meter": 650,
+    "light_size": 3,
+    "world_strength": 0.35
+  },
+  "triposr": {
+    "checkout": null,
+    "python": "python3",
+    "entry": "run.py",
+    "glb": "0/mesh.glb"
+  },
+  "steps": 8
+}

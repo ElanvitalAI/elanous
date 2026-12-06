@@ -66,3 +66,11 @@ describe('stage ⇄ Work link', () => {
     expect(listeners.size).toBe(0);
   });
 });
+
+describe('dissolved link (DESKTOP-SIDE-PANEL-WORK)', () => {
+  test('a dissolved organ is a whole link; without an organ it is not', () => {
+    expect(parseStageLink({ kind: 'dissolved', organ: 'kd' })).toEqual({ kind: 'dissolved', organ: 'kd' });
+    expect(parseStageLink({ kind: 'dissolved' })).toBeNull();
+    expect(parseStageLinkLine(stageLinkLine({ kind: 'dissolved', organ: 'kd' }))).toEqual({ kind: 'dissolved', organ: 'kd' });
+  });
+});

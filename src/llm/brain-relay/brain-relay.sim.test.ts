@@ -1,0 +1,409 @@
+// HQ-ACP-RELAY — sim scenes (WORKER-UNIFY §20-5). The real relay handler and the real capsule client, wired by an in-process fetch;
+// only the HQ session providers are scripted stand-ins (claude-agent-acp · codex · …) and the tool runner records where it ran.
+// No shadow mode: these are the same functions `eln brain relay serve` and a spot capsule's `hq:<backend>` brain run.
+import { describe, expect, test } from 'bun:test';
+import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types';
+import { RelayAdmission } from './admission';
+import { RELAY_OFF, type RelayPolicy } from './policy';
+import { makeBrainRelayHandler, type RelayAuditRow } from './server';
+import { makeHqRelayProvider, _resetRelayClientForTest } from './client';
+import { relayTryLoop } from './cli';
+
+const TOKEN = 'relay-token-sim-123';
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+type Script = (messages: LLMMessage[], opts: LLMOpts, call: number) => AsyncGenerator<LLMStreamEvent>;
+function scripted(name: string, script: Script): LLMProvider & { calls: number; seen: LLMOpts[] } {
+  const p = {
+    name, defaultModel: name, calls: 0, seen: [] as LLMOpts[], available: () => true,
+    async *streamChat(m: LLMMessage[], o: LLMOpts = {}) { p.calls++; p.seen.push(o); yield* script(m, o, p.calls); },
+    async *chat() { /* unused */ },
+  };
+  return p;
+}
+const lastToolResult = (m: LLMMessage[]): string | null => {
+  const last = m[m.length - 1];
+  if (!last || typeof last.content === 'string') return null;
+  const r = last.content.find(b => b.type === 'tool_result');
+  return r && r.type === 'tool_result' ? String(r.content) : null;
+};
+/** a brain that asks for one RunShell, then answers with what the tool printed */
+const toolThenAnswer = (tag: string): Script => async function* (m) {
+  const result = lastToolResult(m);
+  if (result === null) { yield { type: 'tool_call', id: `t-${tag}`, name: 'mcp__elanous__RunShell', args: { command: 'hostname && pwd' } }; yield { type: 'finish', reason: 'tool_calls' }; return; }
+  yield { type: 'text', delta: `${tag} saw: ${result}` };
+  yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } };
+  yield { type: 'finish', reason: 'stop' };
+};
+
+function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>; providers: Record<string, LLMProvider>; payerFactor?: (p: string) => number | null; peer?: string | null }) {
+  const max = o.max ?? { claude: 2, codex: 1 };
+  const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: Object.keys(max), queueWaitSec: 0.05, toolResultWaitSec: 0.08, turnTimeoutSec: 5, cooldownSec: 60,
+    backends: Object.fromEntries(Object.entries(max).map(([id, m]) => [id, { id, route: id, payer: id, maxSessions: m, enabled: m > 0 }])), ...o.policy };
+  const admission = new RelayAdmission(policy, { payerFactor: o.payerFactor });
+  const audit: RelayAuditRow[] = [];
+  const ended: string[] = [];
+  const frames: string[] = [];
+  const relay = makeBrainRelayHandler({
+    policy: () => policy, admission, token: () => TOKEN,
+    tailnetPeer: () => (o.peer === undefined ? '100.64.0.7' : o.peer),
+    refOf: (b) => (policy.backends[b] ? { ref: `${b}:sim`, provider: b } : null),
+    provider: (ref) => o.providers[ref.split(':')[0]!]!,
+    endSession: (sid) => { ended.push(sid); return 1; },
+    record: (row) => audit.push(row),
+  });
+  let down = false;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (down) throw new TypeError('fetch failed: connection refused');
+    const res = await relay.handle(new Request(String(input), init));
+    const text = await res.clone().text().catch(() => '');
+    frames.push(text);
+    return res;
+  }) as typeof fetch;
+  const fallbackCalls: string[] = [];
+  const fallbackProvider = scripted('openrouter', async function* (m) { fallbackCalls.push('fb'); yield* toolThenAnswer('fallback')(m, {}, 0); });
+  const capsule = (backend: string, name = 'spot-a') => makeHqRelayProvider(backend, {
+    url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => name, fetch: fetchImpl, downForMs: 1,
+    fallback: async () => ({ provider: fallbackProvider, model: 'vendor/sim-or-model' }), log: () => {},
+  });
+  const toolRuns: string[] = [];
+  const runOnSpot = (command: string, cwd: string) => { toolRuns.push(`${command}@${cwd}`); return { exit: 0, out: `spot-host\n${cwd}` }; };
+  return { policy, admission, audit, ended, frames, relay, capsule, fallbackCalls, toolRuns, runOnSpot, setDown: (v: boolean) => { down = v; } };
+}
+
+describe('HQ-ACP-RELAY scenes', () => {
+  test('① relay up → the capsule thinks with HQ claude · the tool runs on the spot checkout · audit rows · no credential byte back', async () => {
+    _resetRelayClientForTest();
+    const claude = scripted('acp:claude', toolThenAnswer('claude'));
+    const w = world({ providers: { claude } });
+    const r = await relayTryLoop(w.capsule('claude') as never, 'run hostname', '/home/spot/fleet-repo', w.runOnSpot);
+    expect(r.ok).toBe(true);
+    expect(r.answer).toBe('claude saw: spot-host\n/home/spot/fleet-repo');
+    expect(w.toolRuns).toEqual(['hostname && pwd@/home/spot/fleet-repo']);         // hands = here
+    expect(claude.calls).toBe(2);                                                    // brain = HQ (tool turn, then the answer)
+    expect(claude.seen.every(o => o.sessionId?.startsWith('relay:100.64.0.7/spot-a') && o.subscriptionOnly === true)).toBe(true);
+    expect(w.audit.map(a => [a.backend, a.outcome, a.toolCalls])).toEqual([['claude', 'ok', 1], ['claude', 'ok', 0]]);
+    expect(w.frames.join('\n')).not.toContain(TOKEN);
+  });
+
+  test('② relay saturated → queue, then OpenRouter fallback (no wait past queue_wait_sec)', async () => {
+    _resetRelayClientForTest();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const claude = scripted('acp:claude', async function* (m, o, call) { if (call === 1) { await gate; } yield* toolThenAnswer('claude')(m, o, call); });
+    const w = world({ max: { claude: 1 }, providers: { claude } });
+    const busy = relayTryLoop(w.capsule('claude', 'spot-a') as never, 'x', '/a', w.runOnSpot);
+    await sleep(10);
+    const r = await relayTryLoop(w.capsule('claude', 'spot-b') as never, 'x', '/b', w.runOnSpot);
+    expect(r.ok).toBe(false);                                                         // `relay try` does not call a fallback a relay proof
+    expect(r.error).toContain('not the HQ relay');
+    expect(r.answer).toStartWith('fallback saw:');
+    expect(r.provider).toBe('openrouter vendor/sim-or-model');
+    expect(w.audit.some(a => a.capsule.startsWith('spot-b') && a.outcome === 'refused' && a.code === 'saturated')).toBe(true);
+    release();
+    expect((await busy).ok).toBe(true);
+    expect(w.admission.snapshot()[0]).toMatchObject({ running: 0, queued: 0 });
+  });
+
+  test('③ HQ session dies mid-turn → the capsule retries once (no half turn twice) · dies again → fallback', async () => {
+    _resetRelayClientForTest();
+    let deaths = 1;
+    const claude = scripted('acp:claude', async function* (m, o, call) {
+      yield { type: 'text', delta: 'half…' };
+      if (deaths-- > 0) throw new Error('claude-agent-acp exited (code 1)');
+      yield* toolThenAnswer('claude')(m, o, call);
+    });
+    const w = world({ providers: { claude } });
+    const r = await relayTryLoop(w.capsule('claude') as never, 'x', '/a', w.runOnSpot);
+    expect(r.ok).toBe(true);
+    expect(r.answer).toBe('half…claude saw: spot-host\n/a');                       // one «half…» per answered turn, never doubled
+    expect(w.audit.filter(a => a.outcome === 'error').length).toBe(1);
+    expect(w.fallbackCalls.length).toBe(0);
+    deaths = 99;
+    const again = await relayTryLoop(w.capsule('claude', 'spot-c') as never, 'x', '/c', w.runOnSpot);
+    expect(again.answer).toStartWith('fallback saw:');
+  });
+
+  test('③b HQ relay unreachable → straight to fallback (no retry storm)', async () => {
+    _resetRelayClientForTest();
+    const w = world({ providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) } });
+    w.setDown(true);
+    const r = await relayTryLoop(w.capsule('claude') as never, 'x', '/a', w.runOnSpot);
+    expect(r.answer).toStartWith('fallback saw:');
+  });
+
+  test('④ spot preempted mid-turn → the HQ turn is aborted, the slot freed · a parked tool turn is ended (no orphan on HQ)', async () => {
+    _resetRelayClientForTest();
+    let sawAbort = false;
+    let closed = false;
+    const claude = scripted('acp:claude', async function* (_m, o) {
+      let resumed = false;
+      try { yield { type: 'text', delta: 'working' }; resumed = true; } finally { if (!resumed) closed = true; }   // closed = return() by the relay
+      await new Promise<void>(r => {
+        if (o.signal?.aborted) { sawAbort = true; r(); return; }
+        o.signal?.addEventListener('abort', () => { sawAbort = true; r(); });
+      });
+    });
+    const w = world({ providers: { claude } });
+    const ac = new AbortController();
+    const res = await w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', signal: ac.signal, headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-p', backend: 'claude', messages: [{ role: 'user', content: 'go' }] }) }));
+    const reader = res.body!.getReader();
+    await reader.read();
+    ac.abort();                                                                       // the spot VM vanished (Bun.serve aborts request.signal on disconnect)
+    void reader.cancel().catch(() => {});
+    await sleep(20);
+    expect(sawAbort || closed).toBe(true);                                           // the HQ session saw the abort, or was closed before its next step
+    expect(w.admission.snapshot().find(s => s.backend === 'claude')!.running).toBe(0);
+    expect(w.audit.at(-1)).toMatchObject({ outcome: 'aborted', code: 'capsule-gone' });
+
+    // a turn that ended on a tool call and whose capsule never comes back: ended after tool_result_wait_sec
+    const parked = world({ providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) } });
+    const first = await parked.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-q', backend: 'claude', messages: [{ role: 'user', content: 'go' }] }) }));
+    await first.text();
+    expect(parked.ended).toEqual([]);
+    await sleep(150);
+    expect(parked.ended).toEqual(['relay:100.64.0.7/spot-q']);
+    expect(parked.audit.at(-1)).toMatchObject({ outcome: 'closed', code: 'idle', parkedEnded: 1 });
+  });
+
+  test('⑤ eln OP keeps its brain: relayed turns never exceed the spot share · a payer at its cap is refused (HQ keeps the window)', async () => {
+    _resetRelayClientForTest();
+    let live = 0; let peak = 0;
+    const claude = scripted('acp:claude', async function* (m, o, c) { live++; peak = Math.max(peak, live); await sleep(15); live--; yield* toolThenAnswer('claude')(m, o, c); });
+    const w = world({ max: { claude: 2 }, policy: { queueWaitSec: 2 }, providers: { claude } });
+    const runs = await Promise.all([1, 2, 3, 4, 5].map(i => relayTryLoop(w.capsule('claude', `spot-${i}`) as never, 'x', `/w${i}`, w.runOnSpot)));
+    expect(runs.every(r => r.ok)).toBe(true);
+    expect(peak).toBeLessThanOrEqual(2);                                              // the declared spot share — HQ's own seats run outside it
+
+    const capped = world({ max: { claude: 2 }, providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) }, payerFactor: (p) => (p === 'claude' ? 0 : 1) });
+    const r = await relayTryLoop(capped.capsule('claude') as never, 'x', '/a', capped.runOnSpot);
+    expect(r.answer).toStartWith('fallback saw:');
+    expect(capped.audit[0]).toMatchObject({ outcome: 'refused', code: 'payer-at-cap' });
+  });
+
+  test('⑥ codex at its limit → the backend cools down, the turn falls back, the next turn spills along hq_relay.order · no account name leaves HQ', async () => {
+    _resetRelayClientForTest();
+    // HQ picks the codex account per call (src/oauth/codex.ts resolveCodexAccountForRun — HQ's rotation as today); the relay
+    // never names one. When every account is spent the provider answers a limit whose text names an account: it stays on HQ.
+    const spent = scripted('openai-codex', async function* () { throw Object.assign(new Error('usage limit reached for account "team" (and "third")'), { status: 429 }); });
+    const claude = scripted('acp:claude', toolThenAnswer('claude'));
+    const w2 = world({ max: { codex: 1, claude: 1 }, providers: { codex: spent, claude } });
+    const first = await relayTryLoop(w2.capsule('codex', 'spot-x') as never, 'x', '/x', w2.runOnSpot);
+    // turn 1: codex at its limit → cooled · the capsule's one retry spills to claude in the same turn (no prepaid fallback) ·
+    // turn 2 (the tool result) continues on claude — its parked turn is NOT ended (same backend as its last turn)
+    expect(w2.fallbackCalls.length).toBe(0);
+    expect(first.answer).toBe('claude saw: spot-host\n/x');
+    expect(w2.audit[0]).toMatchObject({ backend: 'codex', outcome: 'error', code: 'limit' });
+    expect(w2.audit.slice(1).map(a => a.backend)).toEqual(['claude', 'claude']);
+    // the one end is the failed codex attempt's (nothing was parked yet) — the claude turn parked after it was continued, not ended
+    expect(w2.ended.length).toBe(1);
+    expect(w2.audit[0]!.error).toContain('usage limit');                              // HQ-side audit keeps the cause
+    expect(w2.admission.snapshot().find(s => s.backend === 'codex')!.coolingDownSec).toBeGreaterThan(0);
+    for (const a of ['team', 'third']) expect(w2.frames.join('\n')).not.toContain(a);
+    const next = await relayTryLoop(w2.capsule('codex', 'spot-y') as never, 'x', '/y', w2.runOnSpot);
+    expect(next.answer).toBe('claude saw: spot-host\n/y');
+    expect(spent.calls).toBe(1);                                                      // cooled: no second hit on the spent backend
+  });
+
+  test('⑥b review must-fix: a turn whose provider ignores the abort is ended by the timeout (answer · slot · stream)', async () => {
+    _resetRelayClientForTest();
+    const stuck = scripted('acp:claude', async function* () { yield { type: 'text', delta: 'x' }; await new Promise(() => {}); });
+    const w = world({ max: { claude: 1 }, policy: { turnTimeoutSec: 0.05 }, providers: { claude: stuck } });
+    const res = await w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-t', backend: 'claude', messages: [{ role: 'user', content: 'go' }] }) }));
+    const text = await res.text();                                                    // resolves: the stream is closed by the timeout
+    expect(text).toContain('"turn-timeout"');
+    expect(w.audit.at(-1)).toMatchObject({ outcome: 'timeout', code: 'turn-timeout' });
+    // the provider ignored the abort and still runs on HQ: its slot stays held (the cap is never exceeded by a live turn)
+    expect(w.admission.snapshot()[0]!.running).toBe(1);
+    expect(w.ended).toEqual(['relay:100.64.0.7/spot-t']);                              // nothing parked is left for that session
+
+    // a provider that honours the abort gives its slot back as soon as it stops
+    const polite = scripted('acp:claude', async function* (_m, o) {
+      yield { type: 'text', delta: 'x' };
+      await new Promise<void>(r => { if (o.signal?.aborted) r(); else o.signal?.addEventListener('abort', () => r()); });
+    });
+    const w2 = world({ max: { claude: 1 }, policy: { turnTimeoutSec: 0.05 }, providers: { claude: polite } });
+    await (await w2.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-u', backend: 'claude', messages: [{ role: 'user', content: 'go' }] }) }))).text();
+    await sleep(10);
+    expect(w2.admission.snapshot()[0]!.running).toBe(0);
+  });
+
+  test('⑥c review must-fix: sessions are bound to the authenticated peer · a refused ask keeps the parked turn\'s idle timer', async () => {
+    _resetRelayClientForTest();
+    let peer = '100.64.0.7';
+    const busy = scripted('acp:claude', toolThenAnswer('claude'));
+    const ended: string[] = [];
+    const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: ['claude'], queueWaitSec: 0, toolResultWaitSec: 0.08, turnTimeoutSec: 5,
+      backends: { claude: { id: 'claude', route: 'claude', payer: 'claude', maxSessions: 1, enabled: true } } };
+    const admission = new RelayAdmission(policy);
+    const relay = makeBrainRelayHandler({ policy: () => policy, admission, token: () => TOKEN, tailnetPeer: () => peer,
+      refOf: () => ({ ref: 'claude:sim', provider: 'claude' }), provider: () => busy, endSession: (sid) => { ended.push(sid); return 1; }, record: () => {} });
+    const post = (path: string, body: unknown) => relay.handle(new Request(`http://hq${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }));
+    await (await post('/v1/brain/relay', { capsule: 'spot-v', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();   // parks on a tool call
+    // another peer with the same bearer names the same capsule: it reaches a different session key
+    peer = '100.64.0.99';
+    await (await post('/v1/brain/relay/close', { capsule: 'spot-v' })).json();
+    expect(ended).toEqual(['relay:100.64.0.99/spot-v']);                              // not the 100.64.0.7 session
+    // the owner never comes back: its parked turn is ended by the idle timer and the slot it held goes back
+    peer = '100.64.0.7';
+    expect(admission.snapshot()[0]!.running).toBe(1);
+    await sleep(150);
+    expect(ended).toContain('relay:100.64.0.7/spot-v');
+    expect(admission.snapshot()[0]!.running).toBe(0);
+  });
+
+  test('⑥d review must-fix: a queued waiter is re-checked when granted (payer reached its cap meanwhile) · a freed capsule wakes other queues', async () => {
+    let factor = 1;
+    const p: RelayPolicy = { ...RELAY_OFF, enabled: true, order: ['claude', 'codex'], queueWaitSec: 5,
+      // 출처: 내부 문서 `WORKER-UNIFY` §20-3 — one slot per backend makes «full» reachable in one step (not a tuned bound)
+      backends: { claude: { id: 'claude', route: 'c', payer: 'claude', maxSessions: 1, enabled: true }, codex: { id: 'codex', route: 'x', payer: 'codex', maxSessions: 1, enabled: true } } };
+    const a = new RelayAdmission(p, { payerFactor: (payer) => (payer === 'claude' ? factor : 1) });
+    const held = await a.admit('claude', 'c1');
+    const waiting = a.admit('claude', 'c2');
+    factor = 0;
+    if (held.ok) held.release();
+    expect(await waiting).toMatchObject({ ok: false, refusal: 'payer-at-cap' });
+
+    // c3 waits on codex (c4 holds it); meanwhile c3 is granted claude. codex frees → c3 is skipped (one turn per capsule) and keeps
+    // its place; when c3 frees claude, the codex queue must be pumped too — or c3 times out next to an idle slot.
+    factor = 1;
+    const busyCodex = await a.admit('codex', 'c4');
+    const c3codex = a.admit('codex', 'c3');
+    const c3 = await a.admit('claude', 'c3');
+    expect(c3.ok).toBe(true);
+    if (busyCodex.ok) busyCodex.release();
+    expect(a.snapshot().find(s => s.backend === 'codex')).toMatchObject({ running: 0, queued: 1 });
+    if (c3.ok) c3.release();
+    const got = await c3codex;
+    expect(got.ok).toBe(true);
+    if (got.ok) got.release();
+  });
+
+  test('⑥e a parked conversation continues where it is parked (its slot · even when that backend cooled meanwhile) · an oversized body is cut while read', async () => {
+    _resetRelayClientForTest();
+    const w = world({ max: { claude: 1, codex: 1 }, providers: { claude: scripted('acp:claude', toolThenAnswer('claude')), codex: scripted('openai-codex', toolThenAnswer('codex')) } });
+    const post = (body: unknown) => w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }));
+    await (await post({ capsule: 'spot-m', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();   // parked on claude
+    w.admission.coolDown('claude', 'sim limit');
+    await (await post({ capsule: 'spot-m', backend: 'claude', messages: [{ role: 'user', content: 'go on' }] })).text(); // continues on claude
+    expect(w.audit.at(-1)).toMatchObject({ backend: 'claude', outcome: 'ok' });
+    expect(w.ended).toEqual([]);
+    // a NEW conversation asking claude while it cools spills to codex
+    await (await post({ capsule: 'spot-n', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();
+    expect(w.audit.at(-1)).toMatchObject({ backend: 'codex', outcome: 'ok' });
+
+    const small = world({ policy: { maxRequestBytes: 64 }, providers: {} });
+    const big = new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < 50; i++) c.enqueue(new TextEncoder().encode('x'.repeat(32))); c.close(); } });
+    const res = await small.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: big, duplex: 'half' } as RequestInit));
+    expect(res.status).toBe(400);
+  });
+
+  test('⑥f review must-fix: a capsule back on the same backend whose turn then fails leaves nothing parked · a new waiter takes a slot a skipped waiter cannot', async () => {
+    _resetRelayClientForTest();
+    let fail = false;
+    const flaky = scripted('acp:claude', async function* (m, o, c) { if (fail) throw new Error('claude-agent-acp exited'); yield* toolThenAnswer('claude')(m, o, c); });
+    const w = world({ max: { claude: 1 }, providers: { claude: flaky } });
+    const post = (body: unknown) => w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }));
+    await (await post({ capsule: 'spot-f', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();  // parks
+    fail = true;
+    await (await post({ capsule: 'spot-f', backend: 'claude', messages: [{ role: 'user', content: 'go on' }] })).text();
+    expect(w.ended).toEqual(['relay:100.64.0.7/spot-f']);
+
+    // codex: c4 runs · c3 queued and then granted claude (so it is skipped on codex) · c5 asks codex after c4 finished
+    const p: RelayPolicy = { ...RELAY_OFF, enabled: true, order: ['claude', 'codex'], queueWaitSec: 5,
+      // 출처: 내부 문서 `WORKER-UNIFY` §20-3 — one slot per backend makes «full» reachable in one step (not a tuned bound)
+      backends: { claude: { id: 'claude', route: 'c', payer: 'claude', maxSessions: 1, enabled: true }, codex: { id: 'codex', route: 'x', payer: 'codex', maxSessions: 1, enabled: true } } };
+    const a = new RelayAdmission(p);
+    const c4 = await a.admit('codex', 'c4');
+    const c3codex = a.admit('codex', 'c3');
+    const c3 = await a.admit('claude', 'c3');
+    if (c4.ok) c4.release();                                                         // c3 is skipped (holds claude): codex idles
+    const c5 = await a.admit('codex', 'c5');                                         // queued behind c3, then pumped at once
+    expect(c5.ok).toBe(true);
+    if (c5.ok) c5.release();
+    if (c3.ok) c3.release();
+    const got = await c3codex;
+    if (got.ok) got.release();
+  });
+
+  test('⑥g review must-fix: two conversations of one capsule are one fairness unit (per_capsule_max) but two parked sessions', async () => {
+    _resetRelayClientForTest();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const claude = scripted('acp:claude', async function* (m, o, call) { if (call === 1) await gate; yield* toolThenAnswer('claude')(m, o, call); });
+    const w = world({ max: { claude: 2 }, providers: { claude } });
+    const cap = w.capsule('claude', 'spot-one');
+    const first = relayTryLoop(cap as never, 'x', '/a', w.runOnSpot, 6, 'conv-1');
+    await sleep(10);
+    const second = await relayTryLoop(cap as never, 'x', '/b', w.runOnSpot, 6, 'conv-2');   // same capsule, a free slot: still refused
+    expect(second.answer).toStartWith('fallback saw:');
+    expect(w.audit.some(a => a.code === 'capsule-busy')).toBe(true);
+    release();
+    expect((await first).ok).toBe(true);
+    expect(claude.seen.map(o => o.sessionId)).toEqual(expect.arrayContaining([expect.stringMatching(/^relay:100\.64\.0\.7\/spot-one#[0-9a-f]{10}$/)]));
+  });
+
+  test('⑥h review must-fix: `relay try` needs EVERY turn on the relay — a fallback tool turn followed by a relay answer is not a proof', async () => {
+    _resetRelayClientForTest();
+    let down = true;
+    const claude = scripted('acp:claude', toolThenAnswer('claude'));
+    const w = world({ providers: { claude } });
+    const cap = makeHqRelayProvider('claude', {
+      url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-h', downForMs: 0, log: () => {},
+      fetch: (async (i: string | URL | Request, init?: RequestInit) => { if (down) { down = false; throw new TypeError('connection refused'); } return w.relay.handle(new Request(String(i), init)); }) as typeof fetch,
+      fallback: async () => ({ provider: scripted('openrouter', toolThenAnswer('fallback')), model: 'vendor/sim-or-model' }),
+    });
+    const r = await relayTryLoop(cap as never, 'x', '/h', w.runOnSpot);
+    expect(w.toolRuns.length).toBe(1);                                               // the tool ran here — on the fallback's call
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('openrouter');
+    // an aborted ask never takes a free slot
+    const ac = new AbortController(); ac.abort();
+    expect(await w.admission.admit('claude', 'gone', ac.signal)).toMatchObject({ ok: false, refusal: 'aborted' });
+  });
+
+  test('⑥i review must-fix: a parked session keeps its slot until it is continued or ended · a stalled relay is abandoned by the client bound', async () => {
+    _resetRelayClientForTest();
+    const w = world({ max: { claude: 1 }, policy: { queueWaitSec: 0 }, providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) } });
+    const post = (body: unknown) => w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }));
+    await (await post({ capsule: 'spot-p1', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();  // parks on a tool call
+    expect(w.admission.snapshot()[0]!.running).toBe(1);                              // the parked session still counts
+    expect((await post({ capsule: 'spot-p2', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).status).toBe(429);
+    const back = await (await post({ capsule: 'spot-p1', backend: 'claude', messages: [{ role: 'user', content: 'go' }, { role: 'assistant', content: [{ type: 'tool_use', id: 't-claude', name: 'RunShell', input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't-claude', content: 'ok' }] }] })).text();
+    expect(back).toContain('"done"');                                                // continued on the slot it held
+    expect(w.admission.snapshot()[0]!.running).toBe(0);                              // answered → slot back
+
+    // a relay that accepts the request and never answers: the client's own bound ends the turn and falls back
+    const stalled = makeHqRelayProvider('claude', {
+      url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-s', log: () => {}, turnTimeoutMs: () => 50,
+      fetch: ((_i: unknown, init?: RequestInit) => new Promise<Response>((_r, rej) => init?.signal?.addEventListener('abort', () => rej(new Error('aborted'))))) as typeof fetch,
+      fallback: async () => ({ provider: scripted('openrouter', toolThenAnswer('fallback')), model: 'vendor/sim-or-model' }),
+    });
+    let first = '';
+    for await (const e of stalled.streamChat!([{ role: 'user', content: 'x' }])) if (e.type === 'tool_call') first = e.name;
+    expect(first).toBe('mcp__elanous__RunShell');                                    // the fallback brain answered
+  });
+
+  test('⑦ the door: tailnet peers only · bearer required · unknown backend refused · status leaks no capsule ids', async () => {
+    const w = world({ providers: {} });
+    const post = (headers: Record<string, string>, body: unknown) => w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers, body: JSON.stringify(body) }));
+    expect((await post({}, { capsule: 'c', backend: 'claude', messages: [{ role: 'user', content: 'x' }] })).status).toBe(401);
+    expect((await post({ authorization: 'Bearer nope' }, { capsule: 'c', backend: 'claude', messages: [{ role: 'user', content: 'x' }] })).status).toBe(401);
+    expect((await post({ authorization: `Bearer ${TOKEN}` }, { capsule: 'c', backend: 'gpt-raw-model', messages: [{ role: 'user', content: 'x' }] })).status).toBe(400);
+    const off = world({ providers: {}, peer: null });
+    expect((await off.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }))).status).toBe(403);
+    // every request leaves an audit row — refusals included, never the bearer
+    expect(w.audit.map(r => r.code)).toEqual(['unauthorized', 'unauthorized', 'unknown-backend']);
+    expect(off.audit.map(r => r.code)).toEqual(['tailnet-required']);
+    expect(JSON.stringify(w.audit)).not.toContain('nope');
+    const st = await w.relay.handle(new Request('http://hq/v1/brain/relay/status', { headers: { authorization: `Bearer ${TOKEN}` } }));
+    expect(await st.json()).toMatchObject({ enabled: true, slots: [{ backend: 'claude', running: 0 }, { backend: 'codex', running: 0 }] });
+    const closed = await w.relay.handle(new Request('http://hq/v1/brain/relay/close', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ capsule: 'spot-z' }) }));
+    expect(await closed.json()).toEqual({ ok: true, parkedEnded: 1 });
+    expect(w.ended).toEqual(['relay:100.64.0.7/spot-z']);
+  });
+});

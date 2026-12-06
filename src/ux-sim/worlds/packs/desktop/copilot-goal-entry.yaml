@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COPILOT-GOAL-ENTRY
+    module: src/ux-sim/sim-world/desktop/copilot-goal-entry.ts

@@ -39,7 +39,7 @@ import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { liveFacts, parseTimeExpr, resolveTime, type Facts } from './trigger-facts.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { BURST_HOSTS as RES_BURST_HOSTS, READY_MAX_AGE_DAYS as RES_READY_MAX_AGE_DAYS, dueKey, dueLeases, releasePhase, staleHosts } from '../res-graphs/burst.js';
+import { burstPoolHosts as resBurstPoolHosts, READY_MAX_AGE_DAYS as RES_READY_MAX_AGE_DAYS, dueKey, dueLeases, releasePhase, staleHosts } from '../res-graphs/burst.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
 export type Predicate =
@@ -86,7 +86,7 @@ export type Predicate =
    * verified > maxAgeDays ago (key = the stale set + day) · `lease-due` = a lease to activate or drain · `release-phase` =
    * always met, key = the reservation class (reserved@version | idle) so each phase transition fires once.
    */
-  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'release-phase'; root: string; stateRoot: string; hosts: string[]; maxAgeDays: number }
+  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'release-phase'; root: string; stateRoot: string; /** null = the registry's burst pool, read at each check */ hosts: string[] | null; maxAgeDays: number }
   /**
    * Compound-trigger atoms (SCHEDULER-TO-GRAPH-RUNNER · src/loops/trigger-facts.ts). Times are fact expressions
    * («release.cutAt - 2h»), so the key is the RESOLVED instant: one fire per release, never per tick.
@@ -111,6 +111,41 @@ export type Predicate =
    * refusal N times in M minutes) is this over a `count` quantity with `within_min`.
    */
   | { kind: 'threshold'; name?: string; quantity: Quantity; op: 'above' | 'at-least' | 'below' | 'at-most'; bound: number; forMin: number }
+  /**
+   * E (TRIGGER-PRED-SLOPE-RELATE · 0.4.13): price/indicator slope threshold over a rolling window.
+   * Fires once per crossing episode (`key = slope-window:<id>@<episodeStart>`) and re-arms once slope drops below threshold.
+   */
+  | {
+      kind: 'slope';
+      name?: string;
+      series: Quantity;
+      windowMin: number;
+      direction: 'rising' | 'falling' | 'either';
+      minSlopePerMin: number;
+      unit: 'absolute' | 'pct';
+      maxGapMin?: number;
+    }
+  /**
+   * F (TRIGGER-PRED-SLOPE-RELATE · 0.4.13): relational edge shock propagation predicate.
+   * Computes `propagatedImpact = sourceDelta * edge.weight * sign(edge.direction)` over a rolling window and fires once per shock episode.
+   */
+  | {
+      kind: 'relate';
+      name?: string;
+      source: Quantity;
+      target: Quantity;
+      edge: {
+        from: string;
+        to: string;
+        relation: string;
+        weight: number;
+        direction: 'same' | 'inverse';
+      };
+      sourceMinDelta: number;
+      minImpact: number;
+      windowMin: number;
+      confirmTarget: boolean;
+    }
   /** D — idle-capacity: load <= maxLoad AND queue >= minQueue for `forEvals` consecutive evaluations. */
   | { kind: 'idle-capacity'; name?: string; load: Quantity; maxLoad: number; queue: Quantity; minQueue: number; forEvals: number }
   /** E — slope: rate-of-change (units/min) or ratio change vs previous evaluation window crosses `threshold`. */
@@ -153,6 +188,8 @@ export type ShaRef = string | { path: string; field: string };
 
 export interface ConditionProbes {
   now(): Date;
+  /** BURST-POOL-FROM-REGISTRY seam — absent = the GUARDIAN registry's burst hosts (res-graphs/burst.ts burstPoolHosts) */
+  burstPool?(): string[];
   /** COND-WATCH evidence line, or null while not met (reuses the #40074 probe semantics). */
   watch(watch: string, sinceIso: string): Promise<string | null>;
   mtimeMs(path: string): number | null;
@@ -322,7 +359,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
     case 'res': {
       const check = str('check');
       if (!['ready-stale', 'lease-due', 'release-phase'].includes(check)) throw new Error(`${at}.check must be ready-stale|lease-due|release-phase`);
-      const hosts = p.hosts === undefined ? [...RES_BURST_HOSTS] : Array.isArray(p.hosts) && p.hosts.every(h => typeof h === 'string') ? p.hosts as string[]
+      const hosts = p.hosts === undefined ? null : Array.isArray(p.hosts) && p.hosts.every(h => typeof h === 'string') ? p.hosts as string[]
         : (() => { throw new Error(`${at}.hosts must be a list of hosts`); })();
       return { kind: 'res', check: check as 'ready-stale', root: typeof p.root === 'string' ? p.root : '{seatState}/RES/graph-state',
         stateRoot: typeof p.state_root === 'string' ? p.state_root : '{stateRoot}', hosts, maxAgeDays: p.max_age_days === undefined ? RES_READY_MAX_AGE_DAYS : int('max_age_days') };
@@ -413,6 +450,32 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       };
     }
     case 'slope': {
+      if (p.window_min !== undefined || p.min_slope_per_min !== undefined) {
+        if (p.threshold !== undefined || p.mode !== undefined || p.baseline_floor !== undefined) {
+          throw new Error(`${at} cannot combine rolling-window and previous-evaluation slope fields`);
+        }
+        const posNum = (k: string) => {
+          const v = p[k];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`${at}.${k} must be positive and finite`);
+          return v;
+        };
+        const direction = p.direction === undefined ? 'either' : p.direction;
+        if (direction !== 'rising' && direction !== 'falling' && direction !== 'either') {
+          throw new Error(`${at}.direction must be rising|falling|either`);
+        }
+        const unit = p.unit === undefined ? 'absolute' : p.unit;
+        if (unit !== 'absolute' && unit !== 'pct') throw new Error(`${at}.unit must be absolute|pct`);
+        return {
+          kind: 'slope',
+          ...(p.name === undefined ? {} : { name: str('name') }),
+          series: parseQuantity(p.series, `${at}.series`),
+          windowMin: posNum('window_min'),
+          direction,
+          minSlopePerMin: posNum('min_slope_per_min'),
+          unit,
+          ...(p.max_gap_min === undefined ? {} : { maxGapMin: posNum('max_gap_min') }),
+        };
+      }
       const dir = p.direction === undefined ? 'up' : p.direction;
       if (dir !== 'up' && dir !== 'down' && dir !== 'abs') throw new Error(`${at}.direction must be up | down | abs`);
       const mode = p.mode === undefined ? 'rate' : p.mode;
@@ -431,6 +494,35 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
         maxGapMin: pos('max_gap_min', 30), // 출처: 내부 문서 `GRAPH-SCHEDULER` (default evaluation gap cap)
         mode,
         baselineFloor: pos('baseline_floor', 1),
+      };
+    }
+    case 'relate': {
+      const posNum = (k: string) => {
+        const v = p[k];
+        if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`${at}.${k} must be positive and finite`);
+        return v;
+      };
+      const rawEdge = p.edge as Record<string, unknown> | null;
+      if (!rawEdge || typeof rawEdge !== 'object' || Array.isArray(rawEdge)) throw new Error(`${at}.edge must be an object`);
+      const edgeStr = (k: string) => {
+        if (typeof rawEdge[k] !== 'string' || !(rawEdge[k] as string).trim()) throw new Error(`${at}.edge.${k} must be a non-empty string`);
+        return (rawEdge[k] as string).trim();
+      };
+      const weight = rawEdge.weight;
+      if (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0) throw new Error(`${at}.edge.weight must be positive and finite`);
+      const direction = rawEdge.direction === undefined ? 'same' : rawEdge.direction;
+      if (direction !== 'same' && direction !== 'inverse') throw new Error(`${at}.edge.direction must be same|inverse`);
+      if (p.confirm_target !== undefined && typeof p.confirm_target !== 'boolean') throw new Error(`${at}.confirm_target must be a boolean`);
+      return {
+        kind: 'relate',
+        ...(p.name === undefined ? {} : { name: str('name') }),
+        source: parseQuantity(p.source, `${at}.source`),
+        target: parseQuantity(p.target, `${at}.target`),
+        edge: { from: edgeStr('from'), to: edgeStr('to'), relation: edgeStr('relation'), weight, direction },
+        sourceMinDelta: posNum('source_min_delta'),
+        minImpact: posNum('min_impact'),
+        windowMin: posNum('window_min'),
+        confirmTarget: p.confirm_target === true,
       };
     }
     case 'relate-changed': {
@@ -831,6 +923,48 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       };
     }
     case 'slope': {
+      if ('windowMin' in pred) {
+        const id = pred.name ?? quantityId(pred.series, opts.expand);
+        const slot = `slope-window:${id}`; const memo = opts.memo ?? {};
+        const value = await measure(pred.series, probes, opts.expand);
+        const t = now.getTime();
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          return { met: false, unknown: true, key: `${slot}@unmeasured`, evidence: `slope ${id}: unmeasured` };
+        }
+        const prev = (memo[slot] ?? {}) as { samples?: Array<{ at: number; value: number }>; episode?: string };
+        const priorSamples = Array.isArray(prev.samples) ? prev.samples : [];
+        const last = priorSamples[priorSamples.length - 1];
+        const windowMs = pred.windowMin * 60_000; // Source: 내부 문서 `CONDUCTOR` (minute-to-ms conversion)
+        const gapExceeded = last !== undefined && (t <= last.at || (pred.maxGapMin !== undefined && t - last.at > pred.maxGapMin * 60_000)); // Source: 내부 문서 `CONDUCTOR` (minute-to-ms conversion)
+        const retained = gapExceeded ? [] : priorSamples.filter((s) => t - s.at <= windowMs && s.at < t);
+        const samples = [...retained, { at: t, value }];
+        if (samples.length < 2) {
+          memo[slot] = { samples };
+          return { met: false, key: `${slot}@baseline`, evidence: `slope ${id}: baseline ${value}` };
+        }
+        const anchor = samples[0]!;
+        const dtMin = (t - anchor.at) / 60_000; // Source: 내부 문서 `CONDUCTOR` (minute-to-ms conversion)
+        if (dtMin <= 0 || (pred.unit === 'pct' && anchor.value === 0)) {
+          memo[slot] = { samples };
+          return { met: false, unknown: true, key: `${slot}@unmeasured`, evidence: `slope ${id}: invalid baseline for ${pred.unit}` };
+        }
+        const rawDelta = pred.unit === 'pct'
+          ? ((value - anchor.value) / Math.abs(anchor.value)) * 100
+          : (value - anchor.value);
+        const slopePerMin = rawDelta / dtMin;
+        const met = pred.direction === 'rising'
+          ? slopePerMin >= pred.minSlopePerMin
+          : pred.direction === 'falling'
+            ? -slopePerMin >= pred.minSlopePerMin
+            : Math.abs(slopePerMin) >= pred.minSlopePerMin;
+        const episode = met ? prev.episode ?? now.toISOString() : undefined;
+        memo[slot] = { samples, ...(episode ? { episode } : {}) };
+        return {
+          met,
+          key: `${slot}@${episode ?? 'clear'}`,
+          evidence: `slope ${id}: value=${value} anchor=${anchor.value} slope=${slopePerMin.toFixed(4)}/min (${pred.unit}, ${pred.direction} >= ${pred.minSlopePerMin})`,
+        };
+      }
       const id = pred.name ?? quantityId(pred.series, opts.expand);
       const slot = `slope:${id}`; const memo = opts.memo ?? {};
       const prev = memo[slot] as { at?: number; value?: number; episode?: string } | undefined;
@@ -857,6 +991,41 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         met,
         key: `${slot}@${episode ?? 'clear'}`,
         evidence: `slope ${id}: value=${value} prev=${prev.value} ${pred.mode}=${Number(metric.toFixed(4))}${unit} dir=${pred.direction} threshold=${pred.threshold}`,
+      };
+    }
+    case 'relate': {
+      const id = pred.name ?? `${pred.edge.from}->${pred.edge.to}:${pred.edge.relation}`;
+      const slot = `relate:${id}`; const memo = opts.memo ?? {};
+      const sourceVal = await measure(pred.source, probes, opts.expand);
+      const targetVal = await measure(pred.target, probes, opts.expand);
+      const t = now.getTime();
+      if (typeof sourceVal !== 'number' || !Number.isFinite(sourceVal) || typeof targetVal !== 'number' || !Number.isFinite(targetVal)) {
+        return { met: false, unknown: true, key: `${slot}@unmeasured`, evidence: `relate ${id}: unmeasured` };
+      }
+      const prev = (memo[slot] ?? {}) as { samples?: Array<{ at: number; source: number; target: number }>; episode?: string };
+      const priorSamples = Array.isArray(prev.samples) ? prev.samples : [];
+      const last = priorSamples[priorSamples.length - 1];
+      const windowMs = pred.windowMin * 60_000; // Source: 내부 문서 `CONDUCTOR` (minute-to-ms conversion)
+      const reset = last !== undefined && t <= last.at;
+      const retained = reset ? [] : priorSamples.filter((s) => t - s.at <= windowMs && s.at < t);
+      const samples = [...retained, { at: t, source: sourceVal, target: targetVal }];
+      if (samples.length < 2) {
+        memo[slot] = { samples };
+        return { met: false, key: `${slot}@baseline`, evidence: `relate ${id}: baseline source=${sourceVal} target=${targetVal}` };
+      }
+      const anchor = samples[0]!;
+      const sourceDelta = sourceVal - anchor.source;
+      const targetDelta = targetVal - anchor.target;
+      const sign = pred.edge.direction === 'inverse' ? -1 : 1;
+      const propagatedImpact = sourceDelta * pred.edge.weight * sign;
+      const targetConfirmed = !pred.confirmTarget || (propagatedImpact !== 0 && Math.sign(targetDelta) === Math.sign(propagatedImpact));
+      const met = Math.abs(sourceDelta) >= pred.sourceMinDelta && Math.abs(propagatedImpact) >= pred.minImpact && targetConfirmed;
+      const episode = met ? prev.episode ?? now.toISOString() : undefined;
+      memo[slot] = { samples, ...(episode ? { episode } : {}) };
+      return {
+        met,
+        key: `${slot}@${episode ?? 'clear'}`,
+        evidence: `relate ${id} (${pred.edge.from}->${pred.edge.to} w=${pred.edge.weight} ${pred.edge.direction}): sourceDelta=${sourceDelta.toFixed(4)} impact=${propagatedImpact.toFixed(4)} targetDelta=${targetDelta.toFixed(4)}`,
       };
     }
     case 'relate-changed': {
@@ -1021,9 +1190,10 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
     case 'res': {
       const root = opts.expand(pred.root);
       if (pred.check === 'ready-stale') {
-        const stale = staleHosts(root, pred.hosts, pred.maxAgeDays, now);
+        const hosts = pred.hosts ?? (probes.burstPool ?? resBurstPoolHosts)();
+        const stale = staleHosts(root, hosts, pred.maxAgeDays, now);
         return { met: stale.length > 0, key: `res-stale:${stale.map(s => s.host).join(',')}@${dayStart(now).toISOString()}`,
-          evidence: stale.length ? stale.map(s => `${s.host} ${s.why}`).join(' · ') : `all of ${pred.hosts.join(',')} ready ≤ ${pred.maxAgeDays}d (or leased)` };
+          evidence: stale.length ? stale.map(s => `${s.host} ${s.why}`).join(' · ') : `all of ${hosts.join(',') || '(no registry burst host)'} ready ≤ ${pred.maxAgeDays}d (or leased)` };
       }
       if (pred.check === 'lease-due') {
         const due = dueLeases(root, now);

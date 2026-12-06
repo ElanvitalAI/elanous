@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: SIDE-SERVE-GIT-STATUS-POLL
+    module: src/ux-sim/sim-world/els/git-status-poll.ts

@@ -11,6 +11,7 @@
 //   관측 = typed PregateReceipt · PregateSummaryRow · RecentPregateReceipt · JSONL receipt rows
 //   판단 근거 = single receipt.json / SUMMARY.json schema validation (fail-closed null on malformed/mismatched PR)
 //   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Receipt } from '../../land-graph/land-graph.js';
@@ -69,6 +70,7 @@ interface RawPregateReceipt {
   focusedBaseline?: unknown;
   failure?: unknown;
   patchId?: unknown;
+  patchIdVerbatim?: unknown;
 }
 
 const pregateDirPattern = /^(\d+|x)-([0-9a-f]{6,40})-([a-z0-9._-]+?)(?:-(\d{6}))?$/iu;
@@ -97,10 +99,11 @@ function parseFocusedBaseline(v: unknown): { focusedBaseline?: NonNullable<Recei
 export function readPregateReceipt(
   dir: string,
   opts: { red?: boolean; expectedPr?: number; defaultHost?: string } = {},
+  verifiedSource?: string,
 ): PregateReceipt | null {
   try {
     const file = join(dir, 'receipt.json');
-    const r = JSON.parse(readFileSync(file, 'utf8')) as RawPregateReceipt;
+    const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
     const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
     const focusedStep = steps.find(x => x && x.name === 'focused');
@@ -125,6 +128,7 @@ export function readPregateReceipt(
       ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
       ...parseFocusedBaseline(r.focusedBaseline),
       ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
+      ...(typeof r.patchIdVerbatim === 'string' && sha40Pattern.test(r.patchIdVerbatim) ? { patchIdVerbatim: r.patchIdVerbatim } : {}),
       ...(opts.red ? {
         red: {
           failed: steps
@@ -326,14 +330,24 @@ export function writePregateReceipt(
   summary?: Record<string, unknown>,
 ): string {
   mkdirSync(dir, { recursive: true });
-  const writeAtomic = (file: string, data: Record<string, unknown>) => {
+  const writeAtomic = (file: string, data: Record<string, unknown>): string => {
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+    const text = `${JSON.stringify(data, null, 2)}\n`;
+    writeFileSync(tmp, text);
     renameSync(tmp, file);
+    return text;
   };
   const receiptPath = join(dir, 'receipt.json');
-  writeAtomic(receiptPath, payload);
-  if (summary) writeAtomic(join(dir, 'SUMMARY.json'), summary);
+  const receiptText = writeAtomic(receiptPath, payload);
+  // The land graph admits a receipt only when SUMMARY.json names it and carries the sha256 of its exact bytes
+  // (land-graph/review-hold verifyReceiptSecurity · #42888). Bind every summary written here to the receipt it describes.
+  if (summary) {
+    writeAtomic(join(dir, 'SUMMARY.json'), {
+      ...summary,
+      receipt: receiptPath,
+      receiptSha256: createHash('sha256').update(receiptText).digest('hex'),
+    });
+  }
   return receiptPath;
 }
 

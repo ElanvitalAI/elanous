@@ -14,6 +14,7 @@
 // 세 얼굴: 관측 = onProgress (total · done · failed · running · queued · retried) ⊕ the result rows (shard · ok · ranOn · attempts) ·
 //          판단 근거 = map-reduce.yaml ⊕ subagent-scale-out.yaml ⊕ the hosts the port offers ·
 //          수복과 인계 = shard retry on another host · cancel releases every lease · the fallback exit hands the failed shards back.
+import type { UniverseCapture } from './remote-universe.js';
 import policyDoc from '../../graphs/policies/map-reduce.yaml';
 import { aggregateParts } from '../kit/elan-organ/aggregate.js';
 import {
@@ -118,8 +119,10 @@ export type ShardRun =
   | { readonly kind: 'command'; readonly argv: readonly string[] };
 
 export interface MapReducePorts {
+  /** Capture the parent once, when this map first dispatches remotely. */
+  readonly parentUniverse?: () => Promise<UniverseCapture>;
   readonly runLocal: (env: SubagentEnvelope, signal?: AbortSignal) => Promise<ChildResult>;
-  readonly runRemote: (env: SubagentEnvelope, host: string, target: OverflowTarget, signal?: AbortSignal) => Promise<ChildResult>;
+  readonly runRemote: (env: SubagentEnvelope, host: string, target: OverflowTarget, signal?: AbortSignal, capture?: UniverseCapture) => Promise<ChildResult>;
   readonly hosts: () => readonly OverflowHost[];
   readonly localCeiling: number;
   readonly now?: () => number;
@@ -194,14 +197,34 @@ export async function runMapReduceMap(input: {
   let lateCopies = 0;
   let cancelled = false;
   const description = input.description ?? 'map-reduce';
+  const captureParent = input.ports.parentUniverse;
+  let parent: Promise<UniverseCapture> | undefined;
+  // Keep the scheduler's slot reserved while the first capture is in flight.
+  const capturing = new Map<string, number>();
 
   const so = createSubagentScaleOut({
     policy: input.scalePolicy ?? loadSubagentScaleOutPolicy(),
     localCeiling: input.ports.localCeiling,
     ports: {
       runLocal: input.ports.runLocal,
-      runRemote: input.ports.runRemote,
-      hosts: input.ports.hosts,
+      runRemote: async (env, host, target, signal) => {
+        if (!captureParent) return input.ports.runRemote(env, host, target, signal);
+        const held = capturing.get(host) ?? 0;
+        capturing.set(host, held + 1);
+        let capture: UniverseCapture;
+        try {
+          capture = await (parent ??= captureParent());
+        } finally {
+          const left = capturing.get(host)! - 1;
+          if (left) capturing.set(host, left);
+          else capturing.delete(host);
+        }
+        if (signal?.aborted) throw signal.reason;
+        return input.ports.runRemote({ ...env, universe: capture.stamp }, host, target, signal, capture);
+      },
+      hosts: () => input.ports.hosts().map((host) => ({
+        ...host, freeSlots: Math.max(0, host.freeSlots - (capturing.get(host.name) ?? 0)),
+      })),
       now: input.ports.now ?? Date.now,
       deliver: (n) => {
         const shardId = n.taskId.slice(0, n.taskId.lastIndexOf('#'));

@@ -94,6 +94,10 @@ export const SMART_MERGE_TRAILER = 'Smart-Merge';
 type Step = { need: 'llm'; method: RefreshMethod; remaining: FileConflict[]; worktree: string; git: GitRun };
 const LOCK_STALE_MS = 30 * 60_000;
 
+/** A GitRun that reads `HEAD` as `commit` and `HEAD^` as `parent` — the worktree-free check of a commit made with commit-tree. */
+const atCommit = (git: GitRun, parent: string, commit: string): GitRun => (args, opts) =>
+  git(args.map(a => (a === 'HEAD^' ? parent : a === 'HEAD' ? commit : a.startsWith('HEAD:') ? `${commit}:${a.slice(5)}` : a)), opts);
+
 /** Validate only changed structured files; deletions are intentionally excluded. */
 function invalidStructured(git: GitRun, staged: boolean): FileConflict[] {
   const args = staged ? ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'] : ['diff', 'HEAD^', 'HEAD', '--name-only', '--diff-filter=ACMRT', '-z'];
@@ -215,6 +219,43 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   const method: RefreshMethod = parents.length ? 'rebuild' : 'merge';
   const ownRevs = [head, `^${main}`, ...parents.map(p => `^${p}`)];
   const parentLabel = parents.map(p => p.slice(0, 12)).join(',');
+  // The tail every path shares: revert guard · branch still at head · plain push (never forced).
+  const finish = (newHead: string, resolved: LadderResult['resolved']): SmartRefreshResult => {
+    const ownBase = method === 'rebuild' ? null : sha(repo(['merge-base', main, head]));
+    if (method === 'merge' && !ownBase) return { result: 'error', why: 'own merge-base unreadable' };
+    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(ownBase ? { ownBase, ownHead: head } : { ownRevs }) });
+    if (!g.ok) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
+    const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
+    if (o.push === false) return { ...done, pushed: false };
+    if (o.stillOpen && !o.stillOpen()) return { result: 'closed', why: `PR #${o.pr} closed during the smart-merge — nothing pushed` };
+    const ls = repo(['ls-remote', 'origin', `refs/heads/${o.branch}`]);
+    const now = ls.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (ls.status !== 0) return { result: 'error', why: `ls-remote failed: ${ls.stderr.trim().slice(0, 120)} — nothing pushed` };
+    if (now !== head) return { result: 'head-moved', why: `branch moved to ${now.slice(0, 12) || '?'} during the smart-merge — nothing pushed` };
+    const push = repo(['push', '-q', 'origin', `${newHead}:refs/heads/${o.branch}`]);
+    // A plain push the remote refuses as non-fast-forward would need a force — never: that is a failure for the author.
+    if (push.status !== 0) return /non-fast-forward|fetch first|rejected/i.test(push.stderr)
+      ? { result: 'needs-force', why: `push refused (would need a force — never forced): ${push.stderr.trim().slice(0, 120)}` }
+      : { result: 'error', why: `push refused: ${push.stderr.trim().slice(0, 120)}` };
+    return { ...done, pushed: true };
+  };
+  // GIT-OCCAM ③ (대표 12-06 19:3x): a clean merge needs no checkout. `merge-tree --write-tree` (the same ort merge `git merge` runs)
+  // answers it in the object store; only a conflict (or a beforePush hook that edits the tree) pays for a worktree of the repo.
+  if (method === 'merge' && !o.beforePush) {
+    if (isAncestor(repo, head, main)) return finish(main, []); // `git merge` would fast-forward to main
+    const mt = repo(['merge-tree', '--write-tree', head, main]);
+    const tree = mt.status === 0 ? mt.stdout.split('\n')[0]?.trim() ?? '' : '';
+    if (SHA40.test(tree.toLowerCase())) {
+      const subject = `smart-merge: merge main ${main.slice(0, 12)} into #${o.pr}`;
+      const c = sha(repo([...SMART_MERGE_IDENTITY, 'commit-tree', tree, '-p', head, '-p', main, '-m',
+        `${subject}\n\n${SMART_MERGE_TRAILER}: merge${o.trailer ? `\n${o.trailer}` : ''}`]));
+      if (!c) return { result: 'error', why: 'commit-tree failed' };
+      const bad = invalidStructured(atCommit(repo, head, c), false);
+      if (bad.length) return { result: 'conflict', method, card: conflictCard('invalid structured output', bad), remaining: bad };
+      return finish(c, []);
+    }
+    // status 1 = conflicts (or merge-tree unavailable) → the worktree ladder below.
+  }
   const dir = mkdtempSync(join(tmpdir(), `git-smart-${o.pr}-`));
   const wt = join(dir, 'wt');
   try {
@@ -300,23 +341,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       if (!b.ok) return { result: 'error', why: b.why };
       newHead = b.newHead;
     }
-    const ownBase = method === 'rebuild' ? null : sha(repo(['merge-base', main, head]));
-    if (method === 'merge' && !ownBase) return { result: 'error', why: 'own merge-base unreadable' };
-    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(ownBase ? { ownBase, ownHead: head } : { ownRevs }) });
-    if (!g.ok) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
-    const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
-    if (o.push === false) return { ...done, pushed: false };
-    if (o.stillOpen && !o.stillOpen()) return { result: 'closed', why: `PR #${o.pr} closed during the smart-merge — nothing pushed` };
-    const ls = repo(['ls-remote', 'origin', `refs/heads/${o.branch}`]);
-    const now = ls.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-    if (ls.status !== 0) return { result: 'error', why: `ls-remote failed: ${ls.stderr.trim().slice(0, 120)} — nothing pushed` };
-    if (now !== head) return { result: 'head-moved', why: `branch moved to ${now.slice(0, 12) || '?'} during the smart-merge — nothing pushed` };
-    const push = repo(['push', '-q', 'origin', `${newHead}:refs/heads/${o.branch}`]);
-    // A plain push the remote refuses as non-fast-forward would need a force — never: that is a failure for the author.
-    if (push.status !== 0) return /non-fast-forward|fetch first|rejected/i.test(push.stderr)
-      ? { result: 'needs-force', why: `push refused (would need a force — never forced): ${push.stderr.trim().slice(0, 120)}` }
-      : { result: 'error', why: `push refused: ${push.stderr.trim().slice(0, 120)}` };
-    return { ...done, pushed: true };
+    return finish(newHead, resolved);
   } finally {
     repo(['worktree', 'remove', '--force', wt]);
     rmSync(dir, { recursive: true, force: true });

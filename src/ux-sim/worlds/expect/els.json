@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "els/E-DECLARATIVE-REMOTE-WORKSPACE": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-41899",
+      "reason": "The ELS apply path launches on two simulated remote owners, observes seat identity on rerun, and performs no writes when a declared host is unavailable."
+    },
     "els/E-SEAT-STEER-BUSY-SHELL": {
       "expect": "green",
       "greenSince": "0.3.33 SEAT-STEER-PREEMPT",

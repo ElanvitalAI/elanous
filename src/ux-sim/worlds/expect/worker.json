@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "worker/CHILD-HARNESS-TOOLCAP-STILL-TURN1": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A synthetic first-turn tool cap reaches evidence-backed completion in the same implementation session."
+    },
     "worker/WORKER-STALL": {
       "expect": "green",
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
@@ -141,6 +146,11 @@
       "reason": "MAP-REDUCE@1: cancel mid-run answers every shard once (3 ok · 37 cancelled), releases every lease, drops 35 late answers (35 were running · no remote live cap since UNIFIED-FLEET-POOL) and decides cancelled",
       "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
     },
+    "worker/REMOTE-CHILD-TEST-UNIVERSE-5": {
+      "expect": "green",
+      "reason": "Empty, representative and large maps preserve parent identity and remote failures across test, sim and prod.",
+      "greenSince": "2026-12-07"
+    },
     "worker/RTU-SAME-SHA": {
       "expect": "green",
       "reason": "REMOTE-CHILD-TEST-UNIVERSE: a test parent's remote child runs the parent sha in the test universe (commit-present · run line) and its per-run state root is removed",
@@ -198,7 +208,7 @@
     },
     "worker/DECOMPOSE-INDIVISIBLE": {
       "expect": "green",
-      "reason": "goal-decompose: a big cell whose every plan is one step is rejected max_replans times → indivisible (the caller hands it to a tab/Pod) · 0 board rows · 0 children · 0 cards",
+      "reason": "goal-decompose: a big cell whose every plan is one step is rejected max_replans times → indivisible (the batch launches it as one capsule) · 0 board rows · 0 children · 0 cards",
       "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
     },
     "worker/DECOMPOSE-BOARD-UNREGISTERED": {
@@ -285,6 +295,26 @@
       "expect": "green",
       "reason": "UNIFIED-FLEET-POOL: one plan, three bodies — the big piece on a hand tab, 5 satellites on child harnesses, 3 quick ones in-process",
       "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/DECOMPOSE-NEW-FILE-GOAL-LAUNCHES": {
+      "expect": "green",
+      "reason": "a one-line goal listing two new files in a new dir → launch as is · 0 brain calls",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/DECOMPOSE-SMALL-SKIPS": {
+      "expect": "green",
+      "reason": "a goal listing ≤ size.as_is_max_listed_files files → small even with past failures · 0 brain calls",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/DECOMPOSE-BIG-NEW-FILES-SPLIT": {
+      "expect": "green",
+      "reason": "a big goal listing 4 new files → plan over those new files accepted → 2 sub-cells run",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/DECOMPOSE-BATCH-SIXTEEN": {
+      "expect": "green",
+      "reason": "16 mixed goals → launched 13 of 16 (2 indivisible as one capsule) · 2 decomposed · 1 needs-design",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
     }
   }
 }

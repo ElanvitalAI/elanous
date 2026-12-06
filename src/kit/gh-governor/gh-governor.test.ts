@@ -22,11 +22,11 @@ describe('policy (graphs/policies/gh-governor.yaml)', () => {
     const p = policy();
     expect([p.snapshot.ttlSec, p.snapshot.staleMaxSec, p.snapshot.waitForRefresherSec, p.snapshot.listLimit, p.snapshot.filesBatch]).toEqual([60, 900, 20, 1000, 25]);
     expect([p.cooldown.defaultSec, p.cooldown.maxSec, p.cooldown.escalateFactor, p.cooldown.escalateWindowSec]).toEqual([120, 900, 2, 600]);
-    expect(p.budget.graphqlPerSeatPerHour).toBe(1200);
-    expect(p.budget.graphqlPerActorPerHour).toBe(400);
+    expect(p.budget.graphqlPerSeatPerHour).toBe(2000);
+    expect(p.budget.graphqlPerActorPerHour).toBe(1000);
     expect(p.budget.graphqlGlobalPerHour).toBe(4000);
     expect([p.localGitLatest.refreshIntervalSec, p.localGitLatest.staleMaxSec, p.localGitLatest.fetchTimeoutSec, p.localGitLatest.prRefPrefix]).toEqual([120, 600, 60, 'refs/remotes/origin/pr']);
-    expect(p.lanes.map(l => [l.name, l.graphqlPerHour])).toEqual([['land-graph', 1200], ['release-graph', 300], ['op-land-chain', 800]]);
+    expect(p.lanes.map(l => [l.name, l.graphqlPerHour])).toEqual([['land-graph', 1200], ['release-graph', 300], ['op-land-chain', 2000]]);
     expect(laneOf(p, governorActor({ ELANOUS_ACTOR: 'op-land-chain' }, '/h/hq/seats/OP'))?.name).toBe('op-land-chain');
     expect(p.lanes[0]!.actors).toContain('graph:land-graph');
     expect(p.lanes[1]!.actors).toContain('graph:release-loop');
@@ -108,7 +108,7 @@ describe('global cooldown', () => {
 describe('per-seat GraphQL budget', () => {
   test('reads over the hourly cap are refused once each with the git alternative · writes and other seats pass', () => {
     const root = tmp(); const now = () => T0;
-    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_seat_per_hour: 1200', 'graphql_per_seat_per_hour: 3'));
+    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_seat_per_hour: 2000', 'graphql_per_seat_per_hour: 3'));
     const seat = gov(root, 'HAND-A', now, p);
     for (let i = 0; i < 3; i++) expect(governGhRun(seat, ['pr', 'view', String(i)], () => ok('{}')).status).toBe(0);
     const refused = governGhRun(seat, ['pr', 'view', '9'], () => ok('{}'));
@@ -125,7 +125,7 @@ describe('per-seat GraphQL budget', () => {
   });
   test('the seat ceiling still caps all actors of a seat together', () => {
     const root = tmp(); const now = () => T0;
-    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_seat_per_hour: 1200', 'graphql_per_seat_per_hour: 5').replace('graphql_per_actor_per_hour: 400', 'graphql_per_actor_per_hour: 3'));
+    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_seat_per_hour: 2000', 'graphql_per_seat_per_hour: 5').replace('graphql_per_actor_per_hour: 1000', 'graphql_per_actor_per_hour: 3'));
     const a = { ...gov(root, 'OP', now, p), actor: 'pane:w1:p1' };
     const b = { ...gov(root, 'OP', now, p), actor: 'pane:w1:p2' };
     const statuses = [a, a, a, a, b, b, b].map((d, i) => governGhRun(d, ['pr', 'view', String(i)], () => ok('{}')).status);
@@ -137,7 +137,7 @@ describe('per-seat GraphQL budget', () => {
 
 describe('per-actor GraphQL budget (GH-BUDGET-PER-ACTOR)', () => {
   const small = () => parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8')
-    .replace('graphql_per_seat_per_hour: 1200', 'graphql_per_seat_per_hour: 6').replace('graphql_per_actor_per_hour: 400', 'graphql_per_actor_per_hour: 4')
+    .replace('graphql_per_seat_per_hour: 2000', 'graphql_per_seat_per_hour: 6').replace('graphql_per_actor_per_hour: 1000', 'graphql_per_actor_per_hour: 4')
     .replace('graphql_per_hour: 1200', 'graphql_per_hour: 3'));
   test('one actor over its cap is refused; another actor of the same seat and the land-graph lane still pass', () => {
     const root = tmp(); const now = () => T0; const p = small();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SIMPLE-MODE": {
+      "expect": "green",
+      "reason": "A simple request shows the chat only (no stage DOM, no Work switch line, no browser widget); only a real organ of the chat's project unfolds the stage; a running browser step shows one live «Using browser · <step>» line and Stop in the chat's browser widget, the side browser never opens by itself, and Stop asks the chat to stop the turn; after the turn the line clears to the last step and the capsule reads «Worked for Ns»; a research answer is decidable in the chat (value · pages read · step list) with the browser opened 0 times; a click on the widget is the one expand; a sign-in wall highlights «Open browser to continue».",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

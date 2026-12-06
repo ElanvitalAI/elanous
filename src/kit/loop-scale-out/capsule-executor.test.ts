@@ -5,6 +5,7 @@
 // 4. Generation fencing (stale/dead capsule completing late -> 0 double-signs)
 // 5. Burst proof (doneCriterion): >= 2 concurrent remote capsules executing & committing signed receipts, 0 double-signs, persisted across wakes
 import { afterEach, expect, test } from 'bun:test';
+import { runScaleOutDispatchTick } from '../../loop-agent/v3/scale-out-kind.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -438,35 +439,110 @@ test('E4 burst proof (doneCriterion): >= 2 concurrent remote capsules execute & 
   }
 });
 
-test('failed remote door marks capsule dead without signing so next tick reassigns it', async () => {
+test('failed remote door gives the slot back at once, requeues at the BACK behind a back-off, and parks after retry_max (SCALE-POISON-PARK)', async () => {
   const nowRef = { ms: epochMs };
   const agent = loadCompiledAgent('judge-butler');
   const registry = makeRegistry(nowRef, ['sim-host-a']);
   try {
     const executor = new ScaleOutExecutor({ agentId: agent.id, policy: agent.scale!, registry, now: () => nowRef.ms });
-    executor.enqueue([makeItem({ id: 'FAIL-1', kind: 'e4-run', cell: 'CELL-FAIL', pr: 42601 })], nowRef.ms);
+    const poison = makeItem({ id: 'FAIL-1', kind: 'e4-run', cell: 'CELL-FAIL', pr: 42601 });
+    executor.enqueue([poison], nowRef.ms);
     const hosts: ScaleHostCapacity[] = [{ name: 'sim-host-a', freeSlots: 2, healthy: true }];
     const [lease] = executor.dispatchTick({ hosts, budgetGate: openGate, nowMs: nowRef.ms });
     let signs = 0;
+    const red = { async run() { return { ok: false, exitCode: 1, summary: 'PREGATE_PR_NOT_OPEN pr=42601 state=MERGED', reason: 'exit-1' }; } };
 
-    const batch = await executeLeasedCapsules({
-      executor,
-      leases: [lease!],
-      runner: { async run() { return { ok: false, exitCode: 1, summary: 'pregate red', reason: 'exit-1' }; } },
-      signSink: { signerId: 'JUDGE-BUTLER', sign: () => { signs += 1; } },
-      renewIntervalMs: 0,
-      now: () => nowRef.ms,
-    });
-
+    const batch = await executeLeasedCapsules({ executor, leases: [lease!], runner: red,
+      signSink: { signerId: 'JUDGE-BUTLER', sign: () => { signs += 1; } }, renewIntervalMs: 0, now: () => nowRef.ms });
     expect(batch.signed).toBe(0);
     expect(batch.failed).toBe(1);
     expect(signs).toBe(0);
-    expect(executor.metrics.capsuleDeaths).toBe(1);
+    // the slot is free now (no stalled row held for a TTL) and the item waits behind its back-off at the back of the queue
+    expect(executor.activeLeases().length).toBe(0);
+    expect(executor.activeRegistryWorkers().length).toBe(0);
+    const healthy = makeItem({ id: 'OK-1', kind: 'e4-run', cell: 'CELL-OK', pr: 42602 });
+    executor.enqueue([healthy], nowRef.ms);
+    expect(executor.queuedItems().map((i) => i.id)).toEqual(['FAIL-1', 'OK-1']);
+    const next = executor.dispatchTick({ hosts, budgetGate: openGate, nowMs: nowRef.ms + 1_000 });
+    expect(next.map((l) => l.item.id)).toEqual(['OK-1']); // the poison item does not block the one behind it
+    expect(executor.status(nowRef.ms + 1_000).backingOff).toBe(1);
 
-    // After TTL expires, reapExpired requeues the failed shard cleanly (0 dropped).
+    // back-off over → leased again → fails again → retry_max (2) reached → parked (not requeued)
+    nowRef.ms += (agent.scale!.retryBackoffMin! * 60_000) + 1_000;
+    const again = executor.dispatchTick({ hosts, budgetGate: openGate, nowMs: nowRef.ms }).find((l) => l.item.id === 'FAIL-1');
+    expect(again).toBeDefined();
+    await executeLeasedCapsules({ executor, leases: [again!], runner: red, signSink: { signerId: 'JUDGE-BUTLER', sign: () => { signs += 1; } }, renewIntervalMs: 0, now: () => nowRef.ms });
+    expect(executor.queuedItems().some((i) => i.id === 'FAIL-1')).toBe(false);
+    expect(executor.parkedItems().map((p) => p.id)).toEqual(['FAIL-1']);
+    expect(executor.droppedShardCount()).toBe(0); // parked = accounted
+    // the body re-sends the same item → coalesced while parked · a new head is a new item and runs
+    expect(executor.enqueue([poison], nowRef.ms)).toBe(0);
+    expect(executor.enqueue([{ ...poison, id: 'FAIL-1b', head: 'f'.repeat(40) }], nowRef.ms)).toBe(1);
+    // the state survives a wake (export → import)
+    const twin = new ScaleOutExecutor({ agentId: agent.id, policy: agent.scale!, registry, now: () => nowRef.ms });
+    twin.importState(executor.exportState());
+    expect(twin.parkedItems().map((p) => p.id)).toEqual(['FAIL-1']);
+    // park_min over → the next enqueue lets it back in
+    expect(twin.enqueue([poison], nowRef.ms + agent.scale!.parkMin! * 60_000 + 1)).toBe(1);
+  } finally {
+    registry.close();
+  }
+});
+
+test('reconcile drops queued items the source no longer lists · null source drops nothing (SCALE-POISON-PARK)', () => {
+  const nowRef = { ms: epochMs };
+  const agent = loadCompiledAgent('judge-butler');
+  const registry = makeRegistry(nowRef, ['sim-host-a']);
+  try {
+    const executor = new ScaleOutExecutor({ agentId: agent.id, policy: agent.scale!, registry, now: () => nowRef.ms });
+    const a = makeItem({ id: 'A', kind: 'e4-run', cell: 'CELL-A', pr: 1 });
+    const b = makeItem({ id: 'B', kind: 'e4-run', cell: 'CELL-B', pr: 2 });
+    executor.enqueue([a, b], nowRef.ms);
+    expect(executor.reconcileQueue(null, nowRef.ms)).toBe(0);
+    expect(executor.reconcileQueue([b], nowRef.ms)).toBe(1); // A merged / closed / head moved → gone from the source
+    expect(executor.queuedItems().map((i) => i.id)).toEqual(['B']);
+    expect(executor.droppedShardCount()).toBe(0);
+  } finally {
+    registry.close();
+  }
+});
+
+test('breaker: open = at most the probe count of new capsules per tick · closed = full fan-out (SCALE-POISON-PARK)', () => {
+  const nowRef = { ms: epochMs };
+  const agent = loadCompiledAgent('judge-butler');
+  const registry = makeRegistry(nowRef, ['sim-host-a', 'sim-host-b']);
+  try {
+    const executor = new ScaleOutExecutor({ agentId: agent.id, policy: agent.scale!, registry, now: () => nowRef.ms });
+    executor.enqueue(Array.from({ length: 6 }, (_, i) => makeItem({ id: `I${i}`, kind: 'e4-run', cell: `CELL-${i}`, pr: 100 + i, enqueuedAtMs: nowRef.ms - 60 * 60_000 })), nowRef.ms);
+    const hosts: ScaleHostCapacity[] = [{ name: 'sim-host-a', freeSlots: 4, healthy: true }, { name: 'sim-host-b', freeSlots: 4, healthy: true }];
+    executor.setBreaker(1);
+    expect(executor.dispatchTick({ hosts, budgetGate: openGate, nowMs: nowRef.ms }).length).toBe(1);
+    expect(executor.status(nowRef.ms).breakerOpen).toBe(true);
+    executor.setBreaker(null);
+    expect(executor.dispatchTick({ hosts, budgetGate: openGate, nowMs: nowRef.ms }).length).toBeGreaterThan(1);
+  } finally {
+    registry.close();
+  }
+});
+
+test('withdrawn item in an expired lease is not re-run · the head gate prunes the persisted queue (SCALE-POISON-PARK · terra r1)', () => {
+  const nowRef = { ms: epochMs };
+  const agent = loadCompiledAgent('judge-butler');
+  const registry = makeRegistry(nowRef, ['sim-host-a']);
+  try {
+    const executor = new ScaleOutExecutor({ agentId: agent.id, policy: agent.scale!, registry, now: () => nowRef.ms });
+    const gone = makeItem({ id: 'GONE', kind: 'e4-run', cell: 'CELL-GONE', pr: 7 });
+    const moved = makeItem({ id: 'MOVED', kind: 'e4-run', cell: 'CELL-MOVED', pr: 8 });
+    const hosts: ScaleHostCapacity[] = [{ name: 'sim-host-a', freeSlots: 1, healthy: true }];
+    const [lease] = runScaleOutDispatchTick(executor, { incoming: [gone, moved], hosts, budgetGate: openGate, nowMs: nowRef.ms });
+    expect(lease?.item.id).toBe('GONE');
+    executor.killCapsule(lease!.capsuleId, nowRef.ms, 'host-stall');
     nowRef.ms = lease!.leaseExpiresAtMs + 1_000;
-    const requeued = executor.reapExpired(nowRef.ms);
-    expect(requeued.length).toBe(1);
+    // next wake: GONE left the source (merged) and MOVED's head moved — neither may run
+    const next = runScaleOutDispatchTick(executor, { incoming: [moved], hosts, budgetGate: openGate, nowMs: nowRef.ms, reconcile: true,
+      keep: (it) => it.id !== 'MOVED' });
+    expect(next.length).toBe(0);
+    expect(executor.queuedItems().length).toBe(0);
     expect(executor.droppedShardCount()).toBe(0);
   } finally {
     registry.close();

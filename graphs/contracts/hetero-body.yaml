@@ -40,6 +40,9 @@ handoff:
   # 실행 artifacts 디렉터리 아래 — {node} = 만든 노드 id. 목록 파일과 파일 사본이 이 아래에 함께 있다.
   dir: handoff/{node}
   manifest: handoff.json
+  # 완료 인계에는 봉투와 해당 산출물이 필요하다. partial 인계에는 일부가 빠질 수 있다.
+  # 목록의 SHA-256은 게시 영수로 반환한다. 수신자는 실행 메타데이터를 통해 받은 이 값을 목록 검증에 사용한다.
+  # 노드별 인계는 디렉터리 단위로 원자적으로 게시하며 게시 후 변경하지 않는다.
   # 다음 몸이 받는 목록 경로(읽기 전용 입력) · 몸이 자기 파일과 봉투를 쓰는 자리(기존 엘란 계약 그대로)
   env_in: ELANOUS_HANDOFF_IN
   env_out: ELANOUS_ELAN_ARTIFACTS
@@ -72,6 +75,25 @@ doors:
   claude-acp: acp
   child-harness: fleet-child-harness
   elanous: native
+# (4b) 봉투 대행 — 몸이 산출물은 썼는데 봉투(<id>.artifact.json)를 안 썼으면 하니스가 산출물마다 봉투를 써서 인계한다
+#   (HETERO-ENVELOPE-FALLBACK · 12-06 HQ agy launch-6795f5c3: 골 «Write only that file» 을 글자 그대로 따라 brief.md 만 쓰고 봉투를 빼
+#   인계가 거절됐다 · codex·claude 는 같은 골에서 봉투를 썼다). 산출물 계약이 골 문구보다 위다 — 브리프 머리에도 그 문장을 먼저 둔다.
+#   봉투 사실(facts)에 envelope_by 가 남아 «몸이 쓴 봉투» 와 구별된다 · kind = 확장자 표(없으면 default_kind).
+envelope_fallback:
+  department: handoff
+  by: 'handler:body'
+  default_kind: package
+  kinds: { md: doc, txt: doc, rst: doc, pdf: doc, docx: doc, csv: sheet, tsv: sheet, xlsx: sheet, png: image, jpg: image, jpeg: image, svg: image, gif: image, webp: image, html: page, htm: page, mp3: audio, wav: audio, mp4: video, mov: video, glb: 3d, gltf: 3d, obj: 3d }
+# (5) 몸 시작 실패의 이유 — handler:body 영수 tried[].why 의 머리말(`<class>: <문의 첫 줄>`) · 위에서부터 첫 매치 (HETERO-BODY-PROBE-WHY · 대표 12-06 13:2x).
+#   12-06 msb1 실측: claude «session has expired (org_config_refused)» · agy «acp auth: Authentication required» — 영수엔 «unavailable» 만 남았다.
+#   phrases = 대소문자 무시 · 낱말 경계 · start_failure = 몸이 작업 턴 0 에서 이 이유로 멈추면 그 몸이 못 도는 것(→ 다음 몸) ·
+#   rate-limit 은 턴과 무관하게 다음 몸 · 어느 줄에도 안 맞으면 머리말 없이 첫 줄만(그 실패는 노드 실패).
+probe_reasons:
+  - { class: rate-limit, start_failure: false, phrases: ['rate limit', 'rate-limit', 'ratelimit', '429', 'usage limit', 'quota exceeded'] }
+  - { class: not-logged-in, start_failure: true, phrases: ['401 Unauthorized', 'Authentication required', 'authentication failed', 'session has expired', 'auth login', 'not logged in'] }
+  - { class: not-installed, start_failure: true, phrases: ['ENOENT', 'EACCES', 'spawn', 'command not found', 'is not on PATH', 'Executable not found', 'not found on PATH'] }
+  - { class: handshake-mismatch, start_failure: true, phrases: ['protocolVersion', 'protocol version', 'Method not found', '-32601', 'initialize failed'] }
+  - { class: env-missing, start_failure: true, phrases: ['environment variable', 'is not set', 'missing env'] }
 refuse_unknown_body: 'body {body} has no door in graphs/contracts/hetero-body.yaml doors ({known})'
 
 # 영수 — 어느 몸이든 같은 꼴(copilot 영수와 같은 칸 ⊕ body ⊕ handoff). 그래프 끝은 kit:receipt 로 한 실행 영수에 모은다.

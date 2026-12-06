@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-COLLECT-PREFILTER": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-COLLECT-PREFILTER",
+      "reason": "The review-waiver run measures only PRs with a FAIL, auto-waives a rationale-backed over-strict FAIL, returns one without a rationale to its owner, never waives a moved head, and names a stuck lock's holder and age."
+    }
+  }
+}

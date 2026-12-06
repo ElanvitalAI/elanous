@@ -142,6 +142,11 @@
       "greenSince": "2026-11-29 GH-BUDGET-PER-ACTOR",
       "reason": "one actor of seat OP (a pump by cwd) exhausts its GraphQL cap: only it is refused; eln OP (own els pane) and the land graph (reserved lane) still read"
     },
+    "smart-merge/SM-GH-PR-VIEW-SNAPSHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-06 GH-PRVIEW-LOCAL-1206",
+      "reason": "gh pr view --json answered from the shared open-PR snapshot with 0 GitHub calls and the head from git ls-remote; a stale snapshot is refreshed once for every reader; with the actor budget spent (governor refuses the read) head and branch still answer from the stale snapshot plus git, volatile fields go to GitHub"
+    },
     "smart-merge/SM-GH-REST-QUOTA-ZERO": {
       "expect": "green",
       "greenSince": "2026-12-04 GH-QUOTA-BURN-1204",
@@ -172,6 +177,11 @@
       "greenSince": "2026-11-29 SMART-MERGE-ONE",
       "reason": "one kit/smart-merge API: list append merged · LLM within cap sees both features · over cap and FEATURE-CLASH cards with nothing pushed · hand-busy · needs-force · one of two concurrent · intended line vs genuine revert · same test changed on both sides → no append-union, unparsable answer → card, nothing pushed"
     },
+    "smart-merge/SM-CLEAN-MERGE-NO-WORKTREE": {
+      "expect": "green",
+      "greenSince": "2026-12-06 GIT-OCCAM",
+      "reason": "a clean main merge is written in the object store (merge-tree + commit-tree, no worktree) with the same parents, content and trailer, then pushed; a real conflict still takes the worktree ladder once and leaves no worktree"
+    },
     "smart-merge/SM-LATEST-LOCAL-GIT-SOURCE": {
       "expect": "green",
       "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
@@ -186,6 +196,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 LOCAL-GIT-LATEST-REFRESH-DEADLOCK",
       "reason": "a one-PR forced refresh after a land keeps the other PR heads; a stale local-git latest fails closed and is refreshed at tick start on its cadence (no permanent pr re-read failed); the next PRs land in consecutive ticks with 0 re-read failures"
+    },
+    "smart-merge/SM-LATEST-LOCAL-GIT-ONE-REFRESHER": {
+      "expect": "green",
+      "greenSince": "2026-12-06 GIT-OCCAM",
+      "reason": "one local-git refresher at a time: a live lock holder means readers spawn 0 git; a dead holder is broken; a failing PR batch costs batch, main and one retry (never a per-PR fetch of the open set) with heads kept and retried once per cadence; a PR not held is fetched once by its reader"
     },
     "smart-merge/SM-GH-GLOBAL-GRAPHQL-CAP": {
       "expect": "green",

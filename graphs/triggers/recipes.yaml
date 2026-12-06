@@ -121,7 +121,7 @@ kpi-capacity-report:
 # GUARDIAN-SPOT-WORKERS (0.4.5) — guardian-spot-workers ⊕ guardian-spot-watch steps (src/res-graphs/spot-workers.ts · policy graphs/policies/guardian-spot-workers.yaml).
 res-spot-facts:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" facts'
-  timeout_ms: 180000 # JSON reads ⊕ one ssh signal per ready spot worker (≤ 30 s · ≤ 3 workers).
+  timeout_ms: 180000 # JSON reads ⊕ parallel ssh signals across ready spot workers.
 res-spot-guard:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" guard'
   timeout_ms: 30000 # pure judgement ⊕ two JSON writes.
@@ -130,22 +130,25 @@ res-spot-decide:
   timeout_ms: 60000 # one Jev call (site timeout 8 s) or none.
 res-spot-launch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" launch'
-  timeout_ms: 1500000 # price probes ⊕ up to 3 launches (each ≤ 90 s API ⊕ 300 s running) — the offers are tried in one run.
+  timeout_ms: 1500000 # parallel price/quota probes ⊕ reservation and parallel launch waves (stock misses try alternatives).
 res-spot-join:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" join'
-  timeout_ms: 960000 # ssh up to 5 min after boot ⊕ tailnet join ⊕ watcher.
+  timeout_ms: 960000 # parallel joins (ssh ⊕ tailnet ⊕ watcher) with serialized SSH config edits.
 res-spot-onboard:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" onboard'
-  timeout_ms: 1800000 # the onboarding door: detect ⊕ sanitize ⊕ rail catchup ⊕ auth ⊕ one light pregate.
+  timeout_ms: 1800000 # parallel verification through the same onboarding door, one light pregate per host.
 res-spot-retire:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" retire'
-  timeout_ms: 600000 # ≤ 3 terminates (≤ 180 s each) ⊕ ≤ 1 incident.
+  timeout_ms: 600000 # owner-only parallel terminations ⊕ at most one grouped incident.
 res-spot-report:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" report'
   timeout_ms: 30000 # one JSON write.
 res-spot-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" watch'
   timeout_ms: 55000 # one ssh notice read (≤ 20 s) ⊕ ≤ 1 cloud probe per live spot worker — inside the 1-min window.
+resource-ledger-compact:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/resource-ledger/compact.ts"'
+  timeout_ms: 600000 # one read of the live ledger (132 MB measured 12-06) ⊕ two file writes · the lock only for the tail copy ⊕ rename.
 res-spot-status:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" status'
   timeout_ms: 90000 # file reads ⊕ two git logs ⊕ one msg post.
@@ -194,6 +197,7 @@ guardian-tick:
 judge-butler-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent judge-butler tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # gh pr view per newly merged PR (cached) · receipt focused reads (ssh ≤ 30 s each) · ≤10 voice turns (≤120 s each).
+  main_thread: { budget_ms: 90000, sub_timeout_ms: 1800000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
 # DEV-REVIEW-COMMON: post-impl@1 on each PR whose FIRST pregate receipt landed after the watermark (src/kit/dev-review/live.ts)
 dev-review-post-impl-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work review scan --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -212,6 +216,17 @@ land-graph-tick:
 land-steward-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 2700000 # The land-graph tick (≤ 2 lands × ~20 min v2 preflight) + KPI from local files + ≤ 4 els channel lines (10 s each).
+# REVIEW-WAIVER-OWN-TICK (graphs/triggers/review-waiver.yaml · review-waiver-stale-absent.yaml): one JSON line {"outcome":"ok"|"fail",…}
+review-waiver-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver tick --json || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 900000 # collect (FAIL-reviewed PRs only · receipt identity per head) + gh comments per FAIL + AI reason drafts (≤ 45 s each).
+review-waiver-watch:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver watch --json || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 60000 # one file read + at most one els channel line (10 s).
+# PIPELINE-CHECK (graphs/triggers/pipeline-check.yaml): one JSON line {"outcome":"ok"|"fail",…} · the run budget is policy run.budget_sec (90 s)
+pipeline-check:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" pipeline check --json || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 180000 # probes ≤ run.probe_budget_sec (45 s · ssh per host 15 s in parallel · git 20 s) ⊕ judge ⊕ one ledger append — 2 × the 90 s budget.
 # PR-TRIAGE (graphs/triggers/pr-triage.yaml): count prints {"outcome":"due"|"idle","kpi":…} · run prints {"outcome":"ok",…} · exit ≠ 0 → failed
 pr-triage-count:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage count --json'
@@ -237,6 +252,7 @@ silence-watch-graph-tick:
 train-manager-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent train-manager tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
+  main_thread: { budget_ms: 90000, sub_timeout_ms: 1800000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
 release-rocket-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent release-rocket tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
@@ -300,6 +316,7 @@ memory-steward-agent-tick:
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
+  main_thread: { budget_ms: 90000, sub_timeout_ms: 1800000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
 brd-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent brd tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (situation.json ⊕ rights table) + ≤1 rights turn (2 context reads ≤ 60 s · one LLM call ≤ 120 s · ≤6 eln commands ≤ 60 s each) + own-inbox pass.
@@ -322,7 +339,9 @@ hand-pool-tick:
 # STAGE-SLOTS-BY-PRESSURE (src/kit/stage-slots/node.ts · graphs/triggers/stage-slots.yaml). LLM 0 · no ssh · prints its own outcome line.
 stage-slots-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-slots/node.ts"'
-  timeout_ms: 120000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.
+  # 12-06: ~8 s of work on a quiet host, but 45–123 s on the HQ under load 76–84 / 18 cores (runs 02:46–03:21Z) — 120 s killed one tick
+  # in four. 240 s stays inside the */5 window, so a slow tick ends before the next one starts (no overlap · the snapshot is one writer).
+  timeout_ms: 240000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.
 # UPDATE-ALL-GRAPH (graphs/triggers/els-update-all.yaml · src/els/update-all-graph-node.ts <step>): each node prints its own
 # {"outcome": …} line from the wave ledger (<stateRoot>/els/update-all/wave.json) · no LLM.
 els-update-all-actor:
@@ -394,6 +413,9 @@ fleet-conductor-write:
 fleet-conductor-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" verify'
   timeout_ms: 30000 # string checks and one ledger write.
+fleet-conductor-execution:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" execution'
+  timeout_ms: 30000 # ledger observation, inspector, and route preferences.
 fleet-conductor-place:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" place'
   timeout_ms: 960000 # per host: llm pick ⊕ ssh mkdir ⊕ scp ⊕ ssh launch (≤ placement.launch_timeout_sec) · next host until placement.place_budget_sec.
@@ -456,10 +478,28 @@ codex-mirror-autopsy:
 # HOSTS-FROM-REGISTRY-TAGS (graphs/triggers/host-registry-reconcile.yaml · graphs/loop-agents/guardian/nodes/host-reconcile.ts).
 host-registry-reconcile:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" reconcile'
-  timeout_ms: 180000 # two read-only provider censuses (≤ 20 s each) ⊕ registry read ⊕ ≤ a few ledger appends ⊕ ≤ a few msg posts.
+  timeout_ms: 300000 # two read-only provider censuses (≤ 20 s each) ⊕ registry read ⊕ ≤ a few ledger appends ⊕ ≤ a few msg posts ⊕ HOST-CHANGE-RECORD power: one more ledger read for the drift ⊕ one lock/read for rows ⊕ reaction (the HQ ledger read is ~17 s under load) ⊕ a cloud audit read per out-of-band drift (≤ 25 s each · rare).
 host-registry-reconcile-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" verify'
   timeout_ms: 30000 # one file read.
 host-registry-reconcile-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" autopsy'
   timeout_ms: 30000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
+# HOST-CHANGE-RECORD (graphs/triggers/host-change-react.yaml · graphs/loop-agents/guardian/nodes/host-change.ts).
+host-change-react:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-change.ts" react'
+  timeout_ms: 60000 # one ledger read ⊕ a few cognition rows ⊕ a few registry writes ⊕ meter appends (no network).
+host-change-react-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-change.ts" verify'
+  timeout_ms: 30000 # one report read ⊕ one ledger read.
+# ORGANS-LIVE-FROM-SOURCE (graphs/triggers/land-repair-organ.yaml · src/kit/elan-organ/form-source.ts · organ-run-nodes.ts) — No shadow mode.
+land-repair-organ-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" begin land-repair && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" elan organs --run land-repair --json'
+  # begin prints its own outcome line: a begin that fails is the node's last JSON ({outcome: error} → autopsy) — the previous run's ok is never read
+  timeout_ms: 11400000 # the organ's wall budget (organ.yaml wall_min 180) ⊕ 10 min — formation alone is one ledger read ⊕ ≤ a few gh pr view.
+land-repair-organ-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" verify land-repair'
+  timeout_ms: 30000 # one file read.
+land-repair-organ-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
+  timeout_ms: 30000 # one file read ⊕ one row append.

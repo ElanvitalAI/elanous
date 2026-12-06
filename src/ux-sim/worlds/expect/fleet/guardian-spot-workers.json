@@ -1,6 +1,10 @@
 {
   "schema": 1,
   "entries": {
+    "fleet/SPOT-DEMAND-PROPORTIONAL": { "expect": "green", "greenSince": "2026-12-07", "reason": "one tick launches and verifies seven workers when demand rises from five to twelve" },
+    "fleet/SPOT-DEMAND-BUDGET-ROOM": { "expect": "green", "greenSince": "2026-12-07", "reason": "projected budget limits the launch wave" },
+    "fleet/SPOT-DEMAND-QUOTA-BACKOFF": { "expect": "green", "greenSince": "2026-12-07", "reason": "quota rejection retains successes and backs off" },
+    "fleet/SPOT-DEMAND-RUNAWAY": { "expect": "green", "greenSince": "2026-12-07", "reason": "launch-rate inspector blocks and reports runaway scale-up" },
     "fleet/SPOT-LAUNCH-ONBOARD-TAKES-WORK": {
       "expect": "green",
       "greenSince": "2026-12-04 GUARDIAN-SPOT-WORKERS (this PR)",

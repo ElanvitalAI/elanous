@@ -77,6 +77,19 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+test('failed dev-bump hard-stops the release and wakes REL and OP', async () => {
+  exits['dev-bump'] = 1;
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now);
+  await tickFor('live', 5);
+  const state = loadRun(root, V)!;
+  expect(state.steps['dev-bump']!.status).toBe('failed');
+  expect(state.hardStop?.step).toBe('dev-bump');
+  expect(state.hardStop?.reason).toBe('dev-bump exited 1');
+  expect(mail.some(m => m.to === 'REL' && m.body.includes('dev-bump'))).toBe(true);
+  expect(mail.some(m => m.to === 'OP' && m.body.includes('dev-bump'))).toBe(true);
+  expect(started).not.toContain('publish');
+});
+
 test('empty What you get emits one advisory and does not stop cut', async () => {
   nextNotes = '# Next\n## What you get\n<!-- fill this in -->\n\n## Feat\n- Other changes\n';
   await tickFor('live', 10 * 60);
@@ -169,7 +182,7 @@ describe('plan', () => {
 
   test('stops only on build/publish steps; update-all waits for the els restart', () => {
     const steps = stepsFor(loadRun(root, V)!, OPTS);
-    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['cut', 'prepare', 'publish', 'npm']);
+    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['cut', 'prepare', 'publish', 'npm', 'dev-bump']);
     expect(steps.find(s => s.id === 'update-all')!.needs).toEqual(['els-restart']);
     expect(steps.find(s => s.id === 'publish')!.needs).toEqual(['prepare', 'go', 'notes-public']);
     expect(steps.filter(s => s.always).map(s => s.id)).toEqual(['traffic-restore']);

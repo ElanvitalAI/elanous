@@ -58,6 +58,7 @@ export interface MouseLayout {
 
 export type MouseAction =
   | { readonly kind: 'select'; readonly pane: string }
+  | { readonly kind: 'tab-menu'; readonly pane: string } // ELS-TAB-CONTEXT-MENU: a right press on a tab (top row or side list)
   | { readonly kind: 'new-tab' } // «+» 클릭: 새 탭 이름 입력줄을 연다
   | { readonly kind: 'scroll'; readonly lines: number } // 양수 = 과거로
   | { readonly kind: 'list-scroll'; readonly delta: number }   // ELS-SCROLL-MOUSE: side list by items (positive = down)
@@ -68,6 +69,8 @@ export type MouseAction =
   | { readonly kind: 'passthrough'; readonly bytes: string };
 
 const WHEEL_UP = 64, WHEEL_DOWN = 65, WHEEL_LEFT = 66, WHEEL_RIGHT = 67;
+const RIGHT = 2;   // SGR button code of a plain right press. With shift/alt/ctrl bits it is not the tab menu: a terminal that
+                   // shows its own menu on shift+right-click never reports it; one that does report it gets the old click (select).
 
 /** 리포트를 화면 배치로 해석: 사이드바/탭 클릭은 선택, 휠은 스크롤백, 나머지는 pane 프로그램 통과. */
 export function interpretMouse(report: MouseReport, layout: MouseLayout): MouseAction | null {
@@ -112,7 +115,7 @@ export function interpretMouse(report: MouseReport, layout: MouseLayout): MouseA
     const box = layout.sidebarNew;
     if (box && y === box.y && x - 1 >= box.from && x - 1 < box.to) return { kind: 'new-tab' };
     const hit = layout.sidebar.find((item) => item.y === y);
-    return hit ? { kind: 'select', pane: hit.pane } : null;
+    return hit ? (report.button === RIGHT ? { kind: 'tab-menu', pane: hit.pane } : { kind: 'select', pane: hit.pane }) : null;
   }
   if (overTabs) {
     const col = x - left - 1; // 탭 범위는 중앙 0 기준
@@ -120,6 +123,7 @@ export function interpretMouse(report: MouseReport, layout: MouseLayout): MouseA
     if (layout.tabNext && col >= layout.tabNext.from && col < layout.tabNext.to) return { kind: 'tab-scroll', delta: 1 };
     const tab = layout.tabs.find((t) => col >= t.from && col < t.to);
     if (layout.plus && col >= layout.plus.from && col < layout.plus.to) return { kind: 'new-tab' };
+    if (tab && report.button === RIGHT) return { kind: 'tab-menu', pane: tab.pane };
     return tab ? { kind: 'select', pane: tab.pane } : { kind: 'passthrough', bytes: report.bytes };
   }
   return { kind: 'passthrough', bytes: report.bytes };
@@ -141,6 +145,19 @@ export function wheelBytes(route: 'mouse-sgr' | 'mouse-x10' | 'arrows' | 'host',
   if (route === 'mouse-x10') return px > 223 || py > 223 ? null : `\u001b[M${String.fromCharCode(32 + button, 32 + px, 32 + py)}`;
   if (route === 'arrows') return (button === WHEEL_UP ? '\u001b[A' : '\u001b[B').repeat(3);
   return null;
+}
+
+/** ELS-DRAG-SELECT-OFFSET (대표 12-06): a press / drag / release for a pane program that takes the mouse itself, re-addressed
+ *  to PANE cells. The terminal reports SCREEN cells (the side list, its divider and the tab row included); passed raw, the
+ *  program (eln, Claude Code, vim …) started its own selection one row lower and a side-list width to the right of the pointer.
+ *  `rect` = the pane's place on the screen (0-based left/top, as drawn) and its size; a pointer outside it is clamped to its
+ *  edge. `mouse-x10` → the legacy `ESC [ M` report (a release is button 3, the shift/alt/ctrl bits kept); otherwise SGR 1006. */
+export function paneMouseBytes(report: MouseReport, route: 'mouse-sgr' | 'mouse-x10' | 'arrows' | 'host',
+  rect: { readonly left: number; readonly top: number; readonly cols: number; readonly rows: number }): string {
+  const x = Math.max(1, Math.min(Math.max(1, rect.cols), report.x - rect.left));
+  const y = Math.max(1, Math.min(Math.max(1, rect.rows), report.y - rect.top));
+  if (route === 'mouse-x10') return x > 223 || y > 223 ? '' : `\u001b[M${String.fromCharCode(32 + (report.release ? (report.button & ~3) | 3 : report.button), 32 + x, 32 + y)}`;
+  return `\u001b[<${report.button};${x};${y}${report.release ? 'm' : 'M'}`;
 }
 
 /** ELS-WHEEL-HISTORY (single-pane view · `els side attach <pane>`): the view now asks the terminal for SGR mouse reports, so

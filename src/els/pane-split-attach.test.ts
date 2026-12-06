@@ -155,7 +155,7 @@ test('a pane that tracks its own mouse keeps its right-click (vim with mouse on)
   h.handlers.get('p1')!.onFrame(frame);
   h.app.key(press(2, 50, 10));
   expect(h.screen()).not.toContain('Split right (vertical)');
-  expect(h.typed.at(-1)).toEqual({ pane: 'p1', bytes: press(2, 50, 10) });
+  expect(h.typed.at(-1)).toEqual({ pane: 'p1', bytes: press(2, 21, 9) });   // ELS-DRAG-SELECT-OFFSET: at pane cells (x 50 − 29 · y 10 − 1)
 });
 
 test('a pane too short for another «Split down» greys it out: ↓ skips it', async () => {

@@ -126,11 +126,19 @@ bottleneck_owner:
   ready-drought:  { stage: supply,  owner: BRD }
   on-target:      { stage: none,    owner: OP }
 
+# OP-PHASE-CALIBRATE-V4-KNOBS: knobs explicitly barred from calibration candidates (and ignored if proposed).
+# v4 judge-butler submits E4 jobs to GATE-DESK; raising in-tick e4_runs_per_tick risks 10-min livelock (calibration-20261201150901).
+excluded_sim_knobs:
+  - { owner: JUDGE-BUTLER, knob: e4_runs_per_tick, why: "Increasing in-tick E4 runs risks a 10-minute livelock. v4 submits E4 jobs to GATE-DESK (rejected calibration-20261201150901)." }
+
 # Dry-run knob map: (owner, knob) → the sim-world structure field it moves (field = knob × scale · or invert ÷ knob · else knob) and
 # the step COS tries on a binding stage (bounded by max). A knob not listed here is still overlaid live — it just has no sim lever.
 sim_knobs:
-  - { owner: JUDGE-BUTLER,  knob: e4_runs_per_tick, field: judgeServers,     stage: judge,   step: 2,   max: 8 }
-  - { owner: TRAIN-MANAGER, knob: pins_active_max,  field: laneWidth,        stage: land,    step: 2,   max: 8,   scale: 0.5 }   # merge-train width per hot file
-  - { owner: GUARDIAN,      knob: scale_headroom,   field: burstAtQueue,     stage: pregate, step: 0.1, max: 0.9, invert: 3.6 } # more headroom → burst host at a shorter queue
-  - { owner: BRD,           knob: ready_cells_min,  field: supplyPerH,       stage: supply,  step: 5,   max: 40,  scale: 0.6 }
-  - { owner: DSP,           knob: max_per_tick,     field: assignLatencyMin, stage: hands,   step: 2,   max: 12,  invert: 7 }   # more pairs per tick → shorter assign latency
+  - { owner: GATE-DESK,     knob: scale_slots_max,    field: judgeServers,     stage: judge,   step: 4,   max: 16,  scale: 0.5 }
+  # Lower priorities run earlier. The lower bound matches the desk’s SURGE preset.
+  - { owner: GATE-DESK,     knob: prio_shift_e4_evidence, field: judgeAutoShare, stage: judge, step: -1, min: -2, max: 0, scale: -0.12, offset: 0.36, resource: false }
+  - { owner: BRD,           knob: evidence_cmd_share, field: evidenceShare,    stage: judge,   step: 0.1, max: 0.95 }
+  - { owner: TRAIN-MANAGER, knob: pins_active_max,    field: laneWidth,        stage: land,    step: 2,   max: 8,   scale: 0.5 }   # merge-train width per hot file
+  - { owner: GUARDIAN,      knob: scale_headroom,     field: burstAtQueue,     stage: pregate, step: 0.1, max: 0.9, invert: 3.6 } # more headroom → burst host at a shorter queue
+  - { owner: BRD,           knob: ready_cells_min,    field: supplyPerH,       stage: supply,  step: 5,   max: 40,  scale: 0.6 }
+  - { owner: DSP,           knob: max_per_tick,       field: assignLatencyMin, stage: hands,   step: 2,   max: 12,  invert: 7 }   # more pairs per tick → shorter assign latency

@@ -6,7 +6,7 @@
 //    `<dept>.<name>.<fact>` for aggregate@1 checks.
 // 세 얼굴: 관측 = envelopes ⊕ refused files / 판단 근거 = the contract / 수복과 인계 = a refused file is named with its errors.
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 export interface ArtifactEnvelope {
   readonly apiVersion: 'elanous/elan-artifact@1';
@@ -50,7 +50,10 @@ export function readArtifactEnvelopes(dir: string): { envelopes: ArtifactEnvelop
     const file = join(dir, name);
     try {
       const parsed = parseArtifactEnvelope(readFileSync(file, 'utf8'));
-      if ('errors' in parsed) refused.push({ file, errors: parsed.errors }); else envelopes.push(parsed.envelope);
+      // ELAN-STAGE-LIVE-RUN: a body that names its file relative (12-06 real run: the agy slides body wrote `path: slides-draft.md`)
+      // means the file next to the envelope — resolved here so the shelf and the mission folder find it
+      if ('errors' in parsed) refused.push({ file, errors: parsed.errors });
+      else envelopes.push(isAbsolute(parsed.envelope.path) ? parsed.envelope : { ...parsed.envelope, path: join(dir, parsed.envelope.path) });
     } catch (e) { refused.push({ file, errors: [`read: ${(e as Error).message}`] }); }
   }
   return { envelopes, refused };

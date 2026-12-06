@@ -19,6 +19,9 @@ import { driveLiveOrgan, type LiveOrganDeps, type OrganHumanAsk } from '../../..
 import { loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { emptyBoard, organTick, type OrganState } from '../../../kit/elan-organ/tick.js';
 import type { SimWorldScenario } from '../types.js';
+import { execFileSync } from 'node:child_process';
+import { gitRepoOf } from '../../../loop-agent/v5/elan-cli.js';
+import { askWorldBlocked, readBlockedRows, type BlockedAskPorts } from '../../../kit/elan-organ/blocked-route.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 
@@ -103,6 +106,78 @@ export async function doorPermanentRefusal(): Promise<{ ok: boolean; reason?: st
   return { ok: true, observed };
 }
 
+/** ORGAN-BARE-REPO (12-06 HQ: land-repair ran from ~/elanous-hq/repo.git — a git dir with no work tree — and every code part was
+ *  refused «not a git checkout», six crown cards in a day). A git dir (a `--bare` clone · the HQ shape: a moved `.git` dir with
+ *  core.bare=false) or a dir inside one IS a repo a body branches from: real git adds a detached worktree from it. A plain folder
+ *  is still no repo (ELAN-BODY-NO-GIT stays). */
+export async function bareRepoBase(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
+  const dir = mkdtempSync(join(tmpdir(), 'elan-bare-repo-'));
+  const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@sim', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@sim' } });
+  try {
+    const src = join(dir, 'src'); execFileSync('git', ['init', '-q', src]);
+    writeFileSync(join(src, 'a.txt'), 'a\n'); git(src, 'add', '.'); git(src, 'commit', '-q', '-m', 'one');
+    const bare = join(dir, 'bare.git'); execFileSync('git', ['clone', '-q', '--bare', src, bare]);
+    // the HQ shape: a repo's .git dir moved out on its own (core.bare=false · no work tree) — `rev-parse --show-toplevel` fails there
+    const hq = join(dir, 'hq-repo.git'); execFileSync('git', ['clone', '-q', src, join(dir, 'tmp')]); execFileSync('mv', [join(dir, 'tmp', '.git'), hq]);
+    const plain = join(dir, 'plain');
+    execFileSync('mkdir', ['-p', plain, join(hq, 'sub')]);
+    const seen = { bare: gitRepoOf(bare), hq: gitRepoOf(hq), hqSub: gitRepoOf(join(hq, 'sub')), checkout: gitRepoOf(src), plain: gitRepoOf(plain) };
+    const added: string[] = [];
+    for (const [name, repo] of [['bare', bare], ['hq', hq]] as const) {
+      const wt = join(dir, `wt-${name}`);
+      const sha = realChildHarnessHost.git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+      realChildHarnessHost.git(repo, ['worktree', 'add', '--detach', '-q', wt, sha]);
+      if (existsSync(join(wt, 'a.txt'))) added.push(name);
+      realChildHarnessHost.git(repo, ['worktree', 'remove', '--force', wt]);
+    }
+    const observed = { seen, added };
+    if (seen.bare?.kind !== 'gitdir' || seen.hq?.kind !== 'gitdir' || seen.hqSub?.root !== resolve(hq)) return { ok: false, reason: `a git dir was not taken as a repo: ${JSON.stringify(seen)}`, observed };
+    if (seen.checkout?.kind !== 'checkout') return { ok: false, reason: 'a checkout lost its kind', observed };
+    if (seen.plain !== null) return { ok: false, reason: 'a plain folder was taken as a repo', observed };
+    if (added.length !== 2) return { ok: false, reason: `worktree add from a git dir failed: ${added.join(',')}`, observed };
+    return { ok: true, observed };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** ORGAN-BLOCKED-ROUTE (12-06: D-20261206-01…06 — the same land-repair refusal raised a NEW crown card every 30-min run, because
+ *  «once per reason» lived in one run's memory). Six runs over three hours see the same permanent refusal: the routed owner
+ *  (RUN-DOCTOR) gets ONE mail, no card inside its deadline, then ONE card that every later run re-uses; an answered card and the
+ *  same refusal again = a new episode (one more mail). A different reason is its own row. */
+export async function blockedRouteDedupe(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
+  const dir = mkdtempSync(join(tmpdir(), 'elan-blocked-route-'));
+  try {
+    let clock = Date.parse('2026-12-06T07:09:00.000Z');
+    const mails: string[] = []; const cards = new Map<string, { id: string; status: 'open' | 'decided' }>();
+    const ports: BlockedAskPorts = {
+      statePath: join(dir, 'organs', 'land-repair', 'blocked-asks.json'),
+      route: () => ({ to: 'RUN-DOCTOR', dueMin: 60, tier: 'delegated' }),
+      cardStatus: (id) => [...cards.values()].find(c => c.id === id)?.status ?? null,
+      mail: (to, ref) => { mails.push(`${to}:${ref}`); return mails.length; },
+      raiseCard: (ref) => { const c = cards.get(ref) ?? { id: `D-${cards.size + 1}`, status: 'open' as const }; cards.set(ref, c); return { id: c.id }; },
+      now: () => clock,
+    };
+    const q = { organ: 'land-repair', title: '착지 수리 기관 — the world refuses a part', situation: 'land-repair cannot start its repairer part here and spends no run on it.',
+      problem: 'backend-failed: fleet acp:claude: a code Elan works in a worktree of a git repo — /x/repo.git is not a git checkout' };
+    const answers: string[] = [];
+    for (let run = 0; run < 6; run++) { answers.push(JSON.stringify(askWorldBlocked(q, ports))); clock += 30 * 60_000; }
+    const firstEpisode = { mails: mails.length, cards: cards.size };
+    // the card is answered «retry» — the refusal comes back: a new episode tells the owner once more (no second card yet)
+    for (const c of cards.values()) c.status = 'decided';
+    answers.push(JSON.stringify(askWorldBlocked(q, ports)));
+    askWorldBlocked({ ...q, problem: 'no template land-repair-task' }, ports);
+    const rows = Object.values(readBlockedRows(ports.statePath));
+    const observed = { firstEpisode, mails, cards: [...cards.keys()], answers, rows: rows.map(r => `${r.key}#e${r.episode}`) };
+    if (firstEpisode.mails !== 1) return { ok: false, reason: `${firstEpisode.mails} owner mails for one reason in one episode (want 1)`, observed };
+    if (firstEpisode.cards !== 1) return { ok: false, reason: `${firstEpisode.cards} cards for one reason across six runs (want 1)`, observed };
+    if (!answers[0]!.includes('delegated') || !answers[1]!.includes('delegated')) return { ok: false, reason: 'the first runs did not delegate to the owner', observed };
+    if (!answers.slice(2, 6).every(a => a.includes('"id":"D-1"'))) return { ok: false, reason: 'the past-deadline runs did not re-use one card', observed };
+    if (mails.length !== 3 || !mails[1]!.endsWith('#e2')) return { ok: false, reason: `the answered card did not open one new episode (+ one mail per new reason): ${mails.join(' · ')}`, observed };
+    if (rows.length !== 2) return { ok: false, reason: `want two rows (two reasons), got ${rows.length}`, observed };
+    return { ok: true, observed };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'ELAN-BODY-NO-GIT',
   title: 'A document Elan in a plain folder delivers from its own contract dir — git is never called',
@@ -117,6 +192,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const r = await doorPermanentRefusal();
     ctx.recorder.event('door-permanent.end', r.observed);
+    return r.ok ? { ok: true } : { ok: false, reason: r.reason!, diff: JSON.stringify(r.observed) };
+  },
+}, {
+  id: 'ORGAN-BARE-REPO',
+  title: 'A code body branches from a git dir (bare · the HQ repo.git) — a plain folder is still no repo',
+  async run(ctx) {
+    const r = await bareRepoBase();
+    ctx.recorder.event('organ-bare-repo.end', r.observed);
+    return r.ok ? { ok: true } : { ok: false, reason: r.reason!, diff: JSON.stringify(r.observed) };
+  },
+}, {
+  id: 'ORGAN-BLOCKED-ROUTE',
+  title: 'A permanent part refusal goes to its owner once across runs — one card only past the deadline, re-used',
+  async run(ctx) {
+    const r = await blockedRouteDedupe();
+    ctx.recorder.event('organ-blocked-route.end', r.observed);
     return r.ok ? { ok: true } : { ok: false, reason: r.reason!, diff: JSON.stringify(r.observed) };
   },
 }];

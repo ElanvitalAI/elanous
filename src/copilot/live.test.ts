@@ -9,6 +9,7 @@ import { copilotEventLine } from '../cli/copilot-cli.js';
 import type { CopilotEvent } from './events.js';
 import { loadCopilotPolicy } from './goal.js';
 import { runCopilotGoal } from './graph.js';
+import { bodySignedOut } from '../graph-runner/body-handler.js';
 import { agyRowEvents, liveCopilotPorts, presentBodies, supplyFromUsage } from './live.js';
 
 const policy = loadCopilotPolicy();
@@ -99,5 +100,32 @@ describe('copilot live door', () => {
         expect(readFileSync(join(state, 'argv.log'), 'utf8').split('\n').filter((l) => /agent --json|mission run/.test(l)).every((l) => l.startsWith(`${work} :: `))).toBe(true);
       } finally { rmSync(root, { recursive: true, force: true }); }
     }, 60_000);
+  }
+  // HETERO-BODY-SIGNIN-FALLBACK (12-06 msb1 live): the mission starts, the body CLI dies at its own sign-in before any tool turn —
+  // the part keeps turns 0 so handler:body reads it as the body's sign-in (next body), never as the work failing the node
+  for (const [agent, error] of [
+    ['claude', 'Error: agent exited with code 1: Your Claude session has expired. Sign in again to continue (claude auth login).'],
+    ['agy', 'Error: agent exited with code 1: agy acp auth: Authentication required'],
+  ] as const) {
+    test(`${agent}: a mission that fails at its sign-in keeps 0 turns → the body door reads it as signed out`, async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), `copilot-signin-${agent}-`)));
+      try {
+        const state = join(root, 'state'); const work = join(root, 'work');
+        mkdirSync(state, { recursive: true }); mkdirSync(work, { recursive: true });
+        const fake = join(root, 'eln');
+        writeFileSync(fake, `#!/bin/sh
+case "$1 $2" in
+  "mission run") echo '{"id":"m-2","missionId":"m-2","status":"running","artifacts":[]}' ;;
+  "mission status") echo '{"id":"m-2","missionId":"m-2","status":"failed","workerState":{"state":"failed"},"error":${JSON.stringify(error).replaceAll("'", "'\\''")}}' ;;
+  *) exit 9 ;;
+esac
+`); chmodSync(fake, 0o755);
+        const ports = liveCopilotPorts({ policy, stateRoot: state, eln: [fake], llm: brain, pollMs: 1, sleep: async () => undefined, pathEnv: '' });
+        const r = await ports.runPart({ part: { id: 'make', title: 'make', kind: 'doc', goal: 'g' } as never, body: agent, via: 'structured', workdir: work,
+          brief: 'b', env: {}, attempt: 1, session: null, timeoutMs: 60_000 }, () => {});
+        expect([r.ended, r.turns, r.text]).toEqual(['error', 0, error]);
+        expect(bodySignedOut({ ended: r.ended, text: r.text, workTurns: r.turns })).toBe(true);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
   }
 });

@@ -61,7 +61,7 @@ test('non-TTY without detected LLM prints one next step and stops with rc 2', as
     })).toBe('stop');
     expect(firstRuns).toBe(1);
     expect(interactive).toBe(0);
-    expect(lines).toEqual([`다음: elanous setup llm (또는 ${UNATTENDED_SETUP_COMMAND})`]);
+    expect(lines).toEqual([`Set up a provider with elanous setup llm (or ${UNATTENDED_SETUP_COMMAND}).`]);
     expect(process.exitCode).toBe(2);
     expect(buildUserConfig(f.path).onboarding.ready).toBeUndefined();
   } finally { f.cleanup(); }

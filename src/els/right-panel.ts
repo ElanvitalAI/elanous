@@ -38,6 +38,8 @@ export interface RightView {
   readonly cwdChange?: (where: RightWhere) => void;
   /** ctrl+b . — go to the selected tab's folder now (the files view re-roots; the shell types a cd). Answers a note ('' = done). */
   readonly follow?: () => string;
+  /** The pane currently displayed by a terminal-backed view. */
+  readonly pane?: () => string | undefined;
   /** Where the terminal cursor goes while the view has the keys (0-based, inside the box) — undefined = hidden. */
   readonly cursor?: () => { readonly x: number; readonly y: number } | undefined;
   /** The slot stopped showing this view (collapsed, hidden by size, another view picked): drop live streams, keep the state. */

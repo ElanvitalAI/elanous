@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CODEX-BODY-PLAIN-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "Codex structured sessions preserve plain contract workdirs and reject external writes."
+    }
+  }
+}

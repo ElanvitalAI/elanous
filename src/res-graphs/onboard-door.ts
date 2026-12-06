@@ -35,9 +35,11 @@ export type OnboardOutcome =
   | { outcome: 'registered'; host: string; detection: Detection; receipt: { ready: true; board: true; pregatePool: true; catalog: true }; steps: Array<{ step: OnboardStep; rc: 0; tail: string }> }
   | { outcome: 'incident'; host: string; step: OnboardStep; rc: number; reason: string; tail?: string };
 
+type ActResult = { status: number | null; stdout: string; stderr: string };
+
 export interface OnboardDeps {
   /** The one machine seam: default scripts/res/res-actuator.sh (env ELANOUS_RES_ACTUATOR replaces it in tests). */
-  actuate?: (step: string, host: string, leaseId: string) => { status: number | null; stdout: string; stderr: string };
+  actuate?: (step: string, host: string, leaseId: string) => ActResult;
   now?: () => Date;
 }
 
@@ -100,14 +102,30 @@ export function discoveredCatalogRow(host: string, detection: Detection, at: str
  * `host` = a machine already running (person-plugged) — this driver NEVER powers a machine on (no `start` step, no budget).
  */
 export function onboardHost(root: string, host: string, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
-  const now = deps.now?.() ?? new Date();
-  if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
-  const h = host.trim().toLowerCase();
   const act = deps.actuate ?? ((step, hst, lease) => {
     const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
     const r = spawnSync(readActuatorPath(), [step, hst, lease], { encoding: 'utf8', timeout: 600_000 });
     return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
   });
+  const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR);
+  let next = steps.next();
+  while (!next.done) next = steps.next(act(...next.value));
+  return next.value;
+}
+
+/** The same door, with asynchronous machine calls and synchronous ledger registration. */
+export async function onboardHostAsync(root: string, host: string, input: { requester: string; reason: string },
+  opts: { actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>; now: Date; smokePr: string }): Promise<OnboardOutcome> {
+  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr);
+  let next = steps.next();
+  while (!next.done) next = steps.next(await opts.actuate(...next.value));
+  return next.value;
+}
+
+function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
+  smokePr: string | undefined): Generator<[string, string, string], OnboardOutcome, ActResult> {
+  if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
+  const h = host.trim().toLowerCase();
   const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
   const leaseId = runId;
   const steps: Array<{ step: OnboardStep; rc: 0; tail: string }> = [];
@@ -119,21 +137,20 @@ export function onboardHost(root: string, host: string, input: { requester: stri
     return { outcome: 'incident', host: h, step, rc, reason, ...(tail !== undefined ? { tail } : {}) };
   };
   // 1. detect — one ssh round trip
-  const dRes = act('detect', h, leaseId);
+  const dRes = yield ['detect', h, leaseId];
   if (dRes.status !== 0) return incident('detect', dRes.status ?? 1, dRes.stderr.trim() || dRes.stdout.trim().slice(0, 300) || 'detect failed', tailOf(dRes.stdout));
   detection = parseDetection(dRes.stdout);
   if (!detection) return incident('detect', 2, 'detect produced no readable {os,cpus,ramGiB,container} JSON', tailOf(dRes.stdout));
   steps.push({ step: 'detect', rc: 0, tail: `${detection.os} · ${detection.cpus} cpu · ${detection.ramGiB} GiB · ${detection.container}${detection.wsl ? ' · wsl' : ''}` });
   // 2. sanitize (stale /tmp · worktree prune · disk/mem gates)
-  const sRes = act('sanitize', h, leaseId);
+  const sRes = yield ['sanitize', h, leaseId];
   if (sRes.status !== 0) return incident('sanitize', sRes.status ?? 1, sRes.stderr.trim() || tailOf(sRes.stdout) || 'sanitize failed', tailOf(sRes.stdout));
   steps.push({ step: 'sanitize', rc: 0, tail: tailOf(sRes.stdout) });
   // 3. real work PASS — catchup (rail permit) → auth → smoke. A test universe may unset the smoke PR: the step
   //    is then recorded as skipped-in-test, not a silent pass (real runs always have a smoke PR via the actuator).
-  const smokePr = process.env.ELANOUS_RES_SMOKE_PR;
   for (const name of ['catchup', 'auth', 'smoke'] as const) {
     if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
-    const r = act(name, h, leaseId);
+    const r = yield [name, h, leaseId];
     if (r.status !== 0) return incident(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
     steps.push({ step: name, rc: 0, tail: tailOf(r.stdout) });
   }

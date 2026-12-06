@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COPILOT-GOAL-ENTRY": {
+      "expect": "green",
+      "reason": "A goal typed into a chat that belongs to a project asks nothing (the draft reads that project's folder); without a project it asks one project pick (default = the most recent project with a folder); the conductor's draft checks accepted with ⏎ start the run with exactly those checks in the project's folder; an edited draft runs with the edit; «thanks!» and a brain error stay chat lines.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

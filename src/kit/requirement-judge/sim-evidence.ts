@@ -384,8 +384,9 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     for (const scene of named) {
       const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
       // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a runner failure measured nothing — it is set aside, never counted as the scene's regression
-      const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict));
       const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
+      const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
+      const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict) && !slot(recs, x.r.seed, x.r.engine));
       const infraGap = (why: string): void => { gaps.push(why); infraScenes.push(scene); infraRecords += infraRecs.length; };
       if (!recs.length && infraRecs.length) {
         infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님`);
@@ -412,6 +413,10 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         return !!hit;
       };
       if (bad.length && prOf && bad.every(onMain)) {
+        if (infraRecs.length) {
+          infraGap(`Scene ${scene} still has ${infraRecs.length} infrastructure errors after matching measured results against main`);
+          continue;
+        }
         mainRed.push({ scene, world: index.get(scene) ?? null, pr: prOf.pr, head: prOf.head, verdicts: [...new Set(bad.map(x => x.r.verdict))].sort(),
           reasons: [...new Set(bad.map(x => x.r.observedReason ?? '').filter(Boolean))].sort(), basis: [...basis].sort() });
         rows.push({ id: `SIM-MAINRED-${scene}`, text: JSON.stringify({ scene, world: index.get(scene) ?? null, mainRed: true, basis: [...basis].sort(), red: bad.length, newFailures: 0, runs: [...new Set(recs.map(x => x.runId))].sort() }) });
@@ -423,7 +428,6 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       // min_seeds and every lacking engine is there — an infra record beside a real gap (another seed · engine) leaves it a gap
       // slot = seed × engine: infra only when every required slot of the counted seeds is passed or infra — a missing seed needs
       // all its engines filled (Terra r2: seeds and engines unioned apart let s5@graph cover s5@legacy)
-      const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
       const filled = (sd: number, e: string): boolean => slot(good, sd, e) || slot(infraRecs, sd, e);
       const coverSeeds = [...new Set(infraRecs.map(x => x.r.seed))].filter(sd => !seeds.has(sd) && policy.engines.every(e => filled(sd, e)));
       // … and every slot of the passing seeds too (r3: s4 passed on legacy only + s5 infra on both → s4@graph is a real hole)
@@ -432,6 +436,10 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const gapOf = covered ? infraGap : (t: string): void => { gaps.push(t); };
       if (seeds.size < policy.minSeeds) { gapOf(`장면 ${scene} 시드 ${seeds.size}/${policy.minSeeds}${infraNote}`); continue; }
       if (lacking.length) { gapOf(`장면 ${scene} 엔진 ${lacking.join('·')} 없음${infraNote}`); continue; }
+      if (covered && [...seeds].some(sd => policy.engines.some(e => !slot(good, sd, e)))) {
+        infraGap(`Scene ${scene} still has ${infraRecs.length} infrastructure errors in unmeasured seed and engine slots`);
+        continue;
+      }
       const runs = [...new Set(recs.map(x => x.runId))].sort();
       rows.push({ id: `SIM-${scene}`, text: JSON.stringify({ scene, world: index.get(scene) ?? null, seeds: [...seeds].sort((a, b) => a - b), engines: [...engines].sort(), regression: 0, runs }) });
       const from = [...new Set(recs.map(x => x.carriedFrom).filter((x): x is string => !!x))].sort();

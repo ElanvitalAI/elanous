@@ -13,7 +13,7 @@ import { elsHostName, elsSocketPath } from './protocol.js';
 // 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
 const DO_TIMEOUT_MS = 8_000;
 
-export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot()))) {
+export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot())), stateRoot = elanousStateRoot()) {
   // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
   const hosts = withHerdrHost({
     registry,
@@ -22,7 +22,7 @@ export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPat
   });
   return createFederation({
     localHost: elsHostName(),
-    askLocal: (request) => requestEls(elsSocketPath(), request),
+    askLocal: (request) => requestEls(elsSocketPath(stateRoot), request),
     ...hosts,
   });
 }

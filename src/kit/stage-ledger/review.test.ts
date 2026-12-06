@@ -34,6 +34,30 @@ function tempDir(prefix: string): string {
 }
 
 describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
+  test('auto-waives non-security FAIL mustFix while keeping security-4 blocking', () => {
+    const store = memoryReviewLedgerStore();
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    for (const [pr, scope, must, securityFindings] of [
+      [701, undefined, ['must fix'], []],
+      [702, 'security-4', ['must fix'], []],
+      [703, undefined, ['must fix'], ['auth bypass']],
+      [704, 'security-4', [], []],
+    ] as const) {
+      expect(requestReview(io, { pr, head: H1, actor: 'REVIEW-LOOP', via: 'review-loop', scope }).ok).toBe(true);
+      expect(recordReviewResult(io, { pr, head: H1, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra', model: PRIMARY_MODEL, reviewed: true, verdict: 'fail', must, securityFindings }).ok).toBe(true);
+    }
+    expect(requestReview(io, { pr: 705, head: H1, actor: 'REVIEW-LOOP', via: 'review-loop', scope: 'security-4' }).ok).toBe(true);
+    expect(recordReviewResult(io, { pr: 705, head: H1, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra', model: PRIMARY_MODEL, reviewed: true, verdict: 'other', disposition: 'clear', must: [], securityFindings: [] }).ok).toBe(true);
+    const projection = projectReviewLedger(store.read().rows);
+    expect(readLandReview(projection, 705, H1)).toEqual({ verdict: 'warn', securityFindings: [] });
+    expect(readLandReview(projection, 701, H1)).toEqual({ verdict: 'warn', securityFindings: [] });
+    expect(readLandReview(projection, 702, H1)).toEqual({ verdict: 'fail', securityFindings: [], mustFix: ['must fix'] });
+    expect(readLandReview(projection, 703, H1)).toEqual({ verdict: 'fail', securityFindings: ['auth bypass'] });
+    expect(readLandReview(projection, 704, H1)).toEqual({ verdict: 'fail', securityFindings: [] });
+    expect(readJudgeReview(projection, 701, H1)).toMatchObject({ verdict: 'fail', disposition: 'author-card', must: ['must fix'], securityFindings: [] });
+    expect(readJudgeReview(projection, 702, H1)).toMatchObject({ verdict: 'fail', disposition: 'author-card', must: ['must fix'], securityFindings: [] });
+  });
+
   test('loads shipped graphs/policies/stage-ledger/review.yaml and rejects invalid policy docs', () => {
     const loaded = loadReviewStagePolicy();
     expect(loaded.errors).toEqual([]);

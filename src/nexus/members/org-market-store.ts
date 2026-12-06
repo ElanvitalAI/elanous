@@ -213,6 +213,9 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     return next;
   };
 
+  const nameColumn = db.query('PRAGMA table_info(orgs)').all()
+    .some(column => (column as { name: string }).name === 'display_name') ? 'display_name' : 'name';
+
   return {
     ensureOrg(input) {
       const slug = input.slug.trim().toLowerCase();
@@ -252,7 +255,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
       const cleaned = idOrSlug.trim();
       if (!cleaned) return null;
       const row = db
-        .query('SELECT id, slug, name, status FROM orgs WHERE id = ? OR slug = ? LIMIT 1')
+        .query(`SELECT id, slug, ${nameColumn} AS name, status FROM orgs WHERE id = ? OR slug = ? LIMIT 1`)
         .get(cleaned, cleaned.toLowerCase()) as OrgMarketOrgRecord | null;
       return row ?? null;
     },
@@ -260,10 +263,10 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     activeOrgsForMember(memberId) {
       return db
         .query(
-          `SELECT DISTINCT o.id, o.slug, o.name, o.status
+          `SELECT DISTINCT o.id, o.slug, o.${nameColumn} AS name, o.status
            FROM orgs o
            INNER JOIN org_memberships m ON m.org_id = o.id
-           WHERE m.member_id = ? AND m.left_at IS NULL AND o.status != 'deleted'
+           WHERE m.member_id = ? AND m.left_at IS NULL AND o.status NOT IN ('deleted', 'suspended')
            ORDER BY o.slug ASC`,
         )
         .all(memberId) as OrgMarketOrgRecord[];
@@ -275,7 +278,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
           `SELECT 1 AS ok
            FROM org_memberships m
            INNER JOIN orgs o ON o.id = m.org_id
-           WHERE m.org_id = ? AND m.member_id = ? AND m.left_at IS NULL AND o.status != 'deleted'
+           WHERE m.org_id = ? AND m.member_id = ? AND m.left_at IS NULL AND o.status NOT IN ('deleted', 'suspended')
            LIMIT 1`,
         )
         .get(orgId, memberId) as { ok: number } | null;

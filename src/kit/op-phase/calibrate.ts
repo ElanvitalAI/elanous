@@ -8,7 +8,7 @@
 // the binding knob · (6) sim-world dry-run (src/ux-sim/sim-world/fed-org/model.ts simulate — the existing seeded pipeline world, no new
 // engine) over seeds 1–5 (mean ± sd), a one-seed pre-filter when plans exceed prefilter_max · (7) best plan, diff, realistic target.
 import { simulate, type Structure, type StructureId } from '../../ux-sim/sim-world/fed-org/model.js';
-import { knobValue, rowId, signedResourcePlan, type ActivePhase, type CalibrationRow, type PhasePolicy, type PhaseRow, type PhaseSubscription, type PhaseTargets, type PlanResult, type ProposalRow, type SimKnob } from './index.js';
+import { isResourceKnob, knobValue, rowId, signedResourcePlan, type ActivePhase, type CalibrationRow, type PhasePolicy, type PhaseRow, type PhaseSubscription, type PhaseTargets, type PlanResult, type ProposalRow, type SimKnob } from './index.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 
@@ -41,16 +41,26 @@ export function defaultSim(structure: string, hours: number): NonNullable<Calibr
   };
 }
 
-/** The sim field value of a knob (field = knob × scale · invert ÷ knob · else knob · integer fields rounded, ≥ 1). */
+const SHARE_FIELDS = new Set(['judgeAutoShare', 'evidenceShare', 'greenCloser', 'visibleReady']);
+
+const isExcludedKnob = (policy: PhasePolicy, owner: string, knob: string): boolean =>
+  (policy.excludedSimKnobs ?? []).some(e => e.owner === owner && e.knob === knob);
+
+const activeSimKnobs = (policy: PhasePolicy): readonly SimKnob[] =>
+  policy.simKnobs.filter(k => !isExcludedKnob(policy, k.owner, k.knob));
+
+/** The sim field value of a knob (field = knob × scale · invert ÷ knob · else knob · integer fields rounded, ≥ 1 · share fields ≤ 1). */
 export function fieldOf(k: SimKnob, v: number): number {
-  const x = k.scale !== undefined ? v * k.scale : k.invert !== undefined ? k.invert / Math.max(v, 1e-6) : v;
-  return ['judgeServers', 'laneWidth', 'burstAtQueue'].includes(k.field) ? Math.max(1, Math.round(x)) : Math.max(0.1, x);
+  const x = (k.offset ?? 0) + (k.scale !== undefined ? v * k.scale : k.invert !== undefined ? k.invert / Math.max(v, 1e-6) : v);
+  if (['judgeServers', 'laneWidth', 'burstAtQueue'].includes(k.field)) return Math.max(1, Math.round(x));
+  if (SHARE_FIELDS.has(k.field)) return Math.max(0, Math.min(1, x));
+  return Math.max(0.1, x);
 }
 
-/** The knobs in force for every sim-knob owner (decided › phase table › base). */
+/** The knobs in force for every active sim-knob owner (decided › phase table › base · excluded knobs omitted). */
 export function decidedKnobs(policy: PhasePolicy, active: Pick<ActivePhase, 'phase' | 'knobs'>, subs: readonly PhaseSubscription[], bases: CalibrateInput['bases']): Knobs {
   const out: Knobs = {};
-  for (const k of policy.simKnobs) {
+  for (const k of activeSimKnobs(policy)) {
     const base = bases[k.owner]?.[k.knob];
     if (typeof base !== 'number') continue;
     const sub = subs.find(s => s.actor === k.owner);
@@ -62,7 +72,7 @@ export function decidedKnobs(policy: PhasePolicy, active: Pick<ActivePhase, 'pha
 
 const patchOf = (policy: PhasePolicy, knobs: Knobs): Partial<Structure> => {
   const p: Record<string, number> = {};
-  for (const k of policy.simKnobs) { const v = knobs[k.owner]?.[k.knob]; if (typeof v === 'number') p[k.field] = fieldOf(k, v); }
+  for (const k of activeSimKnobs(policy)) { const v = knobs[k.owner]?.[k.knob]; if (typeof v === 'number') p[k.field] = fieldOf(k, v); }
   return p as Partial<Structure>;
 };
 const stageOfUtil = (u: Record<string, number>, readyEmpty: number): string => {
@@ -139,47 +149,69 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
   facts.push({ name: '자원 계획(서명)', value: signed ? `${signed.id} · ${signedAge}분 전${signedAge! > policy.resource.staleAfterMin ? ' ⚠ 오래됨(직전 서명값 사용)' : ''} · 상한 ${JSON.stringify(signed.plans[active.phase] ?? {})}` : '⚠ 서명된 자원 계획 없음 — 자원 손잡이는 지금 값 고정',
     source: `${i.sources.ledger} resource-plan ⊕ signature(${policy.resource.signer})` });
   const capOf = (s: SimKnob): number => {
-    if (!policy.resource.actors.includes(s.owner)) return s.max;
+    if (!isResourceKnob(policy, s.owner, s.knob)) return s.max;
     const c = signed?.plans[active.phase]?.[s.owner]?.[s.knob];
     return typeof c === 'number' ? Math.min(s.max, c) : -Infinity;
   };
   // (5) plans
+  const eligibleKnobs = activeSimKnobs(policy);
   const lastCal = [...i.rows].reverse().find(r => r.type === 'calibration' && r.decision === 'recommended');
   const proposals = i.rows.filter((r): r is ProposalRow => r.type === 'proposal' && (!lastCal || r.at > lastCal.at));
   const clone = (k: Knobs): Knobs => JSON.parse(JSON.stringify(k)) as Knobs;
   const plans: { name: string; knobs: Knobs }[] = [{ name: '결정값(지금)', knobs: current }];
   if (proposals.length) {
     const k = clone(current);
+    let applied = 0;
     for (const p of proposals) for (const [kn, val] of Object.entries(p.knobs)) {
-      const sk = policy.simKnobs.find(x => x.owner === p.actor && x.knob === kn);
-      (k[p.actor] ??= {})[kn] = sk && policy.resource.actors.includes(p.actor) ? Math.min(val, Math.max(capOf(sk), current[p.actor]?.[kn] ?? val)) : val;
+      if (isExcludedKnob(policy, p.actor, kn)) continue;
+      const sk = eligibleKnobs.find(x => x.owner === p.actor && x.knob === kn);
+      (k[p.actor] ??= {})[kn] = sk && isResourceKnob(policy, p.actor, kn) ? Math.min(val, Math.max(capOf(sk), current[p.actor]?.[kn] ?? val)) : val;
+      if (sk?.min !== undefined) k[p.actor]![kn] = Math.max(sk.min, Math.min(sk.max, k[p.actor]![kn]!));
+      applied++;
     }
-    plans.push({ name: `감독자 제안 ${proposals.length}건`, knobs: k });
+    if (applied > 0) plans.push({ name: `감독자 제안 ${proposals.length}건`, knobs: k });
   }
   const step = (k: Knobs, s: SimKnob, n: number): Knobs | null => {
     const cur = k[s.owner]?.[s.knob]; if (typeof cur !== 'number') return null;
-    const next = Math.min(capOf(s), Math.round((cur + s.step * n) * 1000) / 1000);
-    if (next <= cur) return null;
+    const cap = capOf(s);
+    if (cap < (s.min ?? -Infinity)) return null;
+    const next = Math.max(s.min ?? -Infinity, Math.min(cap, Math.round((cur + s.step * n) * 1000) / 1000));
+    if (s.step * (next - cur) <= 0) return null;
     const out = clone(k); out[s.owner]![s.knob] = next; return out;
   };
-  for (const s of policy.simKnobs.filter(x => x.stage === bottleneck.stage)) for (const n of [1, 2]) { const k = step(current, s, n); if (k) plans.push({ name: `병목 ${s.owner}.${s.knob} +${n}단`, knobs: k }); }
-  for (const s of policy.simKnobs.filter(x => x.stage !== bottleneck.stage)) { const k = step(current, s, 1); if (k) plans.push({ name: `${s.owner}.${s.knob} +1단`, knobs: k }); }
+  for (const s of eligibleKnobs.filter(x => x.stage === bottleneck.stage)) for (const n of [1, 2]) { const k = step(current, s, n); if (k) plans.push({ name: `병목 ${s.owner}.${s.knob} +${n}단`, knobs: k }); }
+  for (const s of eligibleKnobs.filter(x => x.stage !== bottleneck.stage)) { const k = step(current, s, 1); if (k) plans.push({ name: `${s.owner}.${s.knob} +1단`, knobs: k }); }
   const cut = plans.slice(0, dr.variantsMax);
 
   // (6) sim-world dry-run: pre-filter on one seed when many, then all seeds
+  // Preserve fitted baseline for current knobs, and apply candidate deltas on top of fitted fields so judge-priority knobs move the fitted world.
+  const basePatch = patchOf(policy, current);
+  const applyPlan = (knobs: Knobs): Partial<Structure> => {
+    const planPatch = patchOf(policy, knobs);
+    const out: Record<string, unknown> = { ...planPatch, ...fitted };
+    for (const [f, v] of Object.entries(planPatch)) {
+      const fitVal = (fitted as Record<string, unknown>)[f];
+      const baseVal = (basePatch as Record<string, unknown>)[f];
+      if (typeof v === 'number' && typeof fitVal === 'number' && typeof baseVal === 'number' && v !== baseVal) {
+        const next = fitVal + (v - baseVal);
+        out[f] = SHARE_FIELDS.has(f) ? Math.max(0, Math.min(1, next)) : Math.max(0.1, next);
+      }
+    }
+    return out as Partial<Structure>;
+  };
   const target: PhaseTargets = active.targets;
   const score = (l: number, g: number): number => Math.min(l / Math.max(target.landsPerHour, 1e-6), 1) + Math.min(g / Math.max(target.greensPerHour, 1e-6), 1) + (l + g) / 1e4;
   let finalists = cut;
   const results: PlanResult[] = [];
   if (cut.length > dr.prefilterMax) {
-    const quick = cut.map(p => { const r = sim({ ...patchOf(policy, p.knobs), ...fitted }, dr.seeds[0]!); return { p, s: score(r.lands, r.greens), r }; });
+    const quick = cut.map(p => { const r = sim(applyPlan(p.knobs), dr.seeds[0]!); return { p, s: score(r.lands, r.greens), r }; });
     const keep = new Set(quick.sort((a, b) => b.s - a.s).slice(0, dr.prefilterMax).map(q => q.p.name));
     keep.add(cut[0]!.name);
     finalists = cut.filter(p => keep.has(p.name));
     for (const q of quick) if (!keep.has(q.p.name)) results.push({ name: q.p.name, knobs: q.p.knobs, lands: { mean: r1(q.r.lands), sd: 0 }, greens: { mean: r1(q.r.greens), sd: 0 }, bottleneck: stageOfUtil(q.r.util, q.r.readyEmpty), seeds: [dr.seeds[0]!], engine: dr.engine, costUsdDay: null, prefilterOnly: true });
   }
   for (const p of finalists) {
-    const runs = dr.seeds.map(seed => sim({ ...patchOf(policy, p.knobs), ...fitted }, seed));
+    const runs = dr.seeds.map(seed => sim(applyPlan(p.knobs), seed));
     const util = Object.fromEntries(Object.keys(runs[0]!.util).map(k => [k, mean(runs.map(r => r.util[k]!))]));
     results.push({ name: p.name, knobs: p.knobs, lands: { mean: r1(mean(runs.map(r => r.lands))), sd: r1(sd(runs.map(r => r.lands))) }, greens: { mean: r1(mean(runs.map(r => r.greens))), sd: r1(sd(runs.map(r => r.greens))) },
       bottleneck: stageOfUtil(util, mean(runs.map(r => r.readyEmpty))), seeds: dr.seeds, engine: dr.engine, costUsdDay: null });

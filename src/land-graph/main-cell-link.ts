@@ -80,7 +80,7 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
   const since = d.since ?? (st.cursor ? new Date(Date.parse(st.cursor) - OVERLAP_MS).toISOString() : new Date(now.getTime() - (d.lookbackMin ?? 60) * 60_000).toISOString());
   const empty = (error?: string): SweepReport => ({ version: null, since, scanned: 0, rows: [], counts: {}, posted: [], ...(error ? { error } : {}) });
   const cl = (() => { try { return d.checklist(); } catch { return null; } })();
-  if (!cl || !cl.items.length) return empty('no release.graph.version checklist');
+  if (!cl) return empty('no release.graph.version checklist');
   let merged: MergedPr[];
   try { merged = await d.listMerged(since); } catch (e) { return { ...empty(`list merged failed: ${String(e).slice(0, 160)}`), version: cl.version }; }
   merged = merged.filter(p => Date.parse(p.mergedAt) >= Date.parse(since)).sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));

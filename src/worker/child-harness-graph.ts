@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
+import { nodeFailureText, type FailureNodeRecord } from '../graph-runner/failure-reason.js';
 
 export const CHILD_HARNESS_ENGINES = ['agent', 'graph'] as const;
 export type ChildHarnessEngine = (typeof CHILD_HARNESS_ENGINES)[number];
@@ -39,6 +40,8 @@ export interface ChildHarnessEngineSettings {
   /** ELAN-DOCUMENT-BODY: the generic body selector — the deliverable kind an Elan declares (task.organs.deliverable) → the runtime
    *  its body runs (code → the PR pipeline · document/data/media → the document body). */
   readonly deliverableRuntime: Readonly<Record<string, string>>;
+  /** HETERO-M1-WORKGRAPH-RUNTIME: top-level names under a plain body's artifacts dir never handed over (state · debug dirs). */
+  readonly handoffExclude?: readonly string[];
 }
 
 /** ELAN-BODY-NO-GIT-WORKDIR: does a body of this deliverable kind need a git checkout? Only a body whose «done» is a PR (a code body)
@@ -102,8 +105,14 @@ export function parseChildHarnessEngineSettings(raw: unknown): { settings: Child
       if (typeof v === 'string' && v.trim()) deliverableRuntime[k] = v.trim(); else errors.push(`drivers.child-harness.deliverable_runtime.${k}: a runtime name is required`);
     }
   }
+  const handoffExclude: string[] = [];
+  if (d.handoff_exclude !== undefined) {
+    if (!Array.isArray(d.handoff_exclude) || !d.handoff_exclude.every((v) => typeof v === 'string' && v.trim() && !v.includes('/') && v !== '..')) {
+      errors.push('drivers.child-harness.handoff_exclude: a list of bare names is required');
+    } else handoffExclude.push(...(d.handoff_exclude as string[]).map((v) => v.trim()));
+  }
   return errors.length > 0 ? { settings: null, errors }
-    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact, runtime: runtimeArtifacts }, deliverableRuntime }, errors };
+    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact, runtime: runtimeArtifacts }, deliverableRuntime, handoffExclude }, errors };
 }
 
 export function loadChildHarnessEngineSettings(path: string): ChildHarnessEngineSettings {
@@ -198,6 +207,18 @@ export function readGraphRunPath(stateRoot: string, graphId: string, graphRunId:
   } catch { return null; }
 }
 
+/** Read the last failed node from the runner ledger; missing or corrupt evidence stays explicit. */
+export function readGraphRunFailure(stateRoot: string, graphId: string, graphRunId: string, kinds: Readonly<Record<string, string>>): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(graphId) || !/^[A-Za-z0-9._-]+$/.test(graphRunId)) return null;
+  try {
+    const run = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', graphId, `${graphRunId}.json`), 'utf8')) as { nodes?: FailureNodeRecord[]; reason?: string };
+    const node = Array.isArray(run.nodes) ? [...run.nodes].reverse().find((n) => n && n.ok === false && typeof n.nodeId === 'string') : undefined;
+    if (!node) return null;
+    const why = (nodeFailureText(node) || run.reason || 'no error recorded').split('\n')[0]!.trim();
+    return `failed node ${node.nodeId} (${kinds[node.nodeId] ?? 'unknown'}): ${why}`;
+  } catch { return null; }
+}
+
 /** `kinds agent 2 · gate 2 · git 2 · judge 1` — the one-line distribution the capsule end carries. */
 export function nodeKindLine(dist: Readonly<Record<string, number>>): string {
   const parts = Object.entries(dist).map(([k, n]) => `${k} ${n}`);
@@ -217,6 +238,7 @@ export function judgeGraphRunEnd(end: GraphRunEnd, exitCode: number | null, term
   const base = { turns: 1, sessionId: end.runId, reply };
   if (stopped !== null) return { ...base, state: 'blocked', reason: `stopped: ${stopped}` };
   if (end.stage === null) return { ...base, state: 'blocked', reason: `graph run printed no terminal (exit ${exitCode ?? 'signal'})` };
+  if (end.stage === 'error') return { ...base, state: 'blocked', reason: end.detail ?? 'graph runner aborted (failure detail unavailable)' };
   const status = terminals[end.stage];
   if (status === 'done') return { ...base, state: 'done', reason: `terminal ${end.stage} (done)` };
   if (status === 'failed') return { ...base, state: 'blocked', reason: `terminal ${end.stage} (failed)` };

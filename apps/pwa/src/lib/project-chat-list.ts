@@ -8,6 +8,7 @@
 // Pure rules — no React, no window. ChatConversationList renders them.
 
 import { sessionSlotKey } from './daemon-session';
+import type { ProjectTerminalRow } from './terminal-pane-tree';
 
 /** localStorage key: the group keys this device keeps folded. */
 export const CHAT_GROUPS_COLLAPSED_KEY = 'elanous.desktop.chats.collapsed';
@@ -80,4 +81,27 @@ export function chatSwitchFor(currentProjectId: string | null, targetProjectId: 
     slotKey: sessionSlotKey(targetProjectId),
     sessionId,
   };
+}
+
+export type ProjectSessionRow<S> =
+  | { readonly kind: 'chat'; readonly session: S; readonly badge: 'eln'; readonly status: 'running' | 'idle' }
+  | { readonly kind: 'terminal'; readonly terminal: ProjectTerminalRow };
+
+export function projectSessionRows<S extends { id: string; lastTurnAt: string }>(
+  chats: readonly S[],
+  terminals: readonly ProjectTerminalRow[],
+  runningChatIds: ReadonlySet<string>,
+): ProjectSessionRow<S>[] {
+  const rows: ProjectSessionRow<S>[] = [
+    ...chats.map((session): ProjectSessionRow<S> => ({
+      kind: 'chat',
+      session,
+      badge: 'eln',
+      status: runningChatIds.has(session.id) ? 'running' : 'idle',
+    })),
+    ...terminals.map((terminal): ProjectSessionRow<S> => ({ kind: 'terminal', terminal })),
+  ];
+  const activityAt = (row: ProjectSessionRow<S>): number =>
+    row.kind === 'chat' ? Date.parse(row.session.lastTurnAt) || 0 : row.terminal.lastOutputAt;
+  return rows.sort((a, b) => activityAt(b) - activityAt(a));
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/CHILD-HARNESS-TOOLCAP-BLOCKED": {
+      "expect": "green",
+      "reason": "Tool-limit exhaustion in child harness is classified as interim so CONTINUE resumes execution, distinct from genuine END blocked failures and normal END done completion.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

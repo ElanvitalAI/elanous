@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ACP-LLM-PR2-MCP-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ACP-LLM-PR2-MCP-TOOLS",
+      "reason": "claude HTTP/SSE and agy stdio session/new mcpServers connect and run A12 native tools, injected mcpServers non-support falls back to JSON emulation on both backends, and transport read/write failures surface observable call/result failures."
+    }
+  }
+}

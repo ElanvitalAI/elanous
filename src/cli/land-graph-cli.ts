@@ -16,7 +16,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { getUserConfig } from '../user-config/reader.js';
 import {
   indexPregateReceiptDirs, readPregateGreenStatus,
@@ -29,24 +29,26 @@ import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-con
 import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
 import { defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
-import { filterRoutable, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
+import { FACTS_TTL_MS, filterRoutable, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
 import { capacityOrder, loadCapacityPolicy } from '../land-graph/land-check-hosts.js';
 import { hostUnavailable, strandedReceipts, type Stranded } from '../land-graph/receipt-rehome.js';
+import { receiptSecurityLedgerSink } from '../land-graph/receipt-security-seen.js';
 import * as stageSlots from '../kit/stage-slots/live.js';
 import { isCapacityWait, landSignalOf, landSmartMergeSignalOf } from '../kit/stage-slots/index.js';
 import type { FinishJob, RefreshResult } from '../land-graph/finisher.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
-import { carriedOnce, createReceiptIdentity, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind } from '../kit/receipt-identity/index.js';
-import { createLiveReviewHold, loadReviewHoldPolicy, writeReviewWaiver, type LiveReviewHold } from '../land-graph/review-hold.js';
+import { carriedOnce, createReceiptIdentity, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
+import { createLiveReviewHold, loadReviewHoldPolicy, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
+import { readGreenSmartMergeParent } from '../land-graph/smart-merge/body.js';
 import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
 import { deletionLines as smartMergeDeletionLines, refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
 import { isPrStillOpenWithLsRemoteFallback, resolvePrViaLsRemote, resolveSmartMergePrTarget } from '../kit/smart-merge/pr-ref-resolve.js';
 import { autofixPr, redRaw } from '../land-graph/autofix.js';
 import { loadRefusalHealPolicy, pickRedLine } from '../land-graph/refusal-heal.js';
-import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import { readIssueCommentRows, runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy, type GhGovernorPolicy } from '../kit/gh-governor/index.js';
 import {
   applyTriage, applyTriageWithSmartMerge, countDuplicateWorkPairs, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, TRIAGE_DOMAIN, triageKpi, triageRows,
@@ -60,8 +62,9 @@ import {
   type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
-  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
+  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, legacyReviewSecurity, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
   type BaselineDiff, type Focused, type LandDeps, type LedgerRow, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
+  reviewHoldOf,
 } from '../land-graph/land-graph.js';
 import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot, verifyJudVerdict } from '../kit/verdict-sign/index.js';
 import { redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
@@ -338,7 +341,7 @@ const liveReviewHolds = new Map<string, LiveReviewHold>();
 /** One live review gate per state root ⊕ config root ⊕ repo (its ledger indexes are cached across ticks and train picks). */
 const landIdentities = new Map<string, LandReceiptIdentity>();
 export interface LandReceiptIdentity {
-  carries(pr: number, kind: ReceiptKind, oldHead: string, head: string): IdentityMatch;
+  carries(pr: number, kind: ReceiptKind, oldHead: string, head: string, recorded?: RecordedPatchId): IdentityMatch;
   carried(c: ReceiptCarried): void;
 }
 /** LAND-SMART-RECEIPT-PATCHID: the land side of the one receipt identity kit — git in the land repo (a missing head is fetched),
@@ -356,8 +359,8 @@ export function landReceiptIdentity(stateRoot: string, repo: string): LandReceip
   const carried = carriedOnce(c => row({ pr: c.pr, head: c.to_head, event: 'receipt.carried', from_head: c.from_head, to_head: c.to_head, patch_id: c.patch_id, kind: c.kind, via: c.via }));
   const unmeasured = new Set<string>();
   li = {
-    carries(pr, kind, oldHead, head) {
-      const m = id.carries(kind, oldHead, head);
+    carries(pr, kind, oldHead, head, recorded) {
+      const m = id.carries(kind, oldHead, head, recorded);
       if (!m.same && m.unmeasured && !unmeasured.has(`${pr}\0${oldHead}\0${head}`)) {
         unmeasured.add(`${pr}\0${oldHead}\0${head}`);
         row({ pr, head, event: 'receipt.unmeasured', from_head: oldHead, to_head: head, kind, why: m.reason.slice(0, 200) });
@@ -370,6 +373,42 @@ export function landReceiptIdentity(stateRoot: string, repo: string): LandReceip
   return li;
 }
 
+export function createReceiptSourceFetcher(run: SshRun, unavailable: typeof liveHostUnavailable, now: () => number): FetchReceiptSource {
+  const retryAfter = new Map<string, number>();
+  return (host, path) => {
+    // Keep the host out of option position and quote the remote file as data.
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(host) || !path.startsWith('/') ||
+        (retryAfter.get(host) ?? -Infinity) > now() || unavailable(host)) return null;
+    retryAfter.delete(host);
+    const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
+    const out = run(host, `cat -- ${quoted}`);
+    if (out.status === 255 || out.status === null) retryAfter.set(host, now() + FACTS_TTL_MS);
+    return out.status === 0 ? out.stdout : null;
+  };
+}
+
+const fetchReceiptSource = createReceiptSourceFetcher(sshRun, liveHostUnavailable, Date.now);
+
+function isSameHeadReceiptDir(dir: string, pr: number, head: string): boolean {
+  return basename(dir).startsWith(`${pr}-${head.slice(0, 12)}-`);
+}
+
+export function landReceiptReviewDir(pr: number, head: string, receipt: Pick<Receipt, 'dir'> | null, greenDirs: readonly string[]): string | null {
+  if (receipt) return basename(dirname(receipt.dir)) === 'PREGATE-RED' ? null : receipt.dir;
+  // A same-head green lane still needs a repair decision when receipt selection could not read its proof.
+  return greenDirs.find(dir => isSameHeadReceiptDir(dir, pr, head)) ?? null;
+}
+
+/** Recover a same-head green receipt before selection drops a missing or unreadable file. */
+export function readLandGreenReceipt(dir: string, pr: number, head: string, fetch: FetchReceiptSource = fetchReceiptSource): Receipt | null {
+  const receipt = readReceipt(dir, { expectedPr: pr });
+  if (receipt || !isSameHeadReceiptDir(dir, pr, head)) return receipt;
+  const recovered = verifyReceiptSecurity(dir, pr, fetch);
+  if (recovered.kind !== 'refetched') return null;
+  const source = readPregateReceipt(dir, { expectedPr: pr }, recovered.raw);
+  return source?.head === head ? source : null;
+}
+
 export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: string): LiveReviewHold {
   const key = `${stateRoot}\0${configRoot}\0${repo}`;
   let g = liveReviewHolds.get(key);
@@ -378,6 +417,17 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
     g = createLiveReviewHold({
       stateRoot, configRoot, accept: (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok,
       carries: (kind, old, head, pr) => id.carries(pr, kind, old, head),
+      fetchReceiptSource,
+      verifiedSmartMergeCarry(pr, oldHead, head) {
+        const root = join(stateRoot, 'land-graph');
+        const parent = readGreenSmartMergeParent(root, pr, head);
+        if (!parent) return false;
+        if (parent === oldHead || id.carries(pr, 'pregate-green', oldHead, parent).same) return true;
+        const grandparent = readGreenSmartMergeParent(root, pr, parent);
+        return !!grandparent && (grandparent === oldHead || id.carries(pr, 'pregate-green', oldHead, grandparent).same);
+      },
+      // RECEIPT-SOURCE-REGATE: one row per (PR · head · verdict) per window — not one per check (src/land-graph/receipt-security-seen.ts).
+      onReceiptSecurity: receiptSecurityLedgerSink(stateRoot, receiptSecurityRepeatMs),
       onCarried: (pr, head, c) => id.carried({ pr, kind: c.kind, from_head: c.fromHead, to_head: head, patch_id: c.patchId, via: c.via }),
     });
     liveReviewHolds.set(key, g);
@@ -410,15 +460,7 @@ export function readTerraReview(dir: string, pr: number, head: string): TerraRev
   const { acceptReviewRecord } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
   if (!acceptReviewRecord({ respondedModel: j.respondedModel, model: j.model }).ok) return null;
   if (j.headCommit !== head) return null;
-  const sec: string[] = [];
-  if (typeof j.securityClass === 'string' && j.securityClass) sec.push(`class:${j.securityClass}`);
-  for (const x of Array.isArray(j.securityFindings) ? j.securityFindings : []) {
-    const o = x && typeof x === 'object' ? x as Record<string, unknown> : {};
-    sec.push(`${String(o.securityClass ?? o.kind ?? 'security')}:${String(o.text ?? x).slice(0, 60)}`);
-  }
-  for (const x of Array.isArray(j.findings) ? j.findings as Array<Record<string, unknown>> : []) {
-    if (x && SECURITY4.includes(String(x.category ?? '').toLowerCase()) && !x.disposition) sec.push(`${String(x.category)}:${String(x.title ?? '').slice(0, 60)}`);
-  }
+  const sec = legacyReviewSecurity(j);
   const mustFix: string[] = [];
   for (const m of Array.isArray(j.mustFix) ? j.mustFix : []) {
     if (typeof m === 'string' && m.trim()) {
@@ -576,7 +618,7 @@ export function buildIncrementalDecideDeps(opts: {
     },
     receiptFingerprint(pr, head) {
       const h12 = head.slice(0, 12);
-      const g = opts.greenDirs(pr).map(d => `g:${d.split('/').pop()}:${statMtime(join(d, 'receipt.json'))}`);
+      const g = opts.greenDirs(pr).map(d => `g:${basename(d)}:${statMtime(join(d, 'receipt.json'))}:${statMtime(join(d, 'SUMMARY.json'))}`);
       const r = opts.redDirs(pr).map(d => `r:${d.split('/').pop()}:${statMtime(join(d, 'receipt.json'))}`);
       const rev = statMtime(join(opts.reviewDir, `pr-${pr}-${h12}.json`));
       const tri = statMtime(join(opts.reviewDir, `triage-${pr}-${h12}.json`));
@@ -584,7 +626,7 @@ export function buildIncrementalDecideDeps(opts: {
       // review ledger, not the whole ledger's mtime — one review row anywhere used to re-judge every open PR, and the tick spent its
       // budget before it reached the ready PRs (07:18Z: 22 «tick budget spent»).
       const led = (() => { try { return createHash('sha1').update(JSON.stringify(reviewOf(pr, head) ?? null)).digest('hex').slice(0, 12); } catch { return 'unreadable'; } })();
-      return `${g.join(',')}|${r.join(',')}|rev:${rev}|tri:${tri}|led:${led}`;
+      return `verified-receipts|${g.join(',')}|${r.join(',')}|rev:${rev}|tri:${tri}|led:${led}`;
     },
     holdFingerprint(pr, head) {
       const h12 = head.slice(0, 12);
@@ -657,13 +699,13 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     },
     receipt(pr, head) {
       // Several hosts may hold a same-head receipt (…-minim5 · …-msb1): prefer one whose focused raw is still readable locally.
-      const all = indexedReceiptDirs(pr).map(d => readReceipt(d, { expectedPr: pr })).filter((r): r is Receipt => !!r);
-      const rs = all.filter(r => r.head === head && r.dir.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
+      const all = indexedReceiptDirs(pr).map(d => readLandGreenReceipt(d, pr, head)).filter((r): r is Receipt => !!r);
+      const rs = all.filter(r => r.head === head && isSameHeadReceiptDir(r.dir, pr, head));
       // GREEN same head → GREEN reused by patch-id → RED same head (RED-RECEIPT · decide() keeps only focused / tsc-timeout reds).
       const reds = redReceipts(indexedReceiptDirs(pr, 'PREGATE-RED'), head, pr);
       // LAND-SMART-RECEIPT-PATCHID: an older head's GREEN stands when the PR-own diff identity is equal (kit/receipt-identity).
       const id = landReceiptIdentity(this.stateRoot, repoCwd);
-      const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ?? reuseByIdentity(all, head, old => id.carries(pr, 'pregate-green', old, head), id.carried, pr);
+      const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ?? reuseByIdentity(all, head, (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), id.carried, pr);
       // LAND-RECEIPT-REHOME ②: a GREEN stranded on a down host loses to a newer readable same-head RED.
       return (green ? preferReadableRed(green, reds, { readable: r => localFocusedRaw(r) !== null || readFocused(r) !== 'unreadable', at: receiptAt }) : null) ?? reds[0] ?? null;
     },
@@ -688,7 +730,13 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     terra: (pr, head) => readTerraReview(reviewDir, pr, head),
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED (graphs/policies/land-review-hold.yaml): REVIEW_REQUIRED receipt ⇒ same-head clear review or
     // a CROWN/OP waiver · a FAIL on the head blocks it · a held mark never lands. The land hold is decided before (f.hold).
-    reviewHold(pr, receipt) { return liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd).admission(pr, receipt?.dir ?? null, null); },
+    reviewHold(pr, receipt) {
+      // RED evidence has its own refusal routing and may have stopped before the security scan.
+      const dir = landReceiptReviewDir(pr.number, pr.head, receipt, indexedReceiptDirs(pr.number));
+      const hold = liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd);
+      const admission = hold.admission(pr, dir, null);
+      return !receipt && dir && admission.admit ? hold.admission(pr, null, null) : admission;
+    },
     reviewHoldFp(pr) { return liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd).fp(pr); },
     // TEMP-HQ-SECURITY-ADVISORY (graphs/policies/security-review.yaml): the switch ⊕ the post-land security review queue.
     securityReview: now => secReview.liveSecurityReviewState(now),
@@ -901,6 +949,16 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
   };
 }
 
+/** RECEIPT-SOURCE-REGATE: train-manager policies receipt_security_event_repeat_min (ms) · absent → 0 = every check writes its row. */
+let receiptSecurityRepeat: number | null = null;
+export function receiptSecurityRepeatMs(): number {
+  if (receiptSecurityRepeat === null) {
+    const v = trainPolicies().receipt_security_event_repeat_min;
+    receiptSecurityRepeat = typeof v === 'number' && v > 0 ? v * 60_000 : 0; // not-policy: unit conversion
+  }
+  return receiptSecurityRepeat;
+}
+
 /** The train manager's policies (graphs/loop-agents/train-manager/agent.yaml) — {} when unreadable. */
 function trainPolicies(repoRoot = join(import.meta.dir, '..', '..')): Record<string, unknown> {
   try {
@@ -1037,16 +1095,22 @@ export function reuseByPatchId(receipts: readonly Receipt[], head: string, pidOf
 
 /** LAND-SMART-RECEIPT-PATCHID: the newest older-head GREEN whose PR-own diff identity equals `head`'s (one kit for every
  *  receipt · `receipt.carried` row on use). Replaces the stable-patch-id ∨ carryProof pair of PATCHID-1127. */
-export function reuseByIdentity(receipts: readonly Receipt[], head: string, carries: (oldHead: string) => IdentityMatch,
+export function reuseByIdentity(receipts: readonly Receipt[], head: string, carries: (oldHead: string, recorded?: RecordedPatchId) => IdentityMatch,
   onCarried?: (c: ReceiptCarried) => void, pr?: number): Receipt | null {
   const seen = new Set<string>();
   for (const r of [...receipts].reverse()) {
-    if (r.head === head || seen.has(r.head)) continue;
-    seen.add(r.head);
-    const m = carries(r.head);
+    // RECEIPT-IDENTITY-NO-MERGE-BASE: each receipt is judged on its OWN recorded patch-id when the old head cannot be measured
+    // (a same-head receipt with a different record is judged separately). pregate records `git patch-id --stable`
+    // (whitespace-blind) — the kit uses it only when the policy is whitespace-blind too.
+    // pregate records both: `patchIdVerbatim` (whitespace counts) and `patchId` (--stable) — the kit takes the one of its mode.
+    const key = `${r.head}\0${r.patchIdVerbatim ?? ''}\0${r.patchId ?? ''}`;
+    if (r.head === head || seen.has(key)) continue;
+    seen.add(key);
+    let m = carries(r.head, r.patchIdVerbatim ? { patchId: r.patchIdVerbatim, whitespaceCounts: true } : undefined);
+    if (!m.same && m.unmeasured && r.patchId) m = carries(r.head, { patchId: r.patchId, whitespaceCounts: false });
     if (!m.same) continue;
     if (pr !== undefined) onCarried?.({ pr, kind: 'pregate-green', from_head: r.head, to_head: head, patch_id: m.patchId, via: m.via });
-    return { ...r, head, reusedFrom: r.head, reusedVia: m.via === 'patch-id' ? 'patch-id' : 'own-diff' };
+    return { ...r, head, reusedFrom: r.head, reusedVia: m.via === 'patch-id' || m.via === 'recorded-patch-id' ? 'patch-id' : 'own-diff' };
   }
   return null;
 }
@@ -2024,6 +2088,39 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const row = writeReviewWaiver(deps().stateRoot, loadReviewHoldPolicy(), { pr: Number(pr), head: o.head, by, reason: r.reason, via: 'tty', reasonSource: r.reasonSource, ...(r.aiDraft ? { aiDraft: r.aiDraft } : {}) });
       console.log(`REVIEW-WAIVED #${pr}@${row.head.slice(0, 12)} by ${row.by} · ${row.reason} (reason: ${r.reasonSource})`);
     }));
+  // REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own short tick (graphs/triggers/review-waiver.yaml) · its stale watch
+  // (graphs/triggers/review-waiver-stale-absent.yaml · one channel line on loop:train-manager per stale episode · no mail) · status.
+  const rw = land.command('review-waiver').description('Review waiver delegation — its own short tick, stale watch and status (REVIEW-WAIVER-OWN-TICK)');
+  rw.command('tick').description('Run the review-waiver graph once (FAIL-reviewed PRs only) and record the run (land-graph/review-waiver-tick.json)')
+    .option('--json', 'one JSON line').action((o: { json?: boolean }) => handle(async () => {
+      const d = deps();
+      const { runReviewWaiverTick } = await import('../land-graph/review-waiver-tick.js');
+      const { channelPort } = await import('../land-steward/cli.js');
+      const { result, row } = await runReviewWaiverTick(liveReviewWaiverPorts(d), { channel: channelPort(d.stateRoot) });
+      const outcome = result.status === 'done' || result.status === 'locked' ? 'ok' : 'fail';
+      console.log(o.json ? JSON.stringify({ outcome, status: result.status, recorded: !!row, line: row?.line ?? null, timing: result.timing ?? null, lockHeld: result.lockHeld ?? null })
+        : `review-waiver ${result.status}${row?.line ? ` · ${row.line}` : ''}`);
+    }));
+  rw.command('watch').description('Stale watch: no completed run within run.stale_alarm_min → one channel line on loop:train-manager per episode')
+    .option('--json', 'one JSON line').action((o: { json?: boolean }) => handle(async () => {
+      const d = deps();
+      const { watchReviewWaiver } = await import('../land-graph/review-waiver-tick.js');
+      const { loadReviewWaiverPolicy } = await import('../land-graph/review-waiver.js');
+      const { channelPort } = await import('../land-steward/cli.js');
+      const r = watchReviewWaiver(d.stateRoot, loadReviewWaiverPolicy(), d.now(), channelPort(d.stateRoot));
+      console.log(o.json ? JSON.stringify({ outcome: 'ok', ...r }) : `review-waiver ${r.stale ? 'STALE' : 'fresh'} · age ${r.ageMin ?? '-'}m${r.alarmed ? ' · alarm posted' : ''}${r.recovered ? ' · recovery posted' : ''}`);
+    }));
+  rw.command('status').description('Last completed run · KPI review_waiver_decision_age_min').option('--json', 'one JSON line')
+    .action((o: { json?: boolean }) => handle(async () => {
+      const d = deps();
+      const { readReviewWaiverAttempt, readReviewWaiverTick, reviewWaiverStale } = await import('../land-graph/review-waiver-tick.js');
+      const { loadReviewWaiverPolicy } = await import('../land-graph/review-waiver.js');
+      const row = readReviewWaiverTick(d.stateRoot);
+      const st = reviewWaiverStale(d.stateRoot, loadReviewWaiverPolicy(), d.now());
+      const attempt = readReviewWaiverAttempt(d.stateRoot);
+      console.log(o.json ? JSON.stringify({ review_waiver_decision_age_min: st.ageMin, stale: st.stale, last: row, lastAttempt: attempt })
+        : `review_waiver_decision_age_min ${st.ageMin ?? '-'}${st.stale ? ' (STALE)' : ''} · last ${row ? `${row.completedAt} ${row.by} ${row.status} · ${row.line || '—'}` : 'never'}${attempt ? ` · last attempt ${attempt.at} ${attempt.status}: ${attempt.why}` : ''}`);
+    }));
   // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the one admission door for any lander outside the land graph / train (seat scripts call it
   // before landing): rc 0 = admitted · rc 3 = refused (held · review FAIL · review required) · rc 1 = unreadable.
   land.command('review-gate <pr>').option('--json', 'one JSON line')
@@ -2033,7 +2130,12 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (!pr) throw new Error(`review-gate: #${n} unreadable`);
       const veto = vetoFor(d, readHolds(d.stateRoot), pr);
       const receipt = d.receipt(pr.number, pr.head);
-      const a = veto ? { admit: false as const, cls: 'held' as const, why: `held (${veto})` } : liveReviewHoldFor(d.stateRoot, dirname(join(getElanousConfigDir(), 'review-results')), landTarget(readConfig()).root ?? process.cwd()).admission(pr, receipt?.dir ?? null, null);
+      const a = veto
+        ? { admit: false as const, cls: 'held' as const, why: `held (${veto})` }
+        : receipt
+          ? liveReviewHoldFor(d.stateRoot, dirname(join(getElanousConfigDir(), 'review-results')), landTarget(readConfig()).root ?? process.cwd()).admission(pr, receipt.dir, null)
+          : reviewHoldOf(d, pr, null);
+      if (!a) throw new Error('Receipt review information could not be verified');
       console.log(o.json ? JSON.stringify({ pr: pr.number, head: pr.head, ...a }) : `REVIEW-GATE #${pr.number}@${pr.head.slice(0, 12)} ${a.admit ? 'ADMIT' : `REFUSE ${a.cls}`} · ${a.why}`);
       if (!a.admit) process.exitCode = 3;
     }));
@@ -2082,6 +2184,25 @@ function reviewWaiverReasonLlm(): ((prompt: string) => Promise<string>) | null {
   } catch { return null; }
 }
 
+/** DELEGATION-SEC4-EDGE: the independent security-4 check's LLM on one brain (security4_rule.check.brain_by_reviewer_family) —
+ *  declared brain only · the answer carries the model that answered (the check refuses a same-family / forbidden-family answer). */
+function reviewWaiverSec4Llm(): import('../land-graph/review-waiver.js').Sec4Llm {
+  return (brain) => {
+    try {
+      const { loadReviewWaiverPolicy } = require('../land-graph/review-waiver.js') as typeof import('../land-graph/review-waiver.js');
+      const rl = require('../loop-agent/role-llm.js') as typeof import('../loop-agent/role-llm.js');
+      const p = loadReviewWaiverPolicy();
+      const llm = rl.agentVoiceLlm({ id: 'train-manager', voice: { role: 'coordinator', model: brain } },
+        { site: 'review-waiver-sec4-check', timeoutMs: p.security4Rule?.check.timeoutMs ?? p.ai.timeoutMs, declaredModelOnly: true, purpose: 'brain' }).llm;
+      if (!llm) return null;
+      return async (prompt) => {
+        const r = await llm.complete('You are an independent security reviewer. Answer exactly in the requested JSON.', prompt);
+        return { text: r.text, model: r.model };
+      };
+    } catch { return null; }
+  };
+}
+
 export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review-waiver.js').ReviewWaiverPorts {
   const target = landTarget(readConfig());
   const repoCwd = target.root ?? process.cwd();
@@ -2095,10 +2216,16 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
   const { debug } = require('../debug/log.js') as typeof import('../debug/log.js');
   return {
     callLLM: reviewWaiverReasonLlm(),
+    sec4Llm: reviewWaiverSec4Llm(),
+    notice: (to, text, correlationId) => d.post(to, text, { kind: 'event', correlationId }),
     now: () => d.now(),
     stateRoot: d.stateRoot,
     listPrs: () => d.listPrs(),
     admission: (pr) => hold().admission(pr, d.receipt(pr.number, pr.head)?.dir ?? null, null),
+    // REVIEW-WAIVER-COLLECT-PREFILTER: the same review index and FAIL verdicts the admission reads (cached on the ledger's size ⊕ mtime).
+    // REVIEW-WAIVER-BUDGET: what the admission reads besides the receipt (head ⊕ reviews ⊕ waivers fingerprint) — the cache key.
+    admissionKey: (pr) => `${pr.head}|${hold().fp(pr)}`,
+    hasFail: (pr) => { const fails = loadReviewHoldPolicy().failVerdicts; return reviewIndex(pr).some(r => fails.includes(r.verdict.toLowerCase())); },
     pregate(pr) {
       const r = d.receipt(pr.number, pr.head);
       if (!r) return null;
@@ -2119,10 +2246,7 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
     async comments(pr) {
       if (!target.slug) throw new Error('land repo slug unknown');
       // Every page (a rationale written after the 100th comment still counts).
-      const res = runGhCliWithResult(['api', '--paginate', '--slurp', `repos/${target.slug}/issues/${pr}/comments?per_page=100`], { bin: gh(), timeoutMs: 60_000 });
-      if (!res.ok) throw new Error(`gh comments #${pr}: exit ${res.exitCode}${res.refused ? ` (${res.refused})` : ''}`);
-      const pages = JSON.parse(res.stdout.toString('utf8')) as unknown;
-      const rows = (Array.isArray(pages) ? pages.flat() : []) as Array<{ body?: unknown; created_at?: unknown; html_url?: unknown; user?: { login?: unknown } }>;
+      const rows = readIssueCommentRows(target.slug, pr, { bin: gh(), timeoutMs: 60_000 }) as Array<{ body?: unknown; created_at?: unknown; html_url?: unknown; user?: { login?: unknown } }>;
       return rows.flatMap(c => typeof c.body === 'string' && typeof c.created_at === 'string'
         ? [{ text: c.body, at: c.created_at, author: String(c.user?.login ?? '?'), ...(typeof c.html_url === 'string' ? { url: c.html_url } : {}) }] : []);
     },

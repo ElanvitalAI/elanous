@@ -27,10 +27,13 @@ cooldown:
 # land graph and eln OP (one seat by cwd). The budget key is the ACTOR (src/kit/gh-governor governorActor: ELANOUS_ACTOR → the
 # innermost non-seat identity link → els pane → the seat); the seat number stays as the outer ceiling over all its actors.
 # GH-BUDGET-RAISE (11-30 22:3x): 11-30 실측 사용 430/5000 · 자기 제약이 병목 (OP 착지·pregate 사슬 rc=75 · GitHub 한도는 4570 남음).
+# GH-BUDGET-RAISE-1206 (Claude OP 12-06 12:4x · 대표 13:0x): 착지 30~50/h 국면 · GitHub 실측 GraphQL 429/5000 · REST 420/5000 used —
+# light pregate 가 Claude OP 패널 행위자(pane:…) 404/400 에 막혀 GITHUB_HOLD rc75. actor 400→1000 · seat 1200→2000 · op-land-chain 800→2000.
+# global 4000 유지(GitHub 5000 아래 1000 여유 · ledger 는 call 수라 GitHub 점수보다 크게 센다). REST 는 이 budget 밖 — rate_window(GitHub 카운터)가 따로 막는다.
 budget:
-  graphql_per_seat_per_hour: 1200  # outer ceiling: every non-lane actor of one seat together
+  graphql_per_seat_per_hour: 2000  # outer ceiling: every non-lane actor of one seat together
   overrides: {}                    # seat → per-hour number (e.g. { OP: 600 })
-  graphql_per_actor_per_hour: 400  # inner cap: one actor — a runaway actor leaves the seat's other actors ≥ 800/h
+  graphql_per_actor_per_hour: 1000 # inner cap: one actor — a runaway actor leaves the seat's other actors ≥ 1000/h
   actor_overrides: {}              # actor key → per-hour number (e.g. { 'pane:w1:p2': 200 })
   graphql_global_per_hour: 4000    # global sum cap across all seats + reserved lanes (leaves 1000/h headroom under GitHub 5000/h)
   land_lane_reserve_per_hour: 1000 # GH-BUDGET-DIRECT-LAND-GIT: slice of global cap reserved for land lanes (non-lane seats stop at global - reserve)
@@ -52,9 +55,9 @@ lanes:
   release-graph:                   # release loop · rocket · rehearsal (graphs/release · graphs/release-rocket · graphs/release-rehearsal)
     actors: [graph:release-loop, graph:release-rocket, graph:release-rocket-agent, graph:release-rehearsal]
     graphql_per_hour: 300
-  op-land-chain:                   # Claude OP land · direct-land · pregate subagents (launched with ELANOUS_ACTOR=op-land-chain → actor:op-land-chain)
+  op-land-chain:                   # Claude OP land · direct-land · pregate (pregate.py sets ELANOUS_ACTOR=op-land-chain when unset → actor:op-land-chain)
     actors: [actor:op-land-chain, graph:direct-land, actor:direct-land, actor:op-direct-land]
-    graphql_per_hour: 800
+    graphql_per_hour: 2000         # GH-BUDGET-RAISE-1206: pregate.py · op-direct-land-v2 · op-waiver · enqueue-* default ELANOUS_ACTOR=op-land-chain
 
 # GH-QUOTA-BURN-1204 (0.4.5 P0 · 대표 12-04 06:13·06:25 KST): GitHub's own counter (src/kit/gh-governor/rate-window.ts).
 # 06:10 KST REST core 0/5000 while this ledger showed ~35 REST rows/h: the burner (PR census · 400 REST per child PR) ran outside

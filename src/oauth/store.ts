@@ -30,7 +30,7 @@ import {
   chmodSync, lstatSync, readlinkSync, openSync, closeSync, fchmodSync, unlinkSync,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { join, dirname, parse, resolve, sep } from 'node:path';
 import { extractChatGPTClaims, decodeJWTPayload, type ChatGPTClaims } from './jwt.js';
 import { debug } from '../debug/log.js';
@@ -38,6 +38,7 @@ import { isCodexStoreKey } from './codex-account.js';
 import { migrateLegacyXdgFile } from '../storage/legacy-elanous-dir-migrate.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
+import { prodInstanceRoot } from '../instance/resolve.js';
 
 export interface OAuthTokens {
   accessToken: string;
@@ -149,7 +150,43 @@ function readStore(path: string = authStorePath()): AuthStore {
   }
 }
 
+/** ⛔⭐⭐ CODEX-DEFAULT-TEST-LEAK (12-06): a test under a seat/hand shell wrote the OPERATING auth store
+ *  (`~/.elanous/auth.json`) — `openai-codex` got `test-access-token` and `codexHome=<mkdtemp>/codex`. The temp
+ *  dir vanished, so `codex app-server` exited 1 for the default account, `elanous usage` showed «error», and
+ *  rotation skipped a healthy account (reset-credit-unknown) for ~15 h. The test had moved HOME, so a
+ *  `homedir()` comparison cannot see it: the real store is located from the OS account (`userInfo()`).
+ *  ⛔ Production is untouched — outside the test runner this returns at once. */
+// A custom operating XDG root is read once at module load — a test that later moves XDG_CONFIG_HOME cannot hide it.
+const XDG_AT_LOAD = process.env.XDG_CONFIG_HOME?.trim() || undefined;
+let operatingPathsForTest: readonly string[] | undefined;
+/** Test seam — point «operating» at temp files so the real write path can be exercised without touching the real store. */
+export function setOperatingAuthStorePathsForTest(paths: readonly string[] | undefined): void { operatingPathsForTest = paths; }
+
+export function operatingAuthStorePaths(): string[] {
+  if (operatingPathsForTest) return [...operatingPathsForTest];
+  let realHome: string;
+  try { realHome = userInfo().homedir; } catch { return []; }
+  if (!realHome) return [];
+  // The operating root comes from the instance resolver (one path builder — isolation hardcode gate); only the
+  // HOME it is given is the OS account's. The XDG store is operating only when XDG_CONFIG_HOME selects it.
+  const paths = [join(prodInstanceRoot(realHome), 'auth.json')];
+  if (XDG_AT_LOAD) paths.push(join(XDG_AT_LOAD, 'elanous', 'auth.json'));
+  return [...new Set(paths)];
+}
+
+export function assertAuthStoreIsSafeUnderTest(path: string): void {
+  if (!isUnderTestRunner()) return;
+  for (const real of operatingAuthStorePaths()) {
+    if (!sameRealFile(path, real)) continue;
+    throw new Error(
+      `⛔ a test tried to write the operating auth store (${real}) — that replaces a real login.\n`
+      + '   Fix: point ELANOUS_STATE_DIR (or --config-dir) at a temp dir in the test, or pass an explicit store path.',
+    );
+  }
+}
+
 function writeStore(store: AuthStore, path: string = authStorePath()): void {
+  assertAuthStoreIsSafeUnderTest(path);
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(tmp, 'wx', 0o600);

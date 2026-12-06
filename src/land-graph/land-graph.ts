@@ -61,12 +61,15 @@ import {
   type IncrementalDecideDeps,
   type IncrementalDecideStats,
 } from './incremental-decide.js';
-import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason, gateFixAfter, type GateFix } from './red-receipt.js';
+import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, tscUnmeasuredCause, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason, gateFixAfter, type GateFix } from './red-receipt.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type IncidentPolicy, type IncidentTick, type Refusal } from './refusal-incident.js';
 import { checkDeclaredOrder } from './declared-order.js';
 import { rehomeOne, type ReceiptRehome, type RehomeJob, type RehomeOutcome } from './receipt-rehome.js';
 import { repairCellPass, type RepairCellDeps, type RepairCellTick } from './repair-cell.js';
 import { ownOnlyRevert, ownRevertAcrossHeads } from './refusal-heal.js';
+import { CHURN_REFUSALS, landOrder, orderBasis, readySinceMap } from './lane-order.js';
+
+export { CHURN_REFUSALS, byWait, churnVictims, isChurnRow, isPriority, landOrder, orderBasis, readySinceMap, unblocksOf } from './lane-order.js';
 
 export type Mode = 'shadow' | 'live';
 
@@ -100,6 +103,9 @@ export interface Receipt {
   focusedBaseline?: { mine: number; onMain: number; newFailures: string[] };
   /** PATCHID-1127: patch-id of the PR-own change (diff merge-base(main, head)..head) the receipt was taken on. */
   patchId?: string;
+  /** RECEIPT-IDENTITY-NO-MERGE-BASE: the same PR-own change keyed by `git patch-id --verbatim` (whitespace counts) — what the land
+   *  identity kit judges on when the old head cannot be measured under `identity.whitespace_counts: true`. */
+  patchIdVerbatim?: string;
   /** Set when this receipt was taken on an older head whose PR-own change is the same (only main was merged since). */
   reusedFrom?: string;
   /** How the older head's receipt was carried: same stable patch-id · or LAND10-FINISHER-WAIT own-diff (clean main merges only,
@@ -124,7 +130,7 @@ export const focusedCounts = (f: Focused | null): { pass: number; fail: number }
 export type RefusalClass =
   | 'no-receipt' | 'stale-head' | 'focused-unreadable' | 'baseline-failing-focused' | 'no-focused-stage'
   | 'isolation-gate' | 'test-interference' | 'ratchet-preflight' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'waits-on-base' | 'review-disposition'
-  | 'review-must-fix' | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
+  | 'receipt-security-repair' | 'review-must-fix' | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
   | 'needs-finisher' | 'tsc-timeout' | 'pregate-red' | 'ratchet-unmeasured';
 
 /** LAND-STACK-BASE-WAIT (0.4.3 P0): live state of the PR owning a stacked PR's non-main base branch. */
@@ -217,6 +223,23 @@ export interface Card { to: string[]; body: string }
 /** Terra finding categories that bind (memory rule 11-25: only security-4 bind; other findings → FU). */
 export const SECURITY4 = ['secret', 'auth', 'injection', 'sandbox'];
 
+/** TRAIN-REVIEW-HOLD-LEGACY-SECURITY (12-06 P0): the security-4 findings of one legacy review projection file
+ *  (`review-results/pr-N-<head12>.json`) — the ONE reader of that file's security axis (the land graph's Terra port and the review
+ *  admission's index both read it here). The writer (pr-reviewer) omits an empty `securityFindings`, so an absent key on a
+ *  completed review = 0 findings — the land graph read it so; the admission index read «unknown» and a non-security FAIL held. */
+export function legacyReviewSecurity(j: Record<string, unknown>): string[] {
+  const sec: string[] = [];
+  if (typeof j.securityClass === 'string' && j.securityClass) sec.push(`class:${j.securityClass}`);
+  for (const x of Array.isArray(j.securityFindings) ? j.securityFindings : []) {
+    const o = x && typeof x === 'object' ? x as Record<string, unknown> : {};
+    sec.push(`${String(o.securityClass ?? o.kind ?? 'security')}:${String(o.text ?? x).slice(0, 60)}`);
+  }
+  for (const x of Array.isArray(j.findings) ? j.findings as Array<Record<string, unknown>> : []) {
+    if (x && SECURITY4.includes(String(x.category ?? '').toLowerCase()) && !x.disposition) sec.push(`${String(x.category)}:${String(x.title ?? '').slice(0, 60)}`);
+  }
+  return sec;
+}
+
 /** Security-4 paths: ONE shared table with the judge-butler's green function (GREEN-DEFINITION-ONE · src/judge-butler/done-when.ts) —
  *  executable code only (tests · fixtures · docs never count) and the land path's authority boundary only. */
 export { SECURITY4_PATHS, security4Hits } from '../judge-butler/done-when.js';
@@ -232,6 +255,7 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
   switch (cls) {
     case 'no-receipt': return { to: 'author', fix: `no pregate receipt for head ${h} — run \`pregate.py ${pr.number} --light\` on a host of \`eln world facts get hosts.pregate\`` };
     case 'stale-head': return { to: 'author', fix: `receipt is for ${extra} but head is ${h} (pushed after pregate) — re-run \`pregate.py ${pr.number} --light\` for the current head` };
+    case 'receipt-security-repair': return { to: 'GUARDIAN', fix: extra };
     case 'focused-unreadable': return { to: 'GUARDIAN', fix: `focused raw of the receipt is unreadable (host down / ssh fail${extra ? ` · ${extra}` : ''}) — re-run pregate or restore the host` };
     case 'baseline-failing-focused': return { to: 'author', fix: `focused set has failing tests (${extra}) — if they already fail on main, re-scope focused to the changed files' tests; else fix them, push, re-run pregate` };
     case 'no-focused-stage': return { to: 'author', fix: 'receipt has no focused tests but the PR changes code — add the changed files\' tests to the focused set and re-run pregate' };
@@ -340,6 +364,9 @@ export function decide(f: Facts): Decision {
     }
     return { action: 'wait', cls: 'waits-on-base', why: `waits-on-base (${pr.base})` };
   }
+  if (f.reviewHold && !f.reviewHold.admit && f.reviewHold.cls === 'receipt-security-repair') {
+    return { action: 'wait', cls: f.reviewHold.cls, why: f.reviewHold.why, card: c(f.reviewHold.cls, f.reviewHold.why) };
+  }
   if (!f.receipt || f.receipt.head !== pr.head) {
     if (f.olderReceiptHead) return { action: 'refuse', cls: 'stale-head', why: `receipt ${f.olderReceiptHead.slice(0, 12)} ≠ head ${pr.head.slice(0, 12)}`, card: c('stale-head', f.olderReceiptHead.slice(0, 12)) };
     return { action: 'wait', cls: 'no-receipt', why: 'no same-head receipt', card: c('no-receipt') };
@@ -350,6 +377,7 @@ export function decide(f: Facts): Decision {
   const red = redVerdict(f.receipt);
   if (red?.kind === 'merge-conflict') return { action: 'refuse', cls: 'merge-conflict', why: 'pregate merge-main conflict (refresh needed)', card: c('merge-conflict') };
   if (red?.kind === 'launcher-infra') return { action: 'wait', cls: 'no-receipt', why: `pregate launcher exited before dispatch (${f.receipt.red?.failure ?? 'infra'}) — re-running pregate`, card: c('no-receipt') };
+  if (red?.kind === 'infra-only') return { action: 'wait', cls: 'no-receipt', why: 'pregate RED contains only infra-error — unmeasured, re-running pregate', card: c('no-receipt') };
   if (red?.kind === 'other') return { action: 'refuse', cls: 'pregate-red', why: `pregate RED: ${red.other.join(', ')}`.slice(0, 200), card: c('pregate-red', red.other.join(', ')) };
   let lane: Decision['lane'] = 'normal';
   let focusedTxt = '';
@@ -484,7 +512,7 @@ export interface LedgerRow {
     | 'post-land-reviewed'
     /** LAND-SMART-RECEIPT-PATCHID: a receipt of `from_head` (review clear / fail · waiver · pregate GREEN) stands for `head` —
      *  same PR-own diff identity (kit/receipt-identity) · `receipt.unmeasured` = the identity could not be read (fail closed). */
-    | 'receipt.carried' | 'receipt.unmeasured' | 'review-waiver-repair';
+    | 'receipt.carried' | 'receipt.unmeasured' | 'review-waiver-repair' | 'receipt.security-repair' | 'receipt.security-refetched';
   /** `receipt.carried` rows: the receipt's head ⊕ the identity ⊕ the receipt kind ⊕ how it matched. */
   from_head?: string; to_head?: string; patch_id?: string; kind?: string; via?: string;
   /** LAND-SMART-MERGE-NOT-REFUSE ①: a churn `refused` row handed to the smart-merge refresh in the same tick — not a churn
@@ -951,92 +979,6 @@ export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<Land
   return jud ? holdVerdict(jud, d.org).block : null;
 }
 
-/** Refusal classes that mean «another PR on the same files moved main under this one» (hot-file churn). */
-export const CHURN_REFUSALS: RefusalClass[] = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
-/** ④ The hot-file-churn signal counts only what smart-merge could NOT merge: a churn refusal no refresh took (no finisher ·
- *  cross-repo), a refusal handed to smart-merge whose refresh never ran on that head (no `smart-merge` row for the PR·head in
- *  `rows` — finisher slots full / deduped: it stays churn until a refresh outcome exists), or a semantic-conflict refresh. */
-// REPAIR-LANE ① (12-01 08:40: «churn 40 in 2 h» = 28 rows of the same 4 PRs re-recorded each tick): a churn event counts ONCE
-// per (PR · head · class/result) — the first such row in `rows` · `persist` rows (a re-reported book outcome) never count.
-const churnKey = (r: Pick<LedgerRow, 'event' | 'cls' | 'result' | 'pr' | 'head'>) => `${r.pr}@${r.head}:${r.event === 'smart-merge' ? `sm:${r.result}` : r.cls}`;
-export const isChurnRow = (r: Pick<LedgerRow, 'event' | 'cls' | 'autoMerge' | 'result' | 'synthetic' | 'pr' | 'head' | 'persist'>,
-  rows: readonly Pick<LedgerRow, 'event' | 'pr' | 'head' | 'cls' | 'result' | 'synthetic' | 'autoMerge' | 'persist'>[] = []): boolean => !r.synthetic && !r.persist && (
-  (r.event === 'refused' && !!r.cls && CHURN_REFUSALS.includes(r.cls) && (!r.autoMerge || !rows.some(x => x.event === 'smart-merge' && x.pr === r.pr && x.head === r.head)))
-  || (r.event === 'smart-merge' && r.result === 'semantic-conflict'))
-  && (() => { const k = churnKey(r); const first = rows.find(x => !x.synthetic && !x.persist && x.event === r.event && churnKey(x) === k); return !first || first === r; })();
-const CHURN_WINDOW_MS = 2 * 3_600_000;
-
-/**
- * Land order (THROUGHPUT-CONTROLLER · hot-file lanes · 11-26: #40285 refused 5× in one evening): a PR refused for churn
- * on an OLDER head in the last 2 h has since merged main — it is the freshest PR in its lane. It lands first, before a
- * lane-mate makes it stale again. The others go by wait time (LAND-ORDER-NO-PR-NUMBER 대표 12-01 14:2x «PR 번호 순 = 잘못된
- * 규칙»): a head ready to land the longest first · then the PR other PRs wait on · then the input order (the PR number is
- * never a key). The same-files overlap guard still lands one PR per file per tick.
- */
-export function landOrder(prs: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number): PrInfo[] {
-  const refreshed = churnVictims(prs, rows, nowMs);
-  const since = readySinceMap(prs, rows); const unblocks = unblocksOf(prs);
-  return [...prs].sort((a, b) => (refreshed.get(b.number) ?? 0) - (refreshed.get(a.number) ?? 0)
-    || byWait(since.get(a.number), since.get(b.number)) || (unblocks.get(b.number) ?? 0) - (unblocks.get(a.number) ?? 0));
-}
-
-/** «Waiting to land» signals of a head: a land decision, or a wait the land line imposed on a landable head (slots full · same
- *  files landed this tick · a land or finisher already in flight). */
-const READY_WAIT = /^slots \d+ full$|^same files landed this tick$|^land in flight$|^finisher in flight|^tick budget spent/u;
-const isReadyRow = (r: LedgerRow) => r.event === 'decision' && (r.action === 'land' || (r.action === 'wait' && READY_WAIT.test(r.why ?? '')));
-/** LAND-ORDER-NO-PR-NUMBER: PR → when its CURRENT head first became ready to land (ledger) · absent = not ready yet (createdAt is never it). */
-export function readySinceMap(prs: readonly PrInfo[], rows: readonly LedgerRow[]): Map<number, number> {
-  const heads = new Map(prs.map(p => [p.number, p.head] as const)); const out = new Map<number, number>();
-  for (const r of rows) {
-    if (heads.get(r.pr) !== r.head || !isReadyRow(r)) continue;
-    const t = Date.parse(r.at);
-    if (Number.isFinite(t) && (!out.has(r.pr) || t < out.get(r.pr)!)) out.set(r.pr, t);
-  }
-  return out;
-}
-/** Ready first, then the oldest ready-since first (0 = tie). */
-export const byWait = (a: number | undefined, b: number | undefined): number => (a === undefined ? (b === undefined ? 0 : 1) : b === undefined ? -1 : a - b);
-/** PR → open PRs that wait on it (a body «after: #N» line · a PR stacked on its branch). */
-export function unblocksOf(prs: readonly PrInfo[]): Map<number, number> {
-  const out = new Map<number, number>();
-  const byRef = new Map(prs.filter(p => p.headRef && !p.crossRepo).map(p => [p.headRef!, p.number] as const));
-  for (const p of prs) {
-    if (p.state !== 'OPEN') continue;
-    const waitsOn = new Set(declaredAfter(p.body));
-    const parent = p.base !== 'main' ? byRef.get(p.base) : undefined;
-    if (parent !== undefined) waitsOn.add(parent);
-    for (const n of waitsOn) if (n !== p.number) out.set(n, (out.get(n) ?? 0) + 1);
-  }
-  return out;
-}
-/** LAND-ORDER-NO-PR-NUMBER ③: the tick report's «order basis» line — the first `top` PRs of this tick's order and each key value. */
-export function orderBasis(ordered: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number, priority: RegExp | null = null, top = 3): string {
-  const since = readySinceMap(ordered, rows); const unblocks = unblocksOf(ordered); const churn = churnVictims(ordered, rows, nowMs);
-  const items = ordered.filter(p => p.state === 'OPEN' && !p.draft).slice(0, top).map(p => {
-    const s = since.get(p.number);
-    const p0 = priority ? (isPriority(p, priority) ? 1 : 0) : '-';
-    return `#${p.number} p0=${p0} ready=${s === undefined ? 0 : 1} wait=${s === undefined ? '-' : `${Math.max(0, Math.round((nowMs - s) / 60_000))}m`} unblocks=${unblocks.get(p.number) ?? 0} churn=${churn.get(p.number) ?? 0}`;
-  });
-  return items.length ? `order basis: ${items.join(' · ')}` : 'order basis: no open PR';
-}
-/** A priority PR (roster P0 · crown directive): its title or a label matches the pack's priority pattern. */
-export const isPriority = (p: PrInfo, re: RegExp): boolean => re.test(p.title) || (p.labels ?? []).some(l => re.test(l));
-/** PR → churn refusals in the window, for PRs refused for churn on an OLDER head and not on the current one (fresh in their lane). */
-export function churnVictims(prs: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number): Map<number, number> {
-  const victims = new Map<number, number>();
-  for (const r of rows) {
-    if (r.event !== 'refused' || !r.cls || !CHURN_REFUSALS.includes(r.cls) || nowMs - Date.parse(r.at) > CHURN_WINDOW_MS) continue;
-    victims.set(r.pr, (victims.get(r.pr) ?? 0) + 1);
-  }
-  const out = new Map<number, number>();
-  for (const p of prs) {
-    if (!victims.has(p.number)) continue;
-    if (rows.some(r => r.event === 'refused' && r.pr === p.number && r.head === p.head && r.cls && CHURN_REFUSALS.includes(r.cls))) continue;
-    out.set(p.number, victims.get(p.number)!);
-  }
-  return out;
-}
-
 /** The land graph's last real fire (lock held) — `{at, progressAt, pid, mode, phase}` · `progressAt` = the rail canary's land-tick-age source. */
 export const landFiredPath = (stateRoot: string): string => join(landHome(stateRoot), 'fired.json');
 
@@ -1228,7 +1170,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     // their durable book before choosing land candidates, then serialize landing
     // against every still-running job for that PR (including an older head).
     const finBook = d.finisher ? readBook(d.stateRoot) : null;
-    const finDeps: FinishDeps | null = d.finisher ? { stateRoot: d.stateRoot, ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); if (!r) return null; const rv = redVerdict(r); if (rv?.kind === 'launcher-infra') return null; return { baseline: !!r.focusedBaseline, tscTimeout: !!rv?.tscTimeout }; } catch { return null; } } } : null;
+    const finDeps: FinishDeps | null = d.finisher ? { stateRoot: d.stateRoot, ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); if (!r) return null; const rv = redVerdict(r); if (rv?.kind === 'launcher-infra' || rv?.kind === 'infra-only') return null; return { baseline: !!r.focusedBaseline, tscTimeout: !!rv?.tscTimeout }; } catch { return null; } } } : null;
     const currentPrs = new Map(prs.map(p => [p.number, p] as const));
     // ③ overlap record: the real files of every open PR whose cell has a record (fail-open · never changes a decision).
     const hot = (() => { try { return d.hotFiles && !d.dry ? d.hotFiles() : null; } catch { return null; } })();
@@ -1354,6 +1296,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           ? tscCause(res.text)
           : cls === 'isolation-gate'
           ? isolationCause(res.text)
+          : cls === 'tsc-timeout'
+          ? tscUnmeasuredCause(res.text)
           : res.rc === 5
           ? waiverCause(res.text)
           : '';
@@ -1575,7 +1519,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           mainSha: curMainSha,
           mainChangedFiles: mainChangedSince(prevEntry?.mainSha ?? null),
           finisherChanged: activeFinisherPrs.has(pr.number) || settledFinisherPrs.has(pr.number),
-          forceDirty: prevEntry?.cls === 'focused-unreadable' || basePr !== null || (landedPrs.has(pr.number) && d.mode === 'live' && prevEntry?.action !== 'skip'),
+          forceDirty: prevEntry?.cls === 'receipt-security-repair' || prevEntry?.cls === 'focused-unreadable' || basePr !== null || (landedPrs.has(pr.number) && d.mode === 'live' && prevEntry?.action !== 'skip'),
         })
         : 'forced';
 
@@ -1710,7 +1654,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         if (fk === 'autofix') redWhy.set(pr.number, dec.why);
       }
       // LAND-RECEIPT-REHOME: stranded receipts → one re-gate on an available host · the graph owns the next move while it runs.
-      const rh = rehome && dec.cls === 'focused-unreadable' ? rehomeOne(rehome, pr.number, pr.head, rehomeOut.requested) : null;
+      const rh = rehome && (dec.cls === 'focused-unreadable' || dec.cls === 'receipt-security-repair')
+        ? rehomeOne(rehome, pr.number, pr.head, rehomeOut.requested, dec.cls === 'receipt-security-repair' ? dec.why : undefined) : null;
       if (rh) {
         rehomeOut.outcomes.push(rh);
         if (rh.action === 'requested') rehomeOut.requested++;
@@ -1733,7 +1678,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (!prev || prev.action !== dec.action || prev.cls !== dec.cls || prev.next?.owner !== next?.owner || prev.next?.action !== next?.action) {
         row({ pr: pr.number, head: pr.head, event: 'decision', action: dec.action, ...(dec.cls ? { cls: dec.cls } : {}), why: dec.why, ...(dec.action === 'refuse' && gateRefusal?.autoMerge ? { autoMerge: true } : {}), ...(next ? { next } : {}) });
       }
-      if (dec.card && dec.cls && !fk) sendCard(pr.number, pr.head, dec.card, dec.cls);
+      if (dec.card && dec.cls && !fk && !regating) sendCard(pr.number, pr.head, dec.card, dec.cls);
       // Stall: ready to land but not landed for 30 min → JUD + OP once.
       const firstReady = rows.find(x => x.pr === pr.number && x.head === pr.head && x.event === 'decision' && x.action === 'land');
       if (dec.action !== 'land' && firstReady && now.getTime() - Date.parse(firstReady.at) > STALL_MIN * 60_000 && !lastFor(rows, pr.number, pr.head, 'stall')) {

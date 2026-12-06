@@ -11,3 +11,6 @@ scenarios:
   - { id: RUNSHELL-PR2-UNAPPROVED-INGRESS, module: src/ux-sim/sim-world/toolbatch/runshell-pr2-ingress-prep.ts }
   - { id: RUNSHELL-DEFAULT-OP-30M, module: src/ux-sim/sim-world/toolbatch/default-checks.ts }
   - { id: DISPATCH-REGISTRY-ONE, module: src/ux-sim/sim-world/toolbatch/dispatch-registry-one.ts }
+  - { id: ONE-DISPATCH-SAME-HANDLER, module: src/ux-sim/sim-world/toolbatch/one-tool-dispatch.ts }
+  - { id: ONE-DISPATCH-UNKNOWN, module: src/ux-sim/sim-world/toolbatch/one-tool-dispatch.ts }
+  - { id: ONE-DISPATCH-HOOK-ONCE, module: src/ux-sim/sim-world/toolbatch/one-tool-dispatch.ts }

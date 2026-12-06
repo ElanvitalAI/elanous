@@ -3,7 +3,7 @@
 //   size         code: parseCellText ⊕ ports.radiusOf (tsc-radius import graph) ⊕ ports.pastFailures (outcomes ledger)
 //   scout        code: repo files whose path shares words with the cell — the brain's file menu (grounding)
 //   decompose    LLM: ports.llm — the Elanous brain layer (role-llm · policy plan.llm_role) · never a raw CLI
-//   verify-plan  check: verifyPlan · replan with the reasons ≤ plan.max_replans · then exhausted → indivisible (hand to a tab/Pod)
+//   verify-plan  check: verifyPlan · replan with the reasons ≤ plan.max_replans · then exhausted → indivisible (launched as one capsule)
 //   register     code: ports.register — every sub-cell on the board under the parent · any failed write → unregistered (no fan-out)
 //   fan-out      flow: map-reduce@1 core (runMapReduceMap · one shard per lane · reduce aggregate = aggregate@1 checks · decide)
 //   final-verify check: ports.verifyParent — the parent's done-when / sim scene
@@ -38,6 +38,7 @@ export interface FleetDecomposePorts {
   readonly llm: (system: string, user: string) => Promise<string>;
   readonly register: (sub: SubCell, parent: DecomposeGoal, plan: DecomposePlan) => Promise<{ ok: boolean; detail: string }>;
   readonly runSubCell: (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => Promise<{ ok: boolean; pr: number | null; summary: string }>;
+  readonly onInfraRetry?: (sub: string, cause: string) => void;
   readonly verifyParent: (parent: DecomposeGoal, prs: Readonly<Record<string, number | null>>) => Promise<{ verdict: 'pass' | 'fail' | 'unverified'; detail: string }>;
   readonly raiseCard: (card: DecomposeCard) => Promise<{ ok: boolean; id: string | null; detail: string }>;
   readonly markBlocked: (parent: DecomposeGoal, autopsy: string) => Promise<{ ok: boolean; detail: string }>;
@@ -74,8 +75,9 @@ const planOf = (ctx: InProcessHandlerContext): DecomposePlan | null => {
 };
 const sizeOf = (ctx: InProcessHandlerContext): SizeVerdict | null => resultOf(ctx.outputs.size) as SizeVerdict | null;
 
-/** `onRouted('graph')` fires the moment the walk leaves the launch path (decompose or a decision card starts) — a batch can start
- *  its launch goals without waiting for a long decomposition. */
+/** `onRouted('graph')` fires the moment the walk leaves the launch path for good (a verified split starts registering) — a batch
+ *  can start its launch goals without waiting for a long fan-out. Planning (≤ max_replans brain calls) is waited for, because an
+ *  indivisible verdict launches the goal as one capsule (FLEET-BATCH-NO-REFUSE). */
 export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRouted?: (route: 'graph') => void): InProcessHandlerRegistry {
   const policy = ports.policy;
   let replans = 0;
@@ -88,7 +90,7 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
       const parsed = parseCellText(goal.goal, policy);
       const files = [...new Set([...(goal.files ?? []), ...parsed.namedFiles])].filter((f) => ports.fileExists(f));
       const radius = goal.parent ? 0 : new Set([...files, ...ports.radiusOf(files)]).size;
-      const verdict = sizeGoal({ goal, parsed, files, radiusFiles: radius, pastFailures: goal.parent ? 0 : ports.pastFailures(goal.cellId ?? goal.id) }, policy);
+      const verdict = sizeGoal({ goal, parsed, files, radiusFiles: radius, pastFailures: goal.parent ? 0 : Math.max(ports.pastFailures(goal.cellId ?? goal.id), goal.pastFailures ?? 0) }, policy);
       return { ok: true, outcome: 'sized', result: verdict, evidence: { handler: 'fleet-decompose-size', reasons: verdict.reasons } };
     } catch (e) {
       return { ok: false, outcome: 'fail', error: errText(e), evidence: { handler: 'fleet-decompose-size' } };
@@ -96,7 +98,6 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   };
 
   const scout: InProcessHandler = (ctx) => {
-    onRouted?.('graph');
     const goal = goalOf(ctx);
     try {
       const candidates = scoutCandidates(cellPart(goal.goal, policy), ports.listFiles(), policy);
@@ -108,7 +109,6 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   };
 
   const decompose: InProcessHandler = async (ctx) => {
-    onRouted?.('graph');
     const goal = goalOf(ctx);
     const s = sizeOf(ctx);
     const rejected = ctx.outputs['verify-plan'] ? (resultOf(ctx.outputs['verify-plan'])?.reasons as string[] | undefined) ?? [] : [];
@@ -125,7 +125,7 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   const verify: InProcessHandler = (ctx) => {
     const plan = planOf(ctx) ?? { subcells: [] };
     const parseError = resultOf(ctx.outputs.decompose)?.parseError;
-    const v = verifyPlan(plan, policy, ports.pathState);
+    const v = verifyPlan(plan, policy, ports.pathState, goalOf(ctx).files ?? []);
     const reasons = typeof parseError === 'string' ? [parseError, ...v.reasons] : [...v.reasons];
     if (reasons.length === 0) return { ok: true, outcome: 'ok', result: { ok: true, reasons: [], order: v.order, replans }, evidence: { handler: 'fleet-decompose-verify' } };
     if (replans >= policy.plan.maxReplans) return { ok: true, outcome: 'exhausted', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };
@@ -134,6 +134,8 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   };
 
   const register: InProcessHandler = async (ctx) => {
+    // FLEET-BATCH-NO-REFUSE: the walk leaves the launch path only here (a verified split) — an indivisible goal is still launched
+    onRouted?.('graph');
     const goal = goalOf(ctx);
     const plan = planOf(ctx)!;
     const rows: { id: string; ok: boolean; detail: string }[] = [];
@@ -164,7 +166,7 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
     const subs = new Map(plan.subcells.map((s) => [s.id, s]));
     lanesRun = [];
     const runOneLane = async (lane: DecomposeLane, signal?: AbortSignal): Promise<LaneResult> => {
-      const r = await runLane(lane, subs, policy.fanOut.subcellAttempts, (sub, a) => ports.runSubCell(sub, a, goal, plan), { memo, ...(signal ? { signal } : {}) });
+      const r = await runLane(lane, subs, policy.fanOut.subcellAttempts, (sub, a) => ports.runSubCell(sub, a, goal, plan), { memo, infraRetries: policy.fanOut.infraRetries, infraPatterns: policy.fanOut.infraErrorPatterns, onInfraRetry: ports.onInfraRetry, ...(signal ? { signal } : {}) });
       lanesRun = [...lanesRun.filter((x) => x.lane !== r.lane), r];
       return r;
     };
@@ -225,7 +227,6 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   };
 
   const designCard: InProcessHandler = async (ctx) => {
-    onRouted?.('graph');
     const goal = goalOf(ctx);
     const s = sizeOf(ctx);
     const verifyOut = resultOf(ctx.outputs['verify-plan']);
@@ -301,14 +302,15 @@ export async function runGoalDecompose(goal: DecomposeGoal, ports: FleetDecompos
   const prs = (fan?.prs as Record<string, number | null> | undefined) ?? {};
   const card = (resultOf(outputs['design-card'])?.card as string | null | undefined) ?? null;
   const autopsy = (resultOf(outputs.block)?.autopsy as string | undefined) ?? null;
+  const retryCauses = ((fan?.tries as { summary: string }[] | undefined) ?? []).filter((t) => /(?:^|[ ·])graph error(?:[ ·]|$)/i.test(t.summary)).map((t) => t.summary);
   const id = goal.cellId ?? goal.id;
   const unregistered = ((resultOf(outputs.register)?.rows as { id: string; ok: boolean; detail: string }[] | undefined) ?? [])
     .filter((r) => !r.ok).map((r) => `${r.id}: ${r.detail}`.slice(0, 200));
   const summary = terminal === 'launch' ? `decompose ${id}: ${size?.size_class ?? '?'}${size?.kind === 'subcell' ? ' sub-cell' : ''} → launch as is`
     : terminal === 'decomposed' ? `decompose ${id}: ${plan?.subcells.length ?? 0} sub-cells in ${lanes.length} lanes → PRs ${Object.entries(prs).map(([k, v]) => `${k}=${v ?? 'none'}`).join(' ')}`
       : terminal === 'needs-design' ? `decompose ${id}: needs design → decision card ${card ?? '(none)'} · not launched`
-        : terminal === 'indivisible' ? `decompose ${id}: big but indivisible — no valid split after ${(resultOf(outputs['verify-plan'])?.replans as number | undefined) ?? '?'} replans (${((resultOf(outputs['verify-plan'])?.reasons as string[] | undefined) ?? []).slice(0, 2).join(' · ')}) → hand to a tab/Pod · no capsule`
+        : terminal === 'indivisible' ? `decompose ${id}: big but indivisible — no valid split after ${(resultOf(outputs['verify-plan'])?.replans as number | undefined) ?? '?'} replans (${((resultOf(outputs['verify-plan'])?.reasons as string[] | undefined) ?? []).slice(0, 2).join(' · ')}) → launchable as one capsule (the batch reports whether it ran)`
         : terminal === 'blocked' ? `decompose ${id}: blocked — ${autopsy ?? ''}`
           : `decompose ${id}: needs a person (${run.path.join(' → ')}${run.reason ? ` · ${run.reason}` : ''}${unregistered.length ? ` · board rows not written: ${unregistered.join(' · ')} — no sub-cell launched` : ''})`;
-  return { goal: goal.id, terminal, runId: run.runId, path: run.path, size, plan, lanes, prs, card, autopsy, summary };
+  return { goal: goal.id, terminal, runId: run.runId, path: run.path, size, plan, lanes, prs, card, autopsy, summary: retryCauses.length ? `${summary} · previous errors: ${retryCauses.join(' | ')}` : summary };
 }

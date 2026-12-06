@@ -47,7 +47,7 @@ import {
 } from './child-harness-continue.js';
 import {
   childHarnessEngineFor, fillGraphRuntimeArgv, graphNodeKinds, graphTerminalStatus, judgeGraphRunEnd, loadChildHarnessEngineSettings,
-  nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunPath, requireDoneArtifact,
+  nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunFailure, readGraphRunPath, requireDoneArtifact,
   findCapsuleRun, latestGraphWalk, withLedgerFacts,
   type ChildHarnessEngine, type ChildHarnessEngineSettings,
 } from './child-harness-graph.js';
@@ -56,8 +56,8 @@ import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { capsulePregateAfterDone, type CapsulePregateOutcome } from './capsule-pregate.js';
 import { screenTail } from './fleet-hand.js';
 import { readArtifactEnvelopes } from '../kit/elan-organ/artifact.js';
-import { loadHeteroBodyContract, type HeteroBodyContract } from '../kit/hetero-body/contract.js';
-import { fillWorkGraphArgv, parseWorkGraphRunEnd, pickWorkGraph, workGraphId, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
+import { loadHeteroBodyContract, parseHandoffReference, type HeteroBodyContract, type HandoffReference } from '../kit/hetero-body/contract.js';
+import { fillWorkGraphArgv, judgeBodyEnd, parseWorkGraphRunEnd, pickWorkGraph, workGraphId, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
 import {
   elanWorkdirBody, elanWorkdirCleanupVerdict, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
   resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln, writeElanAutopsyMarker,
@@ -163,7 +163,7 @@ interface Capsule {
   end: ChildHarnessContinueResult | null;
   outputPr: string | null;
   /** HETERO-M1-WORKGRAPH-RUNTIME: the plain body's elanous/handoff@1 manifest (null = none written). */
-  handoff: string | null;
+  handoff: HandoffReference | null;
   ended: Promise<ChildHarnessContinueResult>;
 }
 
@@ -216,13 +216,18 @@ export function handbackArtifacts(checkouts: readonly string[], into: string): s
 }
 
 export function childHarnessIncompleteSummary(end: ChildHarnessContinueResult): string {
-  const reply = end.reply.trim().split('\n').filter((l) => l.trim()).at(-1) ?? '';
+  const lines = end.reply.trim().split('\n').filter((l) => l.trim());
+  const verdictLine = lines.find((line) => /\bverdict\s*=\s*(?:needs-decompose|indivisible|needs-design)\b/i.test(line));
+  const first = lines[0] ?? '';
+  const bareVerdict = first.match(/^\s*(needs-decompose|indivisible|needs-design)\b/i);
+  const reply = verdictLine ?? (bareVerdict ? `verdict=${bareVerdict[1]} · ${first}` : lines.at(-1) ?? '');
   return `incomplete ${end.state} · ${end.reason} · turns ${end.turns} · session ${end.sessionId ?? 'none'}${reply ? ` · last reply: ${reply}` : ''}`;
 }
 
 /** The child-harness driver also answers its structured end (`{state, turns, reason, sessionId, reply}`) once it ended. */
 export interface ChildHarnessFleetDriver extends FleetDriver {
   end(ref: string): ChildHarnessContinueResult | null;
+  handoff(ref: string): HandoffReference | null;
 }
 
 export interface ChildHarnessDriverOptions {
@@ -387,7 +392,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         host.git(repo, ['fetch', '-q', repairPolicy.remote, `+refs/heads/${t.target.branch}:refs/remotes/${repairPolicy.remote}/${t.target.branch}`]);
         repair = t.target;
       }
-      const brief = buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
+      // the verify_how block (reproduce · failing test) is code-work evidence — a non-code work-graph body gets the goal alone
+      const brief = workGraph ? (input.goal ?? '').replace(/\n*<!-- verify_how -->[\s\S]*?<!-- \/verify_how -->\s*$/u, '').trim() : buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
       const goalText = repair && repairPolicy ? `${repairNote(repairPolicy, repair)}\n\n${brief}` : brief;
       const nowMs = (options.now ?? (() => new Date()))().getTime();
       if (!plain) try { sweepElanAutopsy(body.salvageRoot, nowMs, (r, w) => { host.git(r, ['worktree', 'remove', '--force', w]); }); } catch { /* a sweep never blocks a spawn */ }
@@ -403,7 +409,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const handoffIn = typeof params.handoffIn === 'string' && params.handoffIn ? params.handoffIn : null;
         template = withContractEln(body, workGraph
           ? fillWorkGraphArgv(argv, isAbsolute(workGraph) ? workGraph : join(codeRoot, workGraph),
-            workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn }))
+            workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn, handoffRef: parseHandoffReference(params.handoffRef) }))
           : fillGraphRuntimeArgv(argv, goalPath));
         // the launch stamp: the child's run ledger names the fleet-batch door and this capsule (run-origin row)
         env = { ...body.env, ELANOUS_HARNESS_ENTRANCE: engineSettings.entrance, ELANOUS_LOOP_NAME: `fleet-capsule:${id}`,
@@ -467,6 +473,10 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         try {
           const path = end.graphRunId ? readGraphRunPath(body.stateRoot, graphId, end.graphRunId) : null;
           if (path) kinds = nodeKindLine(nodeKindDistribution(path, nodeKinds!));
+          if (end.stage === 'error' && end.graphRunId) {
+            const failure = readGraphRunFailure(body.stateRoot, graphId, end.graphRunId, nodeKinds!);
+            if (failure) end = { ...end, detail: failure };
+          }
           // no printed stage: the latest walk's last node, when it is a terminal, is the stage reached
           const last = path?.at(-1);
           if (end.stage === null && last && terminals![last]) end = { ...end, stage: last };
@@ -562,10 +572,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         // HETERO-M1-WORKGRAPH-RUNTIME: the plain body hands its files over BEFORE cleanup (elanous/handoff@1 · sha256 per file) —
         // done → full · goal timeout / budget stop → partial with the reason · a supervisor stop → none
         if (!hetero) return end;
-        const h = writeBodyHandoff(hetero, { artifactsDir: body.body!.artifactsDir, node: id, endState: end.state, stopReason: capsule.stopReason });
+        const h = writeBodyHandoff(hetero, { artifactsDir: body.body!.artifactsDir, node: id, endState: end.state, stopReason: capsule.stopReason,
+          exclude: engineSettings.handoffExclude ?? [] });
         emit({ kind: 'output', stream: 'stdout', text: `child harness ${h.line}\n` });
-        capsule.handoff = h.manifestPath;
-        return { ...end, reply: end.reply ? `${end.reply}\n${h.line}` : h.line, reason: `${end.reason} · ${h.line}` };
+        capsule.handoff = h.reference;
+        // a «done» with no handoff (refused · failed) is blocked — never a success the next body cannot receive
+        return judgeBodyEnd(end, h);
       }).then(async (end) => {
         // the capsule's own PR (a salvaged one too) is gated on THIS host before cleanup removes the checkout
         const after = options.afterDone === undefined ? capsulePregateAfterDone : options.afterDone;
@@ -629,6 +641,10 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
     async rss(id) {
       const c = capsules.get(id);
       return c?.current?.pid && !c.end ? host.rssBytes(c.current.pid) : null;
+    },
+
+    handoff(id) {
+      return capsules.get(id)?.handoff ?? null;
     },
 
     end(id) {

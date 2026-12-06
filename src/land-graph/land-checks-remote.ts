@@ -25,7 +25,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number } };
+  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -36,10 +36,24 @@ export interface RemoteIo {
   /** One read-only ssh round trip: MemTotal kB · MemAvailable kB · running tsc processes · running isolation gates (one per line).
    *  Absent = no slot gate (tests of the bare runner). */
   probe?(host: string, timeoutMs: number): { status: number | null; stdout: string };
+  /** Block for `ms` between slot re-probes when every host is full · absent = no wait (one pass, then no-free-slot). */
+  sleep?(ms: number): void;
 }
 
-/** The remote probe (stdin-free one-liner · `[t]sc` keeps pgrep from counting the probe's own shell). */
-export const SLOT_PROBE = "awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t+0; print a+0}' /proc/meminfo; pgrep -fc '[t]sc --noEmit' || true; pgrep -fc '[c]i-isolation-hardcode-gate' || true";
+/** The remote probe (stdin-free one-liner · `[t]sc` keeps pgrep from counting the probe's own shell). Portable: Linux reads
+ *  /proc/meminfo; macOS (no /proc · BSD pgrep has no -c) reads sysctl hw.memsize and vm_stat (free ⊕ inactive ⊕ speculative ⊕
+ *  purgeable pages = available). 12-06: after the HQ return every gate host was macOS, every probe was «slots unmeasured» and
+ *  the land train measured nothing (0 landings 06:00–08:30 KST). */
+export const SLOT_PROBE = [
+  // sysctl lives in /usr/sbin, which a non-login or sandboxed shell may not have on PATH.
+  'PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin";',
+  "if [ -r /proc/meminfo ]; then awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t+0; print a+0}' /proc/meminfo;",
+  "else echo $(( $(sysctl -n hw.memsize) / 1024 ));",
+  "vm_stat | awk '/page size of/{ps=$8}/^Pages free/{f=$3}/^Pages inactive/{i=$3}/^Pages speculative/{s=$3}/^Pages purgeable/{p=$3}END{print int((f+i+s+p)*ps/1024)}'; fi;",
+  // pgrep exit 1 = no match (count 0) · exit ≥ 2 or missing = cannot count → a non-number line, so slotVerdict fails closed.
+  "{ pgrep -f '[t]sc --noEmit'; [ $? -le 1 ] || echo ERR; } | awk '/ERR/{b=1} /^[0-9]+$/{n++} END{if (b) print \"x\"; else print n+0}';",
+  "{ pgrep -f '[c]i-isolation-hardcode-gate'; [ $? -le 1 ] || echo ERR; } | awk '/ERR/{b=1} /^[0-9]+$/{n++} END{if (b) print \"x\"; else print n+0}'",
+].join(' ');
 
 export interface SlotVerdict { readonly ok: boolean; readonly why: string; readonly cap: number | null; readonly running: number | null }
 
@@ -85,8 +99,11 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const mg = sr.mem_gb;
   if (!mg || typeof mg !== 'object' || Array.isArray(mg)) throw new Error('invalid slots.mem_gb');
   const m = mg as Record<string, unknown>;
+  const optional = (value: unknown, key: string): number | undefined => value === undefined ? undefined : positive(value, key);
+  const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
   return { sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
-    memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') } } };
+    memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
+    ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}) } };
 }
 export function loadLandChecksPolicy(path = resolve(import.meta.dir, '../../graphs/policies/land-checks-remote.yaml')): LandChecksPolicy {
   return parseLandChecksPolicy(readFileSync(path, 'utf8'));
@@ -148,6 +165,7 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, host, SLOT_PROBE], { encoding: 'utf8', timeout: timeoutMs });
       return { status: (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : r.status, stdout: r.stdout ?? '' };
     },
+    sleep(ms) { Bun.sleepSync(ms); },
   };
 }
 
@@ -162,25 +180,49 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
   if (!input.hosts.length) return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-hosts`, []);
   const bundle = io.createBundle(input.tree, input.pr, input.head, input.main);
   let last = finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-result`, []);
+  // LAND-TSC-EMPTY-HOST (12-06): every host «skipped» ended the check in 1–2 s with host= and one reason for all (no-free-slot).
+  //   · every reachable host measured FULL → wait `slots.wait_sec` re-probing every `slots.poll_sec` before no-free-slot;
+  //   · a probe that answered but could not be read stays fail-closed (#42713: never merge on an unread probe) but says so —
+  //     reason=slots-unmeasured is a probe/runner defect (code), not a busy host (12-06: stale seat checkout · pre-#42914 probe).
+  const waitMs = (policy.slots?.waitSec ?? 0) * 1000; const pollMs = (policy.slots?.pollSec ?? 15) * 1000;
+  const run = (host: string): boolean => {
+    const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
+    const copied = bundle !== null && io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000);
+    const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-'], scriptPath(kind), policy.timeoutSec[kind] * 1000);
+    const parsed = parseCheckOutput(kind, result.stdout);
+    const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
+    const status = result.status === 255 || result.status === 124 ? 'unmeasured' : parsed.status;
+    tried.push(fail ? { host, status, why: fail } : { host, status });
+    last = finish(host, status, parsed.line, parsed.errors);
+    return status !== 'unmeasured';
+  };
   try {
-    for (const host of input.hosts) {
-      if (policy.slots && io.probe) {
-        const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
-        const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots) : { ok: false, why: `probe exit ${p.status}` };
-        if (!v.ok) { tried.push({ host, status: 'skipped', why: v.why }); continue; }
+    for (let round = 0; ; round++) {
+      if (round > 0) tried.length = 0;   // the last round's probes are the answer, not every re-probe
+      let ran = false; let full = 0;
+      for (const host of input.hosts) {
+        if (policy.slots && io.probe) {
+          const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
+          const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots) : { ok: false, why: `probe exit ${p.status}`, cap: null };
+          if (!v.ok) { if (v.cap !== null) full++; tried.push({ host, status: 'skipped', why: v.why }); continue; }
+        }
+        ran = true;
+        if (run(host)) return last;
       }
-      const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
-      const copied = bundle !== null && io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000);
-      const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-'], scriptPath(kind), policy.timeoutSec[kind] * 1000);
-      const parsed = parseCheckOutput(kind, result.stdout);
-      const why = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
-      const status = result.status === 255 || result.status === 124 ? 'unmeasured' : parsed.status;
-      tried.push(why ? { host, status, why } : { host, status });
-      last = finish(host, status, parsed.line, parsed.errors);
-      if (status !== 'unmeasured') return last;
+      // every reachable host is full — wait for a slot (bounded) instead of failing the land in 2 s
+      // (sleeps the remainder up to the deadline, then one last re-probe at the deadline)
+      const left = started + waitMs - io.now();
+      if (!ran && full > 0 && io.sleep && left > 0) { io.sleep(Math.min(pollMs, left)); continue; }
+      break;
     }
-    // every host refused a slot (RAM) — say so: the land retries next tick instead of piling a 7th tsc onto a full host
-    if (tried.length && tried.every(t => t.status === 'skipped')) return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-free-slot`, []);
+    // every host refused a slot (RAM) for the whole wait — say so: the land retries next tick instead of piling onto a full host
+    if (tried.length && tried.every(t => t.status === 'skipped')) {
+      const waited = Math.max(0, Math.round((io.now() - started) / 1000));
+      // only a host measured full is «no-free-slot» · an unread probe = the probe (runner code) is the defect · else unreachable
+      const full = tried.some(t => t.why?.startsWith('slots full') || t.why?.startsWith('mem available'));
+      const reason = full ? 'no-free-slot' : tried.some(t => t.why === 'slots unmeasured') ? 'slots-unmeasured' : 'no-reachable-host';
+      return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=${reason}${waited ? ` waited=${waited}s` : ''}`, []);
+    }
     return last;
   } finally { if (bundle !== null) io.removeLocal(bundle); }
 }
@@ -191,6 +233,24 @@ export function radiusSkipForRange(repo: string, head: string, main: string): st
   if (r.status !== 0) return null;
   try { return radiusSkips(r.stdout.split('\n').filter(Boolean), loadTscRadiusPolicy().radius)?.reason ?? null; }
   catch { return null; }
+}
+
+/** The runner's own files that decide a land check. A land run from a seat checkout on an old branch ran the pre-#42914 probe
+ *  (Linux-only) for hours on 12-06 while main had the fix — the land never said which code it ran. */
+export const RUNNER_FILES = ['src/land-graph/land-checks-remote.ts', 'src/land-graph/land-check-hosts.ts', 'src/kit/resource-facts/capacity.ts',
+  'graphs/policies/land-checks-remote.yaml', 'scripts/land/tsc-remote.sh', 'scripts/land/isolation-remote.sh'] as const;
+
+/** Runner tree (this file's checkout) vs origin/main for RUNNER_FILES → the differing files ([] = same · null = cannot tell). */
+export function runnerDrift(root = resolve(import.meta.dir, '../..')): string[] | null {
+  const r = spawnSync('git', ['-C', root, 'diff', '--name-only', 'origin/main', '--', ...RUNNER_FILES], { encoding: 'utf8', timeout: 10_000 });
+  return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
+}
+
+/** One line for the land output: the result plus why it is unmeasured (reason) — 12-06 the CLI dropped the reason (host= only). */
+export function resultLine(kind: LandCheckKind, r: LandCheckResult, main: string, head: string, drift: string[] | null): string {
+  const reason = r.status === 'unmeasured' ? /\breason=\S+(?:\s+waited=\S+)?/.exec(r.line)?.[0] ?? 'reason=no-result' : '';
+  const stale = drift?.length ? `runner=stale(${drift.map(f => f.split('/').at(-1)).join(',')})` : '';
+  return [`${kind === 'tsc' ? 'TSC' : 'ISOLATION'}_PREFLIGHT result=${r.status} main=${main} head=${head} host=${r.host} secs=${r.secs}`, reason, stale].filter(Boolean).join(' ');
 }
 
 /** The routable tsc hosts ranked by the guardian's capacity facts (one line to stderr says the order and why). */
@@ -222,11 +282,14 @@ if (import.meta.main) {
         console.log(`TSC_PREFLIGHT result=passed main=${main} head=${head} host=- secs=0 radius=skip reason=${skip}`);
         process.exitCode = 0;
       } else {
+        const drift = runnerDrift();
+        if (drift?.length) console.error(`LAND_CHECK_RUNNER_DRIFT tree=${resolve(import.meta.dir, '../..')} differs from origin/main: ${drift.join(' ')}`);
         const result = runRemoteCheck(kind, { pr, head, main, tree: repo, hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
+        console.error(`LAND_CHECK_TRIED ${result.tried.map(t => `${t.host}:${t.status}${t.why ? `:${t.why.replace(/\s+/g, '_')}` : ''}`).join(',') || '-'}`);
         if (json) console.log(JSON.stringify(result));
         else {
           for (const line of result.errors) console.log(line);
-          console.log(`${kind === 'tsc' ? 'TSC' : 'ISOLATION'}_PREFLIGHT result=${result.status} main=${main} head=${head} host=${result.host} secs=${result.secs}`);
+          console.log(resultLine(kind, result, main, head, drift));
         }
         process.exitCode = result.rc;
       }

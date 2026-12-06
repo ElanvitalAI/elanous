@@ -2,7 +2,7 @@
 // desktop app (apps/desktop/src/pane-context-menu.ts builds its native menu from it). No imports: the desktop main process
 // bundles this file. User-facing text is English.
 
-export type PaneMenuAction = 'split-right' | 'split-down' | 'close' | 'rename' | 'side-shell';
+export type PaneMenuAction = 'split-right' | 'split-down' | 'close' | 'rename' | 'side-shell' | 'move-tab';
 
 export interface PaneMenuItem {
   readonly action: PaneMenuAction;
@@ -32,5 +32,25 @@ export function paneMenuItems(context: PaneMenuContext): PaneMenuItem[] {
     // ELS-LAYOUT-MODES: a person who right-clicks for «the shell on the right» finds the side tab by name — not «Split right».
     ...(context.canSideShell !== undefined ? [{ action: 'side-shell' as const, label: 'Side tab: shell', hint: 'ctrl+b T', enabled: context.canSideShell }] : []),
     ...(context.canRename ? [{ action: 'rename' as const, label: 'Rename tab', hint: 'ctrl+b ,', enabled: true }] : []),
+  ];
+}
+
+/** ELS-TAB-CONTEXT-MENU (대표 12-06 15:4x): what a tab (the top row or the side list) can do, for the right-click menu on it. */
+export interface TabMenuContext {
+  /** A local tab closes through the same close door as ctrl+b x; a remote tab is closed on its own host. */
+  readonly canClose: boolean;
+  /** A local tab with a tab id can be renamed (ctrl+b ,). */
+  readonly canRename: boolean;
+  /** A local tab can be moved to another space (ctrl+b m). */
+  readonly canMove: boolean;
+}
+
+/** The tab's right-click menu: each item is an existing door (its keyboard way shown on the right). No «Duplicate» — els has no
+ *  door that copies a tab. */
+export function tabMenuItems(context: TabMenuContext): PaneMenuItem[] {
+  return [
+    { action: 'close', label: 'Close tab', hint: 'ctrl+b x', enabled: context.canClose },
+    { action: 'rename', label: 'Rename tab', hint: 'ctrl+b ,', enabled: context.canRename },
+    { action: 'move-tab', label: 'Move to space', hint: 'ctrl+b m', enabled: context.canMove },
   ];
 }

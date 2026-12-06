@@ -1,0 +1,33 @@
+# PIPELINE-CHECK (대표 12-06 15:0x «구현·리뷰·랜딩 등 파이프라인상 점검을 eln OP 도 스스로 할 수 있도록 넥서스 트리거 그래프 러너 — 랜딩 시간당
+# 30개를 위한 파이프라인별 점검»). Every 30 min (graphs/policies/pipeline-check.yaml run.every_min ⊕ run.cron_minutes — the cron below is
+# pinned to them by src/kit/pipeline-check/pipeline-check.sim.test.ts) the pipeline check graph (graphs/pipeline/check.yaml) measures every
+# stage and names the bottleneck ⊕ its R&R owner in one ledger row ({stateRoot}/pipeline-check/ledger.jsonl · last.json). No shadow mode.
+graph_id: pipeline-check
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 파이프라인 점검 — 단계별(공급·구현·게이트·리뷰·착지·레일·건강) 측정 → 병목 ⊕ 주인 (착지 30/h · owner train-manager)
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Runs `eln pipeline check` once: probe every stage in parallel (git · ledgers · ssh only, dead hosts skipped from the guardian's
+    facts) → fail-closed gate (a stage it cannot read = «unknown», no action) → judge (policy checks → the stage furthest below its
+    line and its liaison-map owner) → one ledger row ⊕ last.json (the table eln OP reads). Done-when = pipeline-check/last.json rewritten.
+  owner: OP # exception cards (goal deadline) go to OP — the check is OP's pipeline view
+  trigger: { cron: '12,42 * * * *' }
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/pipeline-check/last.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: tick, kind: agent, recipe: 'cmd:pipeline-check', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

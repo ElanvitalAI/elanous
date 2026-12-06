@@ -22,6 +22,11 @@ loop:
   inputs: [rfp, out, fixtures, replay, publish, slug]
   trigger:
     events: [manual]
+unit:
+  inputs: []
+  outputs: []
+  entries: [rfp-analyze, prop-generate]
+  exits: [done, failed]
 max_parallel_nodes: 3
 entry_node: rfp-analyze
 terminal_nodes: [done, failed]
@@ -45,6 +50,10 @@ nodes:
   - { node_id: cover-note, kind: agent, recipe: 'handler:cover-note', max_visits: 1, input: { step: llm, verb: make, lane: captain, dept: COMMON, need: "제안 패키지 표지 글 (공통)" } }
   - { node_id: package-build, kind: agent, recipe: 'cmd:package-build', max_visits: 1, input: { step: code, verb: make, lane: captain, dept: COMMON, need: "제안 패키지 취합 (공통)" } }
   - { node_id: publish, kind: agent, recipe: 'cmd:publish', max_visits: 1, input: { step: code, verb: execute, lane: captain, dept: COMMON, need: "사내 공유 (공통)" } }
+  - { node_id: prop-generate, kind: agent, recipe: 'handler:prop-generate', max_visits: 1 }
+  - { node_id: prop-meshy-file, kind: hitl, recipe: 'approval:prop-meshy-file', max_visits: 1 }
+  - { node_id: prop-render, kind: agent, recipe: 'handler:prop-render', max_visits: 1 }
+  - { node_id: prop-verify, kind: judge, recipe: 'handler:prop-verify', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
@@ -79,3 +88,7 @@ edges:
   - { from: cover-note, on: outcome, map: { ok: package-build, fail: package-build, error: failed } }
   - { from: package-build, on: outcome, map: { ok: publish, fail: failed, error: failed } }
   - { from: publish, on: outcome, map: { ok: done, fail: done, error: failed } }
+  - { from: prop-generate, on: outcome, map: { ok: prop-meshy-file, fail: failed, error: failed } }
+  - { from: prop-meshy-file, on: outcome, map: { approved: prop-render, rejected: prop-render, error: failed } }
+  - { from: prop-render, on: outcome, map: { ok: prop-verify, fail: failed, error: failed } }
+  - { from: prop-verify, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-WAIVER-BUDGET
+    module: src/ux-sim/sim-world/judge/review-waiver-budget.ts

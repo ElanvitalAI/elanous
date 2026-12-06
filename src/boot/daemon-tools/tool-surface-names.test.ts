@@ -30,7 +30,11 @@ const financeOn = { finance: { enabled: true } } as unknown as UserConfig;
 
 const READONLY = ['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSearch', 'NotesRead'];   // DEMO-1121-VAULT-NOTES-READ: the notes folder, read-only
 // chat = readonly + 코딩코어 편집/실행(Edit/Write/Bash) + delegate + L2 core(schedule_manage…mission_decide).
+const CREATIVE_CLI = ['creative_generate', 'creative_cost', 'creative_account', 'creative_jobs', 'creative_upload', 'creative_soul_id', 'creative_workflow'];
 const CHAT_CORE = [
+  'creative_widget_generate',
+  // DESKTOP-APPS-FIND-RUN PR3 — «Open Photo Booth» → an app card with Run.
+  'app_card',
   // #37807 pack-only query and parent #37791 discovery are intentional chat/webterm tools.
   'KnowledgeQuery', 'capability_search',
   ...READONLY,
@@ -47,7 +51,11 @@ const CHAT_CORE = [
   // #38924 WEBCHAT-APP-BUILD-PLUGIN-BRIDGE: shared-app-tools now carries the app-build pair right before app_deploy
   // (so their route copies are dropped as duplicates) — MAIN-BASELINE-RED-CLEAR ①.
   'app_build_plan', 'app_build', 'app_deploy',
+  // #42881 quoted Higgsfield creative CLI tools ride shared-app-tools after app_deploy.
+  ...CREATIVE_CLI,
 ];
+// The browser contract is probed at listing time and may be absent on headless hosts.
+const PROBED_BROWSER_RUNTIMES = new Set(['browser_bodies', 'browser_act', 'browser_move']);
 const CHAT_PTY_EXTRA = ['ElanousHold', 'PtyControl'];
 // APP-BUILD-TOOLS-IN-DAEMON-TURN — the plugin route tools merged from the same bridge and helper the Next TUI
 // uses (one source, R-TST38), limited on member turns to DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST (OP security verdict
@@ -124,7 +132,8 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
       for (const available of [false, true]) {
         const pty = spyOn(ptyRegistry, 'ptyAvailable').mockReturnValue(available);
         try {
-          const names = toolSurface('chat', financeOff).specs.map((s) => s.name);
+          const names = toolSurface('chat', financeOff).specs.map((s) => s.name)
+            .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
           expect(names).toEqual([...CHAT_CORE, ...(available ? CHAT_PTY_EXTRA : []), ...CHAT_PLUGIN_ROUTES]);
         } finally {
           pty.mockRestore();
@@ -172,9 +181,9 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
       expect(on).toContain('finance_quote');
       // shared-app-tools contract: core, then the complete finance pack, then skill discovery/execution.
       expect(on).toEqual([
-        ...CHAT_CORE.slice(0, -5),
+        ...CHAT_CORE.slice(0, -5 - CREATIVE_CLI.length),
         ...buildFinanceTools().specs.map((spec) => spec.name),
-        'elanous_skills_list', 'skill_exec', 'app_build_plan', 'app_build', 'app_deploy',
+        'elanous_skills_list', 'skill_exec', 'app_build_plan', 'app_build', 'app_deploy', ...CREATIVE_CLI,
         ...off.slice(CHAT_CORE.length),
       ]);
     } finally {
@@ -183,9 +192,10 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
   });
 
   test("'webterm' ⊇ 'chat' + 자율tool/웹터미널 (+ pty 가용 시 PtyShell·헤드리스)", () => {
-    const chat = toolSurface('chat', financeOff).specs.map((s) => s.name);
-    const wt = toolSurface('webterm', financeOff).specs.map((s) => s.name);
-    // webterm includes the entire chat catalog as its ordered prefix.
+    const chat = toolSurface('chat', financeOff).specs.map((s) => s.name)
+      .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
+    const wt = toolSurface('webterm', financeOff).specs.map((s) => s.name)
+      .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
     expect(wt.slice(0, chat.length)).toEqual(chat);
     for (const n of WEBTERM_ALWAYS_EXTRA) expect(wt).toContain(n);
     const extra = wt.filter((n) => !chat.includes(n));

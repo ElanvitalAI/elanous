@@ -83,6 +83,24 @@ test('daemon streaming fallback signals on 401 without changing errors', async (
   });
 });
 
+test('Space Home can fall back after a member 401 without prompting for daemon credentials', async () => {
+  const client = new DaemonClient({ baseUrl: 'http://localhost:31415', token: '', provider: 'anthropic' });
+  const seen: { path: string }[] = [];
+  const off = onAuthRequired((detail) => seen.push(detail));
+  try {
+    await withFakeFetchDevice([
+      { url: '/v1/space/home', response: () => Response.json({ error: 'unauthorized' }, { status: 401 }) },
+      { url: '/v1/apps', response: () => Response.json({ apps: [] }) },
+    ], async () => {
+      await expect(client.fetchJson('/v1/space/home', { credentials: 'include' })).rejects.toThrow('unauthorized');
+      expect(await client.fetchJson('/v1/apps')).toEqual({ apps: [] });
+      expect(seen).toEqual([]);
+    });
+  } finally {
+    off();
+  }
+});
+
 test('nexus request signals on 401 and keeps the NexusApiError shape', async () => {
   const client = createNexusClient({ baseUrl: 'http://localhost:31415', timeoutMs: 0,
     fetchImpl: (async () => new Response('{"error":"unauthorized"}', { status: 401 })) as unknown as typeof fetch });

@@ -1,0 +1,124 @@
+// HQ-ACP-RELAY — `eln brain relay serve`: the HQ process that holds the relayed sessions. 🔗 내부 문서 `WORKER-UNIFY` §20.
+// Its own process (not nexus · not eln OP): the vendor CLIs it spawns are its children, so a relay crash or a full relay never
+// touches the sessions HQ's own seats run. Listens on the tailnet address only; the bearer is the `brain-relay` secret.
+//
+// 세 얼굴: 관측 = audit rows (<state>/brain-relay/audit.jsonl ⊕ `brain.relay` log rows) · `eln brain relay status` ·
+//          판단 근거 = mix.yaml hq_relay ⊕ the pace factor of each payer ⊕ catalog routes ·
+//          수복과 인계 = a refused / failed turn goes back to the capsule as a reason, the capsule falls back to its OpenRouter brain;
+//          a capsule that vanished (spot preempted) has its parked turn ended after tool_result_wait_sec.
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { debug } from '../../debug/log.js';
+import { RelayAdmission } from './admission.js';
+import { liveRelayPolicy, liveRelayRef, type RelayPolicy } from './policy.js';
+import { makeBrainRelayHandler, tailnetAddress, type RelayAuditRow } from './server.js';
+
+export function relayAuditPath(): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { elanousStateDir } = require('../../instance/cli-bin.js') as typeof import('../../instance/cli-bin.js');
+  return join(elanousStateDir(), 'brain-relay', 'audit.jsonl');
+}
+
+export function appendRelayAudit(row: RelayAuditRow, path = relayAuditPath()): void {
+  try { mkdirSync(join(path, '..'), { recursive: true }); appendFileSync(path, `${JSON.stringify(row)}\n`); } catch { /* audit dir unwritable — the log row still lands */ }
+  debug.log('brain.relay', 'audit', { ...row }, { level: row.outcome === 'ok' || row.outcome === 'closed' ? 'info' : 'warn' });
+}
+
+/** The relay token on HQ: the env (a supervisor that injects it) or the secret store item `brain-relay`. Never printed. */
+export async function hqRelayToken(): Promise<string | null> {
+  const env = process.env.ELANOUS_BRAIN_RELAY_TOKEN?.trim();
+  if (env) return env;
+  try {
+    const secrets = await import('../../nexus/config/secrets/index.js');
+    secrets.selectBackendFromConfig();
+    for (const id of ['brain-relay', 'ELANOUS_BRAIN_RELAY_TOKEN']) {
+      const v = await secrets.getSecretAsync(id);
+      if (v?.trim()) return v.trim();
+    }
+  } catch { /* store unreadable */ }
+  return null;
+}
+
+export interface ServeOptions { port?: number; hostname?: string; allowLoopback?: boolean; token?: string | null; /** the URL capsules reach (written to <state>/brain-relay/url for the fleet conductor) */ advertise?: string | null }
+
+export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: string; stop: () => void; policy: () => RelayPolicy }> {
+  let memo: { at: number; policy: RelayPolicy } | null = null;
+  const policy = (): RelayPolicy => {
+    if (!memo || Date.now() - memo.at > 10_000) {
+      const r = liveRelayPolicy();
+      if (r.errors.length) debug.log('brain.relay', 'policy-errors', { errors: r.errors }, { level: 'warn' });
+      memo = { at: Date.now(), policy: r.policy };
+      admission?.setPolicy(r.policy);
+    }
+    return memo.policy;
+  };
+  // eslint-disable-next-line prefer-const
+  let admission: RelayAdmission | undefined;
+  admission = new RelayAdmission(policy(), {
+    payerFactor: (payer) => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { livePacing } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+        const f = livePacing()?.factors[payer];
+        return typeof f === 'number' ? f : null;
+      } catch { return null; }
+    },
+  });
+  const token = o.token !== undefined ? o.token : await hqRelayToken();
+  if (!token) throw new Error('brain relay: no token — store one with `eln secret set brain-relay` (or ELANOUS_BRAIN_RELAY_TOKEN)');
+  const llm = await import('../../llm.js');
+  const { getUserConfig } = await import('../../user-config.js');
+  // An ACP ref (`claude:…` · `agy:…`) is its own route; any other ref runs on the provider its catalog route names (codex →
+  // openai-codex = HQ's subscription and account rotation · grok → the native grok subscription) — never inferred from the id,
+  // which would pick an API-key provider for a `gpt-…` id.
+  const relayProvider = (ref: string, routeProvider: string) => {
+    const cfg = getUserConfig();
+    return llm.getProviderForConfig({ ...cfg, llm: { ...cfg.llm, provider: routeProvider as typeof cfg.llm.provider, model: ref, apiKey: undefined, baseUrl: undefined } }, ref);
+  };
+  const { endAcpParkedForSession } = await import('../acp-llm/provider.js');
+  const peers = new WeakMap<Request, string | null>();
+  const handler = makeBrainRelayHandler({
+    policy, admission, token: () => token,
+    tailnetPeer: (r) => peers.get(r) ?? null,
+    refOf: (backend) => {
+      const b = policy().backends[backend];
+      if (!b || !b.enabled) return null;
+      const r = liveRelayRef(b);
+      return r.ref && r.provider ? { ref: r.ref, provider: r.provider } : null;
+    },
+    provider: (ref, routeProvider) => relayProvider(ref, routeProvider),
+    endSession: (sid, reason) => endAcpParkedForSession(sid, reason),
+    record: (row) => appendRelayAudit(row),
+  });
+  const port = o.port ?? policy().listenPort;
+  // Bind to this host's tailnet interface address only (never 0.0.0.0): a packet that reaches the socket came over the tailnet,
+  // so a same-range address on another network cannot reach it. No tailnet address and no --hostname = refuse to start.
+  const bind = o.hostname ?? tailnetIp();
+  if (!bind) throw new Error('brain relay: no tailnet address (`tailscale ip -4`) — pass --hostname <tailnet address> to bind explicitly');
+  // an explicit address must be a tailnet one too (0.0.0.0 or a LAN address would widen the door) · loopback only for sims/local try
+  if (!tailnetAddress(bind, o.allowLoopback === true)) throw new Error(`brain relay: ${bind} is not a tailnet address${o.allowLoopback ? ' or loopback' : ''} — refusing to listen there`);
+  const server = Bun.serve({
+    port, hostname: bind, idleTimeout: 0,
+    fetch(req, srv) {
+      const addr = srv.requestIP(req)?.address ?? null;
+      peers.set(req, tailnetAddress(addr, o.allowLoopback === true));
+      return handler.handle(req);
+    },
+  });
+  // the URL spot capsules are given: --advertise, else this host's tailnet address (`tailscale ip -4`) and the port
+  const advertise = o.advertise !== undefined ? o.advertise : (tailnetAddress(bind) ? `http://${bind}:${server.port}` : null);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const facts = require('./serve-facts.js') as typeof import('./serve-facts.js');
+  if (advertise) facts.writeRelayUrl(advertise);
+  debug.log('brain.relay', 'listening', { port: server.port, hostname: bind, backends: policy().order }, { level: 'info' });
+  return { url: advertise ?? `http://${bind}:${server.port}`, stop: () => { if (advertise) facts.clearRelayUrl(); server.stop(true); }, policy };
+}
+
+function tailnetIp(): string | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+    const r = spawnSync('tailscale', ['ip', '-4'], { encoding: 'utf8', timeout: 5000 });
+    return (r.stdout ?? '').split('\n').map(x => x.trim()).find(x => tailnetAddress(x)) ?? null;
+  } catch { return null; }
+}

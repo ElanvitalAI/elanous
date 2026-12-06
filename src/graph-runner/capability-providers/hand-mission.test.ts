@@ -520,3 +520,27 @@ describe('HAND-MISSION-GRAPH-NODE (v2 graph hand-mission capability)', () => {
     expect(authCards[0]).toMatchObject({ failureClass: 'auth', attempts: 1 });
   });
 });
+
+test('gatekeeper-held hand is replaced by the next capable hand', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-gatekeeper-')); roots.push(root);
+  const graphPath = writeHandMissionV2Graph(root);
+  const selected: string[] = [];
+  const registry = createHandMissionCapabilityRegistry({
+    driver: { executeTurn(req) {
+      selected.push(req.instanceId);
+      return { missionId: `mission-${selected.length}`, turnId: `turn-${selected.length}`, events: selected.length === 1
+        ? [{ type: 'turn.terminal', status: 'failed', disposition: 'broken', failure: { class: 'gatekeeper', message: 'launch held' } }]
+        : startedAndTerminalEvents({ type: 'turn.terminal', status: 'completed', disposition: 'reusable' }) };
+    } },
+    instances: [
+      { instanceId: 'held', declaration: makeDeclaration('held'), state: 'idle' },
+      { instanceId: 'next', declaration: makeDeclaration('next'), state: 'idle' },
+    ],
+  });
+  const run = assertStarted(await dispatchDeclaredGraphExternalEvent(graphPath, makeEvent({ dedupeKey: 'gatekeeper' }), {
+    registryRoot: root, stateRoot: root, runRoot: root,
+    graphRunOptions: { quiet: true, deps: { root, capabilityProviders: registry } },
+  }));
+  expect(selected).toEqual(['held', 'next']);
+  expect(run.state?.path).toEqual(['run_hand', 'run_hand', 'done']);
+});

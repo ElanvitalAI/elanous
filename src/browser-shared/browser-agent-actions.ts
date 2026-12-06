@@ -5,6 +5,8 @@
 // Shared by the desktop browser (apps/desktop) and the companion hub (src/browser-companion) — lives under src/ so the
 // published package carries it (ELANOUS-BROWSER-EXT-COMPANION packaging P0 · 0.4.5).
 
+import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind } from '../harness/browser-act-reversibility.js';
+import type { CursorPreview, CursorStatus, CursorTarget } from './browser-agent-cursor.js';
 import { pickDesignLines, type PickSource, type PickStyles } from './browser-element-pick.js';
 
 export type Cdp = (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -36,6 +38,43 @@ async function evaluateValue(cdp: Cdp, expression: string): Promise<unknown> {
   return (res.result as { value?: unknown } | undefined)?.value;
 }
 
+interface TargetActions {
+  actionTimeoutMs: number;
+  preview?: CursorPreview;
+  recordCursor?: (cursor: CursorStatus) => void;
+  confirm?: (action: 'click' | 'type', selector: string, target: CursorTarget) => Record<string, unknown>;
+  beforeInput?: () => void;
+}
+
+const findTarget = `(selector, doc = document) => {
+  const search = (page) => {
+    const match = page.querySelector(selector);
+    if (match) return match;
+    for (const frame of page.querySelectorAll('iframe, frame')) {
+      const child = frame.contentDocument;
+      const found = child && search(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return search(doc);
+}`;
+
+async function previewTarget(limits: TargetActions, action: 'click' | 'type' | 'scroll', at: CursorTarget, paused: boolean): Promise<{ cursor?: CursorStatus }> {
+  if (!limits.preview) return {};
+  let cursor: CursorStatus;
+  try {
+    // false = the agent tab is not on screen (hidden pane · the person's tab in front): nobody could see a preview,
+    // so the receipt carries no cursor field — neither shown nor failed.
+    if (!await limits.preview(action, at, paused)) return {};
+    cursor = 'cursor_shown';
+  } catch {
+    cursor = 'cursor_failed';
+  }
+  limits.recordCursor?.(cursor);
+  return { cursor };
+}
+
 /** Wait (bounded) for `selector`, scroll it into view, and return its viewport center + facts. */
 async function locate(
   cdp: Cdp,
@@ -43,20 +82,41 @@ async function locate(
   timeoutMs: number,
   sleep: (ms: number) => Promise<void>,
   now: () => number,
-): Promise<{ x: number; y: number; tag: string; type: string; editable: boolean }> {
+  scroll = true,
+  /** mark: remember this element under `key` · check: report whether the element is still the one remembered (and forget it). */
+  identity?: { mark?: string; check?: string },
+): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; vw?: number; vh?: number; same?: boolean }> {
   const expression = `(() => {
-    const el = document.querySelector(${JSON.stringify(selector)});
+    const selector = ${JSON.stringify(selector)};
+    const el = document.querySelector(${JSON.stringify(selector)}) || (${findTarget})(selector);
     if (!el) return null;
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    if (${scroll}) el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    const mark = ${JSON.stringify(identity?.mark ?? null)};
+    const check = ${JSON.stringify(identity?.check ?? null)};
+    if (mark) Object.defineProperty(window, mark, { value: new WeakRef(el), configurable: true });
+    let same;
+    if (check) { same = window[check]?.deref?.() === el; delete window[check]; }
     const r = el.getBoundingClientRect();
     const tag = el.tagName.toLowerCase();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, tag,
+    let x = r.left + r.width / 2;
+    let y = r.top + r.height / 2;
+    for (let view = el.ownerDocument.defaultView; view !== window;) {
+      const frame = view.frameElement;
+      const box = frame.getBoundingClientRect();
+      x += box.left + frame.clientLeft;
+      y += box.top + frame.clientTop;
+      view = frame.ownerDocument.defaultView;
+    }
+    const element = el;
+    const kind = ${CLICK_KIND_EXPRESSION};
+    const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || (tag === 'a' || tag === 'button' ? el.textContent : '') || el.getAttribute('placeholder') || selector).replace(/\\s+/g, ' ').trim();
+    return { x, y, w: r.width, h: r.height, label, kind, page: location.href, vw: innerWidth, vh: innerHeight, same,
       type: (el.getAttribute('type') || '').toLowerCase(),
       editable: tag === 'input' || tag === 'textarea' || el.isContentEditable };
   })()`;
   const started = now();
   for (;;) {
-    let found: { x: number; y: number; w: number; h: number; tag: string; type: string; editable: boolean } | null;
+    let found: (Awaited<ReturnType<typeof locate>> & { w: number; h: number }) | null;
     try {
       found = (await evaluateValue(cdp, expression)) as typeof found;
     } catch (err) {
@@ -73,54 +133,109 @@ async function locate(
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** After the preview dwell: the target must still be the one the person was shown, or the action is refused. */
+async function assertSameTarget(
+  cdp: Cdp,
+  selector: string,
+  at: Awaited<ReturnType<typeof locate>> & { mark?: string },
+  verb: 'clicking' | 'typing',
+  sleep: (ms: number) => Promise<void>,
+  now: () => number,
+): Promise<void> {
+  const current = await locate(cdp, selector, 0, sleep, now, false, at.mark ? { check: at.mark } : undefined).catch(() => undefined);
+  // Same element (not merely a look-alike re-rendered in its place), same page, same place.
+  if (!current || (at.mark && current.same !== true) || current.page !== at.page || current.kind !== at.kind || current.label !== at.label || current.x !== at.x || current.y !== at.y) {
+    throw new BrowserActionError('refused', `The target changed before ${verb}. Take a new snapshot.`);
+  }
+}
+
+/** A one-off key the located element is remembered under until the post-preview check. */
+const targetMark = () => `__elanousTarget_${Math.random().toString(36).slice(2)}`;
+
+/** Keep an off-screen target's preview on the visible edge, pointing the way the page is about to move. */
+const EDGE_MARGIN_PX = 12;
+function onScreen(at: Awaited<ReturnType<typeof locate>>): CursorTarget {
+  const clamp = (v: number, max?: number) => (typeof max === 'number' && max > 2 * EDGE_MARGIN_PX ? Math.min(Math.max(v, EDGE_MARGIN_PX), max - EDGE_MARGIN_PX) : v);
+  return { x: clamp(at.x, at.vw), y: clamp(at.y, at.vh), ...(at.label ? { label: at.label } : {}) };
+}
+
 export async function clickAction(
   cdp: Cdp,
   args: { selector?: unknown },
-  limits: Pick<ActionLimits, 'actionTimeoutMs'>,
+  limits: TargetActions,
   sleep = realSleep,
   now = Date.now,
-): Promise<{ clicked: string; x: number; y: number }> {
+): Promise<{ clicked?: string; x?: number; y?: number; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
   const selector = requireSelector(args.selector);
-  const at = await locate(cdp, selector, limits.actionTimeoutMs, sleep, now);
+  const mark = limits.preview ? targetMark() : undefined;
+  const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, true, mark ? { mark } : undefined)), mark };
+  const paused = Boolean(limits.confirm && !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed);
+  const cursor = await previewTarget(limits, 'click', at, paused);
+  if (limits.preview) await assertSameTarget(cdp, selector, at, 'clicking', sleep, now);
+  limits.beforeInput?.();
+  if (paused) return { ...cursor, confirmation: limits.confirm?.('click', selector, at) };
   const base = { x: at.x, y: at.y, button: 'left', clickCount: 1 };
   await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
   await cdp('Input.dispatchMouseEvent', { ...base, type: 'mousePressed' });
   await cdp('Input.dispatchMouseEvent', { ...base, type: 'mouseReleased' });
-  return { clicked: selector, x: Math.round(at.x), y: Math.round(at.y) };
+  return { clicked: selector, x: Math.round(at.x), y: Math.round(at.y), ...cursor };
 }
 
 export async function typeAction(
   cdp: Cdp,
   args: { selector?: unknown; text?: unknown; clear?: unknown; submit?: unknown },
-  limits: Pick<ActionLimits, 'actionTimeoutMs'>,
+  limits: TargetActions,
   sleep = realSleep,
   now = Date.now,
-): Promise<{ typed: number; into: string; submitted: boolean }> {
+): Promise<{ typed: number; into: string; submitted: boolean; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
   const selector = requireSelector(args.selector);
   if (typeof args.text !== 'string') throw new BrowserActionError('bad-request', 'text must be a string');
-  const at = await locate(cdp, selector, limits.actionTimeoutMs, sleep, now);
+  const mark = limits.preview ? targetMark() : undefined;
+  const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, true, mark ? { mark } : undefined)), mark };
   // Credentials never pass through an agent: a password field is for the person (or, later, the vault fill).
   if (at.type === 'password') throw new BrowserActionError('refused', 'typing into a password field is not allowed; ask the person to sign in');
   if (!at.editable) throw new BrowserActionError('bad-request', `${selector} is not a text field`);
+  const submit = args.submit === true;
+  const paused = Boolean(limits.confirm && submit);
+  const cursor = await previewTarget(limits, 'type', at, paused);
+  if (limits.preview) await assertSameTarget(cdp, selector, at, 'typing', sleep, now);
+  limits.beforeInput?.();
   const clear = args.clear === true;
-  await evaluateValue(cdp, `(() => {
-    const el = document.querySelector(${JSON.stringify(selector)});
+  const focused = await evaluateValue(cdp, `(() => {
+    const el = (${findTarget})(${JSON.stringify(selector)});
+    if (!el || el.type === 'password' || (!el.matches('input, textarea') && !el.isContentEditable)) return false;
     el.focus();
     if (${clear}) {
       if ('select' in el && typeof el.select === 'function') el.select();
-      else document.execCommand('selectAll');
+      else el.ownerDocument.execCommand('selectAll');
     } else if ('value' in el && typeof el.setSelectionRange === 'function') {
       try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
     }
     return true;
   })()`);
+  if (focused !== true) throw new BrowserActionError('refused', 'The text field changed before typing. Take a new snapshot.');
+  limits.beforeInput?.();
   if (args.text.length > 0) await cdp('Input.insertText', { text: args.text });
-  const submit = args.submit === true;
+  if (paused) return { ...cursor, typed: args.text.length, into: selector, submitted: false, confirmation: limits.confirm?.('type', selector, at) };
   if (submit) {
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   }
-  return { typed: args.text.length, into: selector, submitted: submit };
+  return { typed: args.text.length, into: selector, submitted: submit, ...cursor };
+}
+
+export async function scrollAction(
+  cdp: Cdp,
+  args: { selector?: unknown },
+  limits: TargetActions,
+): Promise<{ scrolled: string; cursor?: CursorStatus }> {
+  const selector = requireSelector(args.selector);
+  // Preview first (the target as it is now, held on the visible edge if it is off-screen), then scroll.
+  const before = await locate(cdp, selector, limits.actionTimeoutMs, realSleep, Date.now, false);
+  const cursor = await previewTarget(limits, 'scroll', onScreen(before), false);
+  limits.beforeInput?.();
+  await locate(cdp, selector, 0, realSleep, Date.now, true);
+  return { scrolled: selector, ...cursor };
 }
 
 /** Read-only evaluate: V8 refuses any side effect (throwOnSideEffect), and password values are not readable. */

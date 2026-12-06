@@ -46,7 +46,7 @@ async function fixture(action: 'old' | 'write' | 'abort' | 'outside') {
     },
     terminateProcessTree: ((pid: number) => terminateMissionProcessTree(pid, {
       processTable: () => '10 1\n11 10\n12 11\n',
-      signal: (id, sig) => { termSignals.push([id, sig]); if (sig === 0) throw new Error('gone'); },
+      signal: (id, sig) => { termSignals.push([id, sig]); if (sig === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); },
       wait: async () => {},
     })) as typeof terminateMissionProcessTree,
     runControlLoop: async () => {
@@ -398,7 +398,7 @@ test('abort after a fallback terminates the replacement PTY tree', async () => {
       resolvePtyWebAddress: () => ({ webUrl: null, webUrlSource: null, pwaUnavailableReason: 'test' }) as never,
       terminateProcessTree: ((pid: number) => terminateMissionProcessTree(pid, {
         processTable: () => '10 1\n11 10\n20 1\n21 20\n',
-        signal: (id, sig) => { if (sig === 'SIGTERM') terminated.push(id); if (sig === 0) throw new Error('gone'); },
+        signal: (id, sig) => { if (sig === 'SIGTERM') terminated.push(id); if (sig === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); },
         wait: async () => {},
       })) as typeof terminateMissionProcessTree,
       startPty: (opts) => { const pid = spawned.length ? 20 : 10; spawned.push(pid);

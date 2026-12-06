@@ -47,6 +47,7 @@ kinds:
   hand-assign:    { tier: delegated,   owner: DSP,            domain: 배정, due_min: 10, means: '손 배정 · claim 실패 · 재결속 · 배정 무응답' }
   board-priority: { tier: delegated,   owner: BRD,            domain: 공급, due_min: 15, means: '판 칸 우선순위 · 로스터 · 칸 쪼개기' }
   land-slot:      { tier: delegated,   owner: TRAIN-MANAGER,  domain: 착지, due_min: 15, means: '착지 · 슬롯 · pregate 멈춤 · 핫파일 직렬' }
+  land-refusal-pattern: { tier: delegated, owner: TRAIN-MANAGER, domain: 착지-거절꼴, due_min: 60, means: '1h 착지 거절 사유 1위 꼴 → 범주 R(graphs/land/train-situations.yaml refusals · 신호판 health.stall 줄) · 1h 안 미해소 → COS → OP' }   # LAND-REFUSAL-PATTERN 대표 12-06 09:4x
   gate-capacity:  { tier: delegated,   owner: GATE-DESK,      domain: 게이트 실행, due_min: 10, means: '게이트 용량 · 증설·축소 요청(집행 = 수호자)' }
   pregate:        { tier: delegated,   owner: GATE-DESK,      domain: pregate, due_min: 10, self_fallback: COS, means: 'pregate 단계 · 같은 head 영수 · pregate-light 의뢰 줄(PIPELINE-RNR)' }
   review:         { tier: delegated,   owner: REVIEW-LOOP,    domain: 리뷰, due_min: 30, self_fallback: COS, means: '보안 4종 리뷰 · 리뷰어 막힘 · 결과 없음(리뷰어 공급 = 수호자 · 기준 waiver = 판정 집사)' }
@@ -54,6 +55,9 @@ kinds:
   llm-supply:     { tier: delegated,   owner: GUARDIAN,       domain: LLM 배분, self_fallback: RUN-DOCTOR, due_min: 15, means: 'LLM 공급 · 계정 · 401/한도 · 폴백 · LLM 오류로 접힌 목소리' }
   judge:          { tier: delegated,   owner: JUDGE-BUTLER,   domain: 판정, due_min: 15, means: '판정 · 서명 · HOLD · E4 영수' }
   release:        { tier: delegated,   owner: RELEASE-ROCKET, domain: 레일, due_min: 30, means: '발행 · 레일 · 컷 준비' }
+  # ORGAN-BLOCKED-ROUTE (대표 12-06 «자생 해결할 일은 대표 카드 금지» · land-repair 가 30분마다 같은 거절 카드 6장): 기관이 부품을
+  # 못 띄움(영구 거절 — 코드 몸 저장소 밖 · 템플릿 없음) = 기관 런 주인 몫 · 사유당 우편 1통(런을 넘어 중복 제거) · 기한 넘기면 카드 1장
+  organ-part-refused: { tier: delegated, owner: RUN-DOCTOR, self_fallback: TC, due_min: 60, means: '기관 부품 영구 거절(세계가 부품을 거부) — 원인 수리 · 다음 기관 실행이 다시 연다' }
   act-parked:     { tier: delegated,   owner: RUN-DOCTOR,     self_fallback: TC, due_min: 30, means: '루프 행동 연속 실패로 멈춤 — 런 실패 진단' }
   loop-exception: { tier: delegated,   owner: TC,             due_min: 30, means: '루프 그래프 예외(정책 밖) — 기술 1차 응답' }
   tech:           { tier: delegated,   owner: TC,             due_min: 30, means: 'TC 영역 기술 결정 · 기술 막힘 · 게이트 실패 원인' }

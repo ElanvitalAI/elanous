@@ -21,11 +21,20 @@ export interface SupervisedGraph { readonly graph: string; readonly file: string
 /** The declaration file of a supervised graph (relative to the package root): graphs/triggers/<graph>.yaml unless `file:` names another graphs/ path. */
 export const declarationFile = (s: Pick<SupervisedIn, 'graph' | 'file'>): string => (s.file ? join('graphs', s.file) : join('graphs', 'triggers', `${s.graph}.yaml`));
 
+/** Pure: the stage of the crontab-ported row of a graph (`cron-<graph>-<4 hex>`) · undefined = none. */
+export function cronPortStage(graph: string, stageOf: ReadonlyMap<string, string>): string | undefined {
+  const re = new RegExp(`^cron-${graph.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}-[0-9a-f]{4}$`, 'u');
+  for (const [id, stage] of stageOf) if (re.test(id)) return stage;
+  return undefined;
+}
+
 /** Pure: each supervised graph's state from what exists (`declared(file)`) and the registry (stage by graph id). */
 export function supervisedGraphs(supervises: readonly SupervisedIn[], declared: (file: string) => boolean, stageOf: ReadonlyMap<string, string>): SupervisedGraph[] {
   return supervises.map((s) => {
     const file = declarationFile(s);
-    const stage = stageOf.get(s.graph);
+    // RES-PATROL-CRON-PORT (12-06): a graph the crontab port already runs (`cron-<graph>-<4 hex>` · src/loops/host-schedule-migrate.ts)
+    // is that graph's registry row — registering the declaration too would run it twice (res-patrol: the pulse tried every tick)
+    const stage = stageOf.get(s.graph) ?? cronPortStage(s.graph, stageOf);
     const status: SupervisedStatus = stage === 'retired' ? 'retired' : stage ? 'registered' : declared(file) ? 'unregistered' : 'no-decl';
     return { graph: s.graph, file: status === 'no-decl' ? null : file, kpis: s.kpis, status };
   });
