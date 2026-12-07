@@ -14,7 +14,7 @@ import { filterPlacementCandidates } from '../guardian/placement-shadow.js';
 
 const up = (host: string, load1: number, ncpu: number): HostProbe => ({ host, reachable: true, load1, ncpu });
 const down = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'ssh: connect timed out' });
-const routed = (path: string, at: Date) => hostsFor('pregate', { facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), at).actors, policy: null, now: at }) });
+const routed = (path: string, at: Date) => hostsFor('pregate', { probe: host => ({ ...up(host, 1, 4), diskFreeMb: 30_000 }), facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), at).actors, policy: null, now: at }) });
 
 describe('임대관 host facts', () => {
   test('one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles', () => {
@@ -57,7 +57,7 @@ describe('임대관 host facts', () => {
     expect(writeHostFacts([up('minim5', 1, 16)], new Date(), join(blocker, 'events.jsonl'))).toBe(0);
   });
 
-  test('placement shadow never offers the HQ host for tsc / test / review (seat tabs only)', () => {
+  test('placement candidates exclude HQ for tsc, test, review and hand tabs', () => {
     // CLOUD-HQ-FORMAL: no host is the HQ by default — declare it the way production does (federation.yaml hq.authorityLocation).
     const fed = join(getElanousConfigDir(), 'federation.yaml');
     mkdirSync(getElanousConfigDir(), { recursive: true });
@@ -65,8 +65,7 @@ describe('임대관 host facts', () => {
     resetResourceFactsCache();
     try {
       const facts = (host: string) => ({ host, load1Pct: 10, load15Pct: 10, memoryAvailablePct: 80, diskUsedPct: 20, tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0 });
-      for (const workKind of ['tsc', 'test', 'review'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
-      expect(filterPlacementCandidates({ workKind: 'tab', hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['mshq', 'msb1']);
+      for (const workKind of ['tsc', 'test', 'review', 'tab'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
     } finally { rmSync(fed, { force: true }); resetResourceFactsCache(); }
   });
 });

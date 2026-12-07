@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REMOTE-CHILD-TEST-UNIVERSE-6
+    module: src/ux-sim/sim-world/fleet/remote-child-test-universe-6.ts

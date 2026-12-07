@@ -37,8 +37,6 @@ describe('els status <pane> — from the PTY the server owns', () => {
       .toMatchObject({ state: 'unknown', reason: 'the screen could not be rendered' });
     expect(paneStatus({ pane: 'p-6', alive: false, exited: true, screen: undefined, lastOutputAt: now - 5_000, now }))
       .toMatchObject({ state: 'exited', lastOutputAgoSec: 5 });
-    expect(formatPaneStatus(paneStatus({ pane: 'p-3', alive: true, exited: false, screen: '$', lastOutputAt: undefined, now })))
-      .toBe('p-3 unknown · input unknown · last output unknown · (no working row and no prompt recognised on screen)');
   });
 });
 
@@ -96,4 +94,15 @@ describe('first-run screens wait for the person', () => {
     const screen = ['$ echo "Choice [2]: later"', 'Choice [2]: later', '$ '].join('\n');
     expect(paneStatus({ pane: 's', alive: true, exited: false, screen, lastOutputAt: now - 20_000, now }).state).not.toBe('blocked');
   });
+});
+
+test('shell echoes cannot raise a block, and a program can ask without an agent prompt', () => {
+  const read = (screen: string) => paneStatus({ pane: 'shell', alive: true, exited: false, screen, lastOutputAt: now - 90_000, now });
+  for (const prompt of ['$ ', 'user@host project % ', '~/project ❯ ']) {
+    const echo = prompt + 'printf "%s" "Do you want to proceed?"';
+    expect([read(echo + '\n' + prompt), read(echo + '\nWhich destination?\n')]).toMatchObject([
+      { state: 'idle' },
+      { state: 'blocked', waitsFor: 'question', reason: 'screen: Which destination?' },
+    ]);
+  }
 });

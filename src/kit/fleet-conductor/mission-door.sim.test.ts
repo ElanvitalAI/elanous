@@ -1,0 +1,161 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { makeMissionShipper } from '../../llm/brain-relay/mission-shipping.js';
+import { loadShipToHqPolicy } from '../../worker/capsule-ship-to-hq.js';
+import { parseFleetConductorPolicyText } from './index.js';
+import { fleetConductorPolicyPath, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type BatchRow, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import { missionDoorFor, type MissionLaunch } from './mission-door.js';
+
+const scenarios = [
+  { name: 'fixed worker ships through HQ', door: 'relay', reason: 'worker supports HQ relay and HQ is serving' },
+  { name: 'authenticated worker uses Codex', native: true, door: 'native', reason: 'Codex and GitHub authenticated' },
+  { name: 'missing relay falls back once across ticks', relayDown: true, reason: 'HQ relay is not serving' },
+  { name: 'lease refusal falls back once across ticks', leaseRefused: true, reason: 'HQ relay lease renewal failed' },
+  { name: 'failed probe falls back once across ticks', probeFailed: true, reason: 'worker capability probe failed' },
+  { name: 'fleet relay quota includes other host classes', quota: true, reason: 'worker supports HQ relay and HQ is serving' },
+  { name: 'native repair can run on a preemptible worker', native: true, spot: true, repair: true, door: 'native', reason: 'Codex and GitHub authenticated' },
+  { name: 'native repair runs on a preemptible worker with mission_relay off', native: true, spot: true, repair: true, relayOff: true, door: 'native', reason: 'Codex and GitHub authenticated' },
+  { name: 'repair stays on the capsule path', repair: true, reason: 'worker supports HQ relay and HQ is serving' },
+] as const;
+
+for (const scenario of scenarios) test(scenario.name, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-mission-door-'));
+  try {
+    const host = 'fleet-worker';
+    const spot = 'spot' in scenario;
+    const hostClass = spot ? 'spot' : 'local';
+    const now = new Date('2026-12-07T00:25:00Z');
+    const at = now.toISOString();
+    const loaded = loadFleetConductorPolicy();
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, ...('relayOff' in scenario ? { missionRelay: false } : {}) } };
+    const repair = 'repair' in scenario;
+    const goal: GoalRow = {
+      id: repair ? 'LAND-REPAIR-38' : 'EDIT', title: 'Edit', version: 'sim',
+      kind: repair ? 'land-repair' : 'implement', world: 'ops', priority: 'P0', route: 'goal',
+      done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], // source: R-TST36, initial goal row in nodeRoute
+      goal: 'Verify and commit; push `git push -u origin edit`; `gh pr create --draft`.',
+    };
+    const placedRelay: BatchRow = {
+      id: 'busy', host: 'other-worker', goals: [], at, state: 'placed', account: null,
+      executionPath: 'mission', missionDoor: 'relay', hostClass: 'spot',
+    };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      goals: { [goal.id]: goal }, batches: 'quota' in scenario ? { busy: placedRelay } : {},
+    }));
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({
+      run: 'sim-run', paths: { local: {}, spot: {}, [hostClass]: { [goal.kind]: 'mission' } }, limited: {},
+    }));
+
+    const relayUrl = 'http://relay.example';
+    let probes = 0;
+    let leases = 0;
+    const capsuleLaunches: string[] = [];
+    let launched: { launch: MissionLaunch; goalText: string; repairPr: number | null } | undefined;
+    const unexpected = () => { throw new Error('Unexpected conductor port in placement simulation'); };
+    const ports: ConductorPorts = {
+      boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
+      readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prView: () => null,
+      prReady: unexpected, mail: unexpected,
+      hosts: () => [host],
+      preemptible: () => spot,
+      missionAvailable: () => {
+        probes++;
+        if ('probeFailed' in scenario) throw new Error('SSH failed');
+        return missionDoorFor({ nativeLogin: 'native' in scenario, relayCli: true, relayEnabled: policy.yield.missionRelay,
+          relayUrl: 'relayDown' in scenario ? null : relayUrl });
+      },
+      prepareRelayMission: () => {
+        leases++;
+        return 'leaseRefused' in scenario
+          ? { ok: false, why: 'HQ relay lease renewal failed' }
+          : { ok: true, url: relayUrl };
+      },
+      accountPin: () => ({ account: null, why: 'sim' }),
+      launch: (_host: string, batch: string) => { capsuleLaunches.push(batch); return { ok: true, detail: 'started' }; },
+      launchMission: (_host: string, _batch: string, goalText: string, launch: MissionLaunch, repairPr: number | null) => {
+        launched = { launch, goalText, repairPr };
+        return { ok: true, id: 'test-mission' };
+      },
+    };
+    const d = { now, dir, policy, ports, runId: 'sim-run' };
+    expect(nodePlace(d).outcome).toBe('placed');
+    const ledger = readLedger(d);
+    const batch = ledger.batches[ledger.goals[goal.id]!.batch!]!;
+    expect(batch.hostClass).toBe(hostClass);
+
+    if ('door' in scenario) {
+      expect(batch).toMatchObject({ executionPath: 'mission', missionDoor: scenario.door });
+      expect(capsuleLaunches).toHaveLength(0);
+      if (scenario.door === 'native') {
+        expect(launched).toEqual({
+          launch: { agent: 'codex' },
+          goalText: expect.stringContaining(repair ? 'Repair PR #38.' : 'git push -u origin edit'),
+          repairPr: repair ? 38 : null,
+        });
+        expect(leases).toBe(0);
+      } else {
+        expect(leases).toBe(1);
+        expect(launched).toEqual({ launch: { agent: 'acp-hq-relay', relayUrl }, goalText: expect.stringContaining('commit only'), repairPr: null });
+        expect(launched!.goalText).not.toContain('git push -u origin edit');
+        const peer = '100.64.0.7';
+        const head = '9'.repeat(40);
+        const url = 'https://github.example/team/project/pull/73';
+        const ship = makeMissionShipper({
+          hosts: () => [{ host, state: 'active', hq: false, preemptible: false }],
+          peers: async () => [{ hostName: host, ips: [peer], dnsName: 'fixed-worker.example', online: true }],
+          launch: async input => {
+            expect(input).toMatchObject({ host, expectedHead: head });
+            return { url, head };
+          },
+        });
+        const goalId = 'b2cc5543-a693-4ba1-8412-8a26768aa057';
+        const { branchPrefix } = loadShipToHqPolicy(join(import.meta.dir, '../../../graphs/policies/worker-fleet.yaml'));
+        const result = await ship(peer, { host, goalId, branch: branchPrefix + goalId, expectedHead: head, title: 'Edit', body: 'Verified.' }, new AbortController().signal);
+        expect(result).toEqual({ ok: true, url, head });
+        if (!result.ok) throw new Error('Expected HQ shipment');
+        const harvested = nodeHarvest({ ...d, ports: {
+          ...d.ports,
+          readMission: () => ({ status: 'done', summary: `${result.url} · ${result.head}\n\nVerified.` }),
+          prView: () => ({ state: 'OPEN', head, isDraft: true }),
+        } });
+        expect(harvested.queued).toEqual([73]);
+        expect(readLedger(d).batches[batch.id]!.produced).toEqual({ EDIT: 'pr:73' });
+      }
+    } else {
+      expect(batch).toMatchObject({ executionPath: 'capsule' });
+      expect(launched).toBeUndefined();
+      expect(leases).toBe('leaseRefused' in scenario ? 1 : 0);
+      if (!('quota' in scenario) && !repair) {
+        // A different goal reaches the same free host on the next tick of this run.
+        batch.state = 'harvested';
+        ledger.goals.EDIT!.status = 'done';
+        ledger.goals.NEXT = { ...goal, id: 'NEXT', status: 'verified' };
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
+        expect(nodePlace({ ...d, now: new Date('2026-12-07T00:26:00Z') }).outcome).toBe('placed');
+        expect(capsuleLaunches).toHaveLength(2);
+        expect(leases).toBe('leaseRefused' in scenario ? 1 : 0);
+      }
+    }
+    expect(probes).toBe(1);
+    const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const door = 'door' in scenario ? scenario.door : 'quota' in scenario || repair ? 'relay' : 'none';
+    expect(events.filter(event => event.kind === 'mission-door')).toEqual([
+      expect.objectContaining({ host, door, why: scenario.reason }),
+    ]);
+    if ('quota' in scenario) {
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'execution-inspector', door: 'relay', limited: true, why: 'relay quota' }));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('mission_relay takes precedence and the legacy key remains a fallback', () => {
+  const text = readFileSync(fleetConductorPolicyPath(), 'utf8');
+  const read = (yaml: string) => parseFleetConductorPolicyText(yaml, doc => doc);
+  expect(parse(text).yield.mission_relay).toBe(true);
+  expect(read(text.replace('mission_relay: true', 'spot_mission_relay: true')).yield.missionRelay).toBe(true);
+  expect(read(text.replace('mission_relay: true', 'spot_mission_relay: true\n  mission_relay: false')).yield.missionRelay).toBe(false);
+});

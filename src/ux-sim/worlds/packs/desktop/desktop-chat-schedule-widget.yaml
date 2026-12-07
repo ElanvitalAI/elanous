@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: chat-schedule-widget
+    module: src/ux-sim/sim-world/desktop/chat-schedule-widget.ts
+  - id: chat-schedule-widget-edge
+    module: src/ux-sim/sim-world/desktop/chat-schedule-widget.ts

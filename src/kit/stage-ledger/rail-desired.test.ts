@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { railDesiredPin, railDesiredRollback, railDesiredView, railLedgerRun } from '../../cli/rail-ledger-cli.js';
+import { resolveFacts } from '../resource-facts/facts.js';
 import { DEFAULT_RETRY_HOSTS } from '../resource-facts/defaults.js';
 import { desiredSha } from '../../nexus/host-registry/desired-sha.js';
 import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
@@ -162,6 +163,42 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
     }
   });
 
+  test('partial rail advances global desired only when targeting an eligible Linux headquarters', async () => {
+    const stateRoot = makeTempDir('rail-eligibility-');
+    const railDir = join(stateRoot, 'rail');
+    const facts = resolveFacts({
+      policy: null,
+      actors: [
+        { host: 'worker-a', tags: ['os:linux', 'role:hand'], registryHealth: 'ready' },
+        { host: 'office-hq', tags: ['os:macos', 'role:hq'], registryHealth: 'ready' },
+        { host: 'offline-hq', tags: ['os:linux', 'role:hq'], registryHealth: 'down' },
+        { host: 'new-hq', tags: ['os:linux', 'role:hq'], registryHealth: 'ready' },
+      ].map(({ host, tags, registryHealth }) => ({
+        id: `host:${host}`, kind: 'host', host, declaredState: 'on', state: 'on', reason: null,
+        meta: { tags, registryHealth },
+      })),
+    });
+    const dispatched: Array<string | undefined> = [];
+    const run = (hosts: string) => railLedgerRun(['install'], {
+      stateRoot, facts,
+      env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:eligibility' },
+      spawn: (_argv, env) => { dispatched.push(env.RAIL_EXPECTED_SHA); return 0; },
+    }, { railDir, pin: SHA_2, hosts });
+
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const original = readFileSync(join(railDir, DESIRED_FILENAME), 'utf8');
+      expect(await run('worker-a office-hq offline-hq')).toBe(0);
+      expect(readFileSync(join(railDir, DESIRED_FILENAME), 'utf8')).toBe(original);
+      expect(existsSync(join(railDir, DESIRED_PREV_FILENAME))).toBe(false);
+
+      expect(await run('worker-a new-hq')).toBe(0);
+      expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha).toBe(SHA_2);
+      expect(readDesiredRecord(join(railDir, DESIRED_PREV_FILENAME))?.sha).toBe(SHA_1);
+      expect(dispatched).toEqual([SHA_2, SHA_2]);
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  });
+
   test('railLedgerRun holds .rail-now.lock, pins DESIRED.json from repo, forwards SHA env, and rolls back on failure', async () => {
     const dir = makeTempDir('rail-run-pin-');
     const stateRoot = makeTempDir('rail-run-state-');
@@ -187,7 +224,7 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
         ['zsh', 'rail-now.sh'],
         {
           stateRoot,
-          env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:test', RAIL_HOSTS: 'local' },
+          env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:test' },
           err: (l) => errs.push(l),
           spawn: (_argv, childEnv) => {
             capturedEnv = childEnv;

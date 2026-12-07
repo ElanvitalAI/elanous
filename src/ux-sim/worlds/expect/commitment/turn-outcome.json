@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "commitment/CLASSIC-DEL-SHIMS-COMMITMENT-2": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic turns exercise the canonical commitment extractor and plan comparison, including exact mismatch payloads."
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# DESKTOP-WIN-LOWSPEC-TEST acceptance criteria
+installedRamGiB: 16
+maxElapsedMs: 900000

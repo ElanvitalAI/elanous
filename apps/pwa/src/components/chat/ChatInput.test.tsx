@@ -21,14 +21,17 @@ describe('ChatInput · seat requests', () => {
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
     const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
     const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    const originalHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+    class SyntheticHTMLElement {}
     let cookie = '';
     let nextId = 0;
     const ids: string[] = [];
     const acked: string[] = [];
     const storage = { getItem: () => { throw Error('disabled'); }, setItem: () => { throw Error('disabled'); } };
     Object.defineProperty(globalThis, 'window', { configurable: true, value: {
-      sessionStorage: storage, addEventListener() {}, removeEventListener() {},
+      sessionStorage: storage, HTMLElement: SyntheticHTMLElement, addEventListener() {}, removeEventListener() {},
     } });
+    Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: SyntheticHTMLElement });
     Object.defineProperty(globalThis, 'document', { configurable: true, value: {
       get cookie() { return cookie; }, set cookie(value: string) { cookie = value; },
     } });
@@ -66,6 +69,8 @@ describe('ChatInput · seat requests', () => {
       else delete (globalThis as { document?: Document }).document;
       if (originalCrypto) Object.defineProperty(globalThis, 'crypto', originalCrypto);
       else delete (globalThis as { crypto?: Crypto }).crypto;
+      if (originalHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', originalHTMLElement);
+      else Reflect.deleteProperty(globalThis, 'HTMLElement');
     }
   });
   test('CTO ask obeys disabled and in-flight submit gates', async () => {
@@ -282,10 +287,10 @@ describe('ChatInput · PCH-12 skill confirmation', () => {
 });
 
 describe('WEB-CHAT-MINIMAL-SURFACE · composer', () => {
-  test('the tools row is one attach button: no camera, note, voice, provider or seat chips; no inline mic', () => {
+  test('the tools row contains attachments and Korean dictation', () => {
     const tools = CHAT_INPUT_SRC.slice(CHAT_INPUT_SRC.indexOf('data-elanous-composer-tools'));
     const row = tools.slice(0, tools.indexOf('</div>'));
-    expect(row.match(/<[A-Z][A-Za-z]*/g)).toEqual(['<FileAttachButton']);
+    expect(row.match(/<[A-Z][A-Za-z]*/g)).toEqual(['<FileAttachButton', '<KoreanDictation']);
     // No route-prediction label next to the attach button either (self-review #38183).
     for (const removed of ['CameraAttachButton', 'SaveAsNoteButton', 'ShowroomVoiceIntake', 'ElanousProviderChip', 'SeatPicker', 'chat-voice-toggle-inline', 'prediction.mission', 'useMissionRouter']) {
       expect(CHAT_INPUT_SRC).not.toContain(removed);

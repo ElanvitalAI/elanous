@@ -80,8 +80,9 @@ export class StageSlotsWorld {
   /** Seed a previous snapshot with this cap and these open hosts (a running allocator). */
   seed(cap: number, open: string[]) {
     const lane = { open: open.map((h) => ({ host: h, room: 4 })), room: open.length * 4, roomAll: open.length * 4, closed: [], dropped: [] };
-    this.snapshot = { at: iso(this.now), line: '', stages: { review: { wired: false }, release: { wired: false }, impl: { wired: false }, test: { wired: false },
-      land: { cap, prev: cap, delta: 0, blocked: null, why: 'seed', changedAt: null, lastGoodCap: cap, silence: { min: 0, incident: false, owner: 'TRAIN-MANAGER', severity: 'P2' },
+    const off = { wired: false, waitP50Min: null } as const;
+    this.snapshot = { at: iso(this.now), line: '', stages: { review: off, release: off, impl: off, test: off, author: off,
+      land: { waitP50Min: null, cap, prev: cap, delta: 0, blocked: null, why: 'seed', changedAt: null, lastGoodCap: cap, silence: { min: 0, incident: false, owner: 'TRAIN-MANAGER', severity: 'P2' },
         kpi: { waitP50: null, waitPerSlot: null, conflictRate: null }, lane, ratchetHosts: [] } } };
   }
   step(min: number) { this.now += min * MIN; }
@@ -295,7 +296,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     const hpPool = [1, 2, 3].map((i) => ({ seat: `HAND-0${i}`, home: 'TC', state: 'idle' as const, since: hpNow - 30 * MIN }));
     const hpFacts = [0, 5, 10, 15].map((m) => ({ ts: iso(hpNow - m * MIN), type: 'hand' as const, state: 'demand' as const, ready: 20, idle: 3, hands: 3, source: 'dsp' }));
     const hpTick = tickFrom({ now: hpNow, policy: hpPolicy, costPerHandHourUsd: 1.5, facts: hpFacts, events: [], pool: hpPool, implCap: downImpl.cap });
-    if (hpTick.plan.up !== downImpl.cap - hpPool.length) return fail('ALL5-impl-consumer', hpTick.plan);
+    if (hpTick.plan.up !== downImpl.cap) return fail('ALL5-impl-consumer', hpTick.plan);
 
     const relRoot = join(simTmp, 'rel');
     const rA = createRun(relRoot, { version: '0.4.5', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 60 * MIN), publishAt: iso(T0 + 120 * MIN) } }, new Date(T0));

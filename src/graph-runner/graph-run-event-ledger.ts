@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, readFileSync, statSync, truncateSync, watch } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { readJsonlTail, type JsonlTailState } from '../kit/incremental-tail/index.js';
 import type { GraphEvent } from './graph-events.js';
 
 export function graphRunEventLedgerPath(root: string, graphId: string, runId: string): string {
@@ -8,20 +9,54 @@ export function graphRunEventLedgerPath(root: string, graphId: string, runId: st
   return join(root, 'graph-runs', graphId, `${runId}.events.jsonl`);
 }
 
-export function readGraphRunEvents(path: string, afterSequence = 0, type?: string): GraphEvent[] {
-  if (!existsSync(path)) return [];
-  const lines = readFileSync(path, 'utf8').split('\n');
-  // An interrupted append may leave a partial final line. The next write or repair can finish it.
-  lines.pop();
-  const events = lines.filter(Boolean).map((line) => JSON.parse(line) as GraphEvent);
-  for (let index = 0; index < events.length; index++) {
+const graphEventPolicy = {
+  decode(line: string): GraphEvent | null {
+    if (!line) return null;
+    const event = JSON.parse(line) as GraphEvent | null;
+    if (event === null) throw new TypeError('Invalid null graph event');
+    return event;
+  },
+};
+
+function validateEvents(path: string, events: readonly GraphEvent[], start = 0): void {
+  for (let index = start; index < events.length; index++) {
     const event = events[index]!;
     if (!Number.isSafeInteger(event.sequence) || event.sequence <= 0 ||
         (index > 0 && event.sequence <= events[index - 1]!.sequence) ||
         typeof event.eventId !== 'string' || typeof event.runId !== 'string')
       throw new Error(`invalid graph event ledger: ${path}`);
   }
+}
+
+export function readGraphRunEvents(path: string, afterSequence = 0, type?: string): GraphEvent[] {
+  if (!existsSync(path)) return [];
+  const lines = readFileSync(path, 'utf8').split('\n');
+  // An interrupted append may leave a partial final line. The next write or repair can finish it.
+  lines.pop();
+  const events = lines.filter(Boolean).map((line) => JSON.parse(line) as GraphEvent);
+  validateEvents(path, events);
   return events.filter(event => event.sequence > afterSequence && (type === undefined || event.type === type));
+}
+
+/** One cursor per follower. A replacement is replayed past the last sequence already delivered. */
+export function createGraphRunEventReader(path: string, afterSequence = 0, type?: string) {
+  let cursor: JsonlTailState<GraphEvent> | null = null;
+  let sequence = afterSequence;
+  return () => {
+    const read = readJsonlTail(path, cursor, graphEventPolicy);
+    const start = read.rows.length - read.added;
+    validateEvents(path, read.rows, start);
+    cursor = read.state;
+    const events: GraphEvent[] = [];
+    for (let index = start; index < read.rows.length; index++) {
+      const event = read.rows[index]!;
+      if (event.sequence > sequence) {
+        sequence = event.sequence;
+        if (type === undefined || event.type === type) events.push(event);
+      }
+    }
+    return { events, bytesRead: read.bytesRead };
+  };
 }
 
 /** The runner owns one run ledger; retries of a pending envelope keep its original sequence. */
@@ -63,13 +98,11 @@ export async function* watchGraphRunEvents(
     const state = JSON.parse(readFileSync(statePath, 'utf8')) as { status?: string };
     return state.status === 'done' || state.status === 'failed' || state.status === 'cancelled' || state.status === 'budget-exceeded';
   };
-  let sequence = options.afterSequence ?? 0;
-  const drain = () => {
-    const events = readGraphRunEvents(path, sequence);
-    if (events.length) sequence = events.at(-1)!.sequence;
-    return events.filter(event => options.type === undefined || event.type === options.type);
-  };
-  if (!options.follow) { for (const event of drain()) yield event; return; }
+  if (!options.follow) {
+    yield* readGraphRunEvents(path, options.afterSequence, options.type);
+    return;
+  }
+  const drain = createGraphRunEventReader(path, options.afterSequence, options.type);
   let changed = false;
   let wake: (() => void) | undefined;
   const watcher = watch(dirname(path), (_kind, filename) => {
@@ -80,18 +113,18 @@ export async function* watchGraphRunEvents(
   const abort = () => { changed = true; wake?.(); };
   options.signal?.addEventListener('abort', abort, { once: true });
   try {
-    for (const event of drain()) yield event;
+    for (const event of drain().events) yield event;
     if (complete()) {
-      for (const event of drain()) yield event;
+      for (const event of drain().events) yield event;
       return;
     }
     while (!options.signal?.aborted) {
       if (!changed) await new Promise<void>(resolve => { wake = resolve; });
       wake = undefined;
       changed = false;
-      for (const event of drain()) yield event;
+      for (const event of drain().events) yield event;
       if (complete()) {
-        for (const event of drain()) yield event;
+        for (const event of drain().events) yield event;
         return;
       }
     }

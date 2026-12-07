@@ -28,8 +28,8 @@ function hasGitPushUrlRewrite(configKeys: string): boolean {
     .some((key) => /^url\.[\s\S]*\.(?:pushinsteadof|insteadof)$/i.test(key));
 }
 
-export function createTempGitRemote(options: { repository?: string } = {}): TempGitRemote {
-  const root = mkdtempSync(join(tmpdir(), 'ux-sim-git-remote-'));
+export function createTempGitRemote(options: { repository?: string; parent?: string } = {}): TempGitRemote {
+  const root = mkdtempSync(join(options.parent ?? tmpdir(), 'ux-sim-git-remote-'));
   const remote = join(root, 'remote.git');
   const seed = join(root, 'seed');
   const checkout = join(root, 'checkout');

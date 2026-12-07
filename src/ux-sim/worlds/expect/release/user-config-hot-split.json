@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/HOT-FILE-SPLIT-USER-CONFIG-84EDB7": {
+      "expect": "green",
+      "reason": "Synthetic provider rotation work moves to its own file and seven-day user-config overlap drops from 13.59 to 1.20",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

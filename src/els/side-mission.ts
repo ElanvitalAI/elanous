@@ -242,6 +242,8 @@ export interface Mission {
   network: number;
   readonly scripts: string[];
   recording?: string;
+  recordingStartedAt?: number;
+  recordingEndedAt?: number;
   video?: string;
 }
 /** What `els ls` carries per side shell (the panel head line is built from it). */
@@ -495,7 +497,7 @@ export interface MissionPorts {
 }
 
 /** The per-shell memory PR2 adds (side-shell.ts SideShellState extends it). */
-export interface MissionState { mission?: Mission; secrets?: Array<{ readonly name: string; readonly value: string }>; recording?: boolean }
+export interface MissionState { mission?: Mission; completed?: { mission: Mission; endedAt: number; files: readonly string[] }; secrets?: Array<{ readonly name: string; readonly value: string }>; recording?: boolean }
 
 /** What a handler gets from the op: the shell, the policy, its run machinery and its artifact/attach ports. */
 export interface MissionKit {
@@ -612,6 +614,7 @@ async function mission(kit: MissionKit, request: MissionRequest): Promise<ElsRes
   catch (error) { return no(1, `could not write the mission summary (${error instanceof Error ? error.message.slice(0, 80) : 'error'})`); }
   kit.state.mission = undefined;
   const files = [path, ...(current.recording ? [current.recording] : []), ...(current.video ? [current.video] : [])];
+  kit.state.completed = { mission: current, endedAt: at, files };
   const body: Record<string, unknown> = { path, files, folder: current.dir, mission: { ...missionSummary(current) }, ...(recordNote ? { recordNote } : {}) };
   if (request.attach === false) return ok(body);
   if (!kit.tab) return ok({ ...body, attached: { ok: false, reason: 'no-eln', message: 'No eln tab to attach to' } });
@@ -683,7 +686,7 @@ async function stopRecording(kit: MissionKit, pane: string): Promise<Record<stri
   kit.state.recording = false;
   if (!stopped.ok) return { ok: false, message: stopped.message };
   const video = kit.ports.video ? await kit.ports.video(stopped.path) : { note: 'mp4 rendering is not available here — the .cast plays with asciinema' };
-  if (kit.state.mission) { kit.state.mission.recording = stopped.path; if (video.path) kit.state.mission.video = video.path; else delete kit.state.mission.video; }
+  if (kit.state.mission) { kit.state.mission.recordingEndedAt = kit.ports.now(); kit.state.mission.recording = stopped.path; if (video.path) kit.state.mission.video = video.path; else delete kit.state.mission.video; }
   return { ok: true, pane, path: stopped.path, ...(video.path ? { mp4: video.path } : {}), ...(video.note ? { mp4Note: video.note } : {}) };
 }
 
@@ -697,6 +700,10 @@ async function record(kit: MissionKit, request: MissionRequest): Promise<ElsResu
     const started = await kit.ports.record.start(kit.pane);
     if (!started.ok) return no(1, started.message);
     kit.state.recording = true;
+    if (kit.state.mission) {
+      kit.state.mission.recordingStartedAt = kit.ports.now();
+      delete kit.state.mission.recordingEndedAt;
+    }
     return ok({ pane: kit.pane, recording: true });
   }
   if (!kit.state.recording) return no(1, 'the side shell is not being recorded — record start first');

@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import type { ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
 import { HQ_ACCOUNT_PACE, HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
 
+import { HQ_MAIL_REST, type HqMailRestPort } from './hq-mail-rest-contract.js';
+
 const SURFACES = new Set(['tui', 'skill', 'chat', 'dashboard', 'mcp']);
 
 export interface HqToolDoorDeps {
@@ -17,6 +19,7 @@ export interface HqToolDoorDeps {
   readonly workCells?: () => unknown[];
   /** REMOTE-SEAT-MAIL-HQ — the seat's inbox read and receipt writes on HQ (default: the TUI's own read/writer on HQ's ledger). */
   readonly seatMail?: SeatMailDoorPort;
+  readonly seatMailRest?: HqMailRestPort;
   /** Where a write's first answer is kept by request id (default <instance>/remote-hand/hq-requests). */
   readonly requestsDir?: string;
   readonly now?: () => number;
@@ -81,15 +84,21 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
       return { answer: { ok: true, result: applySeatMailOps(seat, args.ops, port) }, exit: 0 };
     } catch (error) { return { answer: { ok: false, error: error instanceof Error ? error.message : String(error) }, exit: 0 }; }
   }
-  const rt = (deps.runtimes ?? liveRuntimes)().find((r) => r.id === runtimeId);
-  if (!rt) return { answer: { ok: false, error: `hq-tool: unknown ledger runtime ${runtimeId}` }, exit: 2 };
+  const rt = runtimeId === HQ_MAIL_REST ? undefined : (deps.runtimes ?? liveRuntimes)().find((r) => r.id === runtimeId);
+  if (!rt && runtimeId !== HQ_MAIL_REST) return { answer: { ok: false, error: `hq-tool: unknown ledger runtime ${runtimeId}` }, exit: 2 };
   const surface = SURFACES.has(input.surface ?? '') ? input.surface! : 'tui';
   // MCP: the wrapper's fixed seat is the authenticated seat (the remote side forwards only its own seat's MCP calls).
   const ctx: ToolRuntimeContext = { surface: surface as ToolRuntimeContext['surface'], ...(surface === 'mcp' ? { authenticatedSeat: seat } : {}) };
-  const run = (rt as { localRun?: ToolRuntime<any, any>['run'] }).localRun ?? rt.run.bind(rt);
   const once = async (): Promise<HqDoorAnswer> => {
-    try { return { ok: true, result: await run(args, ctx) }; }
-    catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    try {
+      if (rt) {
+        const run = (rt as { localRun?: ToolRuntime<any, any>['run'] }).localRun ?? rt.run.bind(rt);
+        return { ok: true, result: await run(args, ctx) };
+      }
+      if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) throw new Error('Invalid HQ wrapper seat');
+      const { liveHqMailRest, parseHqMailRest } = await import('./hq-mail-rest.js');
+      return { ok: true, result: (deps.seatMailRest ?? liveHqMailRest)(seat, parseHqMailRest(args)) };
+    } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
   };
   if (input.requestId === undefined) return { answer: await once(), exit: 0 };
   // A write with a request id: the first answer is kept · the same id again returns it (a lost answer's retry never writes twice).
@@ -137,7 +146,8 @@ export interface SeatMailDoorPort {
 
 function liveSeatMailPort(): SeatMailDoorPort {
   const mod = require('../../tui/seat-message-receipts.js') as typeof import('../../tui/seat-message-receipts.js');
-  return { read: (seat, afterId) => mod.readSeatMailMessagesForSeat(seat, afterId), writer: () => mod.createLedgerReceiptWriter() };
+  const { readHqSeatMail } = require('./hq-mail-rest.js') as typeof import('./hq-mail-rest.js');
+  return { read: readHqSeatMail, writer: () => mod.createLedgerReceiptWriter() };
 }
 
 /** Apply a batch for `seat` only: an op naming another recipient is skipped (the wrapper fixed the seat on HQ). Pure over the port. */

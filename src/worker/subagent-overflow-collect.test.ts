@@ -3,6 +3,11 @@
 import { spawn } from 'node:child_process';
 import { describe, expect, test } from 'bun:test';
 import { collectChild } from './subagent-overflow.js';
+import { collectChild as transportCollectChild } from './subagent-overflow-ssh.js';
+
+test('the overflow entry point uses the extracted SSH collector', () => {
+  expect(collectChild).toBe(transportCollectChild);
+});
 
 // 출처: #42575 — a cap well above the small outputs, a wait no healthy sh needs
 const ROOMY = { timeoutMs: 10_000, capBytes: 64 };
@@ -27,4 +32,14 @@ describe('collectChild', () => {
     await expect(collectChild(sh('head -c 4096 /dev/zero | tr "\\0" y >&2; exit 0'), null, TIGHT))
       .rejects.toThrow('child stderr exceeded 1000 bytes — output truncated, run failed');
   });
+});
+
+test('a framed launcher can read the cancellation reason on the same SSH stdin', async () => {
+  const child = spawn('bash', ['-c', 'IFS= read -r -d "" launcher && exec bash -c "$launcher"'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const abort = new AbortController();
+  const completion = collectChild(child, 'IFS= read -r stop && printf "%s" "$stop"', {
+    ...ROOMY, controlStdin: true, stop: abort.signal,
+  });
+  abort.abort('stop this capsule');
+  expect(await completion).toEqual({ code: 0, stdout: '"stop this capsule"', stderr: '' });
 });

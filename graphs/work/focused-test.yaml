@@ -1,0 +1,12 @@
+# Child-harness work graph used by make-review-verify.
+graph_id: focused-test
+version: 1
+entry_node: test
+terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
+nodes:
+  - { node_id: test, kind: gate, recipe: 'cmd:focused-handoff-test', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: test, on: outcome, map: { pass: done, fail: failed } }

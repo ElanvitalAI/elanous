@@ -2,8 +2,8 @@
 
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { ChevronDown, X } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { ChevronDown, Globe, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { usePwaRole } from '@/lib/pwa-role';
 import { routeMaturity } from '@/lib/route-maturity';
@@ -14,13 +14,17 @@ import { useHitlDecisions } from '@/components/hitl/hitl-store';
 import { hitlBadgeCount } from '@/lib/hitl-card';
 import { NAV_PREFS_EVENT, readFlag } from './nav-visibility-prefs';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
-import { desktopRailShown } from '../../../../../src/maturity/desktop-menu-tree';
+import { desktopRailActions, desktopRailScreen, desktopRailShown, type DesktopRailEntry } from '../../../../../src/maturity/desktop-menu-tree';
+import { BROWSER_RAIL_EVENT, requestRailBrowser } from '../../../../../src/maturity/desktop-browser-rail';
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
 import { shownUtilities, utilityHref } from '../../../../../src/maturity/desktop-utilities';
 import { UTILITY_ICON } from '@/components/utilities/UtilityIcon';
+import { desktopModeEntry, desktopModeView, DESKTOP_MODE_EVENT, DESKTOP_MODE_QUERY, SELECT_DESKTOP_MODE_EVENT, type DesktopSpace } from '@/lib/desktop-space';
 import { PinnedApps } from '@/components/apps/PinnedApps';
 
 const NAV_ITEMS = SIDEBAR_NAV_ITEMS;
+/** Icon words of the rail's action items (graphs/policies/desktop-menu-tree.yaml `icon`). */
+const RAIL_ACTION_ICON: Record<string, typeof Globe> = { globe: Globe };
 
 // usePathname() with basePath:'/app' + trailingSlash:true returns
 // values like '/chat/' (basePath stripped, trailing slash present).
@@ -48,6 +52,19 @@ interface Props {
 export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {}) {
   const pathname = usePathname();
   const current = normalizePath(pathname ?? '/');
+  const shell = useDesktopShell();
+  const [desktopMode, setDesktopMode] = useState<DesktopSpace>('chat');
+  useEffect(() => {
+    if (!shell.desktop || current !== '/chat') return;
+    const read = (event: Event) => {
+      const mode = desktopModeEntry((event as CustomEvent).detail);
+      if (mode) setDesktopMode(mode);
+    };
+    const mounted = desktopModeEntry(document.querySelector?.('[data-desktop-space]')?.getAttribute('data-desktop-space'));
+    if (mounted) setDesktopMode(mounted);
+    window.addEventListener(DESKTOP_MODE_EVENT, read);
+    return () => window.removeEventListener(DESKTOP_MODE_EVENT, read);
+  }, [current, shell.desktop]);
   const [search, setSearch] = useState('');
   const role = usePwaRole();
   const { showBeta } = useShowBeta();
@@ -73,34 +90,71 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
     return () => { window.removeEventListener(NAV_PREFS_EVENT, read); window.removeEventListener('storage', read); };
   }, []);
   // DESKTOP-MENU-TREE-V1 — inside the desktop window the rail is the policy's (graphs/policies/desktop-menu-tree.yaml):
-  // Chats on top, Settings at the bottom, everything else back only with Settings → Advanced.
-  const shell = useDesktopShell();
+  // Settings at the bottom, advanced routes under Settings → Advanced.
   // DESKTOP-HITL-CARD — the rail badge on Work: open decisions whose tier earns a badge.
   const needsYou = hitlBadgeCount(useHitlDecisions().decisions);
   const webGroups = visibleNavGroups(NAV_ITEMS, prefs, role, { showBeta });
   // The desktop rail speaks the policy's English labels (product UI text is English).
   const desktopItems = shell.desktop
     ? [...DESKTOP_RAIL_EXTRA_ITEMS, ...NAV_ITEMS].filter((item) => desktopRailShown(DESKTOP_MENU_TREE, item.href, { advanced: shell.advanced, enterprise: shell.enterprise })).map((item) => {
-      const label = DESKTOP_MENU_TREE.rail.find((entry) => entry.route === item.href)?.label ?? item.label;
+      const label = desktopRailScreen(DESKTOP_MENU_TREE, item.href)?.label ?? item.label;
       return { ...item, label, hint: label };
     })
     : [];
-  const atBottom = (href: string) => DESKTOP_MENU_TREE.rail.some((entry) => entry.route === href && entry.position === 'bottom');
+  const atBottom = (href: string) => desktopRailScreen(DESKTOP_MENU_TREE, href)?.position === 'bottom';
+  // DESKTOP-BROWSER-RAIL — action items (Browser): not a screen — they act on the cells page (their route).
+  const router = useRouter();
+  const railActions = shell.desktop ? desktopRailActions(DESKTOP_MENU_TREE, { advanced: shell.advanced, enterprise: shell.enterprise }) : [];
+  const runRailAction = (entry: DesktopRailEntry): void => {
+    onNavigate?.();
+    if (entry.action !== 'open-browser') return;
+    let session: Storage | null = null;
+    try { session = window.sessionStorage; } catch { /* no storage: the event below still reaches a mounted cells page */ }
+    requestRailBrowser(session);
+    if (current === entry.route) { window.dispatchEvent(new CustomEvent(BROWSER_RAIL_EVENT)); return; }
+    // Keep the project the person is in (the cells are per project).
+    const project = new URLSearchParams(search).get('project');
+    router.push((project ? `${entry.route}?project=${encodeURIComponent(project)}` : entry.route) as never);
+  };
+  const renderAction = (entry: DesktopRailEntry) => {
+    const Icon = RAIL_ACTION_ICON[entry.icon ?? ''] ?? Globe;
+    const hint = entry.shortcut ? `${entry.label} (${entry.shortcut})` : entry.label;
+    return (
+      <li key={`action-${entry.id}`} className="group/nav relative">
+        <button type="button" data-elanous-rail-action={entry.id} onClick={() => runRailAction(entry)} title={hint} aria-label={hint}
+          aria-keyshortcuts={entry.shortcut === '⌘⇧B' ? 'Meta+Shift+B' : undefined}
+          className={cn('flex w-full items-center rounded-md text-sm text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground',
+            compact ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2')}>
+          <Icon className="h-4 w-4 shrink-0 text-current" />
+          {!compact && entry.label}
+          {!compact && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{entry.shortcut}</kbd>}
+        </button>
+      </li>
+    );
+  };
   const groups = shell.desktop
     ? { main: desktopItems.filter((item) => !atBottom(item.href)), labs: [], hidden: [] }
     : webGroups;
   const bottomItems = shell.desktop ? desktopItems.filter((item) => atBottom(item.href)) : [];
   const renderItem = (item: typeof NAV_ITEMS[number]) => {
     // Highlight nested routes and the shared Missions/Editor destinations.
-    const active = navItemActive(item, current, search, NAV_ITEMS);
+    const entry = shell.desktop && (item.href === '/chat' || item.href === '/term');
+    const active = entry && current === '/chat' ? item.href === desktopModeView(desktopMode).activeEntry
+      : navItemActive(item, current, search, NAV_ITEMS);
+    const href = entry && item.href === '/chat' ? `/chat/?${DESKTOP_MODE_QUERY}=chat`
+      : item.href === '/apps' ? appsHref(search) : item.href;
     const Icon = item.icon;
     const experimental = role === 'general' && showBeta && item.href !== '/settings' && routeMaturity(item.href) === 'beta';
     return (
       <li key={item.href} className="group/nav relative">
         <Link
-          href={(item.href === '/apps' ? appsHref(search) : item.href) as never}
+          href={href as never}
           aria-current={active ? 'page' : undefined}
-          onClick={() => {
+          onClick={(event) => {
+            if (entry && current === '/chat' && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+              event.preventDefault();
+              window.dispatchEvent(new CustomEvent(SELECT_DESKTOP_MODE_EVENT, { detail: item.href === '/term' ? 'terminal' : 'chat' }));
+            }
             onNavigate?.();
           }}
           title={compact ? `${item.label}${experimental ? ' · Beta' : ''} — ${item.hint}` : item.hint}
@@ -207,6 +261,11 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
             </section>
           );
         })}
+        {railActions.length > 0 && (
+          <ul data-elanous-rail-actions className="space-y-1">
+            {railActions.map(renderAction)}
+          </ul>
+        )}
       </div>
       {/* DESKTOP-UTILITIES-MENU — unit services from the one registry (graphs/policies/desktop-utilities.yaml). */}
       {shell.desktop && shownUtilities(DESKTOP_UTILITIES, shell).length > 0 && (

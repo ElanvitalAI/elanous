@@ -87,11 +87,15 @@ export interface ButlerView {
   /** OP-PHASE RECOVERY (kit/op-phase recoveryHold): the run doctor's cause in force — its cells / PRs are not signed while it holds
    *  (the owner's fix first · a receipt of a failing cause is not evidence yet). Absent / null = no hold. */
   readonly recovery?: RecoveryHold | null;
+  /** JUDGE-TICK-COMPLETE (12-07): epoch ms past which no new sign starts this tick (the tick runner's wall budget minus its tail
+   *  reserve, from agent.yaml tick_wall_budget_sec · tick_tail_reserve_sec). The rest is «deferred» and carried to the next tick —
+   *  so the tick always reaches its report, state, beat and inbox pass inside the trigger's sub-thread cap. Absent = no deadline. */
+  readonly signDeadlineMs?: number | null;
 }
 
 export type Action =
   | { kind: 'sign'; cell: string; why: string; evidence: readonly string[]; expected: { title: string; status: string; evidence: string }; doneBy: string | null; e4Run?: boolean }
-  /** NO-AUTO-PAPER-CELLS: a green cell carrying «E4 대기» — the butler's own evidence run attaches E4 to that same cell. */
+  /** NO-AUTO-PAPER-CELLS: Attach evidence to an unsigned own-E4 cell or a green cell waiting for E4. */
   | { kind: 'e4-attach'; cell: string }
   /** GATE-DESK-PREGATE-LIGHT-KIND: yellow cell whose bound merged PR lacks a same-head receipt → auto-submit pregate-light to the desk. */
   | { kind: 'pregate-light'; cell: string; pr: number; head: string; why: string }
@@ -195,7 +199,12 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
   }
   // NO-AUTO-PAPER-CELLS: greens signed with «E4 대기» get the same run (same cap · same once-an-hour window) — no «-E4» cell
   for (const c of view.cells) {
-    if (c.status !== 'green' || isE4Cell(c.id) || !hasE4Wait(c) || simEvidenceLine(c)) continue;
+    const verdict = verdicts.get(c.id);
+    const needsOwnE4 = c.status === 'yellow' && verdict?.kind === 'missing' && verdict.ownE4Required
+      && !state.reversed[c.id] && !namedByHold(view.holds, c.id, now)
+      && !actions.some(a => a.kind === 'lesson' && a.cell === c.id);
+    const waitingGreen = c.status === 'green' && !isE4Cell(c.id) && hasE4Wait(c) && !simEvidenceLine(c);
+    if (!needsOwnE4 && !waitingGreen) continue;
     if (!evidenceCommandOf({ title: c.title ?? '', ...(c.doneCriterion ? { doneCriterion: c.doneCriterion } : {}) })) { e4.noCommand++; continue; }
     const at = state.sent[selfRunKey('e4', c.id, view.build)];
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
@@ -352,7 +361,7 @@ export interface ButlerPorts {
   /** CELL-WRITER-LEASE-LEDGER — active nexus lease seat for a cell, checked before checklist/owner fallback. */
   readonly leaseOf?: (cellId: string) => string | undefined;
   /** Fresh PR facts (receipt · focused · files/security-4 · Terra) for a cell's cited PRs — read immediately before signing. */
-  freshFacts(cell: CellIn): ReadonlyMap<number, PrFacts>;
+  freshFacts(cell: CellIn, previous?: ReadonlyMap<number, PrFacts>): ReadonlyMap<number, PrFacts>;
   /** Semantic classification and evidence judgment. Missing, malformed or failed judgment never authorizes a sign. */
   judgeCriterion?(input: BoardJudgmentInput): Promise<SplitJudgment>;
   decomposeCriterion?(cellId: string, criterion: string): Promise<CriterionDecomposition>;
@@ -448,7 +457,7 @@ export interface TickReport {
   /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: planned cells gone from the ledger before judging (no refusal case). */
   readonly gone?: string[];
   /** Own runs deferred by the tick budget and elapsed seconds. */
-  readonly budget?: { limitSec: number; usedSec: number; deferredRuns: number };
+  readonly budget?: { limitSec: number; usedSec: number; deferredRuns: number; /** JUDGE-TICK-COMPLETE: signs past view.signDeadlineMs */ deferredSigns?: number };
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
   readonly queue?: QueueRow[];
   /** The capsule admission snapshot and command coverage among evidence-run candidates. */
@@ -490,6 +499,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const budgetMs = pv('tick_budget_sec', 240) * 1000; const floorMs = pv('self_run_floor_sec', 90) * 1000;
   const roomMs = (): number => budgetMs - (clock() - tickStartMs);
   let deferredRuns = 0;
+  let deferredSigns = 0; // JUDGE-TICK-COMPLETE: sign actions left for the next tick (view.signDeadlineMs passed)
   /** May an own run start now? No → counted, the run waits for the next tick (its retry mark is NOT set). */
   const runAllowed = (): boolean => { if (roomMs() >= floorMs) return true; deferredRuns++; return false; };
   /** Persist the retry mark BEFORE a run — a tick killed mid-run must not re-run the same cell next tick (the 12-01 livelock). */
@@ -506,6 +516,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   let std: JudgeStandardsPolicy | null = null; let stdErr = '';
   try { std = loadJudgeStandards(); } catch (e) { stdErr = (e instanceof Error ? e.message : String(e)).slice(0, 160); }
   const plan = planTick(view, state, std?.evidence ?? null, { desk: !!ports.desk });
+  // JUDGE-TICK-COMPLETE: the cells the last tick deferred go first (each cell's actions keep their order) — no tail starves
+  const carry = new Set(state.signCarry ?? []);
+  if (carry.size) { const first = plan.actions.filter(x => 'cell' in x && carry.has(x.cell)); if (first.length) plan.actions.splice(0, plan.actions.length, ...first, ...plan.actions.filter(x => !('cell' in x && carry.has(x.cell)))); }
+  const signCarry: string[] = [];
   const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
   if (level === 'shadow') return r;
   // GATE-DESK harvest: the jobs submitted on earlier ticks that ended — receipts are already on the cell (E4 line) / in the sim
@@ -814,7 +828,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const semanticEvidence = ` · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
     if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion ||
-        JSON.stringify([...ports.freshFacts(current).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
+        JSON.stringify([...ports.freshFacts(current, facts).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
     const doneBy = fresh.owner ? fresh.owner.split('/')[0]! : doneByHint;
     const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion };
     const line = `🟢 판정 집사 서명 ${now.toISOString().slice(0, 16)}Z — ${v.why}${semanticEvidence} · decidedBy judge-butler · supervisedBy ${BUTLER_SUPERVISOR}`;
@@ -876,6 +890,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           break;
         }
         case 'sign': {
+          // JUDGE-TICK-COMPLETE (12-07: 19 ticks in a row killed at the 1800 s sub-thread cap mid sign pass · no report, no state, no
+          // beat for 15 h): past the deadline no new sign starts — the cell stays yellow and its actions run first next tick (state.signCarry)
+          if (view.signDeadlineMs != null && clock() >= view.signDeadlineMs) { deferredSigns++; signCarry.push(a.cell); r.notSigned.push({ cell: a.cell, why: '틱 서명 예산 소진 — 다음 틱' }); break; }
           // A plan can outlive its snapshot. Stop deterministic missing prerequisites at the
           // automatic action door too, before running evidence or entering the sign executor.
           // No negative cache: repaired evidence is reconsidered on the next tick. Security
@@ -1105,9 +1122,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       `[판정 집사 · 30분] 초록 ${new Set(recent.filter(c => c.kind === 'sign').map(c => c.subject)).size} · HOLD 만료 ${n('hold-expire')} · 좁히기 제안 ${n('hold-propose')} · ✋ 답 ${n('hand-answer')} · JUD 올림 ${n('hand-escalate') + n('escalate-cell') + n('hold-escalate')} · 묶인 손 ${plan.frozen.size} — eln loop butler status`, 'status');
     state.lastDigestAt = now.toISOString();
   }
+  state.signCarry = signCarry;
   state.lastTickAt = now.toISOString();
   state.rulesVersion = RULES_VERSION;
   { const fresh = mem.readState(); state.voiceTurns = fresh.voiceTurns; if (fresh.voiceSeen) state.voiceSeen = fresh.voiceSeen; } // the voice writes mid-tick — keep its write
   mem.writeState(state);
-  return { ...r, digest, ...(ports.desk ? { desk } : {}), budget: { limitSec: Math.round(budgetMs / 1000), usedSec: Math.round((clock() - tickStartMs) / 1000), deferredRuns } };
+  return { ...r, digest, ...(ports.desk ? { desk } : {}), budget: { limitSec: Math.round(budgetMs / 1000), usedSec: Math.round((clock() - tickStartMs) / 1000), deferredRuns, deferredSigns } };
 }

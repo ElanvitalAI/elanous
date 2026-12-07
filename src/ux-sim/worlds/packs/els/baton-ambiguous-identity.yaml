@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-BATON-AMBIGUOUS-IDENTITY
+    module: src/ux-sim/sim-world/els/baton-ambiguous-identity.ts

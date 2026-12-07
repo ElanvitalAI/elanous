@@ -7,6 +7,19 @@ const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runti
 if (!shouldRunCliEntry()) {
   // 워커 문맥: 이 스레드는 하위 조회만 한다 — 대시보드·provider 선택·명령 디스패치를 다시 걸면 관측이 멈춘다.
 } else {
+  const { installCliShutdown, needsCliWatchdog, runCliWatchdog } = await import('../src/cli/cli-shutdown.ts');
+  const args = process.argv.slice(2);
+  if (needsCliWatchdog(args)) {
+    await runCliWatchdog();
+  } else {
+    const { installCliSpawnLedger } = await import('../src/cli/cli-spawn-ledger.ts');
+    const setSpawnRoute = installCliSpawnLedger(args);
+    installCliShutdown(args);
+    await dispatch(setSpawnRoute);
+  }
+}
+
+async function dispatch(setSpawnRoute) {
   const { prependElanousBinToPath } = await import('../src/instance/cli-bin.ts');
   prependElanousBinToPath(process.env);
   // REMOTE-CHILD-TEST-UNIVERSE: a test/sim parent's child on a worker host refuses to boot in the host's operational root.
@@ -22,6 +35,10 @@ if (!shouldRunCliEntry()) {
     // GH-PROXY-LAYER: the PATH gh shim (bin/gh-shim/gh) lands here — the transparent governed door, before any registry loads.
     const { runGhShimDoorCli } = await import('../src/cli/gh-door-cli.ts');
     process.exitCode = await runGhShimDoorCli(process.argv.slice(3));
+  } else if (process.argv[2] === 'offload') {
+    // HEAVY-OFFLOAD: the PATH shims (bin/offload-shim) land here — no command registry load for a shimmed `bun test`.
+    const { runOffloadCli } = await import('../src/kit/heavy-offload/cli.ts');
+    process.exitCode = await runOffloadCli(process.argv.slice(3));
   } else if (process.env.ELANOUS_HQ_ELN && (await import('../src/kit/remote-hand/cli-forward.ts')).remoteHandCliForward(process.argv.slice(2), process.env)) {
     // REMOTE-HAND-HQ-STATE: a remote hand's msg|work|release|checklist go to HQ through its wrapper (a nested zsh hid it on PATH).
     const forward = await import('../src/kit/remote-hand/cli-forward.ts');
@@ -32,7 +49,8 @@ if (!shouldRunCliEntry()) {
     if (invokedAsEls) process.argv.splice(2, 0, 'side');
     // CLI-LAZY-IMPORT — root help is the only answer that needs the whole command tree; it is cached per code version
     // under the universe's state root (src/cli/help-cache.ts · key = sources + HEAD + output shape · stale = miss).
-    const rootHelp = process.env.ELANOUS_FAST_ROUTER !== '0' && process.argv.length === 3
+    const fastRouter = process.env.ELANOUS_FAST_ROUTER !== '0' && process.env.ELANOUS_FAST_ROOT !== '0';
+    const rootHelp = fastRouter && process.argv.length === 3
       && ['--help', '-h', '--help-all'].includes(process.argv[2]);
     let helpServed = false;
     if (rootHelp) {
@@ -44,15 +62,20 @@ if (!shouldRunCliEntry()) {
       if (cached !== undefined) { process.stdout.write(cached); helpServed = true; }
       else helpCache.captureHelpOutput(stateRoot, key);
     }
-    const route = helpServed || process.env.ELANOUS_FAST_ROUTER === '0'
+    const route = helpServed || !fastRouter
       ? undefined
       : (await import('../src/cli/light-entry-route.ts')).selectLightCliRoute(process.argv.slice(2));
+    if (route === 'loop-dump') (await import('../src/cli/loop-rss-runtime.ts')).applyLoopRssRuntime();
     if (helpServed) {
       // served from the help cache — no registrar loaded
     } else if (route) {
       const { runLightCli } = await import('../src/light-cli.ts');
       await runLightCli(route);
     } else {
+      const { selectedIndexFastRoot, selectedIndexNextTuiRoot } = await import('../src/cli/index-root-selection.ts');
+      const argv = process.argv.slice(2);
+      const indexFast = selectedIndexFastRoot(argv, process.env.ELANOUS_TEST_FLAG_AUDIT === '1') || selectedIndexNextTuiRoot(argv);
+      setSpawnRoute(indexFast ? 'index-fast' : 'full');
       const { runCli } = await import('../src/index.ts');
       await runCli();
     }

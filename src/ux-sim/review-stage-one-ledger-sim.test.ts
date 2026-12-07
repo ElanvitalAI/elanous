@@ -10,7 +10,7 @@
 //   - all 4 required failure paths: read failure, write failure, concurrent same PR×head, mid-review crash/restart.
 // Expected values are literals or counted from the fixture (never product constants).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReviewSlotLedger } from '../agent-substrate/review-runner-guard.js';
@@ -122,8 +122,6 @@ function makeEngineB(seed: number, slotWidth: number): SimEngine {
   const root = freshRoot(`sim-review-ledger-${seed}-`);
   const resultsDir = join(root, 'review-results');
   const slotRoot = join(root, 'review-acp-slots');
-  const capFile = join(root, 'review-cap.txt');
-  writeFileSync(capFile, `${slotWidth}\n`, 'utf8');
   const alivePids = new Set<number>([2001, 2002, 2003, 2004, 2005]);
   let nowMs = T0;
   let readErr: string | null = null;
@@ -136,7 +134,7 @@ function makeEngineB(seed: number, slotWidth: number): SimEngine {
   };
   const slotLedger = new ReviewSlotLedger({
     root: slotRoot,
-    capFile,
+    capOverride: () => slotWidth,
     now: () => nowMs,
     host: 'sim-b',
     pid: 2001,
@@ -208,10 +206,10 @@ describe('SIM REVIEW-STAGE-ONE-LEDGER — seeds 1 · 7 · 42 · 1127 · 2026 × 
 
         // Mid-flight: all readers agree 2 inflight/running, 0 waiting.
         const mid = projectReviewLedger(e.store.read().rows);
-        expect(readGuardianReviewActivity(mid, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE, { pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 0, inflight: 2, done: 0, overload: 0 });
+        expect(readGuardianReviewActivity(mid, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE, { pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 0, inflight: 2, done: 0, overload: 0, waitMinutes: [] });
         expect(readReviewQueueSummary(mid, { nowMs: e.nowMs + ONE_MINUTE, cap: slotWidth, pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 0, running: 2, done: 0, cleared: 0, blocked: 0, cap: slotWidth });
         if (e.root) {
-          expect(measureReviewActivity(T0 - ONE_MINUTE, { stateRoot: e.root, nowMs: e.nowMs + ONE_MINUTE, pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 0, inflight: 2, done: 0, overload: 0 });
+          expect(measureReviewActivity(T0 - ONE_MINUTE, { stateRoot: e.root, nowMs: e.nowMs + ONE_MINUTE, pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 0, inflight: 2, done: 0, overload: 0, waitMinutes: [] });
         }
 
         // Complete PR1 (PASS) and PR2 (non-security FAIL triaged clear), release their slots.
@@ -237,7 +235,7 @@ describe('SIM REVIEW-STAGE-ONE-LEDGER — seeds 1 · 7 · 42 · 1127 · 2026 × 
         // Simulate crash: kill PID pidBase+3!
         e.alivePids.delete(pidBase + 3);
         const afterCrash = projectReviewLedger(e.store.read().rows);
-        expect(readGuardianReviewActivity(afterCrash, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE, { pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 1, inflight: 0, done: 2, overload: 0 });
+        expect(readGuardianReviewActivity(afterCrash, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE, { pidAlive: (p) => e.alivePids.has(p) })).toEqual({ waiting: 1, inflight: 0, done: 2, overload: 0, waitMinutes: [1] });
 
         // Direct `eln self review` door picks up PR3@h3 through slot + ONE ledger with live PID pidBase+4.
         e.nowMs += 2 * ONE_MINUTE;
@@ -280,7 +278,7 @@ describe('SIM REVIEW-STAGE-ONE-LEDGER — seeds 1 · 7 · 42 · 1127 · 2026 × 
         expect(readJudgeReview(proj, pr3, h3)?.must).toEqual(['auth-bypass:missing-check']);
 
         // Reader 3: Guardian stage-slots.
-        expect(readGuardianReviewActivity(proj, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 3, overload: 0 });
+        expect(readGuardianReviewActivity(proj, T0 - ONE_MINUTE, e.nowMs + ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 3, overload: 0, waitMinutes: [] });
 
         // Reader 4: Situation board (`SITUATION-REVIEW-QUEUE`).
         const summary = readReviewQueueSummary(proj, { nowMs: e.nowMs + ONE_MINUTE, cap: slotWidth });
@@ -301,7 +299,7 @@ describe('SIM REVIEW-STAGE-ONE-LEDGER — seeds 1 · 7 · 42 · 1127 · 2026 × 
           expect(readTerraReview(e.resultsDir, pr1, h1)).toEqual({ verdict: 'pass', securityFindings: [] });
           expect(readTerraReview(e.resultsDir, pr2, h2)).toEqual({ verdict: 'warn', securityFindings: [] });
           expect(readTerraReview(e.resultsDir, pr3, h3)).toEqual({ verdict: 'fail', securityFindings: ['auth-bypass:missing-check'] });
-          expect(measureReviewActivity(T0 - ONE_MINUTE, { stateRoot: e.root, nowMs: e.nowMs + ONE_MINUTE })).toEqual({ waiting: 0, inflight: 0, done: 3, overload: 0 });
+          expect(measureReviewActivity(T0 - ONE_MINUTE, { stateRoot: e.root, nowMs: e.nowMs + ONE_MINUTE })).toEqual({ waiting: 0, inflight: 0, done: 3, overload: 0, waitMinutes: [] });
 
           // Real situation.json written by kit/liaison/live.ts carries the exact same reviewQueue!
           const sitDir = join(e.root, 'snapshots');

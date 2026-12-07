@@ -1,3 +1,4 @@
+import { writeSyntheticMissionLease } from './mission-env-lease.js';
 // SIM-WORLD worker · MISSION-NAME-ONE S5 (WORKER-UNIFY §6-6):
 //   1. Scripted `agent-mission` PTY registered as a WorkerRegistryStore worker observes
 //      `working -> needs-approval -> working -> done` (plus `result`) and a stalled/failed run.
@@ -302,6 +303,7 @@ async function runS5LifecycleScenario(ctx: SimWorldScenarioContext): Promise<{ o
       return child;
     }) as unknown as typeof spawn;
 
+    writeSyntheticMissionLease(env.missionRoot, 'claude');
     await runMissionOutWorker(env.missionRoot, rec.missionId, createProcessAgentRunner(env.missionRoot, scriptedSpawn));
 
     const capturedEvents = readMissionWorkerEvents(env.missionRoot, rec.missionId).map((row) => row.event);

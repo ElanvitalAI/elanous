@@ -9,6 +9,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import policyPack from '../../graphs/policies/browser-contract.yaml';
+import type { RelayDriveRequest } from '../browser-companion/relay-drive.js';
 import { debug } from '../debug/log.js';
 
 export type ContractAction = 'state' | 'tabs' | 'open' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
@@ -112,7 +113,7 @@ export interface FrictionRow { at: string; body: string; action: string; code: s
 
 /** The one browser contract. One instance per process (sticky page body + recent failures live here). */
 export class BrowserContract {
-  private sticky: { body: string; at: number } | null = null;
+  private sticky: { body: string; at: number; signedIn?: true; tabId?: number } | null = null;
   private failures: Array<{ body: string; at: number }> = [];
 
   constructor(readonly policy: ContractPolicy, private readonly ports: ContractPorts) {}
@@ -183,19 +184,26 @@ export class BrowserContract {
   async act(req: ActRequest): Promise<Out> {
     const action = req.action;
     if (!CONTRACT_ACTIONS.includes(action)) return fail('bad-request', `unknown action ${String(action)} — use one of ${CONTRACT_ACTIONS.join(', ')}`);
-    const needId = req.need ?? this.policy.defaultNeed;
-    if (!this.policy.needs[needId]) return fail('bad-request', `unknown need ${needId} — use one of ${Object.keys(this.policy.needs).join(', ')}`);
-    const args = req.args ?? {};
+    const pageAction = this.policy.pageActions.includes(action);
     const now = this.ports.now();
     if (this.sticky && now - this.sticky.at > this.policy.stickyIdleMs) this.sticky = null;
+    const continuing = pageAction && this.sticky?.signedIn && !req.body && req.need === undefined;
+    const needId = req.need ?? (continuing ? 'signed-in' : this.policy.defaultNeed);
+    if (!this.policy.needs[needId]) return fail('bad-request', `unknown need ${needId} — use one of ${Object.keys(this.policy.needs).join(', ')}`);
+    const args = continuing && this.sticky?.tabId !== undefined
+      ? { tabId: this.sticky.tabId, ...req.args }
+      : req.args ?? {};
 
     let candidates: string[];
     let why: string;
-    if (req.body) {
+    if (needId === 'signed-in' && (typeof args.tabId === 'number' || typeof args.consentCardId === 'string') && (!req.body || req.body === 'companion')) {
+      candidates = ['companion'];
+      why = continuing ? `the current page is in ${this.policy.bodies.companion!.label}` : 'the operation targets a shared tab';
+    } else if (req.body) {
       if (!this.policy.bodies[req.body]) return fail('bad-request', `unknown body ${req.body} — use one of ${Object.keys(this.policy.bodies).join(', ')}`);
       candidates = [req.body];
       why = 'asked for by name';
-    } else if (this.policy.pageActions.includes(action) && this.sticky) {
+    } else if (pageAction && this.sticky && (needId !== 'signed-in' || this.sticky.body === 'companion')) {
       // The page the agent is working on lives in one body: stay there.
       candidates = [this.sticky.body];
       why = `the current page is in ${this.policy.bodies[this.sticky.body]!.label}`;
@@ -212,7 +220,13 @@ export class BrowserContract {
       if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); continue; }
       const out = await this.runOn(bodyId, action, args, needId);
       if (out.ok === true) {
-        if (action === 'open' || action === 'visit') this.sticky = { body: bodyId, at: this.ports.now() };
+        if (action === 'open' || action === 'visit') {
+          this.sticky = { body: bodyId, at: this.ports.now() };
+          if (needId === 'signed-in' && bodyId === 'companion') {
+            this.sticky.signedIn = true;
+            if (typeof out.tabId === 'number') this.sticky.tabId = out.tabId;
+          }
+        }
         else if (this.sticky?.body === bodyId) this.sticky.at = this.ports.now();
         const skipped = tried.length ? ` (after ${tried.map((t) => `${t.body}: ${t.detail}`).join('; ')})` : '';
         const whyFull = `${why} → ${this.policy.bodies[bodyId]!.label}${skipped}`;
@@ -222,12 +236,12 @@ export class BrowserContract {
       }
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
-      this.noteFailure(bodyId, code);
       // A handed-off tab or a refused step is an answer, not a body fault: never retry it on another body.
-      if (code === 'refused' || code === 'handed-off' || code === 'bad-request') {
+      if (code === 'refused' || code === 'handed-off' || code === 'bad-request' || code === 'consent-required' || code === 'consent-denied' || code === 'not-shared') {
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried };
       }
+      this.noteFailure(bodyId, code);
     }
     this.flush(tried, action);
     debug.log('browser-contract', 'no-body', { action, need: needId, tried: tried.map((t) => `${t.body}:${t.code}`).join(' ') });
@@ -271,11 +285,24 @@ export class BrowserContract {
     if ((action === 'open' || action === 'visit') && bodyId === 'desktop' && this.policy.needs[needId]?.desktopImportsSession && b.actions.import_session && typeof args.url === 'string') {
       // Signed-in work on the built-in browser: bring that one site's sign-in over first (the person consents in the app).
       const imp = await this.ports.runTool(b.actions.import_session, { url: args.url });
-      const opened = await this.ports.runTool(tool, { url: args.url });
+      const opened = await this.ports.runTool(tool, {
+        url: args.url,
+        ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
+      });
       if (opened.ok !== true) return opened;
       return { ...opened, sessionImport: { ok: imp.ok === true, imported: imp.imported ?? 0, code: imp.code ?? null }, output: `${String(opened.output ?? '')}${imp.ok === true ? `\n(sign-in: ${String(imp.output ?? '')})` : `\n(sign-in not brought over: ${String(imp.output ?? imp.code ?? '')} — the page may ask the person to sign in; use handoff)`}` };
     }
-    return this.ports.runTool(tool, action === 'visit' ? { url: args.url } : args);
+    if (bodyId === 'companion' && needId === 'signed-in' && action !== 'state' && action !== 'tabs') {
+      const relay: RelayDriveRequest = {
+        relayDrive: true,
+        ...(typeof args.consentCardId === 'string' ? { consentCardId: args.consentCardId } : {}),
+      };
+      return this.ports.runTool(tool, { ...args, ...relay });
+    }
+    return this.ports.runTool(tool, action === 'visit' ? {
+      url: args.url,
+      ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
+    } : args);
   }
 
   private noteFailure(body: string, code: string): void {

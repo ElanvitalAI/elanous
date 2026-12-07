@@ -8,6 +8,7 @@
 //            BYOK proxy edit + GLB preview, project folder save + bucket upload)
 
 import { Database } from 'bun:sqlite';
+import { ensureOrgsSchema } from '../nexus/members/org-schema';
 import { createHash } from 'node:crypto';
 import { resolve, sep } from 'node:path';
 
@@ -42,8 +43,8 @@ export function runEnterpriseKE2EUniverse(opts: {
 }): EnterpriseKE2EReceipt {
   const db = new Database(':memory:');
   try {
+    ensureOrgsSchema(db);
     db.exec(`
-      CREATE TABLE orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL, trial_ends_at TEXT NOT NULL, quota_bytes INTEGER NOT NULL);
       CREATE TABLE org_signup_codes (code TEXT PRIMARY KEY, org_id TEXT NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL, revoked INTEGER NOT NULL);
       CREATE TABLE org_memberships (org_id TEXT NOT NULL, member_id TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL, consent INTEGER NOT NULL, PRIMARY KEY (org_id, member_id));
       CREATE TABLE org_market_items (org_id TEXT NOT NULL, plugin_id TEXT NOT NULL, version TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (org_id, plugin_id));
@@ -55,7 +56,7 @@ export function runEnterpriseKE2EUniverse(opts: {
     const orgId = 'org-k';
     const samplePluginId = opts.samplePluginId;
     const quotaBytes = 100_000_000; // Source: 내부 문서 `ENTERPRISE-SPACE` §3h (synthetic E2E bucket quota)
-    db.prepare('INSERT INTO orgs VALUES (?, ?, ?, ?, ?)').run(orgId, 'Customer K', 'enterprise-trial', '2027-06-30T23:59:59+09:00', quotaBytes);
+    db.prepare('INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, quota_bytes, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(orgId, 'k', 'Customer K', 'enterprise-trial', '2027-06-30T23:59:59+09:00', quotaBytes, '', '', '');
     db.prepare('INSERT INTO org_signup_codes VALUES (?, ?, ?, ?, ?)').run('K-WORKSHOP-2027', orgId, 50, 0, 0); // Source: 내부 문서 `ENTERPRISE-SPACE` §3b (workshop code batch)
     db.prepare('INSERT INTO org_market_items VALUES (?, ?, ?, ?, ?)').run(orgId, samplePluginId, '1.0.0', 'internal', 'listed');
     db.prepare('INSERT INTO org_shared_apps VALUES (?, ?, ?, ?)').run('booth-edit', orgId, 'mem-admin', 'org');

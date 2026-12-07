@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PROJECT-NEW-TERMINAL": {
+      "expect": "green",
+      "greenSince": "2026-12-06 DESKTOP-PROJECT-NEW-TERMINAL (this PR)",
+      "reason": "«New terminal here» adds one focused picker pane to that project's remembered layout only; its sidebar rows keep the live bodies; a full project and a project without a layout are left as they are"
+    }
+  }
+}

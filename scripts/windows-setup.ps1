@@ -10,7 +10,7 @@
 #
 # What it does, every step idempotent (it measures first, then acts only on what is missing):
 #   1 preflight     Windows build, CPU virtualization, WSL policy, administrator rights (only when WSL is missing)
-#   2 wsl           wsl --install --no-distribution (admin) -> one restart -> a sign-in task resumes this script
+#   2 wsl           wsl --install --no-distribution (admin) -> confirm restart -> a sign-in task resumes this script
 #   3 ubuntu        wsl --install -d Ubuntu --no-launch (registered for the signed-in user, root only)
 #   4 linux-user    a Linux user named after the Windows user, passwordless sudo, systemd, default user
 #   5 base-tools    as root inside Ubuntu: git curl build-essential python3-venv unzip, Node.js latest LTS (NodeSource setup_lts.x)
@@ -341,7 +341,7 @@ echo "version=$ver"
     $apps = if ($env:ELANOUS_KIT_INSTALL_APPS -eq '1') { "`$env:ELANOUS_KIT_INSTALL_APPS='1'; " } else { '' }
     $command = "`$env:ELANOUS_KIT_FROM_TASK='1'; $apps`$env:ELANOUS_KIT_URL='$kitUrl'; `$env:ELANOUS_WSL_DISTRO='$distro'; irm '$kitUrl' | iex"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -NoExit -EncodedCommand $encoded"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
     if ($isSystem) {
       # Enterprise deployment as SYSTEM: the remaining steps belong to whoever signs in next (no admin needed after WSL).
       $trigger = New-ScheduledTaskTrigger -AtLogOn
@@ -354,6 +354,19 @@ echo "version=$ver"
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 8)
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Log 'resume task registered'
+  }
+
+  function Confirm-Restart {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        'Windows needs to restart to finish installing WSL. Save your work first. Setup continues after you sign in. Restart in 60 seconds?',
+        'Elanous Setup', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly')
+      return ($answer -eq 'Yes')
+    } catch {
+      Log "Could not show restart confirmation: $($_.Exception.Message)"
+      return $false
+    }
   }
 
   function Request-Restart {
@@ -373,12 +386,17 @@ echo "version=$ver"
     try { Register-ResumeTask } catch {
       Say "Could not register the automatic resume ($($_.Exception.Message)). After the restart, paste the same line again."
     }
-    if ($env:ELANOUS_KIT_NO_RESTART -eq '1' -or $isSystem) {
-      Say 'WSL is installed. Restart Windows; setup continues by itself after you sign in.'
-    } else {
+    if ($env:ELANOUS_KIT_NO_RESTART -eq '1' -or $isSystem -or -not (Confirm-Restart)) {
+      Say 'Restart Windows; setup continues after you sign in.'
+      return
+    }
+    $restart = Run 'shutdown.exe' @('/r', '/t', '60', '/c', 'Elanous setup: restarting to finish WSL. Setup continues after you sign in.') 30
+    if ($restart.Code -eq 0) {
+      # The desktop watches this log and registers its sign-in launch before the countdown ends.
       Say 'WSL is installed. Windows restarts in 60 seconds; setup continues by itself after you sign in.'
-      Say '(To restart later instead: shutdown /a - setup still continues after your next sign-in.)'
-      Run 'shutdown.exe' @('/r', '/t', '60', '/c', 'Elanous lab setup: restarting to finish WSL. Setup continues after you sign in.') 30 | Out-Null
+    } else {
+      Log "Windows rejected the restart request: $(Short $restart)"
+      Say 'Restart Windows; setup continues after you sign in.'
     }
   }
 
@@ -387,6 +405,17 @@ echo "version=$ver"
   $script:ElanousKitProgress = $false
   if ($mode -eq 'check') { Invoke-Check; return }
   $script:ElanousKitProgress = $true
+
+  # Microsoft's WindowsDeveloperConfig uses this per-user marker to suppress the WSL welcome app.
+  if (-not $isSystem) {
+    $wslSettings = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+    try {
+      if (-not (Test-Path $wslSettings)) { New-Item -Path $wslSettings -ErrorAction Stop | Out-Null }
+      New-ItemProperty -Path $wslSettings -Name 'OOBEComplete' -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+    } catch {
+      Log "Could not suppress WSL Welcome: $($_.Exception.Message)"
+    }
+  }
 
   Say "Elanous lab setup - log: $logPath"
   Step '1/7 Windows and WSL'
@@ -448,9 +477,8 @@ echo "version=$ver"
     $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch') 3600
     $found = Find-Distro
     if (-not $found) {
-      # Store-packaged distributions register on first launch; `install --root` registers without asking for a user.
-      $launcher = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps') -Filter "$($distro.ToLowerInvariant())*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($launcher) { Run $launcher.FullName @('install', '--root') 1800 | Out-Null }
+      # Retry without the Store instead of invoking the distribution's interactive launcher.
+      $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch', '--web-download') 3600
       $found = Find-Distro
     }
     if (-not $found -and (Get-RebootPending) -and ($isAdmin -or $isSystem)) { Say 'Windows still has to restart to finish WSL.'; Request-Restart; return }

@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/relay/browser-otp-feed.ts
+    count: 1
+    status: registered
+    reason: Purges expired verification messages even when no client is connected. One unref'd timer per member relay feed, cleared when the relay stops. Cadence follows browser-otp-relay.yaml ttl_ms.
   - file: src/seat/seat-drive-lease.ts
     count: 1
     status: registered

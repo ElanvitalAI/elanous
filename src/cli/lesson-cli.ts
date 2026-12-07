@@ -1,4 +1,5 @@
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
+import { CHECK_RUNGS, type CheckRung } from '../lessons/promotion-ladder.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -163,6 +164,14 @@ export function registerLessonCommands(program: Command, options: LessonLedgerOp
     .action(handle('enforce', (id: string, o: { enforcedBy: string; by?: string }) => {
       const row = ledger().enforce(id, { enforcedBy: o.enforcedBy, by: actor(o.by) });
       emit(row, false, format(row));
+    }));
+  root.command('rule-out-check <id>').description('Record why a stronger lesson promotion check is infeasible')
+    .addOption(new Option('--rung <rung>').choices([...CHECK_RUNGS]).makeOptionMandatory())
+    .requiredOption('--reason <text>').option('--by <name>')
+    .action(handle('rule-out-check', (id: string, o: { rung: CheckRung; reason: string; by?: string }) => {
+      const lessons = ledger();
+      lessons.ruleOutPromotionCheck(id, { ...o, by: actor(o.by) });
+      out.log(lessons.nextPromotionCheck(id) ?? 'Eligible for pack advice after the recurrence threshold');
     }));
   root.command('promote <id>').requiredOption('--rule <path>').option('--by <name>')
     .action(handle('promote', (id: string, o: { rule: string; by?: string }) => {

@@ -14,7 +14,7 @@
 version: 1
 
 # PATH prefix for every remote command (a non-login ssh shell misses brew and ~/.local/bin).
-remote_path: '$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin'
+remote_path: '$HOME/.local/bin:$HOME/.grok/bin:/opt/homebrew/bin:/usr/local/bin'
 
 timeouts:
   # ssh reachability (`true`).

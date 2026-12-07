@@ -8,15 +8,21 @@
 # src/maturity/desktop-terminal-launchers.ts. A malformed file throws at load, naming the field.
 #
 # Fields: id (stable key) · label (English, shown) · command (typed in the new shell; empty = a plain shell) ·
-#         key (the picker's shortcut) · install (one English line shown when the command is not found).
+#         body (resolved agent instead of command) · key (the picker's shortcut) · install (one English line shown when the command is not found).
 # DESKTOP-SHELL-REDESIGN §4b (#42635): one picker for every way a pane opens (⌘D · ⌘⇧D · ⌘T · pane «+» · sidebar New terminal)
 # — Claude Code · Codex · Antigravity · Elanous · Shell, Enter = the default (the last one picked, else the first installed).
-# The four agents are the desktop's AGENT_CLI_PROFILES (apps/desktop/src/agent-terminals.ts) — a test holds the two lists equal.
+# This policy is the source of the desktop picker launcher list.
 version: 1
 launchers:
   - { id: claude, label: Claude Code, command: claude, key: '1', install: 'curl -fsSL https://claude.ai/install.sh | bash' }
   - { id: codex, label: Codex, command: codex, key: '2', install: 'npm install -g @openai/codex' }
-  - { id: agy, label: Antigravity, command: agy, key: '3', install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }
+  # The daemon resolves and probes this program before the pane types its absolute path.
+  - id: agy
+    label: Antigravity
+    body: agy
+    key: '3'
+    install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+    gatekeeper_message: 'agy is blocked by macOS Gatekeeper — open it once from Finder'
   - { id: eln, label: Elanous, command: eln, key: '4', install: 'curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash' }
   - { id: shell, label: Shell, command: '', key: '5', install: '' }
 panes:

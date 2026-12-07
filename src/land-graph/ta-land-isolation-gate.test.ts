@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveAlwaysRatchetTests } from '../../scripts/ratchets/always-ratchets.js';
 import { appendLedger, classifyLandExit, readLedger, stickyRefusal, tickLand, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths, isolationCause, legacyIsolationUnmeasured } from './red-receipt.js';
+import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { isolationCause, legacyIsolationUnmeasured } from './red-receipt.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 const ORG = join(mkdtempSync(join(tmpdir(), 'tig-org-')), 'federation.yaml');

@@ -3,6 +3,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+type VmStartState = { eligible: boolean; keepOff: boolean; keepOn?: boolean; state: string };
+type VmStartDecision = { eligible: true } | { eligible: false; reason: 'keep-off' | 'retired' | 'ineligible' };
+
+/** Keep explicit start prohibitions ahead of the caller's existing eligibility decision. */
+export function evaluateVmStartEligibility(vm: VmStartState): VmStartDecision {
+  if (vm.keepOff) return { eligible: false, reason: 'keep-off' };
+  if (vm.state === 'retired') return { eligible: false, reason: 'retired' };
+  if (!vm.eligible) return { eligible: false, reason: 'ineligible' };
+  return { eligible: true };
+}
+
 export type HostReadinessGrade = 'green' | 'yellow' | 'red' | 'black';
 export type HostReadinessState = {
   host: string;

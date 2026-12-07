@@ -28,6 +28,7 @@ import { resolveInstanceName } from './instance-identity.js';
 import { buildTurnOutputTextBlocks } from './input/turn-output-block.js';
 import { selectTurnOutputTextForSink } from './input/turn-output-sink-registry.js';
 import { debug } from './debug/log.js';
+import { telegramPollerKey } from './telegram-poll-lock.js';
 import { botAudienceFor, filterBotCommands, readBotAudience } from './maturity/bot-command-maturity.js';
 import { resolveChannelBotToken } from './channel-bot-token.js';
 import type { TelegramVoiceAdapter } from './voice/channel-adapters/telegram-voice-adapter.js';
@@ -179,6 +180,8 @@ export interface TelegramBotOpts {
    *  When called from a real user turn, a `streamer` arg is provided so
    *  the handler can emit partial output as tokens arrive. */
   onMessage: TgMessageHandler;
+  /** Dedicated Rooms bot ingress. Only human forum-topic text uses this path. */
+  onForumText?: (message: TgIncoming) => void;
   /** Dependency injection for tests. Defaults to global fetch. */
   fetchImpl?: typeof fetch;
   /** Isolated test seam for the member scrap extractor; production uses Nexus' web digest. */
@@ -327,6 +330,7 @@ export class TelegramBot {
   readonly botId: string;
   private readonly allowedUsers: Set<number>;
   private readonly onMessage: TelegramBotOpts['onMessage'];
+  private readonly onForumText: TelegramBotOpts['onForumText'];
   private readonly briefLedger: BriefItemsLedger | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly scrapRouteOptions?: TelegramBotOpts['scrapRouteOptions'];
@@ -413,7 +417,8 @@ export class TelegramBot {
     this.botId = opts.token.split(':')[0] || opts.token;
     this.allowedUsers = new Set(opts.allowedUsers);
     this.onMessage = opts.onMessage;
-    this.briefLedger = opts.briefLedger ?? (opts.nowImpl === undefined && opts.fetchImpl === undefined ? new BriefItemsLedger() : undefined);
+    this.onForumText = opts.onForumText;
+    this.briefLedger = opts.onForumText ? undefined : opts.briefLedger ?? (opts.nowImpl === undefined && opts.fetchImpl === undefined ? new BriefItemsLedger() : undefined);
     this.homeChannel = opts.homeChannel;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.scrapRouteOptions = opts.scrapRouteOptions;
@@ -447,7 +452,7 @@ export class TelegramBot {
     this.fieldNoteEngine = opts.fieldNoteEngine;
     this.fieldNoteDecodeAudio = opts.fieldNoteDecodeAudio;
     this.cardFollowupDeps = opts.cardFollowupDeps ?? {};
-    this.handleFabricPlan = attachTelegramFabricPlan(this, opts.fabricPlanDeps);
+    this.handleFabricPlan = opts.onForumText ? async () => false : attachTelegramFabricPlan(this, opts.fabricPlanDeps);
     this.readContextNow = opts.readContextNow ?? readContextNow;
     this.contextNowDeps = opts.contextNowDeps;
     this.seatWorkDeps = { ...opts.seatWorkDeps, askDeps: { ...opts.seatWorkDeps?.askDeps,
@@ -517,11 +522,12 @@ export class TelegramBot {
     return `${this.apiBase}/bot${this.token}/${method}`;
   }
 
-  private async apiCall<T>(method: string, body: unknown): Promise<T> {
+  private async apiCall<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.fetchImpl(this.apiUrl(method), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {}),
+      signal,
     });
     const json = await res.json() as ApiResponse<T>;
     if (!json.ok) {
@@ -535,6 +541,15 @@ export class TelegramBot {
       throw err;
     }
     return json.result as T;
+  }
+
+  private async webhookLocation(): Promise<string> {
+    try {
+      const info = await this.apiCall<{ url: string }>('getWebhookInfo', {}, AbortSignal.timeout(3_000));
+      return info.url === '' ? 'none' : new URL(info.url).hostname || 'unknown';
+    } catch {
+      return 'unavailable';
+    }
   }
 
   /** Bot API /getMe — returns the bot's identity. Used by the
@@ -1248,15 +1263,15 @@ export class TelegramBot {
       });
     }
     this.log(`telegram bot starting (allowlist size ${this.allowedUsers.size})`);
-    this.seatAskTimer = setInterval(() => {
-      void deliverSeatAnswers(this.seatWorkDeps.askDeps!).catch((error) => this.log(`seat ask delivery failed: ${String(error)}`));
-    }, 10_000);
-    if (this.allowedUsers.size === 0) this.log('telegram.owner-gate empty-allowlist');
+    if (!this.onForumText) {
+      this.seatAskTimer = setInterval(() => {
+        void deliverSeatAnswers(this.seatWorkDeps.askDeps!).catch((error) => this.log(`seat ask delivery failed: ${String(error)}`));
+      }, 10_000);
 
-    // Drain committed DM cards before polling new updates. Each batch yields so
-    // cards past the batch cap continue in this start. A failed chat stays
-    // pending for a later start and does not block a later healthy chat.
-    await this.retryPendingMemberCards();
+      // Drain committed DM cards before polling new updates.
+      await this.retryPendingMemberCards();
+    }
+    if (this.allowedUsers.size === 0) this.log('telegram.owner-gate empty-allowlist');
 
     // Publish the slash-command menu to Telegram. Clients pick up the
     // update automatically next time they open the chat — no user-side
@@ -1330,7 +1345,7 @@ export class TelegramBot {
               debug.log('telegram.owner-gate', 'refused', {
                 kind: 'callback', reason: this.allowedUsers.size === 0 ? 'empty-allowlist' : 'not-allowed', userId: cq.from.id,
               });
-              await this.answerCallbackQuery(cq.id, { text: '권한이 없습니다' });
+              await this.answerCallbackQuery(cq.id, { text: this.onForumText ? 'You are not authorized.' : '권한이 없습니다' });
               continue;
             }
             const payload: TgCallbackQuery = {
@@ -1392,6 +1407,14 @@ export class TelegramBot {
           // scoped per channel — a private chat's chatId is the same user
           // id across every bot, so without this two bots' DMs merge.
           incoming.botId = this.botId;
+          if (this.onForumText) {
+            const raw = u.message;
+            if (raw?.chat.type === 'supergroup' && raw.is_topic_message && !raw.sender_chat &&
+                !raw.from?.is_bot && typeof raw.text === 'string' && this.isOwnerAllowed(incoming.userId)) {
+              try { this.onForumText(incoming); } catch { this.log('forum message handling failed'); }
+            }
+            continue;
+          }
           if (!this.isOwnerAllowed(incoming.userId)) {
             await this.refuseMessage(incoming);
             continue;
@@ -1454,9 +1477,10 @@ export class TelegramBot {
             }
           }
           if (conflictCount === 1 || conflictCount % 10 === 0) {
+            const webhook = await this.webhookLocation();
             this.log(
-              `telegram: 409 Conflict (another poller active) — ` +
-              `backoff ${conflictBackoffMs}ms, attempt #${conflictCount}`,
+              `telegram: 409 Conflict — backoff ${conflictBackoffMs}ms, attempt #${conflictCount}, ` +
+              `webhook=${webhook}, pollerKey=${telegramPollerKey(this.token)} (search telegram.poll-lock logs across hosts)`,
             );
           }
           if (!this.running) break;
@@ -2556,7 +2580,9 @@ interface RawUpdate {
   message?: {
     message_id: number;
     date?: number;
-    from?: { id: number; first_name?: string; username?: string };
+    from?: { id: number; first_name?: string; username?: string; is_bot?: boolean };
+    sender_chat?: { id: number };
+    is_topic_message?: boolean;
     chat: { id: number; type: 'private' | 'group' | 'supergroup' | 'channel' };
     text?: string;
     caption?: string;

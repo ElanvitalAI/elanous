@@ -13,6 +13,7 @@ export interface RenderedPage {
   readonly window: JSDOM['window'];
   readonly requests: Array<{ path: string; method: string; body?: unknown }>;
   readonly act: (fn: () => Promise<void> | void) => Promise<void>;
+  readonly update?: (props: Record<string, unknown>) => Promise<void>;
   readonly settle: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
@@ -20,14 +21,20 @@ export interface RenderedPage {
 export async function renderPwa(
   modulePath: string,
   exportName: string,
-  answer: (path: string, method: string, body: unknown) => unknown,
+  answer: (path: string, method: string, body: unknown, signal?: AbortSignal | null) => unknown,
   props: Record<string, unknown> = {},
-  opts: { readonly url?: string; readonly userAgent?: string } = {},
+  opts: { readonly url?: string; readonly userAgent?: string; readonly sessionId?: string; readonly pretendToBeVisual?: boolean } = {},
 ): Promise<RenderedPage> {
   const component = (await import(modulePath))[exportName];
   const providerModule = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';
   const { DaemonContext } = await import(providerModule);
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: opts.url ?? 'http://device/app/overview/' });
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: opts.url ?? 'http://device/app/overview/', pretendToBeVisual: opts.pretendToBeVisual ?? false });
+  if (!dom.window.HTMLElement.prototype.scrollTo) {
+    dom.window.HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
+      const top = typeof options === 'number' ? y : options?.top;
+      if (top !== undefined) this.scrollTop = top;
+    };
+  }
   if (opts.userAgent) Object.defineProperty(dom.window.navigator, 'userAgent', { value: opts.userAgent, configurable: true });
   dom.window.localStorage.setItem('elanous.pwa.debug.forward', 'off');
   const oldWindow = globalThis.window;
@@ -40,27 +47,30 @@ export async function renderPwa(
   const { createElement, act } = requirePwa('react') as ReactLike;
   const { createRoot } = requirePwa('react-dom/client') as ReactDomClientLike;
   const requests: RenderedPage['requests'] = [];
+  const fetchJson = async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    requests.push({ path, method, ...(body !== undefined ? { body } : {}) });
+    const value = answer(path, method, body, init?.signal);
+    if (value instanceof Error) throw value;
+    return value;
+  };
   const client = {
-    fetchJson: async (path: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET';
-      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-      requests.push({ path, method, ...(body !== undefined ? { body } : {}) });
-      const value = answer(path, method, body);
-      if (value instanceof Error) throw value;
-      return value;
-    },
+    fetchJson,
+    fetchResponse: async (path: string, init?: RequestInit) => Response.json(await fetchJson(path, init)),
   };
   const root = createRoot(dom.window.document.getElementById('root')!);
   const wrappedAct = async (fn: () => Promise<void> | void) => { await act(async () => { await fn(); }); };
   const settle = async () => { for (let i = 0; i < 3; i++) await wrappedAct(() => new Promise((r) => setTimeout(r, 0))); };
-  await wrappedAct(() => {
-    root.render(createElement(DaemonContext.Provider, {
-      value: { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: '', setSessionId: () => {} } as never,
-    }, createElement(component, props)));
-  });
-  await settle();
+  const update = async (next: Record<string, unknown>) => {
+    await wrappedAct(() => root.render(createElement(DaemonContext.Provider, {
+      value: { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: opts.sessionId ?? '', setSessionId: () => {} } as never,
+    }, createElement(component, next))));
+    await settle();
+  };
+  await update(props);
   return {
-    doc: dom.window.document, window: dom.window, requests, act: wrappedAct, settle,
+    doc: dom.window.document, window: dom.window, requests, act: wrappedAct, update, settle,
     close: async () => {
       await wrappedAct(() => root.unmount());
       Object.assign(globalThis, { window: oldWindow, document: oldDocument, IS_REACT_ACT_ENVIRONMENT: false });

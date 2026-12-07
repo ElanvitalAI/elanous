@@ -20,6 +20,16 @@ async function guardianPlan(): Promise<{ db: Database; plan: GuardianPlan }> {
 
 export function registerGuardianCommands(program: Command): void {
   const guardian = program.command('guardian').description('크론 수호자 그림자 관측(기존 크론·알림 무변경)');
+  guardian.command('maint-window').description('Manage the Guardian maintenance rotation')
+    .command('apply').description('Enable the two-hour maintenance rotation')
+    .requiredOption('--duration <duration>', 'Window duration (2h)')
+    .action(async ({ duration }: { duration: string }) => {
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      const { applyMaintWindowLive } = await import('../kit/maint-window/live.js');
+      const receipt = applyMaintWindowLive(effectiveInstanceRoot(), duration);
+      await writeStdoutJson(JSON.stringify(receipt) + '\n');
+      if (receipt.status === 'apply-failed') process.exitCode = 1;
+    });
   guardian.command('doctor-shadow')
     .description('기록된 admit-starved 진료 요청을 재평가 처방으로 기록(집행 없음)')
     .requiredOption('--run <runId>', '진료 요청이 기록된 런')

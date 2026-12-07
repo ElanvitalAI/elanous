@@ -1,0 +1,34 @@
+# A member reads through its assigned space inbox. Capture the failure in an
+# autopsy before spending the single retry on that same space.
+graph_id: browser-swarm-member
+version: 1
+entry_node: read
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: read
+    kind: agent
+    recipe: 'handler:browser-swarm-read'
+    max_visits: 1
+    input: { attempt: 1 }
+  - node_id: autopsy
+    kind: subgraph
+    call: autopsy@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input:
+      context: { death: '$read.result.death' }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: retry
+    kind: agent
+    recipe: 'handler:browser-swarm-read'
+    max_visits: 1
+    input: { attempt: 2 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: read, on: outcome, map: { done: done, failed: autopsy, fail: autopsy } }
+  - from: autopsy
+    on: outcome
+    map: { recover: retry, re-author: failed, split: failed, land-repair: failed, needs-human: failed, no-action: failed }
+  - { from: retry, on: outcome, map: { done: done, failed: failed, fail: failed } }

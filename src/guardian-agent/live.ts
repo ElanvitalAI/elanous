@@ -20,7 +20,8 @@ export const ROUTE_FRESH_MS = 15 * 60_000;
 export function readRoute(stateRoot: string = effectiveInstanceRoot(), nowMs = Date.now()): string | null {
   try {
     const r = JSON.parse(readFileSync(routePath(stateRoot), 'utf8')) as { host?: string | null; at?: string };
-    return r.host && r.at && nowMs - Date.parse(r.at) <= ROUTE_FRESH_MS ? r.host : null;
+    if (!r.host || !r.at || !(nowMs - Date.parse(r.at) <= ROUTE_FRESH_MS)) return null;
+    return resourceFacts().hosts.some(f => f.host === r.host && f.health === 'reserved') ? null : r.host;
   } catch { return null; }
 }
 
@@ -33,7 +34,9 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const me = hostname().split('.')[0]!.toLowerCase();
   // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
   const facts = resourceFacts().hosts;
-  const probes: HostProbe[] = pulseProbes ? [...pulseProbes] : pulseProbeHosts(facts).map(h => probeHost(h));
+  const reserved = new Set(facts.filter(f => f.health === 'reserved').map(f => f.host));
+  const probes = (pulseProbes ?? pulseProbeHosts(facts).map(h => probeHost(h)))
+    .map(probe => reserved.has(probe.host) ? { ...probe, reserved: true } : probe);
   const procs = new Map<string, readonly Proc[] | null>();
   const registry = new Map<string, readonly Registration[]>();
   const sweep = reachableForSweep(sanitizeHosts(facts), probes);

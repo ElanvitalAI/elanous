@@ -30,8 +30,6 @@ export const DEMOTED_AGENT_OWNER_SEATS: Readonly<Record<string, string>> = {
   'FED-ANALYST': 'GUARDIAN',
   'RUN-SUPERVISOR': 'RUN-DOCTOR',
   AUTOPSY: 'RUN-DOCTOR',
-  'SUPERVISOR-AUDITOR': 'JUDGE-BUTLER',
-  AUD: 'JUDGE-BUTLER', // AUD-SUP-REPRESENTATIVE (11-30): the auditor's voice now — still a body, so its owner answers its mail
   'LAND-STEWARD': 'TRAIN-MANAGER', // TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): the land steward lives on as the train manager's land body
 };
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { emitNodeResult } from './node-verdict.js';
@@ -13,6 +13,7 @@ import { policyNextReleaseVersion, releaseLineTransitions } from '../../src/rele
 import { nextReleaseAfter } from '../../src/release-loop/release-next.js';
 import { baseVersion, isReleaseVersion, isStableVersion, prereleaseKind } from './release-version.js';
 import { cutReleaseBranch } from './cut-branch.js';
+import { fileQueueStore } from '../../src/land-graph/train/queue.js';
 import { runCutGateImagePrebuild, prebuildFailureLine, type CutGateImagePrebuildOutcome } from './gate-image-pin.js';
 import { awaitTrafficPrep, TrafficPrepHoldError, type TrafficPrepHold, type TrafficPrepHoldDeps } from './traffic-prep.js';
 
@@ -26,6 +27,8 @@ type Kind = 'release' | 'dev-bump';
 type Output = { outcome: 'ok' | 'error'; kind: Kind | null; version: string | null; commit: string | null; pr: number | null; files?: string[]; worktree?: string; error?: string;
   /** RELEASE-BRANCH: the release branch the cut lives on and the main commit it was cut from. */
   branch?: string; base?: string; existing?: boolean; skipped?: string;
+  /** RELEASE-DEV-BUMP-AFTER-TAG: the land-train queue file the dev-bump PR was put on (p0) when it could not land in place. */
+  queued?: string;
   artifactOwner?: { runId: string; attempt: number }; gateImagePrebuild?: CutGateImagePrebuildOutcome;
   /** RELEASE-TRAFFIC-PREP-T1H: the exhausted cut-entry hold (code TRAFFIC_NOT_PREPPED + detail reason). */
   hold?: TrafficPrepHold };
@@ -71,6 +74,14 @@ function previousPublishedLine(version: string, current: string): string | null 
   const previous = `${priorMajor}.${priorMinor}.${priorPatch}`;
   const policyTransition = releaseLineTransitions().some((item) => item.published === previous && item.next === baseVersion(version));
   return nextPatch || nextMinor || nextMajor || policyTransition ? previous : null;
+}
+
+/** main carries `<X>-dev.N` with X older than the released version (a stranded dev bump of an earlier release). */
+export function olderDevLine(current: string, releaseVersion: string): boolean {
+  const carried = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-dev\.(?:0|[1-9]\d*)$/.exec(current);
+  const released = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(baseVersion(releaseVersion));
+  if (!carried || !released) return false;
+  return compareVersionParts(carried[1]!.split('.').map(BigInt), released[0].split('.').map(BigInt)) < 0;
 }
 
 function compareVersionParts(left: readonly bigint[], right: readonly bigint[]): number {
@@ -448,6 +459,51 @@ export function cutReleaseBranchForRun(repo: string, version: string, deps: Bran
   }
 }
 
+/** The land-train lane queue the dev bump falls back to: RELEASE_DEV_BUMP_QUEUE, else the production root's hq-lane queue (the
+ *  test harness root under VERSION_NODE_TEST_ROOT). Absent file = no train in this universe → no fallback. */
+export function devBumpQueuePath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.RELEASE_DEV_BUMP_QUEUE?.trim()) return env.RELEASE_DEV_BUMP_QUEUE.trim();
+  const root = env.VERSION_NODE_TEST_ROOT?.trim() || prodInstanceRoot();
+  return join(root, 'land-graph', 'train', 'hq-lane.queue');
+}
+
+/**
+ * RELEASE-DEV-BUMP-AFTER-TAG: put the dev-bump PR on the land-train queue head as `<PR>|p0 …`. No PR yet (the hold stage failed
+ * before opening one) → push the bump branch and open a ready PR first. Returns null (caller throws the stage failure) when the
+ * queue file is absent or the PR cannot be opened.
+ */
+function queueDevBumpOnTrain(worktree: string, title: string, target: string, pr: string | null, why: string): { pr: number; queue: string } | null {
+  const queue = devBumpQueuePath();
+  if (!existsSync(queue)) return null;
+  const sh = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: worktree, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  let number = pr;
+  if (!number) {
+    const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']).stdout?.trim() ?? '';
+    if (!branch || branch === 'HEAD') return null;
+    const push = sh('bun', ['bin/elanous.mjs', 'git', 'push', '-u', 'origin', `HEAD:refs/heads/${branch}`]);
+    if (push.status !== 0) return null;
+    const created = sh('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', title,
+      '--body', `Set package.json version to ${target}.\n\nQueued on the land train (p0) by the release graph: ${why.slice(0, 400)}`]);
+    number = /\/pull\/(\d+)\b/.exec(`${created.stdout ?? ''}`)?.[1] ?? null;
+    if (created.status !== 0 || !number) return null;
+  } else {
+    sh('bun', ['bin/elanous.mjs', 'gh', 'pr', 'ready', number]);
+  }
+  const line = { pr: Number(number), note: `p0 · release dev-bump ${target}` };
+  try {
+    // The train's queue writers share its flock; a host without flock (a test host) prepends with an atomic rename instead.
+    if (spawnSync('flock', ['-V'], { encoding: 'utf8' }).error) {
+      const tmp = `${queue}.devbump-${process.pid}`;
+      writeFileSync(tmp, `${line.pr}|${line.note}\n${readFileSync(queue, 'utf8')}`);
+      renameSync(tmp, queue);
+    } else fileQueueStore(queue).requeue([line]);
+  } catch (error) {
+    debug.log('release-loop.version-dev-bump', 'queue-failed', { target, pr: number, queue, error: String(error) });
+    return null;
+  }
+  return { pr: Number(number), queue };
+}
+
 function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string, cutCommit?: string, forceFreeze = false, branchCut = false, devTarget?: string, runId?: string, branchCutBaseCommit?: string): Output {
   if (kind === 'release' && branchCut && cutCommit === undefined) return cutReleaseBranchForRun(repo, releaseVersion, { forceFreeze, runId, ...(branchCutBaseCommit ? { baseCommit: branchCutBaseCommit } : {}) });
   if (kind === 'dev-bump' && prereleaseKind(releaseVersion) !== null) {
@@ -503,7 +559,12 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
     }
   }
   const devOfRelease = new RegExp(`^${releaseVersion.replaceAll('.', '\\.')}\\-dev\\.(0|[1-9][0-9]*)$`);
-  if (kind === 'release' || branchCut ? !devOfRelease.test(current) && !(kind === 'dev-bump' && current === releaseVersion) : current !== source && !(kind === 'dev-bump' && devOfRelease.test(current))) {
+  // RELEASE-DEV-BUMP-AFTER-TAG (대표 12-07 07:5x · third miss in a row): a stranded earlier dev bump left main on an OLDER -dev line
+  // (0.4.7 cut at 04:03 while main still read 0.4.6-dev.0) — refusing here made each miss cause the next one. The release is
+  // tagged, so main moves straight forward to the target; an older STABLE main or a newer line is still refused/kept below.
+  const staleDevLine = kind === 'dev-bump' && olderDevLine(current, releaseVersion);
+  if (staleDevLine) debug.log('release-loop.version-dev-bump', 'stale-dev-line', { version: releaseVersion, mainVersion: current, target });
+  if (!staleDevLine && (kind === 'release' || branchCut ? !devOfRelease.test(current) && !(kind === 'dev-bump' && current === releaseVersion) : current !== source && !(kind === 'dev-bump' && devOfRelease.test(current)))) {
     // OP 11-26: main may still read <v>-dev.N when no stable bump landed on main (0.3.36 dev-bump failure); <v> or <v>-dev.N both bump to <v+1>-dev.0.
     throw new Error(`origin/main version ${current} is not ${source} (target ${target})`);
   }
@@ -570,6 +631,15 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
       `${stage} failed (rc=${result.status ?? 'unknown'}${reason ? `; ${reason}` : ''}; stderr tail «${commandTail(result.stderr)}»; output tail «${commandTail(result.stdout)}»)`,
     );
     let land: SpawnSyncReturns<string>;
+    let devBumpPr: string | null = null;
+    // RELEASE-DEV-BUMP-AFTER-TAG: a dev bump that cannot land here (a red land check · a refused merge) is never dropped — the
+    // PR goes onto the land train queue head as p0 and the step passes with `queued`; the train lands it (0.4.6 lost its bump here).
+    const finishQueued = (queued: { pr: number; queue: string }): Output => {
+      debug.log('release-loop.version-dev-bump', 'queued-on-train', { version: releaseVersion, target, pr: queued.pr, queue: queued.queue });
+      git(repo, 'worktree', 'remove', '--force', worktree);
+      rmSync(temp, { recursive: true, force: true });
+      return { outcome: 'ok', kind, version: target, commit: null, pr: queued.pr, files, queued: queued.queue };
+    };
     if (kind === 'dev-bump') {
       // Create/update as draft, explicitly make it ready, then land that exact head. The train's pinned path
       // refuses a draft PR, so never let a draft creation flow fall through to an unpinned squash attempt.
@@ -580,9 +650,13 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
       const heldText = `${held.stdout ?? ''}\n${held.stderr ?? ''}`;
       const prMatch = /✓ upsert-ready:\s+https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/(\d+)\b/.exec(heldText);
       if (held.status !== 0 || held.error || !heldText.includes('✓ hold:') || !prMatch) {
-        throw stageFailure('dev-bump pr land --hold', held, !prMatch ? 'PR number/hold marker missing' : undefined);
+        const failure = stageFailure('dev-bump pr land --hold', held, !prMatch ? 'PR number/hold marker missing' : undefined);
+        const queued = queueDevBumpOnTrain(worktree, title, target, prMatch?.[1] ?? null, failure.message);
+        if (queued) return finishQueued(queued);
+        throw failure;
       }
       const pr = prMatch[1]!;
+      devBumpPr = pr;
       const headResult = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
       const head = headResult.stdout?.trim() ?? '';
       if (headResult.status !== 0 || headResult.error || !/^[a-f0-9]{40}$/i.test(head)) {
@@ -591,7 +665,12 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
       const ready = spawnSync('bun', ['bin/elanous.mjs', 'gh', 'pr', 'ready', pr], {
         cwd: worktree, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
       });
-      if (ready.status !== 0 || ready.error) throw stageFailure(`dev-bump gh pr ready #${pr}`, ready);
+      if (ready.status !== 0 || ready.error) {
+        const failure = stageFailure(`dev-bump gh pr ready #${pr}`, ready);
+        const queued = queueDevBumpOnTrain(worktree, title, target, pr, failure.message);
+        if (queued) return finishQueued(queued);
+        throw failure;
+      }
       land = spawnSync('bun', ['bin/elanous.mjs', 'pr', 'land', '--pr', pr, '--expected-head', head,
         '--commit-message', title, '--title', title, '--body', `Set package.json version to ${target}.`,
         ...(forceFreeze ? ['--force-freeze', `release run version bump ${target}`] : [])], {
@@ -606,7 +685,10 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
     const transcript = `${land.stdout ?? ''}\n${land.stderr ?? ''}`;
     if (land.status !== 0 || land.error || !transcript.includes('✓ merge:')) {
       const stage = kind === 'dev-bump' ? 'dev-bump pinned pr land' : 'pr land';
-      throw stageFailure(stage, land, `merge marker ${transcript.includes('✓ merge:') ? 'present' : 'missing'}`);
+      const failure = stageFailure(stage, land, `merge marker ${transcript.includes('✓ merge:') ? 'present' : 'missing'}`);
+      const queued = kind === 'dev-bump' ? queueDevBumpOnTrain(worktree, title, target, devBumpPr, failure.message) : null;
+      if (queued) return finishQueued(queued);
+      throw failure;
     }
     const mergeLine = transcript.split('\n').find((line) => line.includes('✓ merge:')) ?? '';
     const pr = /(?:#|\/pull\/)(\d+)\b/.exec(mergeLine);

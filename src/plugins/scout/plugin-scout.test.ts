@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -136,4 +136,32 @@ describe('HAND-PLUGIN-SCOUT', () => {
     expect(saved.coverageMet).toBe(true);
     expect(saved.autoInstallReceipts.length).toBe(3);
   });
+});
+
+test('scheduled CLI writes the state-root report and emits one outcome line', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plugin-scout-cli-'));
+  dirs.push(root);
+  const context = join(root, 'context.json');
+  const dir = join(root, 'plugin-scout');
+  const latest = join(dir, 'latest.json');
+  writeFileSync(context, JSON.stringify({ input: { vars: { stateRoot: root } } }));
+  const run = () => {
+    const proc = Bun.spawnSync([process.execPath, join(import.meta.dir, 'plugin-scout.ts')], {
+      env: { ...process.env, ELANOUS_GRAPH_CONTEXT: context },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(proc.exitCode).toBe(0);
+    const lines = proc.stdout.toString().trim().split('\n');
+    expect(lines).toHaveLength(1);
+    return JSON.parse(lines[0]!);
+  };
+  expect(run()).toMatchObject({ outcome: 'fail', reason: 'candidate feed missing' });
+  expect(JSON.parse(readFileSync(latest, 'utf8')).coverageMet).toBe(false);
+  const policy = loadPluginScoutPolicy(defaultPluginScoutPolicyPath(REPO));
+  const candidates = policy.supportedClis.flatMap(cli =>
+    Array.from({ length: policy.minCandidatesPerCli }, (_, i) => makeCandidate({ id: `${cli}-${i}`, cli })));
+  writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ candidates }));
+  expect(run()).toMatchObject({ outcome: 'ok' });
+  expect(JSON.parse(readFileSync(latest, 'utf8')).coverageMet).toBe(true);
 });

@@ -88,7 +88,7 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
     // Mid-flight check: guardian and situation board both see 1 inflight/running, 0 waiting.
     const reviewWidth = 3;
     const midProj = projectReviewLedger(store.read().rows);
-    expect(readGuardianReviewActivity(midProj, T0 - ONE_MINUTE, T0 + 3 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 1, done: 0, overload: 0 });
+    expect(readGuardianReviewActivity(midProj, T0 - ONE_MINUTE, T0 + 3 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 1, done: 0, overload: 0, waitMinutes: [] });
     const midQueue = readReviewQueueSummary(midProj, { nowMs: T0 + 3 * ONE_MINUTE, cap: reviewWidth });
     expect([midQueue.waiting, midQueue.running, midQueue.done, midQueue.cleared, midQueue.blocked, midQueue.cap]).toEqual([0, 1, 0, 0, 0, 3]);
 
@@ -120,7 +120,7 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
     });
 
     // Reader 3: Guardian stage-slots.
-    expect(readGuardianReviewActivity(proj, T0 - ONE_MINUTE, T0 + 8 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 1, overload: 0 });
+    expect(readGuardianReviewActivity(proj, T0 - ONE_MINUTE, T0 + 8 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 1, overload: 0, waitMinutes: [] });
 
     // Reader 4: Situation board (SITUATION-REVIEW-QUEUE).
     const queue = readReviewQueueSummary(proj, { nowMs: T0 + 8 * ONE_MINUTE, cap: reviewWidth });
@@ -142,15 +142,13 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
   test('direct self review door enforces ReviewSlotLedger (acquires, blocks cap-full, releases) and writes ONE ledger', async () => {
     const root = tempDir('review-door-slot-');
     const slotRoot = join(root, 'review-acp-slots');
-    const capFile = join(root, 'cap.txt');
-    writeFileSync(capFile, '1\n', 'utf8');
     const resultsDir = join(root, 'review-results');
     const policy = loadReviewStagePolicy().policy!;
     const store = fileReviewLedgerStore(root);
     const io: ReviewIo = { store, policy, resultsDir, pidAlive: () => true };
 
     let clockMs = T0;
-    const slotLedger = new ReviewSlotLedger({ root: slotRoot, capFile, now: () => clockMs, host: 'sim-host', pid: 5001, pidAlive: () => true });
+    const slotLedger = new ReviewSlotLedger({ root: slotRoot, capOverride: () => 1, now: () => clockMs, host: 'sim-host', pid: 5001, pidAlive: () => true }); // 출처: #43694 single-slot contention fixture
     let sawSlotOccupied = false;
 
     const r = await runSelfReviewThroughDoor(io, slotLedger, {
@@ -241,7 +239,7 @@ describe('REVIEW-STAGE-ONE-LEDGER required failure paths', () => {
     // Mid-review crash: PID 9001 dies → guardian & situation board immediately see it as waiting (0 inflight).
     alivePids.delete(9001);
     const crashedProj = projectReviewLedger(store.read().rows);
-    expect(readGuardianReviewActivity(crashedProj, T0 - ONE_MINUTE, T0 + 3 * ONE_MINUTE, { pidAlive: (p) => alivePids.has(p) })).toEqual({ waiting: 1, inflight: 0, done: 0, overload: 0 });
+    expect(readGuardianReviewActivity(crashedProj, T0 - ONE_MINUTE, T0 + 3 * ONE_MINUTE, { pidAlive: (p) => alivePids.has(p) })).toEqual({ waiting: 1, inflight: 0, done: 0, overload: 0, waitMinutes: [3] });
     expect(readReviewQueueSummary(crashedProj, { nowMs: T0 + 3 * ONE_MINUTE, pidAlive: (p) => alivePids.has(p) }).waiting).toBe(1);
 
     // Restarted review loop re-assigns with new PID 9002 and finishes.
@@ -257,7 +255,7 @@ describe('REVIEW-STAGE-ONE-LEDGER required failure paths', () => {
     expect(readLandReview(doneProj, 901, H1)).toEqual({ verdict: 'pass', securityFindings: [] });
     expect(readJudgeReview(doneProj, 901, H1)?.reviewer).toBe('claude-acp');
     expect(readJudgeReview(doneProj, 901, H1)?.attempt).toBe(2);
-    expect(readGuardianReviewActivity(doneProj, T0 - ONE_MINUTE, T0 + 7 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 1, overload: 0 });
+    expect(readGuardianReviewActivity(doneProj, T0 - ONE_MINUTE, T0 + 7 * ONE_MINUTE)).toEqual({ waiting: 0, inflight: 0, done: 1, overload: 0, waitMinutes: [] });
     expect(readReviewQueueSummary(doneProj, { nowMs: T0 + 7 * ONE_MINUTE })).toEqual({ waiting: 0, running: 0, done: 1, cleared: 1, blocked: 0, cap: null });
   });
 });

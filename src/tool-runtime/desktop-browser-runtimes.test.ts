@@ -54,6 +54,21 @@ describe('desktop_browser_* tools', () => {
     expect(seen[1]).toBe('http://127.0.0.1:45123/v1/browser/state Bearer first {}');
   });
 
+  test('routes spaces by verified member identity and ignores a supplied member override', async () => {
+    const dir = home(true);
+    const seen: unknown[] = [];
+    setDesktopBrowserDeps({ home: () => dir, fetchImpl: async (_url, init) => {
+      seen.push(JSON.parse(String(init.body)));
+      return new Response('{"ok":true}');
+    } });
+    await rt('desktop_browser_state').run({ spaceMember: 'Review' }, { surface: 'mcp', verifiedOwner: { id: 'Research' } });
+    await rt('desktop_browser_state').run({ spaceMember: 'Research' }, { surface: 'mcp', verifiedOwner: { id: 'Review' } });
+    expect(seen).toEqual([
+      { spaceMember: 'Research', cursorMember: 'Research' },
+      { spaceMember: 'Review', cursorMember: 'Review' },
+    ]);
+  });
+
   test('fourteen tools, each with an MCP catalog row', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
@@ -81,6 +96,7 @@ describe('desktop_browser_* tools', () => {
     const seen: Array<{ url: string; auth: string; body: string }> = [];
     setDesktopBrowserDeps({
       home: () => home(true),
+      paneId: () => undefined,
       fetchImpl: (async (url: string, init: RequestInit) => {
         seen.push({ url, auth: String((init.headers as Record<string, string>).authorization), body: String(init.body) });
         return new Response(JSON.stringify({ ok: true, clicked: '#buy', x: 10, y: 20, url: 'https://shop.test/', title: 'Shop' }));
@@ -89,6 +105,16 @@ describe('desktop_browser_* tools', () => {
     const out = await rt('desktop_browser_click').run({ selector: '#buy' }, { surface: 'mcp' }) as Record<string, unknown>;
     expect(seen).toEqual([{ url: 'http://127.0.0.1:45123/v1/browser/click', auth: 'Bearer tok-xyz', body: '{"selector":"#buy"}' }]);
     expect(out.output).toBe('clicked #buy · https://shop.test/ «Shop»');
+  });
+
+  test('DESKTOP-BROWSER-AS-CELL: an agent in a desktop pane names its pane as the driver (other pane ids do not)', async () => {
+    const bodies: string[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => { bodies.push(String(init.body)); return new Response(JSON.stringify({ ok: true, clicked: '#a' })); }) as unknown as typeof fetch;
+    setDesktopBrowserDeps({ home: () => home(true), paneId: () => 'split-k3x9', fetchImpl });
+    await rt('desktop_browser_click').run({ selector: '#a' }, { surface: 'mcp' });
+    setDesktopBrowserDeps({ home: () => home(true), paneId: () => 'p0c1be299', fetchImpl });
+    await rt('desktop_browser_click').run({ selector: '#a' }, { surface: 'mcp' });
+    expect(bodies).toEqual(['{"selector":"#a","driverPane":"split-k3x9"}', '{"selector":"#a"}']);
   });
 
   test('a screenshot is saved to a file and returned as an image result', async () => {

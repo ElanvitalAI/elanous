@@ -84,7 +84,10 @@ runtimes:
     # --account <a> other than default → CLAUDE_CONFIG_DIR = HOME/<named> (llm/accounts.yaml claude.home_rule shape).
     homes: { default: .claude, named: '.claude-{account}' }
   agy:
-    bin: /opt/homebrew/bin/agy
+    # No path here: the binary is picked on the host by the one agy resolver (AGY-BIN-GATEKEEPER · #43184) — body-login.yaml
+    # bodies.agy.bin_candidates in order (vendor build first) · a candidate whose `--version` does not answer within
+    # bin_launch_timeout_ms is Gatekeeper-held and skipped. AGY-TAB-BIN-RESOLVER: the brew copy fixed here stalled tabs at _dyld_start.
+    bin_from: body-login
     model: gemini-4-hydrogen-high   # 대표 12-02 09:4x NEON-TO-HYDROGEN
     args: [--dangerously-skip-permissions, --effort, high]
     gui_session: true               # agy drives a GUI app — the host must have a logged-in GUI session

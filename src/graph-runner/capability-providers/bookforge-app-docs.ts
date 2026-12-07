@@ -135,3 +135,73 @@ async function runBookforgeAppDocs(pluginRoot: string, context: InProcessHandler
     sourceSha256: result.sourceSha256, visualReviewRequired: true },
     evidence: { projectPath: result.projectPath, sourceSha256: result.sourceSha256, exit: run.status } };
 }
+
+const PDF_CONTRACT = 'bookforge.pdf@1';
+const manuscriptRenderer = resolve(import.meta.dir, '../../../skills/bookforge/render_manuscript.py');
+
+export type BookforgePdfResult = {
+  ok: boolean;
+  pdf: string | null;
+  pages: number;
+  qc_pass: boolean;
+  gate_report: string | null;
+  book_dir: string | null;
+  why?: string;
+};
+
+export function bookforgePdfFailure(why: string, bookDir: string | null): BookforgePdfResult {
+  return { ok: false, pdf: null, pages: 0, qc_pass: false, gate_report: null, book_dir: bookDir, why };
+}
+
+export function bookforgePdfResult(value: unknown): BookforgePdfResult | undefined {
+  const row = record(value);
+  if (!row) return;
+  const { ok, pdf, pages, qc_pass, gate_report, book_dir, why } = row;
+  const pathOrNull = (path: unknown): path is string | null => path === null || typeof path === 'string' && isAbsolute(path);
+  if (typeof ok !== 'boolean' || typeof qc_pass !== 'boolean'
+    || typeof pages !== 'number' || !Number.isSafeInteger(pages) || pages < 0
+    || !pathOrNull(pdf) || !pathOrNull(gate_report) || !pathOrNull(book_dir)
+    || (ok ? (!pdf || pages === 0 || !qc_pass || !book_dir || !gate_report) : (pdf !== null || pages !== 0))
+    || (why !== undefined && typeof why !== 'string')) return;
+  return { ok, pdf, pages, qc_pass, gate_report, book_dir, ...(why === undefined ? {} : { why }) };
+}
+
+function rendererJson(stdout: string): unknown {
+  try { return JSON.parse(stdout); } catch { return undefined; }
+}
+
+export async function probeBookforgePdf(): Promise<string | null> {
+  const run = await runBoundedBookforgeProcess('python3', ['-c', PYTHON_310, manuscriptRenderer, '--probe'], undefined, 30_000);
+  const result = record(rendererJson(run.stdout));
+  if (!run.error && run.status === 0 && result?.ok === true) return null;
+  return typeof result?.why === 'string' ? result.why
+    : run.error?.message ?? (run.stderr.trim() || 'Bookforge dependency check failed');
+}
+
+export function createBookforgePdfRegistry(pluginRoot: string): GraphCapabilityRegistry {
+  if (!isAbsolute(pluginRoot)) throw new Error('bookforge plugin root must be absolute');
+  const registry = registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), {
+    id: PDF_CONTRACT, input: { type: 'object' }, output: { type: 'object' },
+  });
+  return registerGraphCapabilityProviderDeclaration(registry, {
+    id: 'bookforge-pdf', provides: [PDF_CONTRACT], tier: 'free',
+    async invoke(context) {
+      const input = record(context.graphInput);
+      const bookDir = typeof input?.outDir === 'string' && isAbsolute(input.outDir) ? resolve(input.outDir, 'book') : null;
+      if (context.requires !== PDF_CONTRACT || !input) {
+        const why = 'Bookforge graph input missing';
+        return { ok: true, outcome: 'failed', result: bookforgePdfFailure(why, bookDir), error: why };
+      }
+      // The dashboard graph route adds its execution context to tool arguments.
+      const { context: _routeContext, ...request } = input;
+      const run = await runBoundedBookforgeProcess('python3',
+        ['-c', PYTHON_310, manuscriptRenderer, '--input', JSON.stringify(request)], context.signal, 18 * 60_000);
+      const parsed = bookforgePdfResult(rendererJson(run.stdout));
+      const result = !run.error && !run.aborted && parsed && (run.status === 0) === parsed.ok
+        ? parsed : bookforgePdfFailure(run.error?.message ?? 'Bookforge renderer returned no valid result', bookDir);
+      // A render or QC refusal is a delivered result. Transport failure would discard the payload.
+      return { ok: true, outcome: result.ok ? 'done' : 'failed', result,
+        ...(result.why === undefined ? {} : { error: result.why }), evidence: { exit: run.status, aborted: run.aborted } };
+    },
+  });
+}

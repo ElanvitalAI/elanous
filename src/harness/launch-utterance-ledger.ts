@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
-import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
 
 /** Product ledger of the raw first text a launch entrance received (say · hand · ask-file).
@@ -92,9 +92,10 @@ export function consumeHandLaunchId(sentence: string, env: NodeJS.ProcessEnv = p
 }
 
 /** Symlink policy over every component of `path`, parents included: a symlink owned by the system
- *  (uid 0 — e.g. macOS `/var` · `/tmp`) is an OS alias and allowed; any other symlink is refused, so a
- *  user-made link can never redirect one instance's ledger into another instance. */
-export function assertLedgerPathPolicy(path: string): void {
+ *  (uid 0 — e.g. macOS `/var` · `/tmp`) is an OS alias and allowed. The explicit state-root link
+ *  (`~/.elanous`) is also allowed; all other user-made links remain refused to prevent cross-instance redirection.
+ *  The second argument is injectable for isolated tests and defaults to this user's production state root. */
+export function assertLedgerPathPolicy(path: string, allowedStateRootLink: string = prodInstanceRoot()): void {
   if (!path.trim()) throw new Error('ledger path must not be empty');
   const absolute = resolve(path);
   let part = parse(absolute).root;
@@ -105,7 +106,7 @@ export function assertLedgerPathPolicy(path: string): void {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
-    if (stat.isSymbolicLink() && stat.uid !== 0) throw new Error(`ledger symlink refused: ${part}`);
+    if (stat.isSymbolicLink() && stat.uid !== 0 && part !== resolve(allowedStateRootLink)) throw new Error(`ledger symlink refused: ${part}`);
   }
 }
 

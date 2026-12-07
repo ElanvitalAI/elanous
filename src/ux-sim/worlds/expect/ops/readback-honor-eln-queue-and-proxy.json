@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/READBACK-HONOR-ELN-QUEUE-AND-PROXY": {
+      "expect": "green",
+      "greenSince": "2026-12-08 READBACK-HONOR-ELN-QUEUE-AND-PROXY",
+      "reason": "68 queue wakes acknowledged with zero incidents, legacy turn receipt accepted, stale ack refused, and unavailable ledger marked unmeasured"
+    }
+  }
+}

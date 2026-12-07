@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { CloudState, StartFailureRule } from './index.js';
+import { findCloudHost, type CloudHostSnapshot } from '../../fleet/cloud-host-inventory.js';
 
 export const VM_ORGANS_POLICY = resolve(import.meta.dir, '../../../graphs/policies/vm-organs.yaml');
 export interface VmOrgansFile { readonly startFailure: readonly StartFailureRule[]; readonly cloudEnv: Readonly<Record<string, readonly string[]>> }
@@ -51,13 +52,11 @@ function actuatorConst(seatState: string, name: string): string | null {
   try { return new RegExp(`^${name}=([^\\s#]+)`, 'mu').exec(readFileSync(actuator(seatState), 'utf8'))?.[1] ?? null; } catch { return null; }
 }
 
-/** The live cloud states of `hosts` — one list call per provider (aws per region) · bounded · credentials from eln secret by the
- *  names in vm-organs.yaml (values go only into the child env). null = no map (no actuator on this install). */
-export function liveCloudStates(seatState: string, hosts: readonly string[], timeoutMs: number): Map<string, CloudState> | null {
+/** Live cloud states: mapped hosts use the actuator lists; unmapped hosts use the provider census. */
+export function liveCloudStates(seatState: string, hosts: readonly string[], timeoutMs: number, census?: () => CloudHostSnapshot | null): Map<string, CloudState> | null {
   const script = actuator(seatState);
-  if (!existsSync(script)) return null;
-  const mapRun = spawnSync(script, ['map'], { encoding: 'utf8', timeout: 10_000 });
-  if (mapRun.status !== 0) return null;
+  const mapRun = existsSync(script) ? spawnSync(script, ['map'], { encoding: 'utf8', timeout: 10_000 }) : null;
+  if (mapRun?.status !== 0) return null;
   const map = parseCloudMap(String(mapRun.stdout ?? '')).filter(r => hosts.includes(r.host));
   const pol = readVmOrgans();
   const envFor = (prov: string): NodeJS.ProcessEnv | null => {
@@ -85,5 +84,39 @@ export function liveCloudStates(seatState: string, hosts: readonly string[], tim
       try { lists.gcp = r.status === 0 ? new Map((JSON.parse(String(r.stdout)) as Array<{ name?: string; status?: string }>).filter(x => x.name).map(x => [x.name!, x.status ?? ''] as const)) : null; } catch { lists.gcp = null; }
     }
   }
-  return cloudStatesFrom(map, lists, hosts);
+  const out = cloudStatesFrom(map, lists, hosts);
+  const unmapped = hosts.filter(host => !map.some(row => row.host === host));
+  if (unmapped.length) {
+    try {
+      let snapshot: CloudHostSnapshot | null;
+      if (census) snapshot = census();
+      else {
+        const aws = envFor('aws'); const gcp = envFor('gcp');
+        if (!aws || !gcp) return out;
+        const modulePath = resolve(import.meta.dir, '../../fleet/cloud-host-inventory.ts');
+        const code = `import { cloudHostInventory } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(await cloudHostInventory()));`;
+        const env = { ...gcp };
+        for (const name of pol?.cloudEnv.aws ?? []) env[name] = aws[name];
+        const result = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: timeoutMs, env });
+        snapshot = result.status === 0 ? JSON.parse(result.stdout) as CloudHostSnapshot : null;
+      }
+      let namePrefixes: readonly string[] = [];
+      try { namePrefixes = (require('../resource-facts/host-tags.js') as typeof import('../resource-facts/host-tags.js')).loadHostTagSchema().reconcile.namePrefixes; } catch { /* no schema → exact names only */ }
+      if (snapshot) for (const host of unmapped) {
+        if (!host.trim() || host !== host.trim()) continue;
+        // The cloud instance of a registry host is named <prefix><host> (host-registry.yaml reconcile.name_prefixes · «elanous-<host>»)
+        // or <host> itself: absent only when EVERY candidate name is not found · unmeasured / ambiguous = unknown (never absent).
+        const looks = [host, ...namePrefixes.map(p => `${p}${host}`)].map(n => findCloudHost(snapshot!, n));
+        const found = looks.find(l => l.status === 'measured') ?? (looks.every(l => l.status === 'not-found') ? looks[0]! : null);
+        if (!found) continue;
+        if (found.status === 'not-found') out.set(host, 'absent');
+        else if (found.status === 'measured') {
+          const row = { host, provider: found.host.provider, name: found.host.name, location: '' };
+          const state = cloudStatesFrom([row], { [row.provider]: new Map([[row.name, found.host.state]]) }, [host]).get(host);
+          if (state) out.set(host, state);
+        }
+      }
+    } catch { /* Census failures are unknown, never absent. */ }
+  }
+  return out;
 }

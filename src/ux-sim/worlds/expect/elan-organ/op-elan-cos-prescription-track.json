@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/OP-ELAN-COS-PRESCRIPTION-TRACK": {
+      "expect": "green",
+      "reason": "Two overdue observations hand the prescription to its deputy; the third sends exactly one OP card.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

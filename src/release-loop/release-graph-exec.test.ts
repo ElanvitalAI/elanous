@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { readVerifyDocsResult } from '../cli/release-cli.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import {
-  compareTable, configuredMode, createRehearsal, createRun, criticalPath, loadRun, markDone, noGoWith, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, stepsFor, tickRelease,
+  compareTable, configuredMode, createRehearsal, createRun, criticalPath, loadRun, markDone, noGoWith, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, skipStep, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
 
@@ -210,7 +210,7 @@ describe('plan', () => {
   });
 
   // RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 0.4.4 = Linux cloud HQ gcp1): hosts are config values, the OS picks the service manager.
-  test('pregate plan uses world fact hosts and rejects unavailable configured hosts', () => {
+  test('pregate plan uses an admitted preference or falls back to the first world fact host', () => {
     const files = { notesFile: '/h/notes.md', prepDir: '/h/prep' };
     const hostOptions = { ...OPTS, pregateHosts: ['msb1', 'gcp3'] };
     const gate = releaseSteps(V, CLOCK, files, hostOptions).find(s => s.id === 'pregate')!;
@@ -219,7 +219,10 @@ describe('plan', () => {
     const explicit = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: 'gcp3' }).find(s => s.id === 'pregate')!;
     expect(explicit.host).toBe('gcp3');
     expect(explicit.cmd).toContain('--host gcp3');
-    expect(() => releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: 'minim5' })).toThrow('host minim5 is absent from world fact hosts.pregate');
+    expect(explicit.pregateFallbackFrom).toBeUndefined();
+    const unavailable = 'sim-unavailable-gate';
+    const fallback = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: unavailable }).find(s => s.id === 'pregate')!;
+    expect(fallback).toMatchObject({ host: gate.host, cmd: gate.cmd, pregateFallbackFrom: unavailable });
     expect(() => releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHosts: [] })).toThrow('hosts.pregate has no available hosts');
   });
 
@@ -393,6 +396,22 @@ describe('live', () => {
     expect(started.filter(x => x === 'publish').length).toBe(1);
   });
 
+  test('RELEASE-DEV-BUMP-AFTER-TAG: a resume re-runs a not-done dev-bump (never marks it done) · a dev-bump skip needs its PR', async () => {
+    exits['dev-bump'] = 1;
+    await tickFor('live', 10 * 60);
+    expect(loadRun(root, V)!.hardStop?.step).toBe('dev-bump');
+    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'main precondition false; post-cut bump', now)).toThrow(/needs the PR/);
+    delete exits['dev-bump'];
+    // 0.4.5: a resume from an unrelated step used to mark the failed dev-bump done (markedDone) — the bump never landed.
+    const resumed = resumeFrom(root, V, 'traffic-restore', 'OP', now);
+    expect(resumed.steps['dev-bump']!.status).toBe('pending');
+    await tickFor('live', 4 * 60);
+    expect(loadRun(root, V)!.steps['dev-bump']!.status).toBe('done');
+    expect(started.filter(x => x === 'dev-bump').length).toBe(2);
+    // with the carrying PR named, a skip is still surgery-allowed
+    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'carried by #43600', now)).not.toThrow();
+  }, 30_000);
+
   test('security-4 marker written by a step stops the run at that step', async () => {
     security.add('roster');
     await tickFor('live', 10 * 60);
@@ -457,10 +476,10 @@ describe('live', () => {
     expect(readLedger(root, V).filter(r => r.kind === 'marked').map(r => r.step)).toEqual(['prepare', 'rehearsal', 'notes-public']);
   });
 
-  test('resume from rail: only rail and its descendants run', async () => {
+  test('resume from rail: only rail and its descendants run (⊕ the never-run dev-bump · RELEASE-DEV-BUMP-AFTER-TAG)', async () => {
     resumeFrom(root, V, 'rail', 'REL', now);
     await tickFor('live', 10 * 60);
-    expect([...started].sort()).toEqual(['els-restart', 'rail', 'update-all']);
+    expect([...started].sort()).toEqual(['dev-bump', 'els-restart', 'rail', 'update-all']);
   });
 
   test('mark refuses without --ref', () => {

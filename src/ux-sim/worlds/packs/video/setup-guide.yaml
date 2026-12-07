@@ -1,0 +1,5 @@
+schema: 1
+world: video
+scenarios:
+  - id: VIDEO-AUTOMATION-PIPELINE
+    module: src/ux-sim/sim-world/video/setup-guide.ts

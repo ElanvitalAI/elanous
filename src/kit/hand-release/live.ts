@@ -2,6 +2,7 @@
 // the completion hook (fed-state/work-event.ts onHandWorkEnded) and `eln work release <cell>`.
 // Every live dep touches only the hand's own things: its board claim (compare-and-swap), its seat folder's worktrees, processes
 // whose cwd is inside those worktrees (exact PID · never self or an ancestor), and mail addressed to it.
+import { closeCellBlock } from '../work-pull/block-close.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -208,7 +209,6 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
   const walk = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
   const isBoardVersion = (v: string): boolean => req<typeof import('../../release-loop/current-board.js')>('../../release-loop/current-board.js').isBoardVersion(v);
   const cb = req<typeof import('../../steward/space/cell-block.js')>('../../steward/space/cell-block.js');
-  const clock = req<typeof import('../../fed-state/block-clock.js')>('../../fed-state/block-clock.js');
   const bq = req<typeof import('../work-pull/block-question.js')>('../work-pull/block-question.js');
   const boards = opts.boards ?? releaseHeldBoards(version, working, walk.liveScheduledVersions(), isBoardVersion);
   const versionOfClaim = (vs: readonly string[], cell: string): string | undefined => {
@@ -300,29 +300,19 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
     // HAND-RELEASE-BLOCK-RESUME ② — the open block on the released cell (any board · cell-blocks.jsonl at the instance
     // root). A park row is the hand's own wait: never resumed, never removed.
     openBlock: (cell): HandBlockRow | undefined => {
-      const rows = cb.readCellBlockRows(cellBlockPath());
-      for (const row of clock.openBlocksAllBoards(rows)) {
-        // openBlocksAllBoards drops closed rows and has no park field. A wait-park is not this ledger's block row.
-        if (row.cell !== cell) continue;
-        const hit: HandBlockRow = {
-          version: row.version, cell: row.cell, by: row.by, on: row.on, at: row.at,
-          ...(row.reason ? { reason: row.reason } : {}),
-          ...(row.cause ? { cause: row.cause } : {}),
-          ...(row.dependsOn ? { dependsOn: row.dependsOn } : {}),
-          ...(row.decisionOwner ? { decisionOwner: row.decisionOwner } : {}),
-        };
-        return hit;
+      const rows = cb.readCellBlockRows(cellBlockPath()).filter((row) => row.cell === cell);
+      const board = versionOfClaim(boards, cell) ?? version;
+      for (const candidate of new Set([board, ...rows.map((row) => row.version)])) {
+        const block = cb.openBlocks(rows, candidate).get(cell);
+        if (block && !block.park) return block;
       }
       return undefined;
     },
-    // HAND-RELEASE-BLOCK-RESUME ② — one `op: 'resume'` row (closeStatus closed-unanswered · structured fields carried
-    // forward via buildResumeBlockRow) appended to cell-blocks.jsonl. Fail-open: a throw becomes `false` (named in the report).
-    resumeBlock: (block, actor, reason) => {
-      try {
-        appendFileSync(cellBlockPath(), `${JSON.stringify(bq.buildResumeBlockRow(block, { at: new Date().toISOString(), by: actor, reason, closeStatus: 'closed-unanswered' }))}\n`);
-        return true;
-      } catch { return false; }
-    },
+    resumeBlock: (block, actor, reason) => closeCellBlock(cellBlockPath(), {
+      disposition: 'pool',
+      blockAt: block.at,
+      row: bq.buildResumeBlockRow(block, { at: new Date().toISOString(), by: actor, reason, closeStatus: 'closed-unanswered' }),
+    }),
     listDir: (dir) => { try { return readdirSync(dir); } catch { return []; } },
     record: (report) => recordRitual(report),
   };

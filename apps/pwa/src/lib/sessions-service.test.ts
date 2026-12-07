@@ -225,6 +225,35 @@ describe('SessionsService.forceRefresh — GET /v1/sessions/store', () => {
     service.dispose();
   });
 
+  it('distinguishes a failed list read from an empty result and clears the error after recovery', async () => {
+    globalThis.fetch = mockResponse({ status: 503, body: { error: 'unavailable' } });
+    const service = new SessionsService(makeClient());
+    const states: boolean[] = [];
+    service.subscribe(() => { states.push(service.hasListError()); });
+    await service.forceRefresh();
+    expect(service.list()).toEqual([]);
+    expect(service.hasListError()).toBe(true);
+    globalThis.fetch = mockResponse({ status: 200, body: { ok: true, sessions: [] } });
+    await service.forceRefresh();
+    expect(service.hasListError()).toBe(false);
+    expect(states).toEqual([true, false]);
+    service.dispose();
+  });
+
+  it('preserves cached sessions when a successful HTTP response reports a list failure', async () => {
+    globalThis.fetch = mockResponse({ status: 200, body: { ok: true, sessions: SAMPLE_CARDS } });
+    const service = new SessionsService(makeClient());
+    await service.forceRefresh();
+    const cached = service.list();
+    expect(cached.length).toBe(2);
+
+    globalThis.fetch = mockResponse({ status: 200, body: { ok: false, error: 'unavailable' } });
+    await service.forceRefresh();
+    expect(service.list()).toBe(cached);
+    expect(service.hasListError()).toBe(true);
+    service.dispose();
+  });
+
   it('treats a missing `sessions` field as an empty list', async () => {
     globalThis.fetch = mockResponse({ status: 200, body: { ok: true } });
     const service = new SessionsService(makeClient());

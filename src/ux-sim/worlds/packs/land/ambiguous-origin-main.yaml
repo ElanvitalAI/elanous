@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MSB1-AMBIGUOUS-ORIGIN-MAIN
+    module: src/ux-sim/sim-world/land/ambiguous-origin-main.ts

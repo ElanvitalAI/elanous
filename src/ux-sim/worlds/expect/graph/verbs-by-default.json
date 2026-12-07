@@ -1,39 +1,44 @@
 {
   "schema": 1,
   "entries": {
+    "graph/HETERO-M1-VERBS-DEFAULT-1": {
+      "expect": "green",
+      "reason": "Synthetic completions walk the cataloged defaults and reach every verb family.",
+      "greenSince": "2026-12-07"
+    },
     "graph/VERBS-DEFAULT-WATCH": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the watch verb.",
+      "reason": "A default composition launches and executes the watch verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-RESEARCH": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the research verb.",
+      "reason": "A default composition launches and executes the research verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-DECIDE": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the decide verb.",
+      "reason": "A default composition launches and executes the decide verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-MAKE": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the make verb.",
+      "reason": "A default composition launches and executes the make verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-EXECUTE": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the execute verb.",
+      "reason": "A default composition launches and executes the execute verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-VERIFY": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the verify verb.",
+      "reason": "A default composition launches and executes the verify verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-REMEMBER": {
       "expect": "green",
-      "reason": "A default composition resolves and visits the remember verb.",
+      "reason": "A default composition launches and executes the remember verb.",
       "greenSince": "2026-12-06"
     },
     "graph/VERBS-DEFAULT-UNKNOWN-UNIT": {
@@ -45,6 +50,16 @@
       "expect": "green",
       "reason": "A failed decision reaches autopsy and the failure terminal.",
       "greenSince": "2026-12-06"
+    },
+    "graph/VERBS-DEFAULT-TOOL-CAP": {
+      "expect": "green",
+      "reason": "The implementation child continues the same goal after an interim tool cap.",
+      "greenSince": "2026-12-07"
+    },
+    "graph/VERBS-DEFAULT-PARTIAL-FAN-OUT": {
+      "expect": "green",
+      "reason": "A partial fan-out passes both branch results to autopsy@1.",
+      "greenSince": "2026-12-07"
     }
   }
 }

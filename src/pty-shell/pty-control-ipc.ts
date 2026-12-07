@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ptyManifestDbPath, getPtyManifest, markPtyControlled, listPtyManifestRows, listPtyManifestRowsAt } from './pty-manifest.js';
 import { getHarnessRunId } from '../harness/harness-space.js';
@@ -258,11 +258,13 @@ function legacyWakeSignalPath(dbPath: string): string {
   return join(dirname(dbPath), 'control-wake');
 }
 
+const watchedWakePaths = new Set<string>();
+
 /** 요청자가 대상 owner 의 깨움 표식을 남긴다 — owner «별» 파일(`control-wake-<ownerPid>`). */
 export function signalPtyControlWake(dbPath: string, ownerPid: number): void {
   try {
     mkdirSync(dirname(dbPath), { recursive: true });
-    writeFileSync(wakeSignalPath(dbPath, ownerPid), '');
+    writeFileSync(wakeSignalPath(dbPath, ownerPid), '1', { mode: 0o600 });
   } catch { /* fail-soft — 표식이 없으면 감속 간격만큼만 늦다(timeout 안쪽) */ }
 }
 
@@ -272,7 +274,9 @@ export function signalPtyControlWake(dbPath: string, ownerPid: number): void {
 function consumePtyControlWake(dbPath: string): boolean {
   const own = wakeSignalPath(dbPath, process.pid);
   let woke = false;
-  if (existsSync(own)) {
+  // A holder watches this inode. Leave it in place when foreground polling
+  // shares the same queue and let the watcher handle its notifications.
+  if (!watchedWakePaths.has(own) && existsSync(own)) {
     woke = true;
     try { rmSync(own, { force: true }); } catch { /* 다음 tick 이 다시 지운다 */ }
   }
@@ -582,6 +586,9 @@ let inFlight: Promise<void> | null = null;
 export interface PtyControlProcessOptions {
   readonly now?: () => number;
   readonly takeoverTtlMs?: number;
+  /** A wake or deadline already warrants a queue read. */
+  readonly eventDriven?: boolean;
+  readonly expiryCheckedAt?: number;
   /** 깊은 유휴 감속 계단 **전용** 시계(기본 `Date.now`). `now` 는 takeover TTL 시계라 섞지 않는다. */
   readonly pollClock?: () => number;
   /** 큐를 실제로 다시 읽을 때마다 1회 — 감속 계측용. 생산 진입점은 넘기지 않는다. */
@@ -626,15 +633,116 @@ export function processPtyControlRequests(getHandle: (id: string) => PtyControlT
   //   감속 구간에서는 여기서 «큐를 다시 읽지 않는» 것으로 끝나고, 첫 원격 요청의 표식이 오면 즉시 통과한다.
   //   ⛔ 감속 열쇠는 아래 `processPtyControlRequestsOnce` 가 실제로 여는 원장(`db()` = `ptyManifestDbPath()`)과
   //      같은 경로다 — 상태는 한 큐, 읽기는 다른 큐로 갈라지지 않는다.
-  if (!shouldReadControlQueue(ptyManifestDbPath(), (options.pollClock ?? Date.now)(), cadenceLimits(options))) return Promise.resolve();
+  if (!options.eventDriven && !shouldReadControlQueue(ptyManifestDbPath(), (options.pollClock ?? Date.now)(), cadenceLimits(options))) return Promise.resolve();
   inFlight = processPtyControlRequestsOnce(getHandle, takeover, options).finally(() => { inFlight = null; });
   return inFlight;
+}
+
+/**
+ * Detached holders receive the existing per-owner wake file after the requester
+ * commits its row. Keep the file in place and watch its inode so unrelated writes
+ * to the shared manifest do not wake every holder.
+ * At rest only the watcher remains. Outstanding takeover loans get a deadline.
+ */
+export function watchPtyControlRequests(
+  getHandle: (id: string) => PtyControlTarget | undefined,
+  takeover: (id: string, actor: 'human') => boolean,
+): () => void {
+  const dbPath = ptyManifestDbPath();
+  const own = wakeSignalPath(dbPath, process.pid);
+  let watcher: FSWatcher | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let running = false;
+  let pending = false;
+
+  const drain = async (): Promise<void> => {
+    pending = true;
+    if (running || stopped) return;
+    running = true;
+    try {
+      while (pending && !stopped) {
+        pending = false;
+        if (deadline) clearTimeout(deadline);
+        deadline = undefined;
+        // A foreground control owner in the same process may already be dispatching.
+        // Wait for it before consuming the notification, then run our own pass.
+        if (inFlight) await inFlight;
+        if (stopped) return;
+        const expiryCheckedAt = Date.now();
+        await processPtyControlRequests(getHandle, takeover, { eventDriven: true, expiryCheckedAt });
+        if (stopped) return;
+        const now = Date.now();
+        const ttl = resolveTakeoverTtlMs({});
+        const loans = db().query(
+          'SELECT pty_id, taken_over_at FROM pty_takeover_previous_modes WHERE taken_over_at > ? ORDER BY taken_over_at',
+        ).all(Math.max(0, expiryCheckedAt - ttl)) as Array<{ pty_id: string; taken_over_at: number }>;
+        const next = loans.find(loan => getHandle(loan.pty_id)?.isAlive());
+        if (next) {
+          deadline = setTimeout(() => { void drain(); }, Math.max(0, Math.min(2_147_483_647, next.taken_over_at + ttl - now)));
+          deadline.unref?.();
+        }
+      }
+    } catch (error) {
+      debug.log('pty.control', 'wake-drain-error', { error: String(error) });
+      recover();
+    } finally {
+      running = false;
+    }
+  };
+
+  const recover = (): void => {
+    if (retry || stopped) return;
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (watcher) void drain();
+      else subscribe();
+    }, 1_000);
+    retry.unref?.();
+  };
+
+  const subscribe = (): void => {
+    try {
+      mkdirSync(dirname(dbPath), { recursive: true });
+      writeFileSync(own, '', { flag: 'a', mode: 0o600 });
+      const reconnect = (): void => {
+        watcher?.close();
+        watcher = undefined;
+        recover();
+      };
+      watcher = watch(own, { persistent: false }, event => {
+        if (event === 'rename') reconnect();
+        else void drain();
+      });
+      watchedWakePaths.add(own);
+      watcher.on('error', error => {
+        debug.log('pty.control', 'wake-watch-error', { error: String(error) });
+        reconnect();
+      });
+      // Subscribe first, then cover requests already queued during startup.
+      void drain();
+    } catch (error) {
+      debug.log('pty.control', 'wake-watch-error', { error: String(error) });
+      recover();
+    }
+  };
+
+  subscribe();
+  return () => {
+    stopped = true;
+    watcher?.close();
+    watchedWakePaths.delete(own);
+    try { rmSync(own, { force: true }); } catch { /* Startup reuses an existing marker. */ }
+    if (retry) clearTimeout(retry);
+    if (deadline) clearTimeout(deadline);
+  };
 }
 
 async function processPtyControlRequestsOnce(getHandle: (id: string) => PtyControlTarget | undefined, takeover: (id: string, actor: 'human') => boolean, options: PtyControlProcessOptions): Promise<void> {
   const d = db();
   const now = options.now ?? Date.now;
-  reapExpiredTakeovers(d, getHandle, now(), resolveTakeoverTtlMs(options));
+  reapExpiredTakeovers(d, getHandle, options.expiryCheckedAt ?? now(), resolveTakeoverTtlMs(options));
   const rows = d.query(`SELECT ${ROW_COLUMNS} FROM pty_control_requests WHERE owner_pid=? AND status='pending' ORDER BY created_at ASC`).all(process.pid) as ControlRow[];
   // 제어를 «처리했다» = 유휴 앵커를 지금으로 되감는다(`markPtyControlled` 와 같은 사건).
   if (rows.length > 0) cadenceState(ptyManifestDbPath()).lastControlAt = (options.pollClock ?? Date.now)();

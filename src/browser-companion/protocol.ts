@@ -180,9 +180,19 @@ export function originAllowed(origin: string | null, policy: Pick<CompanionPolic
 
 export interface SharedTab { id: number; url: string; title: string; active: boolean }
 
+/** A local, explicit decision about one pending extension socket. */
+export type AccountPairingDecision = 'approve' | 'deny';
+export type AccountPairingResult = 'paired' | 'denied' | 'unavailable' | 'expired';
+export interface AccountPairingReceipt {
+  readonly method: 'account-approval';
+  readonly accountVerified: true;
+  readonly codeUsed: false;
+}
+
 /** Extension → hub. */
 export type ExtMessage =
-  | { type: 'hello'; code?: string; token?: string; browser?: string; version?: string }
+  | { type: 'account-pairing'; browser?: string; relayDrive?: true }
+  | { type: 'hello'; code?: string; token?: string; browser?: string; version?: string; relayDrive?: true }
   | { type: 'result'; id: number; ok: true; result: Record<string, unknown> }
   | { type: 'result'; id: number; ok: false; code: string; error: string }
   | { type: 'shared'; tabs: SharedTab[] }
@@ -209,11 +219,12 @@ export interface WorldAsk {
 
 /** Hub → extension. */
 export type HubMessage =
+  | { type: 'account-pairing-pending'; requestId: string }
   | { type: 'welcome'; token: string; browser: string }
   | { type: 'denied'; reason: string }
   | { type: 'request'; id: number; op: 'tabs' }
-  | { type: 'request'; id: number; op: 'cdp'; tabId: number; method: string; params?: Record<string, unknown> }
-  | { type: 'request'; id: number; op: 'navigate'; tabId: number; url: string }
+  | { type: 'request'; id: number; op: 'cdp'; tabId: number; method: string; expectedUrl?: string; params?: Record<string, unknown> }
+  | { type: 'request'; id: number; op: 'navigate'; tabId: number; url: string; expectedUrl?: string }
   // ELANOUS-BROWSER-EXT-ACCOUNT — the side panel asks the person; the extension answers {answer: once|always|deny|timeout}.
   | { type: 'request'; id: number; op: 'consent'; tabId: number; host: string; question: ConsentQuestion; waitMs: number }
   | { type: 'world-result'; id: number; ok: true; result: unknown }
@@ -235,7 +246,7 @@ export function parseExtMessage(text: string): ExtMessage | null {
   try { m = JSON.parse(text); } catch { return null; }
   if (!m || typeof m !== 'object') return null;
   const t = (m as { type?: unknown }).type;
-  if (t === 'hello' || t === 'shared' || t === 'stopped') return m as ExtMessage;
+  if (t === 'account-pairing' || t === 'hello' || t === 'shared' || t === 'stopped') return m as ExtMessage;
   if (t === 'world' && typeof (m as { id?: unknown }).id === 'number' && (WORLD_OPS as readonly string[]).includes(String((m as { op?: unknown }).op))) return m as ExtMessage;
   if (t === 'result' && typeof (m as { id?: unknown }).id === 'number' && typeof (m as { ok?: unknown }).ok === 'boolean') return m as ExtMessage;
   return null;

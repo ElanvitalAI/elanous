@@ -30,9 +30,29 @@ interface VerbBase {
 export type WorldVerb =
   | (VerbBase & { readonly via: 'mcp'; readonly tool: string; readonly args: Readonly<Record<string, string>> })
   | (VerbBase & { readonly via: 'cli'; readonly argv: readonly string[]; readonly detach: boolean })
-  | (VerbBase & { readonly via: 'local'; readonly handler: 'shell' });
+  | (VerbBase & { readonly via: 'local'; readonly handler: 'shell' })
+  | (VerbBase & { readonly via: 'member-publish' | 'kr-docs' });
+
+export interface KrDocsPolicy {
+  readonly certificatePhrases: readonly string[];
+  readonly graph: string;
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly runTimeoutMs: number;
+  readonly maxDocumentChars: number;
+  readonly maxRows: number;
+  readonly maxReportChars: number;
+}
+
+export interface PlaybookPolicy {
+  readonly dir: string;
+  readonly graph: string;
+  readonly minSuccesses: number;
+}
 
 export interface WorldPolicy {
+  readonly playbooks?: PlaybookPolicy;
+  readonly krDocs?: KrDocsPolicy;
   readonly daemon: { readonly callTimeoutMs: number; readonly listTimeoutMs: number };
   readonly context: { readonly selectionMaxChars: number; readonly pageMaxChars: number; readonly inputMaxChars: number; readonly docsFolder: string };
   readonly consent: { readonly grantsFile: string; readonly cardTtlMs: number };
@@ -94,7 +114,12 @@ function parseVerb(raw: unknown, i: number): WorldVerb {
     if (v.handler !== 'shell') fail(`${where}.handler must be shell`);
     return { ...base, via: 'local', handler: 'shell' };
   }
-  return fail(`${where}.via must be mcp · cli · local`);
+  if (v.via === 'member-publish') {
+    if (consent !== 'each' || !base.needsInput) fail(`${where} must require a handle and consent for each publish`);
+    return { ...base, via: 'member-publish' };
+  }
+  if (v.via === 'kr-docs' && consent === 'each') return { ...base, via: 'kr-docs' };
+  return fail(`${where}.via must be mcp · cli · local · member-publish · kr-docs (each consent)`);
 }
 
 export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
@@ -103,6 +128,9 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
   const context = sec(raw, 'context');
   const consent = sec(raw, 'consent');
   const receipts = sec(raw, 'receipts');
+  const playbooks = Object.hasOwn(raw as object, 'playbooks') ? sec(raw, 'playbooks') : undefined;
+  const minSuccesses = playbooks && num(playbooks, 'min_successes', 'playbooks');
+  if (playbooks && !Number.isSafeInteger(minSuccesses)) fail('playbooks.min_successes must be an integer');
   const brain = sec(raw, 'brain');
   const promote = sec(raw, 'promote');
   const cli = sec(raw, 'cli');
@@ -146,7 +174,22 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
   const verbs = (verbsRaw as unknown[]).map(parseVerb);
   const ids = new Set<string>();
   for (const v of verbs) { if (ids.has(v.id)) fail(`verb «${v.id}» is declared twice`); ids.add(v.id); }
+  const krDocs = verbs.some(v => v.via === 'kr-docs') ? sec(raw, 'kr_docs') : undefined;
+  const phrases = krDocs?.certificate_phrases;
+  if (krDocs && (!Array.isArray(phrases) || !phrases.length || phrases.some(p => typeof p !== 'string' || !p.trim()))) {
+    fail('kr_docs.certificate_phrases must be a non-empty list of non-empty strings');
+  }
   return {
+    ...(krDocs && { krDocs: {
+      certificatePhrases: phrases as string[],
+      graph: str(krDocs, 'graph', 'kr_docs'),
+      maxBytes: num(krDocs, 'max_bytes', 'kr_docs'),
+      timeoutMs: num(krDocs, 'timeout_ms', 'kr_docs'),
+      runTimeoutMs: num(krDocs, 'run_timeout_ms', 'kr_docs'),
+      maxDocumentChars: num(krDocs, 'max_document_chars', 'kr_docs'),
+      maxRows: num(krDocs, 'max_rows', 'kr_docs'),
+      maxReportChars: num(krDocs, 'max_report_chars', 'kr_docs'),
+    } }),
     daemon: { callTimeoutMs: num(daemon, 'call_timeout_ms', 'daemon'), listTimeoutMs: num(daemon, 'list_timeout_ms', 'daemon') },
     context: {
       selectionMaxChars: num(context, 'selection_max_chars', 'context'),
@@ -155,6 +198,11 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
       docsFolder: str(context, 'docs_folder', 'context'),
     },
     consent: { grantsFile: str(consent, 'grants_file', 'consent'), cardTtlMs: num(consent, 'card_ttl_ms', 'consent') },
+    ...(playbooks && { playbooks: {
+      dir: str(playbooks, 'dir', 'playbooks'),
+      graph: str(playbooks, 'graph', 'playbooks'),
+      minSuccesses: minSuccesses!,
+    } }),
     receipts: {
       dir: str(receipts, 'dir', 'receipts'), ledger: str(receipts, 'ledger', 'receipts'), cards: str(receipts, 'cards', 'receipts'),
       shotsDir: str(receipts, 'shots_dir', 'receipts'), graphsDir: str(receipts, 'graphs_dir', 'receipts'),
@@ -183,6 +231,7 @@ export interface PageContext {
   url: string;
   title: string;
   selection?: string;
+  attachmentUrl?: string;
   /** The page as text (accessibility snapshot or innerText) — only read when a verb's template uses {page}. */
   page?: string;
   /** What the person typed (or the selection, for verbs that take a request). */
@@ -200,6 +249,7 @@ export function hostOf(url: string): string {
 
 /** Does any template of this verb read the whole page ({page} · {selection_or_page})? Then the surface fetches the page text. */
 export function verbNeedsPage(verb: WorldVerb): boolean {
+  if (verb.via === 'member-publish' || verb.via === 'kr-docs') return true;
   const templates = verb.via === 'mcp' ? Object.values(verb.args) : verb.via === 'cli' ? verb.argv : [];
   return templates.some((t) => /\{(page|selection_or_page)\}/.test(t));
 }

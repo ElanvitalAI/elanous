@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/HOT-FILE-SPLIT-ELS-CLI-54E0C1": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOT-FILE-SPLIT-ELS-CLI-54E0C1",
+      "reason": "Synthetic overlap snapshots drive the production hot-split tick and ledger from registration through a single seven-day measured receipt."
+    }
+  }
+}

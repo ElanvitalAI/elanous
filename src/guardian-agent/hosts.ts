@@ -6,11 +6,11 @@
 // A: `probeHost` reads 1-min load and ncpu (local or one ssh, 10 s bound); `pickHost` takes the reachable, unreserved
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
-import { MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb } from '../kit/resource-facts/capacity';
+import { MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb, validDiskFreeMb } from '../kit/resource-facts/capacity';
 import { spawnSync } from 'node:child_process';
 import { cpus, freemem, hostname, loadavg } from 'node:os';
 import { debug } from '../debug/log.js';
-import { activeResourceLeases, readResourceLedger, recordWorldEvents, resourceLedgerPath, slotLeaseRecords, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
+import { activeResourceLeases, recordWorldEventsWith, resourceLedgerPath, slotLeaseRecords, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
@@ -75,7 +75,9 @@ export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserve
   /** HOST-CAPACITY-ORDER: free RAM (GB) at the probe · absent = unread */
   readonly memAvailGb?: number | null;
   /** CLOUD-HQ-FORMAL: when the host stopped answering (null = answering) — graphs/policies/host-availability.yaml threshold. */
-  readonly unreachableSince?: string | null }
+  readonly unreachableSince?: string | null;
+  readonly diskFreeMb?: number | null;
+}
 
 /** A rewrite is due at least this often even when nothing changed (the row's heartbeat). */
 export const FACTS_REFRESH_MS = 5 * 60_000;
@@ -84,6 +86,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 const prevFacts = (m: Record<string, unknown> | undefined): HostFacts | null => {
   if (!m || (m.health !== 'healthy' && m.health !== 'unhealthy' && m.health !== 'reserved') || typeof m.factsAt !== 'string') return null;
   return { health: m.health, ...(typeof m.healthNote === 'string' ? { healthNote: m.healthNote } : {}), load1: num(m.load1), ncpu: num(m.ncpu), leases: num(m.leases) ?? 0, factsAt: m.factsAt,
+    diskFreeMb: num(m.diskFreeMb),
     ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
     ...(typeof m.unreachableSince === 'string' ? { unreachableSince: m.unreachableSince } : {}) };
 };
@@ -101,7 +104,18 @@ export function hostFacts(p: HostProbe, leases: number, at: string, maintenance 
   const step = availabilityStep(prev, measured, p.why ?? (p.reachable ? 'unmeasured probe' : 'unreachable'), new Date(at), policy ?? POLICY_ABSENT);
   const health = maintenance ? 'reserved' as const : step.health;
   const note = maintenance ? 'maintenance window' : step.note ?? undefined;
-  return { health, ...(note ? { healthNote: note.slice(0, 160) } : {}), load1: p.load1, ncpu: p.ncpu, leases, factsAt: at, ...(typeof p.memAvailGb === 'number' ? { memAvailGb: p.memAvailGb } : {}), ...(step.unreachableSince ? { unreachableSince: step.unreachableSince } : {}) };
+  const diskFreeMb = p.reachable && validDiskFreeMb(p.diskFreeMb) ? p.diskFreeMb : prev?.diskFreeMb;
+  return {
+    health,
+    ...(note ? { healthNote: note.slice(0, 160) } : {}),
+    load1: measured ? p.load1 : prev?.load1 ?? null,
+    ncpu: measured ? p.ncpu : prev?.ncpu ?? null,
+    leases,
+    factsAt: at,
+    ...(diskFreeMb !== undefined ? { diskFreeMb } : {}),
+    ...(typeof p.memAvailGb === 'number' ? { memAvailGb: p.memAvailGb } : {}),
+    ...(step.unreachableSince ? { unreachableSince: step.unreachableSince } : {}),
+  };
 }
 
 /** Pure: rewrite only on a material change (health · leases · load/ncpu moved ≥ 0.25) or when the last write is ≥ FACTS_REFRESH_MS old. */
@@ -109,7 +123,7 @@ export function factsChanged(prev: HostFacts | null, next: HostFacts): boolean {
   if (!prev) return true;
   const r = (f: HostFacts) => (f.load1 !== null && f.ncpu ? f.load1 / f.ncpu : null);
   const pr = r(prev); const nr = r(next);
-  return prev.health !== next.health || prev.leases !== next.leases || (prev.unreachableSince ?? null) !== (next.unreachableSince ?? null)
+  return (prev.diskFreeMb ?? null) !== (next.diskFreeMb ?? null) || prev.health !== next.health || prev.leases !== next.leases || (prev.unreachableSince ?? null) !== (next.unreachableSince ?? null)
     || (pr === null) !== (nr === null) || (pr !== null && nr !== null && Math.abs(pr - nr) >= 0.25)
     || Math.abs((prev.memAvailGb ?? 0) - (next.memAvailGb ?? 0)) >= 4
     || Date.parse(next.factsAt) - Date.parse(prev.factsAt) >= FACTS_REFRESH_MS;
@@ -124,7 +138,7 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
 }
 
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
-export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy()): WorldActorEvent[] {
+export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false): WorldActorEvent[] {
   const at = now.toISOString();
   return probes.flatMap(p => {
     const id = `${isPaid(p.host) ? 'vm' : 'host'}:${p.host}`;
@@ -133,23 +147,38 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
     // hand placement and pregate) until the same pass releases it — the maintenance window's note wins when both hold.
     const disk = diskHoldOf(meta);
-    const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, prev, policy);
+    const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, recovered && prev ? { ...prev, unreachableSince: null } : prev, policy);
     const next = disk && !inWindow(meta) ? { ...base, healthNote: `disk pressure — ${disk.why}`.slice(0, 160) } : base;
     if (!factsChanged(prev, next)) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
+    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });
 }
 
-/** Live (임대관 · each pulse): write the probes' facts into the world registry. Returns rows written; never throws. */
-export function writeHostFacts(probes: readonly HostProbe[], now = new Date(), path = resourceLedgerPath()): number {
+/** Write the probes' facts. Recovery requires a confirmed ledger operation and propagates failures. */
+export function writeHostFacts(probes: readonly HostProbe[], now = new Date(), path = resourceLedgerPath(), recovered = false): number {
   try {
-    const events = readResourceLedger(path);
-    const rows = hostFactsEvents(probes, foldWorld(events, now).actors, leasesByHost(events), now);
-    recordWorldEvents(rows, path);
-    if (rows.length) { try { debug.log('guardian.lease', 'host-facts-written', { rows: rows.length, unhealthy: rows.filter(r => r.actor.meta?.health === 'unhealthy').map(r => r.actor.host).join(',') }); } catch { /* observe only */ } }
+    let locked = false;
+    const rows = recordWorldEventsWith(path, events => {
+      locked = true;
+      const { actors } = foldWorld(events, now);
+      const rows = hostFactsEvents(probes, actors, leasesByHost(events), now, undefined, undefined, recovered);
+      if (!recovered) return rows;
+
+      // The HQ hold spans the pool. Reset skipped hosts' clocks without refreshing their probe facts.
+      const probed = new Set(probes.map(probe => probe.host));
+      for (const { id, kind, host, meta } of actors) {
+        if ((kind !== 'host' && kind !== 'vm') || !host || probed.has(host) || typeof meta.unreachableSince !== 'string') continue;
+        rows.push({ event: 'world-actor', at: now.toISOString(), by: 'loop:guardian/lease',
+          actor: { id, kind, mode: 'owner', meta: { unreachableSince: null } } });
+      }
+      return rows;
+    });
+    if (!locked) throw new Error('host facts ledger write refused');
+    if (rows.length) { try { debug.log('guardian.lease', 'host-facts-written', { rows: rows.length, unhealthy: rows.filter((r): r is WorldActorEvent => r.event === 'world-actor' && r.actor.meta?.health === 'unhealthy').map(r => r.actor.host).join(',') }); } catch { /* observe only */ } }
     return rows.length;
   } catch (e) {
     try { debug.log('guardian.lease', 'host-facts-write-failed', { error: (e as Error).message.slice(0, 200) }, { level: 'warn' }); } catch { /* observe only */ }
+    if (recovered) throw e;
     return 0;
   }
 }

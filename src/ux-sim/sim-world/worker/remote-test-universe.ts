@@ -10,7 +10,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { refuseProductionLedgerWriteInTest } from '../../../harness/ledger-write-guard.js';
+import { prodInstanceRoot } from '../../../instance/resolve.js';
+import { runLedgerDir } from '../../../self-implement/run-ledger-paths.js';
+import { recordRemoteUniverseEvidence, type RemoteUniverseTransport } from './remote-universe-evidence.js';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { testProcessSignal } from '../../../instance/test-write-guard.js';
 import {
@@ -60,14 +62,42 @@ export function universeWorld(workers: readonly string[] = ['worker-a', 'worker-
     mkdirSync(homes[w], { recursive: true });
     git(homes[w], 'clone', '--quiet', github, join(homes[w], 'fleet-repo'));
   }
+  // macOS lacks the flock CLI. Keep real locks on the launcher’s inherited file descriptors.
+  const bin = join(dir, 'bin');
+  if (!Bun.which('flock')) {
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'flock'), `#!/usr/bin/env python3
+import fcntl
+import sys
+
+flags = sys.argv[1:-1]
+mode = fcntl.LOCK_SH if '-s' in flags else fcntl.LOCK_EX
+if '-n' in flags:
+    mode |= fcntl.LOCK_NB
+try:
+    fcntl.flock(int(sys.argv[-1]), mode)
+except BlockingIOError:
+    sys.exit(1)
+`, { mode: 0o755 });
+  }
+  const transport: RemoteUniverseTransport[] = [];
   const offline = new Set<string>();
   const calls: { host: string; command: string; stdin: string | null }[] = [];
   const ssh: SshRun = (host, command, stdin) => {
     calls.push({ host, command, stdin });
-    if (offline.has(host) || !homes[host]) return Promise.resolve({ code: 255, stdout: '', stderr: `ssh: connect to host ${host}: Connection refused` });
-    if (command !== REMOTE_UNIVERSE_COMMAND) return Promise.resolve({ code: 0, stdout: '{"reply":"prod body"}', stderr: '' });
+    if (offline.has(host) || !homes[host]) {
+      transport.push('offline');
+      return Promise.resolve({ code: 255, stdout: '', stderr: `ssh: connect to host ${host}: Connection refused` });
+    }
+    if (command !== REMOTE_UNIVERSE_COMMAND) {
+      transport.push('prod-command');
+      return Promise.resolve({ code: 0, stdout: '{"reply":"prod body"}', stderr: '' });
+    }
     return new Promise((res, rej) => {
-      const child = spawn('bash', ['-s'], { cwd: homes[host], env: cleanEnv(homes[host]!), stdio: ['pipe', 'pipe', 'pipe'] });
+      const env = cleanEnv(homes[host]!);
+      env.PATH = `${bin}:${env.PATH}`;
+      const child = spawn('bash', ['-s'], { cwd: homes[host], env, stdio: ['pipe', 'pipe', 'pipe'] });
+      transport.push('launcher');
       let out = '', err = '';
       child.stdout.on('data', (b: Buffer) => { out += b.toString('utf8'); });
       child.stderr.on('data', (b: Buffer) => { err += b.toString('utf8'); });
@@ -100,7 +130,7 @@ export function universeWorld(workers: readonly string[] = ['worker-a', 'worker-
     const s = join(homes[host]!, '.elanous-remote-universes');
     return existsSync(s) ? readdirSync(s) : [];
   };
-  return { dir, github, tree, homes, git, offline, calls, ssh, capture, port, logs, cacheKeys, stateRoots, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, github, tree, homes, git, offline, calls, ssh, capture, port, logs, cacheKeys, stateRoots, transport, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const lastLog = (logs: readonly Record<string, unknown>[]): string[] => (logs.at(-1)?.lines as string[] | undefined) ?? [];
@@ -111,11 +141,12 @@ async function sameSha(ctx: SimWorldScenarioContext): Promise<Outcome> {
     const c1 = w.git(w.tree, 'rev-parse', 'HEAD');
     const r = await w.port(() => w.capture()).runRemote(probeEnv('s1'), 'worker-a', 'child-harness');
     const lines = lastLog(w.logs);
-    ctx.recorder.event('rtu-same-sha', { output: r.output, lines });
+    const stateRoots = w.stateRoots('worker-a');
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-same-sha', { head: c1, output: r.output, lines, stateRoots, transport: w.transport });
     return first(same('child ran the parent sha in the test universe', r.output, `test|${c1}|v1|-|${c1}`),
       same('commit was already on the worker', lines.filter((l) => l.startsWith('commit-present') || l.startsWith('fetch')), [`commit-present ${c1}`]),
       same('run line', lines.some((l) => l.startsWith(`run kind=test head=${c1} base=${c1} patch=none`)), true),
-      same('per-run state root removed', w.stateRoots('worker-a'), []));
+      same('per-run state root removed', stateRoots, []));
   } finally { w.done(); }
 }
 
@@ -131,7 +162,9 @@ async function shaFetch(ctx: SimWorldScenarioContext): Promise<Outcome> {
     const fetched = lastLog(w.logs).filter((l) => /^(fetch|commit-present|cache-hit) /.test(l));
     const b = await port.runRemote(probeEnv('f2'), 'worker-a', 'child-harness');
     const again = lastLog(w.logs).filter((l) => /^(fetch|commit-present|cache-hit) /.test(l));
-    ctx.recorder.event('rtu-sha-fetch', { fetched, again });
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-sha-fetch', {
+      head: c2, fetched, again, outputs: [a.output, b.output], transport: w.transport,
+    });
     return first(same('sha missing on the worker → fetched, then run', [fetched, a.output], [[`fetch ${c2}`], `test|${c2}|v2|-|${c2}`]),
       same('second run is a cache hit', [again, b.output], [[`cache-hit ${c2}`], `test|${c2}|v2|-|${c2}`]));
   } finally { w.done(); }
@@ -152,30 +185,54 @@ async function dirtyPatch(ctx: SimWorldScenarioContext): Promise<Outcome> {
     // the same patch body under a stamp whose hash was altered — the launcher refuses before applying
     const tampered = { ...cap.stamp, patchHash: 'f'.repeat(64) };
     const bad = await w.ssh('worker-b', REMOTE_UNIVERSE_COMMAND, remoteUniverseScript({ stamp: tampered, patch: cap.patch, argv: PROBE, child: 'command', runTag: 'd2', policy: simPolicy(w.github) }), { timeoutMs: 60_000 });
-    ctx.recorder.event('rtu-dirty-patch', { output: r.output, lines, badExit: bad.code });
+    const cacheKeys = w.cacheKeys('worker-b');
+    const hashMismatch = bad.stderr.includes('patch hash mismatch');
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-dirty-patch', {
+      base: cap.stamp.baseSha, head: cap.stamp.headSha, patchHash: cap.stamp.patchHash,
+      output: r.output, lines, cacheKeys, badExit: bad.code, hashMismatch, transport: w.transport,
+    });
     return first(same('stamp: base = the pushed merge-base · head = the unpushed commit', [cap.stamp.baseSha, cap.stamp.headSha, cap.stamp.patchHash?.length], [c1, c3, 64]),
       same('child sees the dirty tree', r.output, `test|${c1}|v3-dirty|fresh|${c3}`),
       same('patch applied with its hash', lines.includes(`patch-applied ${cap.stamp.patchHash}`), true),
-      same('tree keyed by base ⊕ patch', w.cacheKeys('worker-b'), [universeTreeKey(cap.stamp)]),
-      same('altered hash refused (exit 84)', [bad.code, bad.stderr.includes('patch hash mismatch')], [84, true]));
+      same('tree keyed by base ⊕ patch', cacheKeys, [universeTreeKey(cap.stamp)]),
+      same('altered hash refused (exit 84)', [bad.code, hashMismatch], [84, true]));
   } finally { w.done(); }
 }
 
 async function prodWriteRefused(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const dir = mkdtempSync(join(tmpdir(), 'rtu-guard-'));
   try {
-    const prod = join(dir, '.elanous');
-    const env = { ELANOUS_REMOTE_UNIVERSE: 'test' } as unknown as NodeJS.ProcessEnv;
+    const prod = prodInstanceRoot(dir);
+    const ledger = runLedgerDir(prod);
+    mkdirSync(ledger, { recursive: true });
+    writeFileSync(join(ledger, 'sentinel.jsonl'), 'production fixture\n');
+    const snapshot = () => Object.fromEntries(readdirSync(ledger, { recursive: true, withFileTypes: true })
+      .map((entry) => [join(entry.parentPath, entry.name).slice(ledger.length + 1),
+        entry.isFile() ? readFileSync(join(entry.parentPath, entry.name), 'latin1') : '<non-file>']));
+    const ledgerBefore = snapshot();
+    const env = { ...cleanEnv(dir), ELANOUS_REMOTE_UNIVERSE: 'test' } as NodeJS.ProcessEnv;
     const signal = testProcessSignal(env, '');
-    const ledgerRefused = refuseProductionLedgerWriteInTest(join(prod, 'self-implement'), 'run-ledger', env, prod, join(dir, 'rtu'));
+    const write = spawnSync(process.execPath, ['-e', `
+      import { appendRunLedgerEntryChecked } from './src/self-implement/run-ledger.ts';
+      const outcome = appendRunLedgerEntryChecked('sentinel', () => ({
+        append: true, entry: { runId: 'sentinel', kind: 'probe' },
+      }), process.argv[1]);
+      console.log(JSON.stringify(outcome));
+    `, '--', ledger], { cwd: REPO_ROOT, env, timeout: 60_000, encoding: 'utf8' });
+    const ledgerRefused = write.status === 0 && write.stdout.trim() ===
+      '{"appended":false,"result":null,"refusal":"ledger-write-refused"}';
     const boot = remoteUniverseBootVerdict({ env, root: prod, prodRoot: prod });
-    // the real entry: a test child whose state root IS the host's operational root never boots
-    const real = spawnElanousSync(['--version'], { stateDir: prod, cwd: dir, env: { ...cleanEnv(dir), ELANOUS_REMOTE_UNIVERSE: 'test' }, timeout: 60_000 });
-    ctx.recorder.event('rtu-prod-write', { signal, ledgerRefused, boot: boot.ok, realExit: real.status });
+    const real = spawnElanousSync(['--version'], { stateDir: prod, cwd: dir, env, timeout: 60_000 });
+    const bootRefused = String(real.stderr).includes('remote-universe: refused');
+    const ledgerAfter = snapshot();
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-prod-write', {
+      signal, ledgerRefused, boot: boot.ok, realExit: real.status, bootRefused, ledgerBefore, ledgerAfter,
+    });
     return first(same('a remote test child is a test process', signal, 'ELANOUS_REMOTE_UNIVERSE=test'),
       same('prod ledger write refused', ledgerRefused, true),
+      same('prod ledger unchanged', ledgerAfter, ledgerBefore),
       same('boot in the prod root refused', boot.ok, false),
-      same('the real entry exits 86 with one line', [real.status, String(real.stderr).includes('remote-universe: refused')], [86, true]));
+      same('the real entry exits 86 with one line', [real.status, bootRefused], [86, true]));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -190,7 +247,7 @@ async function workerOffline(ctx: SimWorldScenarioContext): Promise<Outcome> {
       env: probeEnv('o1'), first: { host: 'worker-a', target: 'child-harness' }, policy: loadSubagentScaleOutPolicy(),
       hosts: () => port.hosts(), runRemote: (e, h, t) => port.runRemote(e, h, t), onRedispatch: (from, to) => { moves.push(`${from}→${to}`); },
     });
-    ctx.recorder.event('rtu-worker-offline', { out, moves });
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-worker-offline', { head: c1, out, moves, transport: w.transport });
     return first(same('re-dispatched once', moves, ['worker-a→worker-b']),
       same('ran on the next host in the test universe', out.kind === 'result' ? [out.ranOn, out.result.output] : out, ['worker-b', `test|${c1}|v1|-|${c1}`]));
   } finally { w.done(); }
@@ -202,7 +259,10 @@ async function prodParent(ctx: SimWorldScenarioContext): Promise<Outcome> {
     const env = probeEnv('p1');
     const r = await w.port(() => w.capture('prod')).runRemote(env, 'worker-a', 'child-harness');
     const call = w.calls.at(-1);
-    ctx.recorder.event('rtu-prod-parent', { command: call?.command });
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-prod-parent', {
+      command: call?.command, sentScript: call?.stdin !== null, output: r.output,
+      logCount: w.logs.length, cacheKeys: w.cacheKeys('worker-a'), transport: w.transport,
+    });
     return first(same('prod parent: the installed-eln command, no launcher', [call?.command, call?.stdin], [remoteChildHarnessCommand([], env), null]),
       same('no universe line, no cache', [w.logs.length, w.cacheKeys('worker-a')], [0, []]), same('result', r.output, 'prod body'));
   } finally { w.done(); }
@@ -213,6 +273,7 @@ async function cacheLru(ctx: SimWorldScenarioContext): Promise<Outcome> {
   try {
     const policy = simPolicy(w.github, { maxEntries: 2 });
     const keys: string[] = [];
+    const outputs: string[] = [];
     const t0 = Math.floor(Date.UTC(2026, 0, 1, 0, 0, 0) / 1000); // in the past: the tree a run just used is always the newest
     for (let i = 0; i < 3; i++) {
       if (i > 0) {
@@ -221,14 +282,17 @@ async function cacheLru(ctx: SimWorldScenarioContext): Promise<Outcome> {
         w.git(w.tree, 'push', '--quiet', 'origin', 'main');
       }
       const cap = w.capture();
-      await w.port(() => cap, policy).runRemote(probeEnv(`l${i}`), 'worker-a', 'child-harness');
+      const result = await w.port(() => cap, policy).runRemote(probeEnv(`l${i}`), 'worker-a', 'child-harness');
+      outputs.push(result.output);
       keys.push(universeTreeKey(cap.stamp));
       // a literal use time per tree (oldest first) — the LRU order does not depend on the wall clock's second
       const ready = join(w.homes['worker-a']!, 'fleet-repo', '.universe-cache', keys[i]!, '.universe-ready');
       if (i < 2) utimesSync(ready, t0 + i * 60, t0 + i * 60);
     }
     const lines = lastLog(w.logs);
-    ctx.recorder.event('rtu-cache-lru', { keys, left: w.cacheKeys('worker-a'), lines });
+    recordRemoteUniverseEvidence(ctx.recorder, 'rtu-cache-lru', {
+      keys, left: w.cacheKeys('worker-a'), lines, outputs, transport: w.transport,
+    });
     return first(same('oldest tree evicted past max_entries 2', w.cacheKeys('worker-a'), [keys[1]!, keys[2]!].sort()),
       same('eviction line', lines.includes(`evicted ${keys[0]}`), true));
   } finally { w.done(); }

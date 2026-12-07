@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-OWNER-MEANS-POOL-AMBIGUOUS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The world pool count stays stable through a writer release, while the federation idle-with-work count follows work-next readiness."
+    }
+  }
+}

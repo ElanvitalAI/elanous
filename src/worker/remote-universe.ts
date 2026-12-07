@@ -153,8 +153,12 @@ export function captureUniverse(d: CaptureDeps): UniverseCapture | { readonly er
 
 /** The live capture: this process's tree (the source checkout it runs from) and instance root. */
 export async function captureLiveUniverse(): Promise<UniverseCapture | { readonly error: string }> {
-  const { effectiveInstanceRoot, prodInstanceRoot } = await import('../instance/resolve.js');
-  const { cliBuildIdentity } = await import('../version/build-stamp.js');
+  return captureCurrentUniverse();
+}
+
+export function captureCurrentUniverse(root?: string): UniverseCapture | { readonly error: string } {
+  const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+  const { cliBuildIdentity } = require('../version/build-stamp.js') as typeof import('../version/build-stamp.js');
   const treeRoot = resolve(import.meta.dir, '../..');
   const git: GitRun | null = existsSync(join(treeRoot, '.git')) ? (args) => {
     try { return { code: 0, stdout: execFileSync('git', [...args], { cwd: treeRoot, maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }) }; }
@@ -164,7 +168,7 @@ export async function captureLiveUniverse(): Promise<UniverseCapture | { readonl
     }
   } : null;
   return captureUniverse({
-    treeRoot, root: effectiveInstanceRoot(), prodRoot: prodInstanceRoot(), env: process.env, host: hostname(), git,
+    treeRoot, root: root ?? effectiveInstanceRoot(), prodRoot: prodInstanceRoot(), env: process.env, host: hostname(), git,
     buildSha: () => { try { return cliBuildIdentity().sha; } catch { return ''; } },
     policy: loadRemoteUniversePolicy(),
   });
@@ -205,7 +209,7 @@ export const REMOTE_UNIVERSE_COMMAND = 'bash -l -s';
 
 const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 /** `~/x` → `"$HOME"/'x'` (expanded on the worker) · anything else single-quoted. */
-const homePath = (p: string): string => p === '~' ? '"$HOME"' : p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p);
+export const homePath = (p: string): string => p === '~' ? '"$HOME"' : p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p);
 const safeTag = (s: string): string => s.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
 
 /** Pure: the cached tree key for a stamp — the base commit, plus the patch hash when there is one. */

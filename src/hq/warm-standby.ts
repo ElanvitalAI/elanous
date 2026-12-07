@@ -188,6 +188,7 @@ const MIRROR_CORE_FILES: readonly (readonly [string, boolean])[] = [
   ['knowledge.db', false],
   ['memory/knowledge.db', false],
   ['federation.yaml', true],
+  ['hold-ledger/events.jsonl', true],
   ['config.json', false],
 ];
 

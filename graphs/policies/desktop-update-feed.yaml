@@ -1,0 +1,16 @@
+# Read by scripts/release-loop/desktop-feed-publish.ts for upload and CDN verification.
+bucket: gs://elanous-updates-prod
+feed_prefix: feed/
+public_feed_base: https://updates.elanous.ai/feed/
+releases_prefix: releases/
+cache_control:
+  metadata: public,max-age=60,must-revalidate
+  artifact: public,max-age=31536000,immutable
+# Retention target. P0 does not delete versions.
+keep_versions: 5
+# P1 update-svc owns staged rollout. P0 accepts only 100.
+rollout_percent: 100
+verify:
+  request_timeout_ms: 10000
+  timeout_ms: 90000
+  retry_interval_ms: 2000

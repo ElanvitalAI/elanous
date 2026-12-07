@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/VM-PRESSURE-AUTOSTART": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-40724",
+      "reason": "A synthetic patrol records a refused paid start in live mode and simulates exactly one start and one stop after pressure clears."
+    }
+  }
+}

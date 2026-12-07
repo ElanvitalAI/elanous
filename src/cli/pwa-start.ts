@@ -1,3 +1,4 @@
+import { readLocalNexusToken } from '../nexus/local-endpoint.js';
 import { runBgLaunch, type BgLaunchResult } from './bg-launch.js';
 import {
   runPwaDevBgLaunch,
@@ -755,9 +756,11 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   out.log(`  ✓ next-dev ready   (${devProbeUrl})`);
 
   try {
+    const token = readLocalNexusToken();
     const res = await fetchFn(`${nexusBase}/v1/nexus/admin/pwa-dev-proxy`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({ upstream: `http://localhost:${devPort}` }),
     });
     if (!res.ok) {

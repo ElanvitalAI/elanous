@@ -77,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const went: string[] = [];
       const url = await startInProject(client, shop, { storage: { setItem: (k, v) => { slots.set(k, v); } }, newSessionId: () => 'chat-new-1', go: (u) => went.push(u) });
       check('the page switches to the project with a fresh chat in its slot', { url, went, slot: slots.get(sessionSlotKey(shop.id)) },
-        { url: `/app/chat/?project=${encodeURIComponent(shop.id)}`, went: [`/app/chat/?project=${encodeURIComponent(shop.id)}`], slot: 'chat-new-1' });
+        { url: `/app/chat/?project=${encodeURIComponent(shop.id)}&new-chat=`, went: [`/app/chat/?project=${encodeURIComponent(shop.id)}&new-chat=`], slot: 'chat-new-1' });
 
       // 3 · the same name again → already exists, with its path; «Open it» reuses the project.
       const again = await createProjectByName(client, 'Shop website');

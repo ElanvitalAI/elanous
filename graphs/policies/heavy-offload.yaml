@@ -1,0 +1,75 @@
+# HEAVY-OFFLOAD (0.4.8 P0 · owner TC · 대표 12-07 09:3x «본부 터미널이 부하 큰 부분만 원격으로 의뢰할 구조» · 09:4x «의뢰 창구 하나 ·
+# 자동 분산 · 결과만 리턴»). ONE reader: src/kit/heavy-offload/index.ts (parseOffloadPolicy). Design: 내부 문서 `GATE-INTAKE` §11.
+#
+# S: 12-07 night mshq load 116–178. Every cause was one shape — the HQ ran a heavy thing itself: a hand tab's `bun test` / `tsc`
+#    (HAND-15 self implement · subagents), git scans, loop views, review diffs, sim scenes.
+# C: the gate desk (job-kinds.yaml · kit/gate-desk) already routes pregate · evidence · sim jobs off the HQ (room per lane · HQ
+#    never), but a hand-shell command has no door to it — it runs where it was typed.
+# Q: one window where any caller hands over «a command at a snapshot» and gets back only the result (rc · stdout · stderr)?
+# A: job kind `offload-run` on the same desk. Clients: `eln offload run -- <cmd…>` and the PATH shims (bin/offload-shim/{bun,bunx,tsc})
+#    that route the classes below through it on the HQ only. The caller never knows where it ran.
+# 세 얼굴: 관측 = ledger rows (who · class · host · secs · rc · where) ⊕ `eln offload kpi` (heavy CPU seconds left on the HQ) /
+#          판단 근거 = this file ⊕ the desk room (job-kinds.yaml offload-run lane) / 수복과 인계 = busy → backoff wait (bounded) →
+#          rc 75 with one clear line · remote infra → rc 75 + why · runaway → refused (rc 75) · ledger row for each.
+version: 1
+enabled: true
+job_kind: offload-run            # graphs/policies/job-kinds.yaml — the desk kind every offload rides (no second queue)
+
+# Who is the HQ: ELANOUS_HOST_ROLE=hq (a launch line may set it) · else this host's fleet name (kit hq hqLocalHostName) is one of
+# the resource-facts HQ hosts (kit/resource-facts hqHosts — the one source of host names · no host literal here).
+# Off the HQ every shim passes through to the real tool at once, and `eln offload run` runs the command here (no desk · no ledger).
+hq:
+  role_env: ELANOUS_HOST_ROLE
+
+# Heavy command classes. tool = the shim name; match = shell glob(s) over the tool's args joined by one space (the shim's "$*").
+# A tool call matching none is light and runs locally (`bun x.ts`, `bun install`, `bun --version` …).
+classes:
+  bun-test:
+    tool: bun
+    match: ['test', 'test *', 'run test', 'run test *', 'run test:*']
+    timeout_min: 30
+  bun-build:
+    tool: bun
+    match: ['run build', 'run build *', 'run typecheck', 'run typecheck *']
+    timeout_min: 20
+  bunx-tsc:
+    tool: bunx
+    match: ['tsc', 'tsc *']
+    timeout_min: 20
+  tsc:
+    tool: tsc
+    match: ['*']
+    timeout_min: 20
+
+# No host free in the desk room: wait with these steps (seconds, the last repeats) up to max_min, then give up with one line.
+wait:
+  max_min: 10
+  backoff_sec: [2, 5, 10, 20, 30]
+
+# 대표 «부하가 밖으로만»: 0 = a heavy command never runs on the HQ. > 0 = it may run locally when the HQ load1 is below this
+# (no host free · snapshot impossible).
+local_fallback:
+  below_load1: 0
+
+inspector:
+  hq_concurrent_max: 8           # offloads in flight from this HQ at once (the next one waits inside wait.max_min)
+  runaway:                       # the same requester ⊕ command ⊕ snapshot this many times inside window_min → refused
+    same_cmd_max: 4
+    window_min: 10
+
+# The caller's environment that reaches the remote command (names · name prefixes). Nothing else crosses (no secrets).
+env_pass: [NODE_ENV, CI, TZ, LANG, LC_ALL, FORCE_COLOR, NO_COLOR, ELANOUS_TEST_TIER]
+env_pass_prefix: [ELANOUS_TEST_, BUN_TEST_]
+
+remote:
+  stable_checkout: true          # reuse the host slot checkout (node_modules kept · `bun install` is a no-op when the lock is the same)
+
+# Files on this host (~ = HOME). ledger = one JSON row per offload · slots = the HQ in-flight cap's pid files · shim_dir = where
+# `eln offload shims install` copies the shims ⊕ writes shim-rules.sh (the class globs above as sh `case` — generated, never edited).
+paths:
+  ledger: '~/.elanous/heavy-offload/ledger.jsonl'
+  slots: '~/.elanous/heavy-offload/slots'
+  shim_dir: '~/.elanous/heavy-offload/shims'
+
+kpi:
+  window_min: 60

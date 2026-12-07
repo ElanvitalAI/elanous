@@ -124,7 +124,7 @@ export async function userFolderNoGit(): Promise<{ ok: boolean; reason?: string;
       now: () => new Date(clock += 30_000),
       sleep: (ms) => new Promise(r => setTimeout(r, Math.min(ms, 5))),
       aggregate: (i) => runAggregate({ ...i, root: join(dir, 'agg') }),
-      human: { ask: () => ({ id: 'D-1' }), answer: () => ({ choice: 'approve', by: 'sim-owner' }) },
+      human: { ask: (q) => ({ id: 'D-1', options: q.choices }), answer: () => ({ choice: 'approve', by: 'sim-owner' }) },
     };
     const units = [{ id: 'notes', role: 'research', goal: 'research notes on README.md' }, { id: 'brief', role: 'writer', goal: 'one-page brief' }];
     const r = await driveLiveOrgan({ spec: sp, units, maxTicks: 60, tickEveryMs: 5 }, deps);

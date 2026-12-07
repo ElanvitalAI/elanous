@@ -39,3 +39,12 @@ install_verification:
   # Also check these services when their command points outside the install layout.
   launchd_current_required_suffixes: [land-train-serve]
   launchd_probe_timeout_ms: 10000
+# Detached launches only. Repeated results back off within the watcher freshness limit.
+memo:
+  enabled: true
+  k: 2
+  max_skip_min: 20
+  # Predicate edges carry new work even when the recipe always reports the same result.
+  skip_condition_fires: false
+  ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
+  exempt: ['cron-loop-guardian-deadman*', 'hq-unhealthy*', '*rail*', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']

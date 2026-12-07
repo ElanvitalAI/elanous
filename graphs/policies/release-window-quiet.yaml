@@ -15,6 +15,7 @@ exempt_graphs:
   - release-rehearsal
   - release-day
   - op-pulse
+  - op-hourly-retro
   - board-steward
   - guardian
   - watchers-check

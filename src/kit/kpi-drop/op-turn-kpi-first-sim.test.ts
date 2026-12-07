@@ -24,13 +24,13 @@ import { pulseHeadLines, type TpRow } from './index.js';
 import { kpiDropEventSince, kpiDropIncidentIo, kpiDropOpen, liveKpiDropPolicy, liveKpiHeadLine, syncKpiDrop } from './live.js';
 
 const RHYTHM = join(import.meta.dir, '../../../graphs/triggers/op-pulse.rhythm.yaml');
-const T = { landsPerH: 20, greensPerH: 10 };
+const T = { landsPerH: 50, greensPerH: 10 }; // = graphs/policies/throughput-targets.yaml (LAND-TARGET-50 대표 12-07) — the throughput row the controller would write
 let dir: string; let store: MsgStore; let phaseOff: string | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'op-turn-kpi-first-'));
   store = new MsgStore(join(dir, 'messages.db'));
-  phaseOff = process.env.ELANOUS_PHASE_OFF; process.env.ELANOUS_PHASE_OFF = '1'; // the shipped targets (20 · 10), no open OP phase
+  phaseOff = process.env.ELANOUS_PHASE_OFF; process.env.ELANOUS_PHASE_OFF = '1'; // the shipped targets (50 · 10 · LAND-TARGET-50 대표 12-07), no open OP phase
   resetInboxSnapshotMemory();
 });
 afterEach(() => {
@@ -104,7 +104,7 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
       await bulletinWrite({ graphId: 'op-bulletin', runId: `run-${seed}`, input: { stage: 'shadow', window: now.toISOString(), attempt: 1, shadowDir: join(dir, 'shadow'), vars: { stateRoot: dir, seatState: join(dir, 'seat') } },
         nodeInput: { from: 'OP' } }, { now: () => now, facts: async () => ({ phase: 'build', landedTotal: 41000, idleSeats: [], handsUp: 21 }), recipients: () => ['TC'] });
       const bulletin = readFileSync(join(dir, 'seat', 'OPS', 'BULLETIN-NOW.md'), 'utf8').split('\n');
-      expect(bulletin[0]).toBe(`KPI 착지 ${lands}/20h (▼2) · 초록 1/10h (→) · 가장 큰 하락 원인 hot-file-churn — churn 32 in 2h · 주인 authors · land graph · ⚠ KPI 하락 사건 열림(주인 OP)`);
+      expect(bulletin[0]).toBe(`KPI 착지 ${lands}/50h (▼2) · 초록 1/10h (→) · 가장 큰 하락 원인 hot-file-churn — churn 32 in 2h · 주인 authors · land graph · ⚠ KPI 하락 사건 열림(주인 OP)`);
       expect(liveKpiHeadLine(dir)).toBe(bulletin[0]);
 
       // ④ the pulse: the incident fires it (event-driven, before the 120-min quiet cadence) and its first line is the verdict
@@ -122,12 +122,12 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
       const pr = await runPulse(probes, { rhythmPath: RHYTHM, seatState: join(dir, 'seat'), stateRoot: join(dir, 'pulse-state'), window: `w${seed}`, stage: 'shadow' });
       expect(pr.outcome).toBe('turn');
       const brief = pr.brief!.split('\n');
-      expect(brief[0]).toBe(`[pulse 첫 줄] 착지 ${lands}/20 · 초록 1/10 · 묶는 병목 hot-file-churn · 손잡이 L-HOT-LANE (기계) · 주인 authors · land graph · ⚠ KPI 하락 사건 열림 — 이 턴은 이것부터`);
+      expect(brief[0]).toBe(`[pulse 첫 줄] 착지 ${lands}/50 · 초록 1/10 · 묶는 병목 hot-file-churn · 손잡이 L-HOT-LANE (기계) · 주인 authors · land graph · ⚠ KPI 하락 사건 열림 — 이 턴은 이것부터`);
       expect(brief[1]).toBe("기계 손잡이 L-HOT-LANE — OP 가 손으로 하지 않는다. 기계 카드가 안 움직이면 주인 깨우기: eln msg post --from OP --to TRAIN-MANAGER --kind request --body 'L-HOT-LANE 처리 — hot-file-churn'");
-      expect(pr.brief).toContain('목표 ≥ 20'); // ③ rhythm targets from throughput-targets.yaml (the old fixed 10 is gone)
+      expect(pr.brief).toContain('목표 ≥ 50'); // ③ rhythm targets from throughput-targets.yaml (the old fixed 10 is gone)
 
       // ⑤ recovery: two rows back over the line → resolved by itself (no mail to OP)
-      const back: TpRow[] = [...rows, { ...rows[1]!, at: '2026-12-02T13:00:00Z', lands: 14, greens: 6 }, { ...rows[1]!, at: '2026-12-02T13:30:00Z', lands: 16, greens: 7 }];
+      const back: TpRow[] = [...rows, { ...rows[1]!, at: '2026-12-02T13:00:00Z', lands: 30, greens: 6 }, { ...rows[1]!, at: '2026-12-02T13:30:00Z', lands: 35, greens: 7 }];
       expect(syncKpiDrop(dir, { slots: 3, idleHands: 4 }, new Date(now.getTime() + 3_600_000), { io, refusals: [], rows: back.slice(-2) })).toBe('resolved');
       expect(kpiDropOpen(dir)?.open).toBe(false);
       expect(store.list('OP', 0, 200, { includeAcked: true }).filter((m) => m.from === 'THROUGHPUT').length).toBe(1); // one mail per episode

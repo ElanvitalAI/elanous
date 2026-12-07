@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-world/BROWSER-COEVOLVE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 BROWSER-COEVOLVE",
+      "reason": "A remembered page routes the Elan, a failed action opens a repair cell, and the verified fix succeeds on the original origin while leaving the same path on another origin unaffected."
+    }
+  }
+}

@@ -9,6 +9,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { DesktopPaneSource } from '../nexus/api/desktop-overview-route.js';
 import { loadDesktopOverviewPolicy } from '../nexus/api/desktop-overview-route.js';
 import { desktopPaneEventEnv, ensureDesktopPaneEventHost } from './pane-events-host.js';
+import { listAllPreviewTerminals } from '../web-terminal/preview-tap-registry.js';
 import { ENV_DESKTOP_TERMINAL } from '../onboarding/desktop-terminal.js';
 
 /**
@@ -17,7 +18,11 @@ import { ENV_DESKTOP_TERMINAL } from '../onboarding/desktop-terminal.js';
  */
 export function desktopPaneSpawnEnv(terminalId: string): Record<string, string> {
   let events: Record<string, string> | null = null;
-  try { events = desktopPaneEventEnv(terminalId, ensureDesktopPaneEventHost(effectiveInstanceRoot(), loadDesktopOverviewPolicy().panes.childrenKept)); } catch { events = null; }
+  try {
+    const socket = ensureDesktopPaneEventHost(effectiveInstanceRoot(), loadDesktopOverviewPolicy().panes.childrenKept,
+      () => listAllPreviewTerminals().filter((entry) => entry.isAlive).map((entry) => entry.terminalId));
+    events = desktopPaneEventEnv(terminalId, socket);
+  } catch { events = null; }
   return withDesktopMarker(events);
 }
 
@@ -27,7 +32,7 @@ export function withDesktopMarker(events: Record<string, string> | null): Record
 }
 
 export async function listDesktopPanes(): Promise<DesktopPaneSource[]> {
-  const { listAllPreviewTerminals, findPreviewTerminalsById } = await import('../web-terminal/preview-tap-registry.js');
+  const { findPreviewTerminalsById } = await import('../web-terminal/preview-tap-registry.js');
   return listAllPreviewTerminals().map((entry) => {
     const pt = findPreviewTerminalsById(entry.terminalId).find((m) => m.pt.isAlive)?.pt ?? findPreviewTerminalsById(entry.terminalId)[0]?.pt;
     let lines: string[] | undefined;

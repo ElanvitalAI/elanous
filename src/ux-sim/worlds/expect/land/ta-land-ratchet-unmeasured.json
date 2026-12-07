@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TA-LAND-LAND-RATCHET-UNMEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-07 TA-LAND-LAND-RATCHET-UNMEASURED",
+      "reason": "Eight synthetic unmeasured preflights rotate hosts, honor backoff, and recover on the same head."
+    }
+  }
+}

@@ -7,6 +7,10 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { reuseByIdentity } from '../../../cli/land-graph-cli.js';
+import type { Receipt } from '../../../land-graph/land-graph.js';
+import { loadNoSpinPolicy } from '../../../land-graph/no-spin/policy.js';
+import { pregateCarryTouched } from '../../../land-graph/no-spin/verdict-carry.js';
 import { runLandTrain, type TrainPorts, type LandReceipt, type ReviewResult } from '../../../land-graph/train/body.js';
 import { classifyCheck, fetchPrHead, hasConflictMarkers, landHeld, livePorts } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy, type Car, type LandTrainPolicy } from '../../../land-graph/train/plan.js';
@@ -103,6 +107,40 @@ async function everySeed(ctx: SimWorldScenarioContext, id: string, body: (seed: 
 const sameSet = (a: readonly number[], b: readonly number[]) => [...a].sort().join(',') === [...b].sort().join(',');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'LAND-PREGATE-CARRY-CANDIDATES',
+    title: 'A stale measured base cannot hide an eligible receipt for the same patch',
+    run: async (ctx) => {
+      const head = sha(0xa1), oldHead = sha(0xa2), patchId = sha(0xa3);
+      const main = sha(0xb1), staleMain = sha(0xb2);
+      const focused = ['src/change.test.ts'];
+      const older: Receipt = { dir: '/sim/older-green', head: oldHead, host: 'sim', focused, rawDir: '/sim/raw', patchId, base: main };
+      const newer = { ...older, dir: '/sim/newer-green', base: staleMain };
+      const git = (args: readonly string[]) => {
+        if (args[0] === 'rev-parse' || args[0] === 'merge-base') return { status: 0, stdout: main };
+        if (args[0] === 'diff' && args.at(-1) === head) return { status: 0, stdout: 'src/change.ts' };
+        if (args[0] === 'diff' && args.at(-2) === staleMain && args.at(-1) === main) {
+          return { status: 0, stdout: focused.join('\n') };
+        }
+        return { status: 1, stdout: '' };
+      };
+      const maxFiles = loadNoSpinPolicy().carry.maxBaseDiffFiles;
+      const carried: string[] = [];
+      const select = (receipts: Receipt[]) => reuseByIdentity(receipts, head,
+        () => ({ same: true, via: 'patch-id', patchId }),
+        (event) => carried.push(event.from_head), 42858,
+        (receipt) => pregateCarryTouched(git, receipt, head, 'origin/main', maxFiles) === null,
+      );
+      const chosen = select([older, newer]);
+      const rejected = select([{ ...older, base: undefined }, newer]);
+      const observed = { selected: chosen?.dir, reusedFrom: chosen?.reusedFrom, rejected: rejected === null, carried };
+      ctx.recorder.event('pregate-carry-candidates', observed);
+      return chosen?.dir === older.dir && chosen.head === head && chosen.reusedFrom === oldHead &&
+        rejected === null && carried.length === 1 && carried[0] === oldHead
+        ? { ok: true }
+        : { ok: false, reason: 'Pregate carry did not honor candidate eligibility', diff: JSON.stringify(observed) };
+    },
+  },
   {
     id: 'LAND-TRAIN-EDGE-MAIN-MOVES',
     title: 'main moves between check and land (another lane lands): the cars still land on the receipt of the main they were checked on',

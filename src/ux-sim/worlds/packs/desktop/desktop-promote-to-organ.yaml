@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-PROMOTE-TO-ORGAN
+    module: src/ux-sim/sim-world/desktop/desktop-promote-to-organ.ts

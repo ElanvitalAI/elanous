@@ -1,0 +1,236 @@
+// ELAN-HSC-POOL 조각 2 (SMART-RECEIPT §4.7 · 대표 12-07 «조혈모 세포» · «가볍게 할 수 있는 것부터») — the hematopoietic pool PLAN.
+//
+// S: graphs/elans/hematopoiesis.yaml declares a light stem body, heavy progenitor lineages (pwa-build · browser · sim), demand
+//    signals (cytokines) and recipes; the loader is kit/smart-merge loadHematopoiesisPolicy (#43796). Nothing decided how many
+//    cells each lineage should hold or which idle cell a recipe job goes to — the browser lineage computed its own target alone.
+// C: without one planner every lineage would grow its own copy of «clamp(min, demand, max) ⊕ idle shrink ⊕ room» (#43785 did).
+// Q: one pure decision — targets per lineage, spawn/shrink, which cell differentiates into which recipe, what is refused?
+// A: planHematopoiesis (pure · no IO). Target per lineage = clamp(min, ⌈Σ signal × weight⌉ (+ busy), max) under host/budget room;
+//    no demand for idle_zero_minutes → back to min (heavy lineages min 0); refuse_hosts cells are refused; one job per cell;
+//    a recipe differentiates only an idle cell of its own lineage; the same recipe ⊕ same input past pool.runaway_max inside
+//    pool.runaway_window_min is refused (the built-in supervisor — no runaway). Execution (the remote path · results into the HQ
+//    ledger) is the predecessor cell ELAN-HSC-EXEC-PATH; `stemRepair` records the decision and runs the cold path until then.
+// 세 얼굴: 관측 = ledger rows elan.stem.plan · elan.stem.cold-fallback · elan.stem.runaway /
+//          판단 근거 = graphs/elans/hematopoiesis.yaml (pool.runaway_*) ⊕ graphs/policies/land-train.yaml intake.repair_body /
+//          수복과 인계 = no warm cell or no exec path → the existing cold smart-merge child · runaway → that recipe stops differentiating.
+import { loadHematopoiesisPolicy, type HematopoiesisPolicy } from '../smart-merge/index.js';
+
+export interface LineageDecl { readonly min: number; readonly max: number; readonly weights: Readonly<Record<string, number>> }
+
+export interface StemPolicy {
+  readonly hosts: readonly string[];
+  readonly refuseHosts: readonly string[];
+  readonly maxJobsPerCell: number;
+  readonly idleZeroMinutes: number;
+  readonly runawayMax: number;
+  readonly runawayWindowMin: number;
+  /** lineage name → bounds ⊕ signal weights · `stem` first, then the progenitors in declaration order. */
+  readonly lineages: Readonly<Record<string, LineageDecl>>;
+  /** recipe id → its lineage. */
+  readonly recipes: Readonly<Record<string, string>>;
+}
+
+const num = (v: unknown, path: string, min = 0): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error(`Invalid hematopoiesis ${path}: expected number >= ${min}`);
+  return v;
+};
+
+/** The planner's view of the declared policy. Missing pool.runaway_max / runaway_window_min = error (fail closed). */
+export function stemPolicyFrom(p: HematopoiesisPolicy): StemPolicy {
+  const pool = p.pool as Record<string, unknown>;
+  const stem = p.stem as Record<string, unknown>;
+  const cyto = p.cytokines as Record<string, unknown>;
+  const signals = (cyto.signals ?? {}) as Record<string, Record<string, number>>;
+  const lineages: Record<string, LineageDecl> = { stem: { min: num(stem.min, 'stem.min'), max: num(stem.max, 'stem.max'), weights: signals.stem ?? {} } };
+  for (const [name, raw] of Object.entries(p.progenitors as Record<string, Record<string, unknown>>)) {
+    lineages[name] = { min: num(raw.min, `progenitors.${name}.min`), max: num(raw.max, `progenitors.${name}.max`), weights: signals[name] ?? {} };
+  }
+  for (const name of Object.keys(signals)) if (!lineages[name]) throw new Error(`Invalid hematopoiesis cytokines.signals.${name}: no such lineage`);
+  const recipes: Record<string, string> = {};
+  for (const r of p.recipes) {
+    if (!lineages[r.lineage]) throw new Error(`Invalid hematopoiesis recipe ${r.id}: lineage ${r.lineage} is not declared`);
+    recipes[r.id] = r.lineage;
+  }
+  return {
+    hosts: pool.hosts as string[], refuseHosts: pool.refuse_hosts as string[], maxJobsPerCell: num(pool.max_jobs_per_cell, 'pool.max_jobs_per_cell', 1),
+    idleZeroMinutes: num(cyto.idle_zero_minutes, 'cytokines.idle_zero_minutes'),
+    runawayMax: num(pool.runaway_max, 'pool.runaway_max', 1), runawayWindowMin: num(pool.runaway_window_min, 'pool.runaway_window_min', 1),
+    lineages, recipes,
+  };
+}
+
+export function loadStemPolicy(path?: string | URL): StemPolicy {
+  return stemPolicyFrom(path === undefined ? loadHematopoiesisPolicy() : loadHematopoiesisPolicy(path));
+}
+
+// ── one lineage's target (the browser lineage delegates here too) ─────────────────────────────────────────────────────────
+
+export interface LineageTargetInput {
+  readonly min: number;
+  readonly max: number;
+  /** ⌈Σ signal × weight⌉ — requests waiting for this lineage. */
+  readonly requests: number;
+  /** Minutes with no demand. */
+  readonly idleMinutes: number;
+  readonly idleZeroMinutes: number;
+  /** Cells this lineage holds now · of them busy. */
+  readonly count: number;
+  readonly busy: number;
+  /** Remaining capacity on eligible hosts · in the budget (cells). */
+  readonly hostRoom: number;
+  readonly budgetRoom: number;
+  /** false = the host class is not eligible (refuse_hosts / not in hosts) — keep only the busy cells. */
+  readonly eligible: boolean;
+}
+
+/** target = max(busy, min(limit, max(min, demand))) · demand = busy + requests when asked or idle long enough, else hold count. */
+export function lineageTarget(i: LineageTargetInput): { target: number; grow: number; cool: number } {
+  const limit = Math.min(i.max, i.count + Math.max(0, i.hostRoom), i.count + Math.max(0, i.budgetRoom));
+  const demand = i.requests > 0 || i.idleMinutes >= i.idleZeroMinutes ? i.busy + i.requests : i.count;
+  const target = i.eligible ? Math.max(i.busy, Math.min(limit, Math.max(i.min, demand))) : i.busy;
+  return { target, grow: Math.max(0, target - i.count), cool: Math.max(0, i.count - target) };
+}
+
+export const requestsFor = (weights: Readonly<Record<string, number>>, signals: Readonly<Record<string, number>>): number =>
+  Math.ceil(Object.entries(weights).reduce((s, [k, w]) => s + Math.max(0, signals[k] ?? 0) * w, 0));
+
+// ── the whole pool ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface StemCell { readonly id: string; readonly lineage: string; readonly host: string; readonly hostClass: string; readonly jobs: number }
+export interface StemJob { readonly recipe: string; readonly input: string }
+export interface Differentiation { readonly at: number; readonly recipe: string; readonly input: string }
+
+export interface PlanInput {
+  readonly policy: StemPolicy;
+  /** Demand signals by name (needs_merge · stale_touch_over_threshold · browser_requests …). */
+  readonly signals: Readonly<Record<string, number>>;
+  readonly cells: readonly StemCell[];
+  readonly jobs: readonly StemJob[];
+  /** Recent differentiations (the runaway supervisor's memory). */
+  readonly history: readonly Differentiation[];
+  readonly nowMs: number;
+  /** When demand was last seen (ms) · null = never. */
+  readonly lastDemandMs: number | null;
+  /** Free cells the hosts / budget can still take (default: unlimited). */
+  readonly hostRoom?: number;
+  readonly budgetRoom?: number;
+  /** The class new cells would be placed on (default: the first pool host class). */
+  readonly placeClass?: string;
+}
+
+export interface PoolPlan {
+  readonly targets: Readonly<Record<string, number>>;
+  readonly spawn: readonly { lineage: string; n: number }[];
+  readonly shrink: readonly string[];
+  readonly differentiate: readonly { cellId: string; recipe: string; input: string }[];
+  readonly refuse: readonly { cellId?: string; recipe?: string; input?: string; why: string }[];
+  /** Jobs with no idle cell of their lineage this tick (they wait for a spawned cell). */
+  readonly waiting: readonly StemJob[];
+}
+
+/** Pure: one tick of the pool — no IO, same input ⇒ same plan. */
+export function planHematopoiesis(i: PlanInput): PoolPlan {
+  const p = i.policy;
+  const eligibleClass = (c: string): boolean => p.hosts.includes(c) && !p.refuseHosts.includes(c);
+  const refuse: { cellId?: string; recipe?: string; input?: string; why: string }[] = [];
+  const usable = i.cells.filter((c) => {
+    if (eligibleClass(c.hostClass)) return true;
+    refuse.push({ cellId: c.id, why: `host ${c.host} (${c.hostClass}) is not a pool host — refuse_hosts ${p.refuseHosts.join(',')}` });
+    return false;
+  });
+  const idleMinutes = i.lastDemandMs === null ? Number.POSITIVE_INFINITY : Math.max(0, (i.nowMs - i.lastDemandMs) / 60_000);
+  const targets: Record<string, number> = {};
+  const spawn: { lineage: string; n: number }[] = [];
+  const shrink: string[] = [];
+  const placeClass = i.placeClass ?? p.hosts[0] ?? '';
+  for (const [name, decl] of Object.entries(p.lineages)) {
+    const mine = usable.filter((c) => c.lineage === name);
+    const busy = mine.filter((c) => c.jobs > 0).length;
+    const jobDemand = i.jobs.filter((j) => p.recipes[j.recipe] === name).length;
+    const requests = Math.max(requestsFor(decl.weights, i.signals), jobDemand);
+    const t = lineageTarget({
+      min: decl.min, max: decl.max, requests, idleMinutes, idleZeroMinutes: p.idleZeroMinutes, count: mine.length, busy,
+      hostRoom: i.hostRoom ?? Number.POSITIVE_INFINITY, budgetRoom: i.budgetRoom ?? Number.POSITIVE_INFINITY, eligible: eligibleClass(placeClass),
+    });
+    targets[name] = t.target;
+    if (t.grow) spawn.push({ lineage: name, n: t.grow });
+    if (t.cool) shrink.push(...mine.filter((c) => c.jobs === 0).slice(0, t.cool).map((c) => c.id));
+  }
+  // differentiate: one job per idle cell of the recipe's lineage · the runaway supervisor first
+  const windowMs = p.runawayWindowMin * 60_000;
+  const seen = new Map<string, number>();
+  for (const d of i.history) if (i.nowMs - d.at < windowMs) seen.set(`${d.recipe}\0${d.input}`, (seen.get(`${d.recipe}\0${d.input}`) ?? 0) + 1);
+  const idle = new Map<string, StemCell[]>();
+  for (const c of usable) if (c.jobs < p.maxJobsPerCell && !shrink.includes(c.id)) idle.set(c.lineage, [...(idle.get(c.lineage) ?? []), c]);
+  const differentiate: { cellId: string; recipe: string; input: string }[] = [];
+  const waiting: StemJob[] = [];
+  for (const j of i.jobs) {
+    const lineage = p.recipes[j.recipe];
+    if (!lineage) { refuse.push({ recipe: j.recipe, input: j.input, why: `recipe ${j.recipe} is not declared` }); continue; }
+    const k = `${j.recipe}\0${j.input}`;
+    if ((seen.get(k) ?? 0) >= p.runawayMax) {
+      refuse.push({ recipe: j.recipe, input: j.input, why: `runaway: ${j.recipe} on ${j.input} differentiated ${seen.get(k)}× in ${p.runawayWindowMin} min (max ${p.runawayMax})` });
+      continue;
+    }
+    const cell = idle.get(lineage)?.shift();
+    if (!cell) { waiting.push(j); continue; }
+    differentiate.push({ cellId: cell.id, recipe: j.recipe, input: j.input });
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  return { targets, spawn, shrink, differentiate, refuse, waiting };
+}
+
+// ── the train's needs-merge repair edge (intake.repair_body) ──────────────────────────────────────────────────────────────
+
+export type RepairFn = (car: { pr: number; head: string }) => Promise<{ outcome: string; head?: string; detail?: string }>;
+
+export interface StemRepairDeps {
+  readonly body: 'stem' | 'cold';
+  readonly policy: () => StemPolicy;
+  /** Warm cells the pool holds (until ELAN-HSC-EXEC-PATH lands there is no live source: []). */
+  readonly cells: () => readonly StemCell[];
+  /** Whether a differentiated cell can actually run the recipe (the exec path · ELAN-HSC-EXEC-PATH). */
+  readonly execPath: boolean;
+  readonly ledger: (row: Record<string, unknown>) => void;
+  readonly now: () => number;
+}
+
+/** Wrap the cold smart-merge repair: with `stem` the pool plan decides first (recorded), the cold child runs until the exec path exists. */
+export function stemRepair(cold: RepairFn, d: StemRepairDeps): RepairFn {
+  if (d.body === 'cold') return cold;
+  const history: Differentiation[] = [];
+  let inFlight = 0;
+  let lastDemandMs: number | null = null;
+  return async (car) => {
+    const nowMs = d.now();
+    inFlight++;
+    lastDemandMs = nowMs;
+    try {
+      // The runaway key is the PR, not pr@head: serve never re-sends the same head (repairedHead), a repair loop shows up as new
+      // heads of one PR (#43885 review r1). The memory keeps only the runaway window (a long-running serve must not grow it).
+      const input = String(car.pr);
+      let plan: PoolPlan;
+      let policy: StemPolicy;
+      try {
+        policy = d.policy();
+        while (history.length && nowMs - history[0]!.at >= policy.runawayWindowMin * 60_000) history.shift();
+        plan = planHematopoiesis({ policy, signals: { needs_merge: inFlight }, cells: d.cells(), jobs: [{ recipe: 'smart-merge', input }], history, nowMs, lastDemandMs });
+      } catch (e) {
+        // The plan is an added layer — a broken policy must never stop the repair itself (#43885 review r1): record and go cold.
+        d.ledger({ event: 'elan.stem.plan-error', pr: car.pr, head: car.head, error: String(e instanceof Error ? e.message : e).slice(0, 240) });
+        return await cold(car);
+      }
+      const diff = plan.differentiate[0];
+      const runaway = plan.refuse.find((r) => r.recipe === 'smart-merge');
+      d.ledger({ event: 'elan.stem.plan', pr: car.pr, head: car.head, recipe: 'smart-merge', targets: plan.targets,
+        decision: runaway ? 'refused' : diff ? 'differentiate' : 'no-warm-cell', ...(diff ? { cell: diff.cellId } : {}), ...(plan.spawn.length ? { spawn: plan.spawn } : {}) });
+      if (runaway) {
+        d.ledger({ event: 'elan.stem.runaway', pr: car.pr, head: car.head, why: runaway.why });
+        return { outcome: 'refused', detail: runaway.why };
+      }
+      history.push({ at: nowMs, recipe: 'smart-merge', input });
+      if (!diff || !d.execPath) d.ledger({ event: 'elan.stem.cold-fallback', pr: car.pr, head: car.head, reason: diff ? 'exec-path-pending ELAN-HSC-EXEC-PATH' : 'no warm stem cell · exec-path-pending ELAN-HSC-EXEC-PATH' });
+      return await cold(car);
+    } finally { inFlight--; }
+  };
+}

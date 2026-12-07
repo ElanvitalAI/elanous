@@ -10,11 +10,12 @@
 //          / 판단 근거 = the declared card id ⊕ the decision ledger row / 수복과 인계 = a refused raise answers every waiter null (the
 //          card is listed in needsApproval and the Elan stops — the same as before) · close() at dissolution answers waiters null.
 import type { ApprovalPort, ElanApprovalCard } from '../../loop-agent/v5/elan-life.js';
+import type { RaisedOrganDecision } from './events.js';
 
 export type OrganAnswer = { readonly answer: 'approved' | 'rejected'; readonly by: string };
 /** The decision path the desk asks through (live = the decision ledger · a person answers with `eln decisions decide`). */
 export interface OrganAskPort {
-  raise(ask: { readonly key: string; readonly organ: string; readonly card: string; readonly node: string; readonly role: string; readonly elan: string }): Promise<{ readonly id: string } | { readonly refused: string }>;
+  raise(ask: { readonly key: string; readonly organ: string; readonly card: string; readonly node: string; readonly role: string; readonly elan: string }): Promise<RaisedOrganDecision | { readonly refused: string }>;
   /** null = not answered yet. */
   answer(id: string): Promise<OrganAnswer | null>;
 }
@@ -63,7 +64,8 @@ export function createAskDesk(deps: AskDeskDeps): AskDesk {
         return null;
       }
       row.decision = raised.id;
-      deps.event({ type: 'human.needed', say: `The organ asks the person once: ${card.card}`, node: card.node, dept: role, ask: card.card, key, decisionId: raised.id });
+      deps.event({ type: 'human.needed', say: `The organ asks the person once: ${card.card}`, node: card.node, dept: role, ask: card.card, key, decisionId: raised.id,
+        options: raised.options, default: raised.default });
       while (!closed) {
         const a = await deps.port.answer(raised.id).catch(() => null);
         if (a) {

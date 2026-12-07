@@ -17,6 +17,7 @@ import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch
 import { createWorkerFleet, type FleetDriver } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { loadFleetDecomposePolicy, type DecomposeGoal, type SubCell } from '../../../worker/fleet-decompose.js';
+import { scoreGoalRubric } from '../../../self-dev/goal-rubric.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 type Outcome = SimWorldScenarioOutcome;
@@ -246,6 +247,27 @@ async function bigNewFilesSplitScene(ctx: SimWorldScenarioContext): Promise<Outc
   ));
 }
 
+/** Run the real batch door and registry with a synthetic child driver. */
+async function runSyntheticBatch(goals: Parameters<typeof runFleetBatch>[0]['goals']) {
+  const spawnLog: string[] = []; let seq = 0;
+  const driver: FleetDriver = {
+    id: 'child-harness',
+    async spawn(input) { const ref = `c${++seq}`; spawnLog.push(input.goal!); return { ref, registryId: `capsule:${ref}`, adopt: false }; },
+    async collect() { return { tail: 'done', result: { ok: true, summary: 'did it' } }; },
+    async stop() { return 'stopped'; },
+    async cleanup(ref) { return { salvaged: [], removed: [`.worktrees/capsule/${ref}`], left: [] }; },
+  };
+  const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-06T00:00:00.000Z'));
+  try {
+    const cellDoor = { claim: () => ({ ok: true as const }), bind: () => {}, release: () => {} };
+    const batch = await runFleetBatch({ goals, cellDoor, kind: 'child-harness', params: { repo: '/sim/repo' }, owner: 'sim',
+      fleet: createWorkerFleet({ store, drivers: [driver] }),
+      host: { hostname: 'sim-host', totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 },
+      policy: loadFleetBatchPolicy(), sleep: async () => { await Promise.resolve(); } });
+    return { batch, spawnLog };
+  } finally { store.close(); }
+}
+
 /** 16 goals through the batch split: 6 listed new-file · 4 tiny · 2 big split · 2 indivisible · 1 open question · 1 non-code →
  *  launched 13 (6 + 4 + 2 indivisible as one capsule each + 1 non-code) · handled 3 (2 decomposed · 1 needs-design) · 0 refused. */
 async function batchSixteenScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
@@ -266,23 +288,7 @@ async function batchSixteenScene(ctx: SimWorldScenarioContext): Promise<Outcome>
     })), (g, onRouted) => runGoalDecompose(g, w.ports, { root: w.root, onRouted }), (g) => g.id === 'DOC-1');
     const launch = await split.launch;
     const done = await split.done;
-    // the REAL batch door (runFleetBatch ⊕ createWorkerFleet ⊕ registry) over a fake child-harness driver: the spawn log is the proof
-    const spawnLog: string[] = []; let seq = 0;
-    const driver: FleetDriver = {
-      id: 'child-harness',
-      async spawn(input) { const ref = `c${++seq}`; spawnLog.push(input.goal!.slice(0, 40)); return { ref, registryId: `capsule:${ref}`, adopt: false }; },
-      async collect() { return { tail: 'done', result: { ok: true, summary: 'did it' } }; },
-      async stop() { return 'stopped'; },
-      async cleanup(ref) { return { salvaged: [], removed: [`.worktrees/capsule/${ref}`], left: [] }; },
-    };
-    const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-06T00:00:00.000Z'));
-    let batch;
-    try {
-      const claims: string[] = [];
-      const cellDoor = { claim: (r: { cellId: string }) => { claims.push(r.cellId); return { ok: true as const }; }, bind: () => {}, release: () => {} };
-      batch = await runFleetBatch({ goals: launch, cellDoor, kind: 'child-harness', params: { repo: '/sim/repo' }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
-        host: { hostname: 'sim-host', totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 }, policy: loadFleetBatchPolicy(), sleep: async () => { await Promise.resolve(); } });
-    } finally { store.close(); }
+    const { batch, spawnLog } = await runSyntheticBatch(launch);
     const summary = fleetBatchCliSummary(goals.length, batch.envelopes, batch.summary, done.handled,
       done.outcomes.filter((o) => o.terminal === 'indivisible').map((o) => o.goal));
     return first(
@@ -295,7 +301,54 @@ async function batchSixteenScene(ctx: SimWorldScenarioContext): Promise<Outcome>
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 }
 
+const ATOMIC_CELL = 'GOAL-RUBRIC-ATOMIC-MULTI-MODULE';
+
+async function atomicMultiModuleScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const files = ['src/ent/orgs.ts', 'src/worker/dispatch.ts', 'src/util/one-liner.ts'];
+  const cases = [
+    { id: 'ATOMIC', scope: 'Rename the event field across producer, dispatcher and consumer',
+      acceptance: 'Atomic change: The producer, dispatcher and consumer must agree on the event field.\nDone-when: the renamed event reaches the consumer' },
+    { id: 'INDEPENDENT', scope: 'Rename an org field, tune dispatch, trim a notice',
+      acceptance: 'Done-when: org field renamed; dispatch tuned; notice trimmed' },
+  ];
+  const goals = cases.map(({ id, scope, acceptance }) => ({
+    id, files, goal: `${scope} (${files.join(' ')})\n${acceptance}`,
+  }));
+  const plan = { subcells: files.map((file, i) => sub(`INDEPENDENT-${i + 1}`, [file])) };
+  const w = world({ plans: [plan], pastFailures: { ATOMIC: 4, INDEPENDENT: 4 }, random: ctx.random });
+  try {
+    const ports = { ...w.ports, fileExists: (path: string) => files.includes(path) || w.ports.fileExists(path) };
+    const batch = decomposeBatchGoals(goals, (goal, onRouted) => runGoalDecompose(goal, ports, { root: w.root, onRouted }));
+    const [launch, done] = await Promise.all([batch.launch, batch.done]);
+    const spawned = await runSyntheticBatch(launch);
+    const atomicRubric = scoreGoalRubric({
+      document: goals[0]!.goal,
+      targetPaths: files,
+      pieces: [`Rename the event field end to end\n대상 경로: ${files.join(' ')}`],
+    });
+    const independentRubric = scoreGoalRubric({
+      document: goals[1]!.goal,
+      targetPaths: files,
+      pieces: files.map((file) => `Update ${file}`),
+    });
+    return first(
+      same('rubric verdicts', [atomicRubric.verdict, atomicRubric.fu, independentRubric.verdict], ['launch', [], 'split']),
+      same('one intact CORE enters the launch batch', launch, [goals[0]]),
+      same('one parent capsule starts with the original goal', spawned.spawnLog, [goals[0]!.goal]),
+      same('parent capsule finishes', spawned.batch.envelopes.map((envelope) => envelope.state), ['done']),
+      same('graph terminals', done.outcomes.map((out) => out.terminal), ['launch', 'decomposed']),
+      same('recorded invariant', done.outcomes[0]?.size?.atomic_invariant, 'The producer, dispatcher and consumer must agree on the event field.'),
+      same('atomic size signals remain observable', done.outcomes[0]?.size?.reasons.some((reason) => reason.startsWith('past_failures')), true),
+      same('only independent change asks the planner', w.prompts.length, 1),
+      same('atomic route bypasses the planner', done.outcomes[0]?.path, ['size', 'route', 'launch']),
+      same('only independent sub-cells are registered', w.registered.map((row) => row.split('<')[0]), ['INDEPENDENT-1', 'INDEPENDENT-2', 'INDEPENDENT-3']),
+      same('independent child launches', w.launches, ['INDEPENDENT-1#1', 'INDEPENDENT-2#1', 'INDEPENDENT-3#1']),
+    );
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: ATOMIC_CELL, title: 'One cross-module invariant launches as a single CORE while independent changes split', run: atomicMultiModuleScene },
   { id: 'DECOMPOSE-BIG-FIVE', title: 'goal-decompose: a big cell → 5 sub-cells registered under the parent · launched in dependency waves ({1 ∥ 3} → 2 → 4 → 5) · decomposed', run: bigFiveScene },
   { id: 'DECOMPOSE-CYCLE-REPLAN', title: 'goal-decompose: a cyclic plan is rejected with the cycle named · re-planned · the second plan runs', run: cyclicReplanScene },
   { id: 'DECOMPOSE-TINY-UNTOUCHED', title: 'goal-decompose: a tiny cell → launch as is · no brain · no board row · no child', run: tinyUntouchedScene },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-4": {
+      "expect": "green",
+      "reason": "After main advances, the release ref and the reused cut receipt still resolve to the original cut SHA.",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-4"
+    }
+  }
+}

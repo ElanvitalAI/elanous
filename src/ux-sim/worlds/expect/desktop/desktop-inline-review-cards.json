@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-INLINE-REVIEW-CARDS": {
+      "expect": "green",
+      "reason": "The conversation shows a folded steps row, a standalone diff with three changed lines, an inline screenshot, and an actionable decision. Steps, the diff, and the screenshot open and close independently. Selecting a choice submits it once and clears the card.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

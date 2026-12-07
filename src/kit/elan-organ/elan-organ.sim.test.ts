@@ -206,7 +206,7 @@ test('ORG-BUDGET-OUT: the third unit waits on the budget (missing-organ) · both
   expect(kinds(r0)).toEqual(['convene', 'open-channel', 'elect', 'split:slot-1', 'split:slot-2']);
   expect(r0.contract!.records.filter(x => x.kind === 'missing-organ')).toEqual([]);
   const r1 = await w.tick(1, { pending, members: UP, hands: null, stages: { 'slot-1': 'failed', 'slot-2': 'failed' } });
-  expect(kinds(r1)).toEqual(['stage:slot-1', 'stage:slot-2', 'decide', 'dissolve', 'close-channel']);
+  expect(kinds(r1)).toEqual(['unit.retry-deferred:slot-1', 'stage:slot-1', 'unit.retry-deferred:slot-2', 'stage:slot-2', 'decide', 'dissolve', 'close-channel']); // ELAN-ORGAN-RUN-RESILIENCE: a failed part records its backoff first
   expect(r1.contract!.records.filter(x => x.kind === 'missing-organ')).toEqual([
     { kind: 'missing-organ', kpi: 'organ_backlog', organ: 'split', why: 'organ could not act: budget exhausted: 2/2 task Elan runs', source: 'contract' },
     { kind: 'missing-organ', kpi: 'organ_backlog', organ: 'resplit', why: 'organ could not act: budget exhausted: 2/2 task Elan runs', source: 'contract' },
@@ -215,6 +215,20 @@ test('ORG-BUDGET-OUT: the third unit waits on the budget (missing-organ) · both
   expect(r1.decisions).toEqual([{ site: 'elan.organ.budget-out', choice: 'dissolve-keep-memory', path: 'rule-fallback', confidence: null, why: 'no decide port · rule: dissolve.on_budget_exhausted', fenced: ['extend-budget'] }]);
   expect(r1.note!.reason).toBe('budget exhausted (2/2) — 3 unit(s) left');
   expect(r1.note!.unitsLeft).toEqual(['501', '502', '503']);
+});
+
+test('ORG-WALL-OUT: live slots receive stop before the organ dissolves', async () => {
+  const base = spec({ id: 'land-repair', priority: 2, max: 1, runs: 2, surge: 1 });
+  const w = world({ ...base, level: 'live' });
+  const pending = [{ id: '601', since: since(0) }];
+  await w.tick(0, { pending, members: UP, hands: null }, { assign: async () => 'elan:test' });
+  const expired = await w.tick(601, { pending, members: UP, hands: null });
+  expect(kinds(expired)).toContain('stop:slot-1');
+  expect(expired.state.phase).toBe('active');
+  expect(expired.note).toBeNull();
+  const ended = await w.tick(602, { pending, members: { ...UP, 'slot-1': 'down' }, hands: null });
+  expect(kinds(ended)).toContain('dissolve');
+  expect(ended.note?.reason).toBe('wall budget 600m');
 });
 
 test('ORG-BUDGET-OUT: the captain\'s choice goes through the decide port — ask-owner keeps the organ formed', async () => {
@@ -226,7 +240,7 @@ test('ORG-BUDGET-OUT: the captain\'s choice goes through the decide port — ask
     decide: async (i: { site: string; choices: Record<string, string> }) => { seen.push(Object.keys(i.choices).join(',')); return { site: i.site, choice: 'ask-owner', path: 'jev' as const, confidence: 0.8, why: 'scripted jev', fenced: ['extend-budget'] }; },
   });
   expect(seen).toEqual(['dissolve-keep-memory,ask-owner,extend-budget']);
-  expect(kinds(r)).toEqual(['stage:slot-1', 'decide']);
+  expect(kinds(r)).toEqual(['unit.retry-deferred:slot-1', 'stage:slot-1', 'decide']);
   expect(r.note).toBe(null);
   expect(w.state.phase).toBe('active');
 });
@@ -279,7 +293,7 @@ test('ORG-STORE: on a state root — memory note kept · channel removed at diss
 
 test('the shipped land-repair organ loads: members resolve to the existing Elans · every verb resolves through the verb catalog', () => {
   const all = loadOrgans(resolve(import.meta.dir, '..', '..', '..'));
-  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['dev-mission:0', 'event-prep:0', 'land-repair:0']);
+  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['booth-studio:0', 'dev-mission:0', 'event-prep:0', 'land-repair:0']);
   const o = all.find(x => x.name === 'land-repair')!;
   expect(o.members.map(m => `${m.role}=${m.ref}:${m.resolved}`)).toEqual(['convener=resident:dsp:true', 'doctor=resident:run-doctor:true', 'repairer=task:land-repair-task:true', 'hand=hand:hand:true']);
   expect(o.verbs.map(v => `${v.verb}=${v.call}`)).toEqual(['collect=verb-watch@1', 'research=verb-research@1', 'make=make-code@1', 'verify=verb-verify@1', 'remember=verb-remember@1']);

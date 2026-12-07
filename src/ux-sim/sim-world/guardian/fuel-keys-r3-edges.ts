@@ -205,13 +205,14 @@ async function runFuelKeysR3Edges(ctx: SimWorldScenarioContext): Promise<SimWorl
 
   // 7) YAML policy comments state explicit `none` / `no-directive`, zero «마지막 모델»
   const llmAccountsYaml = readFileSync(join(REPO_ROOT, 'graphs/policies/llm-accounts.yaml'), 'utf8');
+  const llmAccountsNoneComment = llmAccountsYaml.split('\n').find(line => /^\s*#.*`none`/.test(line));
   const llmHandsYaml = readFileSync(join(REPO_ROOT, 'graphs/policies/llm/hands.yaml'), 'utf8');
   const llmUsesYaml = readFileSync(join(REPO_ROOT, 'graphs/policies/llm/uses.yaml'), 'utf8');
   if (
     llmAccountsYaml.includes('마지막 모델')
     || llmHandsYaml.includes('마지막 모델')
     || llmUsesYaml.includes('마지막 모델')
-    || !llmAccountsYaml.includes('none')
+    || !llmAccountsNoneComment
     || !llmHandsYaml.includes('none')
     || !llmUsesYaml.includes('no-directive')
   ) {
@@ -226,9 +227,11 @@ async function runFuelKeysR3Edges(ctx: SimWorldScenarioContext): Promise<SimWorl
     unknownCreds: credRows.map(r => r.status),
     unrefreshedSoon: soon.map(c => c.provider),
     removeFailureRecorded: true,
+    removeError: capturedLogs[0]?.data?.removeError,
     firstNullNote: firstNullPick.note,
     noneClaimLine: claimOut.line,
     policyTiers: { tierHard, tierMedium, tierEasy },
+    llmAccountsNoneComment,
   });
   return { ok: true };
 }

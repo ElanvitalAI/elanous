@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "seat-mail/REMOTE-SEAT-MAIL-HQ-REST": {
+      "expect": "green",
+      "reason": "Synthetic events exercise the wrapper-bound HQ door against isolated stores",
+      "greenSince": "2026-12-07"
+    },
     "seat-mail/M1": {
       "expect": "green",
       "reason": "ELN-SEAT-IDLE-QUEUE-STALL · fixed by #38510 (MERGED 2026-11-18 06:24Z · TC) · live was 12:44 HAND-ELN-MSG Turn idle · Queue 1 · was red: refused knock reported as delivered · promote 2026-11-19 (커널 판정 promote-required → 실측 green)",
@@ -155,6 +160,11 @@
       "expect": "green",
       "reason": "MSG-LEDGER-LOCK-CONTENTION (CEO 11-30 13:5x) · messages.db rollback journal → WAL · write flood (3..6 writer processes) while the steward loop reads SIM-OP/SIM-COS — 0 failed reads, every post lands",
       "greenSince": "2026-11-30"
+    },
+    "seat-mail/QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA": {
+      "expect": "green",
+      "reason": "Equal QA windows with nine synthetic peer questions and four replies each. The shipped policy returns and archives three self-service answers, leaving two unanswered peer questions versus five with the gate disabled.",
+      "greenSince": "2026-12-07"
     }
   }
 }

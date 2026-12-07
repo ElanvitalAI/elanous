@@ -1,0 +1,339 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { lt, valid } from 'semver';
+import { parse } from 'yaml';
+import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
+
+export interface FeedPolicy {
+  bucket: string;
+  feed_prefix: string;
+  public_feed_base: string;
+  releases_prefix: string;
+  cache_control: { metadata: string; artifact: string };
+  keep_versions: number;
+  rollout_percent: number;
+  verify: { request_timeout_ms: number; timeout_ms: number; retry_interval_ms: number };
+}
+
+interface Pointer {
+  v: 1;
+  channels: Record<string, { version: string }>;
+  published_at: string;
+  kid?: string;
+  signature?: string;
+}
+
+interface Upload {
+  file: string;
+  object: string;
+  cacheControl: string;
+  immutable?: boolean;
+  generation?: string;
+}
+
+interface Manifest {
+  path: string;
+  version: string;
+  zip: string;
+}
+
+interface ExpectedFeed {
+  pointer: Pointer;
+  manifests: Manifest[];
+}
+
+type LivePointer = { pointer: Pointer; generation?: string };
+
+export interface PublishPlan extends ExpectedFeed {
+  uploads: Upload[];
+  rollback: boolean;
+  stable: boolean;
+}
+
+class FeedFailure extends Error {
+  constructor(readonly reason: string, detail: string) {
+    super(`${reason}: ${detail}`);
+  }
+}
+
+export function loadFeedPolicy(): FeedPolicy {
+  return parse(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8')) as FeedPolicy;
+}
+
+function parsePointer(raw: string): Pointer {
+  const pointer = JSON.parse(raw) as Pointer;
+  if (pointer?.v !== 1 || !pointer.channels || !Object.keys(pointer.channels).length ||
+    typeof pointer.published_at !== 'string' || !Number.isFinite(Date.parse(pointer.published_at)) ||
+    Object.entries(pointer.channels).some(([channel, entry]) =>
+      !['dev', 'stable'].includes(channel) || typeof entry?.version !== 'string' || !valid(entry.version))) {
+    throw new FeedFailure('invalid-pointer', 'Expected a versioned dev or stable pointer');
+  }
+  return pointer;
+}
+
+function signed(pointer: Pointer): boolean {
+  return typeof pointer.signature === 'string' && Boolean(pointer.signature.trim()) &&
+    typeof pointer.kid === 'string' && Boolean(pointer.kid.trim());
+}
+
+function manifest(raw: string, path: string): Manifest {
+  const value = parse(raw) as { version?: unknown; path?: unknown } | null;
+  if (typeof value?.version !== 'string' || !valid(value.version) || typeof value.path !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._+-]*\.zip$/.test(value.path)) {
+    throw new FeedFailure('invalid-manifest', path);
+  }
+  return { path, version: value.version, zip: value.path };
+}
+
+function requireFile(path: string, reason: string): void {
+  if (!existsSync(path) || !lstatSync(path).isFile()) throw new FeedFailure(reason, path);
+}
+
+export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: LivePointer): PublishPlan {
+  if (policy.rollout_percent !== 100) throw new FeedFailure('unsupported-rollout', 'P0 requires 100 percent');
+  const pointerPath = resolve(stagedDir, 'pointer.json');
+  requireFile(pointerPath, 'pointer-missing');
+  const pointer = parsePointer(readFileSync(pointerPath, 'utf8'));
+  if (new URL(policy.public_feed_base).protocol === 'https:' && !signed(pointer)) {
+    throw new FeedFailure('unsigned-pointer', 'HTTPS feeds require a signature and key ID');
+  }
+
+  let rollback = false;
+  for (const [channel, entry] of Object.entries(live?.pointer.channels ?? {})) {
+    const staged = pointer.channels[channel];
+    if (!staged) throw new FeedFailure('channel-removed', channel);
+    if (lt(staged.version, entry.version)) rollback = true;
+  }
+  if (rollback && !signed(pointer)) throw new FeedFailure('unsigned-rollback', 'A rollback requires a signed pointer');
+
+  const artifacts: Upload[] = [];
+  const metadata: Upload[] = [];
+  const manifests: Manifest[] = [];
+  const archivePaths = new Map<string, string>();
+  const hasNewVersion = Object.entries(pointer.channels).some(
+    ([name, staged]) => live?.pointer.channels[name]?.version !== staged.version,
+  );
+  let stable = false;
+  for (const [channel, entry] of Object.entries(pointer.channels)) {
+    const channelDir = resolve(stagedDir, channel);
+    let found = false;
+    // A staging directory can contain manifests for earlier publishes to other channels.
+    const unchanged = isDeepStrictEqual(entry, live?.pointer.channels[channel]);
+    stable ||= channel === 'stable' && !unchanged;
+    const manifestName = channel === 'stable' ? 'latest-mac.yml' : 'dev-mac.yml';
+    const targets = existsSync(channelDir) ? readdirSync(channelDir, { withFileTypes: true }) : [];
+    for (const target of targets) {
+      if (!target.isDirectory() || !/^mac-[a-z0-9]+$/.test(target.name)) continue;
+      const folder = `${channel}/${target.name}/`;
+      const path = folder + manifestName;
+      const file = resolve(stagedDir, path);
+      if (!existsSync(file)) continue;
+      requireFile(file, 'invalid-manifest');
+      const item = manifest(readFileSync(file, 'utf8'), path);
+      if (item.version !== entry.version) throw new FeedFailure('version-mismatch', path);
+      found = true;
+      if (hasNewVersion && unchanged) continue;
+      stable ||= channel === 'stable';
+      manifests.push(item);
+      for (const name of [item.zip, `${item.zip}.blockmap`]) {
+        const source = resolve(stagedDir, folder, name);
+        requireFile(source, name.endsWith('.blockmap') ? 'blockmap-missing' : 'artifact-missing');
+        const object = `${policy.releases_prefix}${item.version}/${name}`;
+        const existing = archivePaths.get(object);
+        if (existing) throw new FeedFailure('archive-name-collision', object);
+        archivePaths.set(object, source);
+        artifacts.push({ file: source, object, cacheControl: policy.cache_control.artifact, immutable: true });
+        artifacts.push({ file: source, object: policy.feed_prefix + folder + name, cacheControl: policy.cache_control.artifact, immutable: true });
+      }
+      metadata.push({ file, object: policy.feed_prefix + path, cacheControl: policy.cache_control.metadata });
+    }
+    if (!found && !unchanged) {
+      throw new FeedFailure('manifest-missing', channel);
+    }
+  }
+  if (!manifests.length) throw new FeedFailure('manifest-missing', 'No staged channel manifests');
+
+  const notices = resolve(stagedDir, 'notices.json');
+  if (existsSync(notices)) {
+    requireFile(notices, 'invalid-notices');
+    metadata.push({ file: notices, object: policy.feed_prefix + 'notices.json', cacheControl: policy.cache_control.metadata });
+  }
+  return { pointer, manifests, rollback, stable, uploads: [...artifacts, ...metadata, {
+    file: pointerPath, object: policy.feed_prefix + 'pointer.json', cacheControl: policy.cache_control.metadata,
+    generation: live ? live.generation : '0',
+  }] };
+}
+
+type FetchFeed = (url: URL, init?: RequestInit) => Promise<Response>;
+
+function get(policy: FeedPolicy, fetchFeed: FetchFeed, path: string, headers?: HeadersInit) {
+  return fetchFeed(new URL(path, policy.public_feed_base), {
+    headers, redirect: 'error', signal: AbortSignal.timeout(policy.verify.request_timeout_ms),
+  });
+}
+
+function requireStatus(response: Response, status: number, path: string) {
+  if (response.status === 404) throw new FeedFailure('feed-missing', path);
+  if (response.status !== status) throw new FeedFailure('feed-status', `${path} returned HTTP ${response.status}, expected ${status}`);
+}
+
+export async function verifyLiveFeed(policy: FeedPolicy, expected: ExpectedFeed, fetchFeed: FetchFeed = fetch): Promise<void> {
+  const response = await get(policy, fetchFeed, 'pointer.json');
+  requireStatus(response, 200, 'pointer.json');
+  if (!isDeepStrictEqual(parsePointer(await response.text()), expected.pointer)) {
+    throw new FeedFailure('pointer-mismatch', 'CDN pointer differs from the staged pointer');
+  }
+  const etag = response.headers.get('etag');
+  if (!etag) throw new FeedFailure('etag-missing', 'pointer.json');
+  requireStatus(await get(policy, fetchFeed, 'pointer.json', { 'If-None-Match': etag }), 304, 'pointer.json');
+
+  for (const item of expected.manifests) {
+    const yml = await get(policy, fetchFeed, item.path);
+    requireStatus(yml, 200, item.path);
+    const actual = manifest(await yml.text(), item.path);
+    if (actual.version !== item.version || actual.zip !== item.zip) throw new FeedFailure('version-mismatch', item.path);
+    const blockmap = item.path.replace(/[^/]+$/, encodeURIComponent(item.zip) + '.blockmap');
+    const response = await get(policy, fetchFeed, blockmap);
+    await response.body?.cancel();
+    requireStatus(response, 200, blockmap);
+  }
+}
+
+export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upload) => Promise<void>): Promise<void> {
+  for (const object of plan.uploads) {
+    try {
+      await upload(object);
+    } catch (error) {
+      if (error instanceof FeedFailure) throw error;
+      throw new FeedFailure('upload-failed', `${object.object}: ${String(error)}`);
+    }
+  }
+}
+
+export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: CommandRunner = runCommand): Promise<void> {
+  const destination = `${policy.bucket}/${object.object}`;
+  const generation = object.immutable ? '0' : object.generation;
+  const result = run('gcloud', ['storage', 'cp', '--cache-control', object.cacheControl,
+    ...(generation === undefined ? [] : [`--if-generation-match=${generation}`]),
+    object.file, destination]);
+  if (result.status === 0) return;
+
+  // An interrupted run may already have written an immutable object. Accept a
+  // retry only after checking its bytes and cache policy against the staged file.
+  if (object.immutable) {
+    const existing = run('gcloud', ['storage', 'objects', 'describe', destination, '--format=json']);
+    if (existing.status === 0) {
+      const metadata = JSON.parse(existing.stdout) as { md5_hash?: string; cache_control?: string };
+      const hash = createHash('md5');
+      for await (const chunk of createReadStream(object.file)) hash.update(chunk);
+      if (metadata.md5_hash === hash.digest('base64') && metadata.cache_control === object.cacheControl) return;
+      throw new FeedFailure('immutable-object-conflict', object.object);
+    }
+  }
+  throw new Error(result.stderr.trim() || `gcloud exited with status ${result.status}`);
+}
+
+async function readLivePointer(policy: FeedPolicy, fetchFeed: FetchFeed): Promise<LivePointer | undefined> {
+  const response = await get(policy, fetchFeed, 'pointer.json', { 'Cache-Control': 'no-cache' });
+  if (response.status === 404) return undefined;
+  requireStatus(response, 200, 'pointer.json');
+  const generation = response.headers.get('x-goog-generation') ?? '';
+  if (!/^\d+$/.test(generation)) throw new FeedFailure('generation-missing', 'The CDN pointer has no GCS generation');
+  return { pointer: parsePointer(await response.text()), generation };
+}
+
+async function planFingerprint(plan: PublishPlan, policy: FeedPolicy, live?: LivePointer): Promise<string> {
+  const fingerprint = createHash('sha256').update(JSON.stringify({ plan, policy, live }));
+  for (const file of new Set(plan.uploads.map(upload => upload.file))) {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    fingerprint.update(hash.digest());
+  }
+  return fingerprint.digest('hex');
+}
+
+async function verifyUntilVisible(policy: FeedPolicy, plan: ExpectedFeed, fetchFeed: FetchFeed): Promise<void> {
+  const deadline = Date.now() + policy.verify.timeout_ms;
+  const timeout = AbortSignal.timeout(policy.verify.timeout_ms);
+  let lastFailure: unknown;
+  for (;;) {
+    try {
+      await verifyLiveFeed(policy, plan, (url, init) => fetchFeed(url, {
+        ...init, signal: init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout,
+      }));
+      return;
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (timeout.aborted || remaining <= 0) throw lastFailure ?? error;
+      lastFailure = error;
+      await Bun.sleep(Math.min(policy.verify.retry_interval_ms, remaining));
+      if (Date.now() >= deadline) throw error;
+    }
+  }
+}
+
+interface Context {
+  graphId: string;
+  nodeId: string;
+  input: { stagedDir?: unknown };
+  outputs: Record<string, Record<string, unknown>>;
+}
+
+export async function runDesktopFeedGraphNode({
+  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode,
+}: { env?: NodeJS.ProcessEnv; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode } = {}): Promise<number> {
+  let node = '';
+  try {
+    const location = env.ELANOUS_GRAPH_CONTEXT;
+    if (!location) throw new Error('Graph context is required');
+    const context = JSON.parse(readFileSync(location, 'utf8')) as Context;
+    node = context.nodeId;
+    if (context.graphId !== 'desktop-feed-publish') throw new Error('Desktop feed graph context is required');
+    if (node === 'autopsy') {
+      const failed = [context.outputs['verify-cdn'], context.outputs.upload, context.outputs.plan].find(output => output?.failureClass);
+      const failureClass = failed?.failureClass ?? 'approval-or-runner-failure';
+      return finish(node, '', { outcome: 'ok', verdict: 'pass', failureClass, summary: String(failed?.summary ?? failureClass) });
+    }
+
+    const policy = loadFeedPolicy();
+    if (node === 'verify-cdn') {
+      const expected = context.outputs.upload?.expected as ExpectedFeed | undefined;
+      if (!expected) throw new FeedFailure('upload-receipt-missing', 'CDN verification requires an upload receipt');
+      await verifyUntilVisible(policy, expected, fetchFeed);
+      return finish(node, '', { outcome: 'ok', verdict: 'pass', summary: 'Desktop feed verified through the CDN' });
+    }
+
+    const stagedDir = context.input?.stagedDir;
+    if (typeof stagedDir !== 'string' || !isAbsolute(stagedDir)) {
+      throw new FeedFailure('invalid-input', 'stagedDir must be an absolute path');
+    }
+    const live = await readLivePointer(policy, fetchFeed);
+    const plan = planFeedPublish(stagedDir, policy, live);
+    const fingerprint = await planFingerprint(plan, policy, live);
+    if (node === 'plan') {
+      return finish(node, '', { outcome: 'ok', verdict: 'pass', eligible: true,
+        rollback: plan.rollback, stable: plan.stable, fingerprint, channels: plan.pointer.channels,
+        summary: 'Desktop feed upload plan validated' });
+    }
+    if (node !== 'upload') throw new Error(`Unexpected desktop feed node: ${node}`);
+    if (context.outputs.plan?.fingerprint !== fingerprint) {
+      throw new FeedFailure('plan-changed', 'Staging, policy, or live pointer changed. Start a fresh run.');
+    }
+    const choice = plan.rollback || plan.stable ? 'rollback-approval' : 'publish';
+    if (context.outputs.route?.choice !== choice ||
+      (choice === 'rollback-approval' && context.outputs['desktop-feed-approval']?.outcome !== 'approved')) {
+      throw new FeedFailure('approval-required', 'The upload requires the matching route and approval');
+    }
+    await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run));
+    const expected = { pointer: plan.pointer, manifests: plan.manifests };
+    return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, summary: 'Desktop feed pointer uploaded' });
+  } catch (error) {
+    const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
+    return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass,
+      summary: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+if (import.meta.main) process.exitCode = await runDesktopFeedGraphNode();

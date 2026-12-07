@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ACP-LLM-CATALOG": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ACP-LLM-CATALOG",
+      "reason": "Both synthetic ACP adapters emit native text, usage, and finish events and reuse their released worker for the next turn."
+    }
+  }
+}

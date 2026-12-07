@@ -12,6 +12,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { hqFenceDecision, readHqLease, type HqDeps } from '../hq/hq.js';
 import { detectRateLimit, GOVERNOR_EXIT } from '../kit/gh-governor/index.js';
 import { readOpenPrSnapshotFile, type OpenPrRecord } from '../kit/gh-governor/open-pr-snapshot.js';
 
@@ -262,6 +263,7 @@ export interface DirectLandGitFirstOpts extends ReadPrMetaViaGitOpts {
   readonly gh?: GhRunner;
   readonly now?: () => Date;
   readonly onQuotaIncident?: (incident: DirectLandQuotaIncident) => void;
+  readonly hqDeps?: HqDeps;
 }
 
 export interface DirectLandGitFirstOk {
@@ -319,6 +321,29 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
   }
 
   const runGhWrite = (step: string, args: readonly string[]): { ok: true } | { ok: false; fail: DirectLandGitFirstFail } => {
+    let reason: string | undefined;
+    try {
+      const before = readHqLease(opts.hqDeps);
+      const valid = (view: ReturnType<typeof readHqLease>): boolean => Boolean(view.record && !view.expired
+        && /^[A-Za-z0-9_.-]+$/.test(view.record.holder)
+        && Number.isSafeInteger(view.record.generation) && view.record.generation > 0
+        && Number.isFinite(view.record.renewedAt) && view.record.renewedAt > 0
+        && Number.isFinite(view.record.ttlSeconds) && view.record.ttlSeconds > 0);
+      if (!valid(before)) {
+        reason = 'Direct landing requires a valid headquarters lease.';
+      } else {
+        const decision = hqFenceDecision('ledger-cli', opts.hqDeps);
+        const after = readHqLease(opts.hqDeps);
+        if (!valid(after) || before.record?.holder !== after.record?.holder || before.record?.generation !== after.record?.generation) {
+          reason = 'Direct landing requires a valid headquarters lease.';
+        } else if (!decision.run || after.record?.generation !== decision.generation || after.record?.holder !== decision.holder) {
+          reason = `Direct landing must run on lease holder ${after.record!.holder}.`;
+        }
+      }
+    } catch {
+      reason = 'Direct landing requires a valid headquarters lease.';
+    }
+    if (reason) return { ok: false, fail: { ok: false, outcome: 'refused', pr: opts.pr, head: meta.head, reason, ghCalls: ghCommands.length, ghCommands } };
     if (ghCommands.length >= maxDirectLandGhCalls) {
       return {
         ok: false,

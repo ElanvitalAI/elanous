@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/AUTOPSY-RUN-NATURAL-LANGUAGE-RESEARCH-SYNTHESIS-OK": {
+      "expect": "green",
+      "reason": "Cancellation during delivery preserves the completed research terminal read by autopsy.",
+      "greenSince": "2026-12-06 AUTOPSY-RUN-NATURAL-LANGUAGE-RESEARCH-SYNTHESIS-OK"
+    }
+  }
+}

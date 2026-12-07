@@ -118,7 +118,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           const startedMs = Date.now();
           const walked = await runAgentBody({ agentId: id, stateRoot, body: compiled.body });
           // TC-SUPER-AGENT-TICK: the walk leaves one tick record (goal file) unless a node already wrote it this tick
-          try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
+          try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, kpi: compiled.kpis[0], startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
           // ELAN-JUDGE-REVIEW (대표 12-06 13:3x): a listed body with agent.yaml `elan:` (judge-butler) is a resident Elan — one organ pass after
           // the walk (kit/elan-resident/declared runListedElan → runPulseElan: contract file · self-check · brain · missing organs) · fail-open.
           let elanPass: unknown = null;
@@ -153,41 +153,57 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         }
       }
       const c = needCard();
-      const ports = livePorts(c, { stateRoot, speak: (await import('./speak.js')).channelSpeaker(c.id) });
-      try {
-        const body = await loadBody(id, { stateRoot, card: c });
-        // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
-        // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
-        // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
-        const nodeRunners = {
-          'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
-          // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
-          // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
-          'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
-        };
-        const { cardsRoot: cr } = await import('./card.js');
-        const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
-        // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
-        // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
-        // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
-        // BRD-LOOP-AGENT: an agent that replaces a seat tab (agent.yaml rights_turn.tab · the same address) leaves the mail to that
-        // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.
-        const tabLive = (await import('./v3/rights-turn-kind.js')).liveReplacedTab(id);
-        if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
-        else try {
-          const { voiceAgent } = await import('./runtime.js');
-          const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
-          const inbox = await liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
-            voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) });
-          if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
-        } catch { /* mail is best-effort; the tick already counted */ }
-        await (await import('./speak.js')).flushSpeakers(); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
+      const run = async () => {
+        const ports = livePorts(c, { stateRoot, speak: (await import('./speak.js')).channelSpeaker(c.id) });
+        try {
+          const body = await loadBody(id, { stateRoot, card: c });
+          // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
+          // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
+          // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
+          const nodeRunners = {
+            'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
+            // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
+            // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
+            'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
+          };
+          const { cardsRoot: cr } = await import('./card.js');
+          const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
+          // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
+          // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
+          // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
+          // BRD-LOOP-AGENT: an agent that replaces a seat tab (agent.yaml rights_turn.tab · the same address) leaves the mail to that
+          // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.
+          const tabLive = (await import('./v3/rights-turn-kind.js')).liveReplacedTab(id);
+          if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
+          else try {
+            const { voiceAgent } = await import('./runtime.js');
+            const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
+            const inbox = await liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
+              voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) });
+            if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
+          } catch { /* mail is best-effort; the tick already counted */ }
+          await (await import('./speak.js')).flushSpeakers(); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
+          const { coordinatorKpiLine } = await import('./v3/tick-kpi.js');
+          const flowLine = coordinatorKpiLine(id, c.address, stateRoot, now);
+          const tick = flowLine ? { ...r, kpiLine: flowLine, controlKpiLine: r.kpiLine } : r;
+          return tick;
+        } finally { ports.close(); }
+      };
+      const tick = id === 'train-manager'
+        ? await (await import('../kit/tick-lock/locked-tick.js')).runLockedTick(agentHome(stateRoot, id), run)
+        : await run();
+      if ('skipped' in tick) {
+        print(tick, o.json, 'Train manager tick skipped because a tick is already running.');
+        return;
+      }
+      if (id !== 'train-manager') {
         mkdirSync(agentHome(stateRoot, id), { recursive: true });
-        writeFileSync(join(agentHome(stateRoot, id), 'last-tick.json'), JSON.stringify(r));
-        print(r, o.json, [`${id} ${r.level} · ${r.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.acted.length ? ` (${r.acted.join(', ')})` : ''}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → L0' : ''}${r.candidates.length ? ` · 교훈 후보 ${r.candidates.join(',')}` : ''}${r.error ? ` · error ${r.error}` : ''}`,
+        writeFileSync(join(agentHome(stateRoot, id), 'last-tick.json'), JSON.stringify(tick));
+      }
+      const r = tick;
+      print(tick, o.json, [`${id} ${r.level} · ${tick.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.acted.length ? ` (${r.acted.join(', ')})` : ''}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → L0' : ''}${r.candidates.length ? ` · 교훈 후보 ${r.candidates.join(',')}` : ''}${r.error ? ` · error ${r.error}` : ''}`,
           ...(r.plan ? planLines(r.plan) : []), ...(r.learned?.promoted.length ? [`  배움(노하우): ${r.learned.promoted.join(', ')}`] : []), ...(r.retro ? [`  ${r.retro}`] : [])].join('\n'));
-        if (r.error) process.exitCode = 1;
-      } finally { ports.close(); }
+      if (r.error) process.exitCode = 1;
       return;
     }
     case 'voice': {

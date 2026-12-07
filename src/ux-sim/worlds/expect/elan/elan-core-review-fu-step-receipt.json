@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-CORE-REVIEW-FU-STEP-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The HQ mover judge requires an Ed25519 guardian signature for this activation's accepted step receipts."
+    }
+  }
+}

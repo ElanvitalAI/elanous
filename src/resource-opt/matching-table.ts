@@ -10,6 +10,7 @@
 //    (assignment-gate.ts). Pure: every input is passed in, so fixtures decide the table.
 
 export const RESOURCE_OPT_STALL_MS = 2 * 60 * 60_000;
+import { wipWriterSeat } from '../seat/wip-writer.js';
 import { isJudgeHand } from '../seat/hand-pool.js';
 import { comparePull, liveWriter, pullClass, type PullPolicy } from '../kit/work-pull/index.js';
 import { pickByArea } from '../kit/seat-area/index.js';
@@ -29,6 +30,15 @@ export interface MatchingInput {
   hqSeat: string;
   panes: readonly PaneIn[];
   cells: readonly CellIn[];
+  /** Writer holds use the same window as the assignment guard. */
+  writerWindowMs?: number;
+  /**
+   * SEAT-POOL-IDLE-IGNORES-WIP — seats holding an ACTIVE work (WIP) lease (nexus cell-writer-leases via
+   * `activeWipSeats`). Never an idle row, never an assignment candidate: the idle-hand KPI counts only hands with
+   * no live lease, so a holder behind an IDLE pane is not offered (and WIP-1 does not refuse it). Absent = the
+   * lease ledger was not read (the pre-lease table).
+   */
+  wipLeaseSeats?: ReadonlySet<string>;
   prs: readonly PrIn[];
   /** Pregate GREEN lane directory names `<PR>-<head12>-<host>`. */
   greenLanes: readonly string[];
@@ -119,11 +129,20 @@ export function buildMatchingTable(input: MatchingInput): MatchingTable {
     if (isJudgeHand(seat)) return true;
     try { return input.isJudge?.(seat) === true; } catch { return false; }
   };
+  const heldWriters = new Map<string, string>();
+  if (input.writerWindowMs !== undefined) {
+    for (const cell of input.cells) {
+      if (cell.status !== 'yellow') continue;
+      const writer = wipWriterSeat(cell, input.now, input.writerWindowMs);
+      if (writer) heldWriters.set(cell.id, writer);
+    }
+  }
+  const busyWriters = new Set(heldWriters.values());
   // Idle seats: one per seat (oldest idle since wins), never the HQ coordinator itself; oldest idle first.
   const idleBySeat = new Map<string, number | null>();
   for (const pane of input.panes) {
     const seat = pane.seat?.trim().toUpperCase();
-    if (!seat || seat === hq || pane.state !== 'IDLE' || judgeSide(seat)) continue;
+    if (!seat || seat === hq || pane.state !== 'IDLE' || busyWriters.has(seat) || judgeSide(seat) || input.wipLeaseSeats?.has(seat)) continue;
     const since = typeof pane.since === 'number' && Number.isFinite(pane.since) ? pane.since : null;
     const prior = idleBySeat.get(seat);
     if (prior === undefined || (since !== null && (prior === null || since < prior))) idleBySeat.set(seat, since);
@@ -151,7 +170,7 @@ export function buildMatchingTable(input: MatchingInput): MatchingTable {
   const poolOf = (seat: string): boolean => { try { return input.isPoolSeat?.(seat) !== false; } catch { return true; } };
   const statusById = new Map(input.cells.map((cell) => [cell.id, cell.status] as const));
   const predecessorsMet = (cell: CellIn): boolean => (cell.predecessors ?? []).every((p) => { const s = statusById.get(p); return s === 'green' || s === 'done'; });
-  const open = input.cells.filter((cell) => cell.status === 'yellow' && !judgeIds.has(cell.id))
+  const open = input.cells.filter((cell) => cell.status === 'yellow' && !judgeIds.has(cell.id) && !heldWriters.has(cell.id))
     .filter((cell) => !pull || (pullClass(cell, pull.policy) !== 'never' && !writing(cell)))
     .filter(predecessorsMet)
     .filter((cell) => { const owner = ownerSeat(cell.owner); return owner === null || poolOf(owner); })

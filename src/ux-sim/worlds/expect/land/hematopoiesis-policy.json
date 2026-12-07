@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HEMATOPOIESIS-POLICY": {
+      "expect": "green",
+      "reason": "Missing required owner is rejected and omitted push_to_pr defaults to false.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

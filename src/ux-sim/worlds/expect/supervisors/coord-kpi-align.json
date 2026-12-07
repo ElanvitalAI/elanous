@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COORD-KPI-ALIGN-FLOW-LINT": {
+      "expect": "green",
+      "greenSince": "2026-12-07 COORD-KPI-ALIGN-FLOW-LINT",
+      "reason": "The federation flow declarations align, synthetic ledger events reach the situation measures, and real tick writers emit the primary KPI line."
+    }
+  }
+}

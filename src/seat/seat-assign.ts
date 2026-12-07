@@ -29,7 +29,7 @@
 // oscillation — one cell assigned more than ASSIGN_FLAP_MAX times in the window folds, and a distinct cell to an idle
 // hand not yet assigned in the window always goes through; (4) every fold logs one `seat.assign.folded` line.
 
-import { parseChecklistTargetPaths, type ChecklistItem } from '../release-loop/checklist.js';
+import { HandPushWipError, parseChecklistTargetPaths, type ChecklistItem } from '../release-loop/checklist.js';
 import { preapprovalLine, type PreapprovedPool } from './resource-preapproval.js';
 import { isJudgeHand, pickPoolHand, POOL_SEAT, type HandPoolEntry } from './hand-pool.js';
 import { freeHands, noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1Decision, type Wip1Policy } from './seat-assign-wip1.js';
@@ -494,7 +494,14 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   }
   const lend = pooled && pooled.home !== actor ? { from: pooled.home, to: actor, via: `steward:${(deps.hq ?? ladder.hq ?? 'OP').toUpperCase()}` } : undefined;
   const reason = `${input.why?.trim() || `seat assign by ${actor}`}${lend ? ` · pool.lend ${lend.from}→${lend.to}` : ''}${opDirect ? ` · ${opDirect.by} past steward:${opDirect.steward} (idle ${opDirect.pressure.idle} · ready ${opDirect.pressure.ready})` : ''}${forcedPast ? ` · force past live writer ${forcedPast}` : ''}`;
-  const assigned = deps.assign(cell.version, cell.item.id, seat, { actor, reason, ...(input.force ? { force: true } : {}) });
+  let assigned: ReturnType<SeatAssignDeps['assign']>;
+  try {
+    assigned = deps.assign(cell.version, cell.item.id, seat, { actor, reason, ...(input.force ? { force: true } : {}) });
+  } catch (error) {
+    if (!(error instanceof HandPushWipError)) throw error;
+    log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'wip-1', why: error.message });
+    return { ok: false, code: 'wip-1', reason: `seat assign: ${error.message}` };
+  }
   if (lend) log('pool.lend', { ...lend, seat, cell: cell.item.id, version: cell.version });
   const due = new Date(now.getTime() + ASSIGN_DUE_MS);
   const pool = deps.pool();

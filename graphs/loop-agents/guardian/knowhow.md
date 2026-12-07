@@ -108,3 +108,27 @@
 - 종류: playbook
 - 검증: 2026-12-05 참 (aws·gcp 실측 드리프트 0)
 - 출처: 대표 12-05 15:43 · 15:45 · 15:48 · 16:19 · 16:21 · 상태: active
+
+## K-GUARDIAN-101 GitHub 예산은 rate_limit 로 재고 막힘은 우리 상한부터 본다 (2026-12-06)
+- 상황: 12-06 «GitHub 한도» 로 착지·pregate 가 멈췄다고 봤는데, 실제 GitHub 잔량은 남아 있었고 막은 것은 우리 gh-governor 상한(행위자 400 · 자리 1200)이었다. GraphQL 사용의 72% 가 `gh pr view` 반복이었다.
+- 처방(힐링): 실사용 = `gh api rate_limit`(무료 · GraphQL·REST 각 5000/h 따로) · 착지·pregate 는 `ELANOUS_ACTOR=op-land-chain`(예약 차선) · 읽기는 열린 PR 스냅샷·gh-mirror·`git ls-remote origin refs/pull/<N>/head` · 착지 감지는 git log · `gh pr view` 폴링 금지.
+- 재는 명령: gh api rate_limit
+- 종류: playbook
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 11-28 GraphQL 소진 사고 · 상태: active
+
+## K-GUARDIAN-102 launchd 서비스 경로 교체 — plutil 끼워넣기 함정 · bootout+bootstrap (2026-12-06)
+- 상황: 12-06 열차 서비스 경로를 `plutil -replace ProgramArguments.N` 으로 바꿨는데 배열에 값이 «끼워 들어가» 인자가 밀렸고, `launchctl kickstart -k` 는 plist 를 다시 읽지 않아 옛 사본이 계속 돌았다.
+- 처방(힐링): 바꾼 뒤 `plutil -p <plist>` 로 ProgramArguments 배열 전체를 눈으로 확인 · 적용은 `launchctl bootout gui/$UID/<label>` → `launchctl bootstrap gui/$UID <plist>` · 그 뒤 `launchctl print` 로 경로 확인.
+- 재는 명령: launchctl list
+- 종류: warning
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active
+
+## K-GUARDIAN-103 구독을 놀리지 않는다 — 창별 사용률을 보고 공급에 붙인다 (2026-12-06)
+- 상황: 12-06 GLM·agy 구독이 거의 안 쓰인 채 착지·구현이 모자랐다 · codex 계정 하나가 «error» 로 순환에서 빠져 있었다.
+- 처방(힐링): `eln usage` 로 창별 사용률 · 노는 구독은 즉시 구현·리뷰 공급에 붙인다(먼저 끝나는 창 먼저 · YAML mix) · codex «error» 계정은 조회 실패 원인부터 고친다(순환에서 조용히 빠진 상태가 기본이 되지 않게).
+- 재는 명령: eln usage
+- 종류: heuristic
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active

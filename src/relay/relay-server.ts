@@ -1,3 +1,5 @@
+import { OTP_RELAY_PATH } from "../browser-shared/otp-relay.js";
+import { createBrowserOtpFeed } from "./browser-otp-feed.js";
 import { isBareForwardedApiPath } from "./bare-surface.js";
 import { createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { constantTimeTokenEqual } from "./member-service-token.js"; // (출처: #39104) 상수시간 대조
@@ -1943,6 +1945,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       return new Response("Bad gateway", { status: 502 });
     }
   };
+  const browserOtp = options.memberRequired ? createBrowserOtpFeed() : undefined;
   const server = Bun.serve<SocketData>({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 0,
@@ -1965,6 +1968,21 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         Boolean(options.publicDomain) &&
         (customDomainRoutes.has(reqHost) ||
           Boolean(parsePublicAppHost(reqHost, options.publicDomain)));
+      if (!isWebSocket && !isPublicAppTarget && url.pathname === OTP_RELAY_PATH) {
+        const serverId = url.searchParams.get("serverId");
+        const owner = serverId && resolveHostOwnerMemberId(serverId);
+        if (!browserOtp || !serverId || !owner || !resolveTrustedHostKey(serverId)) {
+          return new Response(null, { status: 404 });
+        }
+        if (!req.headers.has("authorization") || req.headers.has("sec-websocket-protocol")) {
+          return new Response(null, { status: 401 });
+        }
+        const gate = await memberAuthorized(req, serverId);
+        if (gate.status !== "allowed" || owner !== resolveHostOwnerMemberId(serverId)) {
+          return new Response(null, { status: gate.status === "busy" ? 429 : 401 });
+        }
+        return browserOtp.handle(req, JSON.stringify([serverId, owner]));
+      }
       if (
         managedEnrollment &&
         !isWebSocket &&
@@ -2837,6 +2855,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       return trafficMeter?.usage(memberId);
     },
     stop() {
+      browserOtp?.stop();
       clearInterval(heartbeat);
       for (const ws of sockets) ws.close(1001, "relay stopping");
       for (const room of rooms.values()) {

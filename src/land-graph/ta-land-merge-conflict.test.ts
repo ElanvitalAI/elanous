@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detectStaleBaseRevert } from '../land-guard/stale-base-revert.js';
 import { appendLedger, classifyLandExit, readLedger, stickyRefusal, tickLand, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths, extractLandRefusalDeathsWithRepairs, guardErrorClass, legacyGuardError, legacyRc3Misclassification } from './red-receipt.js';
+import { extractLandRefusalDeaths, extractLandRefusalDeathsWithRepairs } from './refusal-deaths.js';
+import { guardErrorClass, legacyGuardError, legacyRc3Misclassification } from './red-receipt.js';
 import { mergeYamlFlowMapLine, resolveFileStructurally } from '../kit/smart-merge/conflict-ladder.js';
 import { validStructured } from '../kit/smart-merge/structured-merge.js';
 

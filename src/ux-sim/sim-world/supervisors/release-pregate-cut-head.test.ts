@@ -41,3 +41,22 @@ describe('RELEASE-PREGATE-CUT-HEAD sim-world verification', () => {
     });
   }
 });
+
+test('RELEASE-PREGATE-RECEIPT-SYNC-MISMATCH reaches the done-when in both engines', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'sim-release-pregate-receipt-sync-'));
+  dirs.push(runDir);
+  const out = await runSimWorldPackInProcess({
+    world: 'supervisors',
+    only: 'SUP-RELEASE-PREGATE-RECEIPT-SYNC-MISMATCH',
+    seed: 1,
+    engine: 'both',
+    packRoot: PACK_ROOT,
+    expectFile: EXPECT,
+    expectBaseFile: null,
+    runDir,
+  });
+  expect(out.rows.map((row) => [row.engine, row.actual, row.verdict]).sort(), JSON.stringify(out.rows)).toEqual([
+    ['graph', 'pass', 'pass'],
+    ['legacy', 'pass', 'pass'],
+  ]);
+}, 60_000); // Two engines can each spend up to 30 seconds in the Python probe.

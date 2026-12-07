@@ -164,6 +164,23 @@ describe('the core-turn tool loop on an ACP route (fake ACP server)', () => {
     expect(fetches).toEqual([]);
   }, 30_000);
 
+  test('a completed Claude ACP answer logs the seat and session', async () => {
+    fakeBackend('claude');
+    const previousSeat = process.env.ELANOUS_TRACK;
+    const sessionId = 'op-acp-completion';
+    process.env.ELANOUS_TRACK = 'OP';
+    try {
+      await streamLLMWithTools([user('MARK:echo hello')], { onText: () => {}, dispatchTool: async () => 'unused' }, {
+        initialProvider: acpLlmProviderForModel('claude:')!, sessionId,
+      });
+      expect(debug.events(2000).filter((e) => e.category === 'llm.response.complete').at(-1)?.data)
+        .toMatchObject({ provider: 'claude-acp', seat: 'OP', sessionId, stopReason: 'end_turn' });
+    } finally {
+      if (previousSeat === undefined) delete process.env.ELANOUS_TRACK;
+      else process.env.ELANOUS_TRACK = previousSeat;
+    }
+  }, 20_000);
+
   test('sign-in missing → auth_required reaches the caller · no fallback to an HTTP provider', async () => {
     fakeBackend('agy', { FAKE_ACP_LLM_AUTH: '1' });
     const fallbacksBefore = routerEvents('provider-fallback').length;

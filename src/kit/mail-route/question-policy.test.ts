@@ -70,7 +70,7 @@ describe('policy table — structured only', () => {
     ]);
     expect([...policy.targets]).toEqual(['OP', 'CROWN', 'CEO', 'HUMAN']);
     expect(policy.batch).toEqual({ to: 'COS', tier: 'important', answerRefPrefix: 'policy-answer:' });
-    expect([...policy.questionKinds]).toEqual(['question', 'hand-raise', 'hand_raise']);
+    expect([...policy.questionKinds]).toEqual(['question', 'request', 'hand-raise', 'hand_raise']);
     expect([...policy.bypass.kinds]).toEqual(['decision', 'alert', 'incident', 'urgent']);
     expect(policy.bypass.priorityMin).toBe(1);
   });
@@ -199,10 +199,15 @@ describe('a rule hit is batched to COS with the answer — never dropped', () =>
     expect([k.handRaises, k.handRaisesEnforced]).toEqual([1, 1]);
   });
 
-  test('a policy-shape ref alone (no kind) marks the question shape and batches it', async () => {
-    const e = env({ kind: undefined, refs: ['policy-shape:closed-hand-wip-release'] });
-    const moves = await routeAtEntrance(e, gateOpts(null));
-    expect(moves.map((m) => [m.kind, m.rule])).toEqual([['policy-batch', 'closed-hand-wip-release']]);
+  test('an info post with an auto-rule ref is delivered intact and counted as a prevented false positive', async () => {
+    const dir = tmp('qpg-auto-rule-kind-');
+    const e = env({ kind: 'info', body: INCIDENT_BODY, refs: ['policy-shape:coordinator-cell-pool-release'] });
+    const original = { ...e };
+    expect(await routeAtEntrance(e, gateOpts(dir))).toEqual([]);
+    expect(e).toEqual(original);
+    expect(readQuestionKpi(dir, policy)).toMatchObject({
+      enforced: 0, gaps: 0, autoRuleFalsePositives: 0, autoRuleFalsePositivesPrevented: 1,
+    });
   });
 });
 
@@ -377,6 +382,16 @@ describe('Jev on the «정책 구멍» path — chooses COS batch vs delivery, n
     expect(asked.length).toBe(0);
   });
 
+  test('Jev cannot enforce an auto rule for a hand raise, even if the transport returns that rule', async () => {
+    asked.length = 0;
+    const e = env({ kind: 'hand-raise' });
+    const moves = await routeAtEntrance(e, { ...gateOpts(null), questionJev: fake({ 'coordinator-cell-pool-release': 0.99 }) });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.criteria).not.toContain('coordinator-cell-pool-release');
+    expect(moves.map((m) => m.kind)).toEqual(['policy-gap']);
+    expect(e.to).toBe('OP');
+  });
+
   test('a structured ref hit never asks Jev', async () => {
     asked.length = 0;
     const e = env({ refs: ['cause:missing-subcell'] });
@@ -384,4 +399,26 @@ describe('Jev on the «정책 구멍» path — chooses COS batch vs delivery, n
     expect(moves.map((m) => [m.kind, m.rule])).toEqual([['policy-batch', 'subcell-open-delegated']]);
     expect(asked.length).toBe(0);
   });
+});
+
+test('QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA: known peer questions get a door owned by the asker', async () => {
+  const post = env({ to: 'HAND-21', refs: ['cause:coordinator-owned-pool-empty'] });
+  const moves = await routeAtEntrance(post, gateOpts(null));
+  expect(moves).toEqual([expect.objectContaining({
+    kind: 'policy-batch', to: 'HAND-21', into: 'COS', owner: 'HAND-20',
+    rule: 'peer-cell-owner-lookup', door: 'eln work who <cell>',
+  })]);
+  expect(post.body).toContain('Look up the current cell owner');
+  for (const control of [
+    { refs: ['cell:UNKNOWN'] },
+    { replyTo: 42 },
+    { priority: 1 },
+    { from: 'TC' },
+    { to: 'TC' },
+  ]) {
+    const peer = env({ to: 'HAND-21', refs: ['cause:coordinator-owned-pool-empty'], ...control });
+    const addressed = peer.to;
+    expect(await routeAtEntrance(peer, gateOpts(null))).toEqual([]);
+    expect(peer.to).toBe(addressed);
+  }
 });

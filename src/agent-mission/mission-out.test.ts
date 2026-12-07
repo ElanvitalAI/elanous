@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
 import { createFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -17,6 +18,33 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const makeRoot = (): string => {
   const root = mkdtempSync(join(tmpdir(), 'mission-out-'));
   roots.push(root);
+  return root;
+};
+
+test('agy worker starts with one output directive and omits the post-submission status check', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({
+    agent: 'agy', prompt: 'Complete the task.\nPreserve the details.', cwd: root,
+    outputPath: join(root, 'result with spaces.tmp'), targetOutputPath: join(root, 'result.md'),
+  });
+  const prompts: string[] = [];
+  await runMissionOutWorker(root, record.missionId, async (mission, prompt) => {
+    prompts.push(prompt);
+    writeFileSync(mission.outputPath, 'task result');
+    return { code: 0 };
+  });
+  expect(prompts).toEqual([
+    `Directive: Complete the task below, write your final answer to ${JSON.stringify(record.outputPath)}, then end the turn immediately.\n\n${record.prompt}`,
+  ]);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', result: 'task result' });
+  expect(store.replies(record.missionId).filter((event) => event.done)).toHaveLength(1);
+});
+
+const makeLeasedRoot = (): string => {
+  const root = makeRoot();
+  writeSyntheticMissionLease(root, 'codex');
+  writeSyntheticMissionLease(root, 'claude');
   return root;
 };
 
@@ -54,6 +82,20 @@ test('non-hand mission child env drops inherited hand hook identity', () => {
     expect(env).not.toHaveProperty(key);
   }
   expect(env).toMatchObject({ ELANOUS_RUN_ID: 'ordinary-run', PATH: '/bin' });
+});
+
+test('mission worker inherits only policy-approved environment names', () => {
+  const env = missionChildEnv(makeRoot(), '12345678-1234-4234-8234-123456789abc', {
+    PATH: '/bin', OPENAI_API_KEY: 'synthetic', ANTHROPIC_API_KEY: 'synthetic',
+    CLAUDE_CODE_OAUTH_TOKEN: 'synthetic', CODEX_HOME: '/ambient/codex',
+    CLAUDE_CONFIG_DIR: '/ambient/claude', UNKNOWN_PARENT_VALUE: 'synthetic',
+  });
+  expect(env.PATH).toBe('/bin');
+  for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'UNKNOWN_PARENT_VALUE']) {
+    expect(env).not.toHaveProperty(key);
+  }
+  // MISSION-LEASE-NATIVE: the CLI homes select the host's native subscription login (codex account rotation).
+  expect(env).toMatchObject({ CODEX_HOME: '/ambient/codex', CLAUDE_CONFIG_DIR: '/ambient/claude' });
 });
 
 test('mission reply appends ordered progress and final events under the instance state root', async () => {
@@ -398,7 +440,7 @@ test('run usage is available before required run options are provided', async ()
   cli.exitOverride();
   registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line) });
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--usage']);
-  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy', '--out <path>']) });
+  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy|acp-hq-relay', '--out <path>']) });
 });
 
 test('run accepts the agy ACP hand and still rejects unknown agents', async () => {
@@ -411,13 +453,13 @@ test('run accepts the agy ACP hand and still rejects unknown agents', async () =
   expect(JSON.parse(output[0])).toMatchObject({ agent: 'agy', resolved: true });
   process.exitCode = 0;
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
-  expect(errors.at(-1)).toBe('--agent 는 codex · claude · agy 중 하나여야 합니다\n');
+  expect(errors.at(-1)).toBe('--agent: codex · claude · agy · acp-hq-relay\n');
   expect(process.exitCode).toBe(2);
   process.exitCode = 0;
 });
 
 test('process runner captures spawn errors while the pid state write is pending', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'codex', prompt: 'do work', cwd: root, outputPath: join(root, 'result.tmp'), targetOutputPath: join(root, 'result.md') });
   const fakeSpawn = (() => {
@@ -429,7 +471,7 @@ test('process runner captures spawn errors while the pid state write is pending'
 });
 
 test('claude and codex subprocesses receive their own mission seat, not the parent seat', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const previous = process.env.ELANOUS_TRACK;
   process.env.ELANOUS_TRACK = 'PARENT-SEAT';
@@ -461,7 +503,7 @@ test('claude and codex subprocesses receive their own mission seat, not the pare
 });
 
 test('agent subprocess receives a paired mission ID and store root', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root, { id: () => '12345678-1234-4234-8234-123456789abc' });
   const record = store.create({ agent: 'codex', prompt: 'do work', cwd: root, outputPath: join(root, 'result.tmp'), targetOutputPath: join(root, 'result.md') });
   let childEnv: NodeJS.ProcessEnv | undefined;
@@ -478,7 +520,7 @@ test('agent subprocess receives a paired mission ID and store root', async () =>
 });
 
 test('real run CLI exposes progress/final and fails closed when the agent omits its output file', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const fakeBin = join(root, 'bin');
   const fakeCodex = join(fakeBin, 'codex');
@@ -632,6 +674,29 @@ test('a failure after a turn never swaps bodies', async () => {
   expect(events).not.toContain('body.swapped');
 });
 
+test.each(['missing', 'expired', 'revoked'] as const)('a %s lease swaps bodies before spawning the rejected agent', async state => {
+  const root = makeRoot();
+  writeSyntheticMissionLease(root, 'codex');
+  if (state === 'expired') writeSyntheticMissionLease(root, 'claude', { expiresAt: 0 });
+  if (state === 'revoked') writeSyntheticMissionLease(root, 'claude', { revoked: true });
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const commands: string[] = [];
+  const fakeSpawn = ((command: string) => {
+    commands.push(command);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+    queueMicrotask(() => {
+      writeFileSync(record.outputPath, 'done');
+      child.emit('close', 0);
+    });
+    return child;
+  }) as unknown as typeof spawn;
+  // A host without any native login (empty HOME) — only the leases decide.
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn, { PATH: '/bin', HOME: join(root, 'no-login-home') }), { bodyOrder: first => [first, 'codex'] });
+  expect(commands).toEqual(['codex']);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'claude', class: 'auth' }, { body: 'codex', class: 'completed' }] });
+});
+
 test('an unrelated runner exception is not a spawn failure', async () => {
   const root = makeRoot();
   const store = createMissionOutStore(root);
@@ -643,7 +708,7 @@ test('an unrelated runner exception is not a spawn failure', async () => {
 });
 
 test('worker retries a verified subprocess spawn failure on the next body', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'codex', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];
@@ -675,7 +740,7 @@ test('exhausted start failures retain the last reason and attempt every body onl
 });
 
 test('codex turn.started prevents body swap on subsequent authentication failure', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'codex', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];
@@ -796,7 +861,7 @@ test('startup fallback stops if failed output cannot be removed', async () => {
 });
 
 test('unrecognized stdout frames before a failure keep turns unknown and never swap', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];
@@ -833,7 +898,7 @@ test('exhausted start failures skip headless correction reruns — each body run
 });
 
 test('a claude result frame alone is not proof of no turn — no swap', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];
@@ -853,7 +918,7 @@ test('a claude result frame alone is not proof of no turn — no swap', async ()
 });
 
 test('an unrecognized system subtype is not proof of no turn — no swap', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];
@@ -872,7 +937,7 @@ test('an unrecognized system subtype is not proof of no turn — no swap', async
 });
 
 test('only system/init before an auth failure is a proven start failure — swaps', async () => {
-  const root = makeRoot();
+  const root = makeLeasedRoot();
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'claude', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
   const commands: string[] = [];

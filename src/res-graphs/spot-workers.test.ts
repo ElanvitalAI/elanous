@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, paceHours, readBurstUntil } from './spot-workers';
+import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 
 const dirs: string[] = [];
@@ -17,7 +17,7 @@ const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.off
 
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([12, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([16, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
   expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
 });
@@ -97,6 +97,36 @@ esac
   const offer = JSON.stringify({ provider: 'aws', market: 'spot', region: 'ap-northeast-2', type: 'r8g.2xlarge' });
   const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'quota', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
   expect([result.status, JSON.parse(result.stdout)]).toEqual([0, { pool: 'aws/ap-northeast-2/L-34B43A08', available: 28, units: 8 }]);
+  // SPOT-QUOTA-ONE-LINE (12-07): the graph reads only the LAST stdout line (lastJson) — a pretty-printed answer read as «}» → {} →
+  // «quota: cloud headroom unknown» on every offer and no spot launched for 4 h while want was 11.
+  expect(result.stdout.trim().split('\n')).toHaveLength(1);
+});
+
+test('quota: GCP answers on one line even when gcloud warns about impersonation on stderr', () => {
+  const home = tmp();
+  const bin = join(home, '.local', 'bin');
+  spawnSync('mkdir', ['-p', bin]);
+  writeFileSync(join(bin, 'gcloud'), `#!/bin/bash
+echo 'WARNING: This command is using service account impersonation.' >&2
+echo '{"quotas":[{"metric":"C2D_CPUS","limit":100.0,"usage":16.0},{"metric":"PREEMPTIBLE_CPUS","limit":0.0,"usage":0.0}]}'
+`, { mode: 0o755 });
+  const offer = JSON.stringify({ provider: 'gcp', market: 'spot', region: 'asia-northeast3', type: 'c2d-standard-16', project: 'p', impersonate: 'sa@p.iam.gserviceaccount.com' });
+  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'quota', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  const lines = result.stdout.trim().split('\n');
+  expect([result.status, lines.length, JSON.parse(lines.at(-1) ?? '{}')]).toEqual([0, 1, { pool: 'gcp/asia-northeast3/C2D_CPUS', units: 16, available: 84 }]);
+});
+
+test('list: GCP instances parse even when gcloud warns about impersonation on stderr (review #43903 should-fix)', () => {
+  const home = tmp();
+  const bin = join(home, '.local', 'bin');
+  spawnSync('mkdir', ['-p', bin]);
+  writeFileSync(join(bin, 'gcloud'), `#!/bin/bash
+echo 'WARNING: This command is using service account impersonation.' >&2
+echo '[{"name":"elanous-spot-gcp-x","status":"RUNNING","machineType":"zones/z/machineTypes/c2d-standard-16","zone":"projects/p/zones/asia-northeast3-b","labels":{"elanous-host":"spot-gcp-x"}}]'
+`, { mode: 0o755 });
+  const offer = JSON.stringify({ provider: 'gcp', region: 'asia-northeast3', project: 'p', impersonate: 'sa@p.iam.gserviceaccount.com' });
+  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'list', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  expect([result.status, JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')]).toEqual([0, { instances: [{ host: 'spot-gcp-x', instanceId: 'elanous-spot-gcp-x', state: 'running', type: 'c2d-standard-16', zone: 'asia-northeast3-b' }] }]);
 });
 
 test('launch: the tailnet key never enters the boot script — only a presigned URL (Terra #42562 must-fix 1)', () => {
@@ -328,13 +358,15 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
     const state = join(home, 'ver');
     writeFileSync(state, '0.4.1-dev.0 261130_0742 ca0edd9d644ec5faea0991c0c54837edd2dfc2bb');
     // fake ssh: «eln --version» answers the state file; the update command flips it to the wanted commit and logs itself
-    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; else echo "$cmd" >> "${home}/ssh.log"; echo "0.4.6-dev.0 x ${sha}" > "${state}"; fi\n`);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == "unshare -rn true"* ]]; then echo "$cmd" >> "${home}/userns.log"; else echo "$cmd" >> "${home}/ssh.log"; echo "0.4.6-dev.0 x ${sha}" > "${state}"; fi\n`);
     spawnSync('chmod', ['+x', join(bin, 'ssh')]);
     const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
     const r = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(sha);
     expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain(`git checkout -q --detach ${sha}`);
+    // SPOT-SIM-USERNS: the sim network sandbox probe runs on every version check (not an update)
+    expect(readFileSync(join(home, 'userns.log'), 'utf8')).toContain('unshare -rn true');
     rmSync(join(home, 'ssh.log'));
     const again = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
     expect(again.status).toBe(0);
@@ -386,4 +418,29 @@ test('SPOT-STEPDOWN-NOOP-GOAL (12-06: 72/83 «goal not met» once the plan ended
   writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ phase: 'hq_on_cloud' })));
   expect((await runSpotNode('stepdown', { root, now: later, policy: loadSpotPolicy() } as never)).outcome).toBe('ok');
   expect(tick()).toMatchObject({ outcome: 'ok', step: 0 });
+});
+
+test('watch starts eight probes concurrently and records the unanswered worker before its deadline', async () => {
+  const root = tmp();
+  const policy = { ...loadSpotPolicy(), watch: { concurrency: 8, deadlineS: 0.5, writeReserveS: 0.3 } };
+  const workers = Array.from({ length: 8 }, (_, i) => worker(`spot-${i}`, 'ready', NOW.toISOString()));
+  saveFleet({ root, now: NOW }, { ...emptyFleet(), workers });
+  const started: string[] = [];
+  const ready = Promise.withResolvers<void>();
+  const spotAsync: NonNullable<SpotDeps['spotAsync']> = async (step, host) => {
+    if (step === 'notice') {
+      started.push(host);
+      if (started.length === workers.length) ready.resolve();
+      if (host === 'spot-0') return new Promise(() => {});
+      await ready.promise;
+      return { status: 1, stdout: '', stderr: '' };
+    }
+    return { status: 0, stdout: '{"state":"running"}', stderr: '' };
+  };
+  const start = performance.now();
+  const result = await nodeWatch({ root, now: NOW, policy, spotAsync } as SpotDeps);
+  expect(performance.now() - start).toBeLessThan(policy.watch.deadlineS * 1000);
+  expect(started).toHaveLength(8);
+  expect(result).toMatchObject({ outcome: 'quiet', skipped: ['spot-0'] });
+  expect(JSON.parse(readFileSync(join(root, 'spot-workers', 'watch-last.json'), 'utf8')).skipped).toEqual(['spot-0']);
 });

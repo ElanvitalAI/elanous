@@ -1,0 +1,5 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - id: CHAIN-CUT-UX-SIM-WORLD-4
+    module: src/ux-sim/sim-world/loop-agent/graph-body-world-boundary.ts

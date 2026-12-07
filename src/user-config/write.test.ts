@@ -6,6 +6,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildUserConfig, saveUserConfig } from '../user-config.js';
 
+test('CFG-DEFAULT-AUTOCOMPACT-5 removes retired settings when saving a legacy config', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eln-autocompact-legacy-'));
+  try {
+    const path = join(root, 'config.json');
+    const autoCompact = {
+      enabled: false,
+      triggerRatio: 0.7,
+      preserveLastN: 7,
+      preserveFirstN: 3,
+      partial: false,
+      workingBudgetTokens: 384_000,
+    };
+    writeFileSync(path, JSON.stringify({ chat: { autoCompact } }));
+    saveUserConfig(buildUserConfig(path), path);
+
+    expect(JSON.parse(readFileSync(path, 'utf8')).chat.autoCompact).toEqual({
+      workingBudgetTokens: autoCompact.workingBudgetTokens,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('serializeUserConfig: chat.autoCompact.workingBudgetTokens round-trip (잠복 드롭)', () => {
   // autoCompact.workingBudgetTokens — 타입(chat.ts:32)·디폴트(256_000)·파서(chat.ts:260 positiveIntOr)에는
   // 있으나 serializeUserConfig chat whitelist 에 없어, `config set` 이 다른 칸을 고칠 때마다 드롭된다.

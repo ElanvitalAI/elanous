@@ -60,7 +60,7 @@ async function runTouched(opts: SimKitRunCliOptions): Promise<void> {
   process.exitCode = worst;
 }
 
-/** `eln sim run <pack> …` (called by sim-cli's `run` action when isSimKitRunTarget). Exit 0 green · 1 red · 2 refused. */
+/** `eln sim run <pack> …` (called by sim-cli's `run` action when isSimKitRunTarget). Exit 0 green or expected-red · 1 red · 2 refused. */
 export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOptions, onlyScenes?: readonly string[]): Promise<void> {
   if (opts.touched) {
     try { if (ref !== undefined) throw new Error('--touched takes no pack'); await runTouched(opts); }
@@ -79,7 +79,7 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
       ...(opts.json ? {} : { onRow: (row) => console.error(`${row.status.toUpperCase()} ${row.scene} seed ${row.seed} ${Object.entries(row.verdicts).map(([e, v]) => `${e}=${v}`).join(' ')} ${row.wallMs}ms${row.firstDiff ? ` · ${row.firstDiff}` : ''}`) }) });
     if (opts.json) console.log(JSON.stringify({ ...result.receipt, receiptPath: result.receiptPath }));
     else console.log(`${formatSimKitReceipt(result.receipt)}\n  receipt ${result.receiptPath ?? '(none — setup failed)'}`);
-    if (result.receipt.verdict !== 'green') process.exitCode = 1;
+    if (result.receipt.verdict === 'red') process.exitCode = 1;
   } catch (error) {
     console.error(`sim run: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

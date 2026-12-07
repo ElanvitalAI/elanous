@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-ABSENT-WINDOW-EQ-PERIOD": {
+      "expect": "green",
+      "greenSince": "2026-12-07 LOOP-ABSENT-WINDOW-EQ-PERIOD",
+      "reason": "The shipped trigger tolerates the delayed minute-five heartbeat and dispatches one live alert with a receipt after sustained silence. Periodic file monitors cover at least two producer periods."
+    }
+  }
+}

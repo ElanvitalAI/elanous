@@ -123,6 +123,24 @@ export class BrainDoor {
     return choice;
   }
 
+  /** Resolve a catalog route using accounts evidenced on this execution host. */
+  forHostRoute(host: string, route: string, rows: readonly StatusRow[], requireMeasuredWindow = false): BrainChoice {
+    const { policy } = this.policy();
+    const candidate = policy && catalogCandidate(policy, route);
+    const candidates = candidate ? rows.flatMap(row => {
+      if (row.host !== host || row.provider !== candidate.provider || row.factAccount !== row.account ||
+          (row.signedIn !== true && !row.lastOkAt)) return [];
+      if (row.account === '*' && rows.some(r => r.host === host && r.provider === row.provider &&
+          r.account === 'default' && r.factAccount === r.account)) return [];
+      const account = row.account === '*' ? 'default' : row.account;
+      if (candidate.accounts.length && !candidate.accounts.includes(account)) return [];
+      const window = rows.find(r => r.host === host && r.provider === row.provider && r.account === account) ?? row;
+      if (requireMeasuredWindow && window.usedPercent === null) return [];
+      return [{ ...candidate, accounts: [account] }];
+    }) : [];
+    return this.ask({ role: 'review', host, candidates });
+  }
+
   /** The receptor: a consumer's call result becomes a brain-observed fact (ledger ⊕ this process's view at once). */
   report(r: ReportIn): { class: HoldClass | 'ok'; resetAt: string | null } {
     const { policy } = this.policy();
@@ -188,7 +206,7 @@ export class BrainDoor {
           const cap = key in v.facts.caps ? v.facts.caps[key]! : (u && typeof u.leftUsd === 'number' ? null : v.facts.defaultCapPct);
           const last = cell?.failures[cell.failures.length - 1] ?? null;
           rows.push({
-            host, provider, account,
+            host, provider, account, factAccount: cell?.account ?? null,
             signedIn: cell?.signin ? cell.signin.signedIn : null, signinAt: cell?.signin?.at ?? null,
             lastOkAt: cell?.lastOkAt ?? null, lastFail: last ? { at: last.at, class: last.class } : null,
             hold: holdOf(v.book, policy, host, provider, account, nowMs),
@@ -207,11 +225,17 @@ export class BrainDoor {
 
 export interface StatusRow {
   readonly host: string; readonly provider: string; readonly account: string;
+  readonly factAccount?: string | null;
   readonly signedIn: boolean | null; readonly signinAt: string | null;
   readonly lastOkAt: string | null; readonly lastFail: { readonly at: string; readonly class: string } | null;
   readonly hold: string | null;
   readonly usedPercent: number | null; readonly capPercent: number | null; readonly resetsAt: string | null; readonly leftUsd: number | null;
   readonly pace: PaceOrderState | null; readonly cost: 'subscription' | 'credit';
+}
+
+/** The same availability predicate used by the status table. */
+export function statusCanThink(row: StatusRow): boolean {
+  return !row.hold && (row.capPercent === null || row.usedPercent === null || row.usedPercent < row.capPercent);
 }
 
 /** The live io: every fact source wired to what exists. */

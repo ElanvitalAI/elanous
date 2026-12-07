@@ -6,8 +6,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { lintAgentDir } from './agent-yaml.js';
 import { KIND_RUNNERS, runAgentBody } from './kind-runners.js';
-import { breakerProbeFor, gateOpenPrHeads, guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
+import { breakerProbeFor, capsuleBreakerProbe, gateOpenPrHeads, guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
 import { createLiveCapsuleDoorRunner, type CapsuleDoorRunnerContext } from '../../kit/loop-scale-out/capsule-executor.js';
+import { loadPipelineContract } from '../../kit/pipeline/live.js';
 import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
@@ -212,6 +213,47 @@ describe('SCALE-POISON-PARK breaker (capsule_success_ratio_min acts)', () => {
     expect(breakerProbeFor({ successRatio: 0.9, window: 50, failStreak: 2 }, 50, 0.8)).toBeNull();
     expect(breakerProbeFor({ successRatio: 0, window: 10, failStreak: 10 }, 50, 0.8)).toBeNull(); // window not full yet
     expect(breakerProbeFor({ successRatio: null, window: 0, failStreak: 0 }, 50, 0.8)).toBeNull();
+  });
+});
+
+describe('REVIEW-LOOP-SCALE-ORGANS-BUDGET breaker cool-down (half-open after a quiet window)', () => {
+  const failing = { successRatio: 0, window: 20, failStreak: 20 };
+  const last = Date.parse('2026-12-06T18:36:07Z');
+  test('inside the cool-down the breaker stays open (probe 1)', () => {
+    expect(breakerProbeFor(failing, 20, 0.8, { lastAtMs: last, nowMs: last + 30 * 60_000, coolDownMin: 240 })).toBe(1);
+  });
+  test('after the cool-down with no new counted capsule the breaker closes → the planner fans out again', () => {
+    expect(breakerProbeFor(failing, 20, 0.8, { lastAtMs: last, nowMs: last + 241 * 60_000, coolDownMin: 240 })).toBeNull();
+  });
+  test('no cool-down given / unknown last time = the old behaviour', () => {
+    expect(breakerProbeFor(failing, 20, 0.8)).toBe(1);
+    expect(breakerProbeFor(failing, 20, 0.8, { lastAtMs: null, nowMs: last + 999 * 60_000, coolDownMin: 240 })).toBe(1);
+  });
+});
+
+describe('REVIEW-LOOP-SCALE-ORGANS-BUDGET breaker through the real ledger (capsuleBreakerProbe · Terra #43807 r1)', () => {
+  test('reads the newest COUNTED receipt finishedAt past newer infra rows and applies scale_park_min: open before, closed after', () => {
+    const window = loadPipelineContract()!.capsule.successWindow;
+    const policies = agent('judge-butler').policies as Record<string, number>;
+    const park = policies.scale_park_min!; const minRatio = policies.capsule_success_ratio_min!;
+    const dir = mkdtempSync(join(tmpdir(), 'breaker-ledger-'));
+    try {
+      const ledger = join(dir, 'capsule-receipts.jsonl');
+      const lastCounted = Date.parse('2026-12-06T18:36:07Z');
+      const row = (i: number, finishedAtMs: number, doorOutcome: Record<string, unknown>) => JSON.stringify({ v: 1, capsuleId: `cap-${i}`, workerId: `w-${i}`, agentId: 'review-loop',
+        shardKey: `PR#${i}@abc`, generation: 1, host: 'minim5', workKind: 'security-review', door: 'self-review-remote', cell: `C-${i}`, head: 'abc', pr: i,
+        startedAt: new Date(finishedAtMs - 60_000).toISOString(), finishedAt: new Date(finishedAtMs).toISOString(), durationMs: 60_000, renewals: 0, doorOutcome, committed: false, signed: false });
+      const lines: string[] = [];
+      // a full window of counted failures — the newest at 18:36:07Z
+      for (let i = 0; i < window; i++) lines.push(row(i, lastCounted - (window - 1 - i) * 60_000, { ok: false, exitCode: 1, summary: 'elan e failed (budget: organs 1 ≥ 1)', reason: 'elan-failed' }));
+      // then MORE than a window of newer infra rows (door never ran): they must neither fill the window nor reset the cool-down clock
+      for (let i = 0; i < window + 3; i++) lines.push(row(1000 + i, lastCounted + (park - 10) * 60_000 + i * 1_000, { ok: false, exitCode: 1, summary: 'elan e failed (budget: organs 0 ≥ 1)', reason: 'elan-failed', outcomeClass: 'infra' }));
+      writeFileSync(ledger, lines.join('\n') + '\n');
+      expect(capsuleBreakerProbe(ledger, minRatio, park, lastCounted + 30 * 60_000)).toBe(1);          // inside the cool-down: open (probe 1)
+      expect(capsuleBreakerProbe(ledger, minRatio, park, lastCounted + (park - 1) * 60_000)).toBe(1);  // one minute before: still open
+      expect(capsuleBreakerProbe(ledger, minRatio, park, lastCounted + (park + 1) * 60_000)).toBeNull(); // after scale_park_min: closed
+      expect(capsuleBreakerProbe(ledger, minRatio, undefined, lastCounted + 999 * 60_000)).toBe(1);   // no cool-down passed = old behaviour
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

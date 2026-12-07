@@ -95,15 +95,16 @@ const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request
  *  and not a tab's `reply` to an outbound message sent by `address` (prevents reply ping-pong; those are marked seen by `ackInboundReplies`). Pure read.
  *  LOOP-TAB-PARITY step 2 (SLA): questions first, newest first — a backlog never starves a fresh question (11-30: JUDGE-BUTLER read
  *  oldest-first and answered 0 of 131 questions inside 15 min); what falls out of the window is folded by `foldOwnBacklog`. */
-export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick): Message[] {
+export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick,
+  opts: { retryUnackedAnswers?: boolean } = {}): Message[] {
   const rows = store.db.query(`SELECT id FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
-    AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)
+    ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)'}
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = ?) -- DSP-INBOX-BACKLOG-38: seen (= acked — answered inside a same-hand bundle) is not pending
     ORDER BY CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT ?`)
-    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, address, address, max) as Array<{ id: number }>;
+    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, ...(opts.retryUnackedAnswers ? [] : [address]), address, max) as Array<{ id: number }>;
   return rows.map(r => store.getMessage(r.id)).filter((m): m is Message => !!m && !isHand(m) && !isDoorRow(m)).slice(0, max);
 }
 

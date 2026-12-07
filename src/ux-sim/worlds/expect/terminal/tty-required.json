@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "terminal/CLASSIC-DEL-LEAF-2-1": {
+      "expect": "green",
+      "greenSince": "0.4.7 CLASSIC-DEL-LEAF-2-1",
+      "reason": "Synthetic stdin events exercise the live terminal guard and verify the retired helper is absent."
+    }
+  }
+}

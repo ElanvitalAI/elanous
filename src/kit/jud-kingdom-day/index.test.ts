@@ -5,6 +5,7 @@
 //   - Failure path 2: ledger write failure injection -> failure recorded & NOT counted as signed/completed
 //   - Failure path 3: concurrent duplicate event injection -> deduplicated signing & observed in ledger
 //   - Failure path 4: mid-day restart injection -> pre-restart & post-restart ledger rows & complete finish
+import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,9 @@ import { fileAgentMemory } from '../../loop-agent/memory.js';
 import type { AgentPorts } from '../../loop-agent/runtime.js';
 import { createReviewLoopBody, liveReviewLoopDeps } from '../../loop-agent/v3/review-loop-kind.js';
 import { supervisorTick } from '../../loop-agent/v3/supervisor.js';
+import { dispatchTrainReview } from '../../land-graph/train/review-dispatch.js';
+import { livePaths } from '../../land-graph/train/live.js';
+import { liveReviewIo } from '../stage-ledger/review-live.js';
 import { evaluateJudShadowAgreement, runJudKingdomDay, type JudShadowCase } from './index.js';
 
 const roots: string[] = [];
@@ -157,33 +161,40 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
     expect(ledgerText).toContain('"phase":"phase-2"');
   });
 
-  test('review-loop live deps pass resolved repo (--repo + cwd + GH_REPO) so daemon non-git cwd never stalls review_waiting', async () => {
+  for (const fromTrain of [false, true]) test(`review-loop launches in the ${fromTrain ? 'train' : 'default'} checkout without a launcher GH_REPO`, async () => {
     const root = mkRoot();
     const stateRoot = join(root, 'state');
     const slotRoot = join(root, 'slots');
-    const capFile = join(root, 'cap.txt');
     const fakeRepo = join(root, 'fake-repo.git');
+    const trainRepo = join(root, 'train-repo');
     mkdirSync(join(stateRoot, 'land-graph'), { recursive: true });
     mkdirSync(slotRoot, { recursive: true });
     mkdirSync(fakeRepo, { recursive: true });
-    writeFileSync(capFile, '4\n');
     const head = 'abcdef1234567890abcdef1234567890abcdef12';
     writeFileSync(
       join(stateRoot, 'land-graph', 'ledger.jsonl'),
       `${JSON.stringify({ event: 'decision', at: '2026-12-01T03:00:00.000Z', pr: 41197, head, cls: 'review-required' })}\n`,
     );
 
-    const prevCap = process.env.ELANOUS_REVIEW_CAP_FILE;
     const prevSlot = process.env.ELANOUS_REVIEW_SLOT_ROOT;
     const prevGhRepo = process.env.GH_REPO;
     const ghCalls: Array<{ args: string[]; cwd?: string; ghRepo?: string }> = [];
     const spawnCalls: Array<{ args: readonly string[]; cwd?: string; ghRepo?: string }> = [];
 
     try {
-      process.env.ELANOUS_REVIEW_CAP_FILE = capFile;
       process.env.ELANOUS_REVIEW_SLOT_ROOT = slotRoot;
       delete process.env.GH_REPO;
 
+      if (fromTrain) {
+        execFileSync('git', ['init', '-q', trainRepo]);
+        execFileSync('git', ['-C', trainRepo, 'remote', 'add', 'origin', 'https://github.com/acme/train-repo.git']);
+        const paths = livePaths({ LAND_TRAIN_REPO: trainRepo });
+        expect(dispatchTrainReview(liveReviewIo(stateRoot), 41197, head, new Date('2026-12-01T03:01:00.000Z'), {
+          trainRepo: paths.repo,
+        }).state).toBe('asked');
+      }
+      const expectedRoot = fromTrain ? trainRepo : fakeRepo;
+      const expectedSlug = fromTrain ? 'acme/train-repo' : 'acme/demo-repo';
       const card = loadCard('review-loop');
 
       const deps = liveReviewLoopDeps(
@@ -207,18 +218,21 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
         },
       );
 
+      // Missing commits cannot establish a shared review identity, in either checkout.
+      expect(deps.sameIdentity?.(41197, head, 'f'.repeat(40), undefined, fromTrain ? trainRepo : undefined)).toBe(false);
+
       // 1) authorFamilies passes --repo + cwd + GH_REPO and caches into pr-authors.json
-      const firstFamilies = deps.authorFamilies?.(41197, head);
+      const firstFamilies = deps.authorFamilies?.(41197, head, fromTrain ? trainRepo : undefined);
       expect(firstFamilies).toEqual(['gemini']);
       expect(ghCalls).toHaveLength(1);
       expect(ghCalls[0]?.args).toContain('--repo');
-      expect(ghCalls[0]?.args).toContain('acme/demo-repo');
-      expect(ghCalls[0]?.cwd).toBe(fakeRepo);
-      expect(ghCalls[0]?.ghRepo).toBe('acme/demo-repo');
+      expect(ghCalls[0]?.args).toContain(expectedSlug);
+      expect(ghCalls[0]?.cwd).toBe(expectedRoot);
+      expect(ghCalls[0]?.ghRepo).toBe(expectedSlug);
       expect(existsSync(join(stateRoot, 'loop-agents', 'review-loop', 'pr-authors.json'))).toBe(true);
 
       // Second lookup hits pr-authors.json cache (0 additional gh calls)
-      expect(deps.authorFamilies?.(41197, head)).toEqual(['gemini']);
+      expect(deps.authorFamilies?.(41197, head, fromTrain ? trainRepo : undefined)).toEqual(['gemini']);
       expect(ghCalls).toHaveLength(1);
 
       // 2) Full observe -> plan -> review act succeeds with subjects != 0 and passes cwd + GH_REPO to spawned self review
@@ -249,8 +263,8 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
       expect(report.planned).toBe(1);
       expect(report.acted).toHaveLength(1);
       expect(spawnCalls).toHaveLength(1);
-      expect(spawnCalls[0]?.cwd).toBe(fakeRepo);
-      expect(spawnCalls[0]?.ghRepo).toBe('acme/demo-repo');
+      expect(spawnCalls[0]?.cwd).toBe(expectedRoot);
+      expect(spawnCalls[0]?.ghRepo).toBe(expectedSlug);
       expect(spawnCalls[0]?.args[0]).toBe('self');
       expect(spawnCalls[0]?.args[1]).toBe('review');
       expect(spawnCalls[0]?.args[2]).toBe('41197');
@@ -258,8 +272,6 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
       expect(report.acted[0]).not.toContain('gemini-acp');
       expect(spawnCalls[0]?.args.join(' ')).not.toContain('gemini-acp');
     } finally {
-      if (prevCap === undefined) delete process.env.ELANOUS_REVIEW_CAP_FILE;
-      else process.env.ELANOUS_REVIEW_CAP_FILE = prevCap;
       if (prevSlot === undefined) delete process.env.ELANOUS_REVIEW_SLOT_ROOT;
       else process.env.ELANOUS_REVIEW_SLOT_ROOT = prevSlot;
       if (prevGhRepo === undefined) delete process.env.GH_REPO;

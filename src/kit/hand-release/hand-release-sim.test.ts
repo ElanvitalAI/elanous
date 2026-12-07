@@ -317,6 +317,13 @@ describe("HAND-RELEASE-BLOCK-RESUME ②", () => {
     expect(parkSeen).toBe(0);
     expect(report2.blocksResumed).toBeUndefined();
     expect(report2.status).toBe("done");
+
+    const resumedBeforeBlocked = resumed.length;
+    const report3 = releaseHand({ seat: "ZZ-H-07", cell: "CELL-A", event: "blocked" }, p,
+      depsOf(() => ({ version: "0.4.3", cell: "CELL-A", by: "ZZ-H-07", on: "TRAIN-MANAGER", at: "2026-11-28T00:00:00Z" })));
+    expect(resumed).toHaveLength(resumedBeforeBlocked);
+    expect(report3.blocksResumed).toBeUndefined();
+    expect(report3.status).toBe("done");
   });
 });
 

@@ -23,7 +23,7 @@ describe('light CLI entry routing', () => {
   });
 
   test('routes only the requested query paths', () => {
-    expect(selectLightCliRoute(['msg', 'list', '--to', 'MK'])).toBe('msg');
+    expect(selectLightCliRoute(['msg', 'list', '--to', 'MK'])).toBe('msg-list');
     expect(selectLightCliRoute(['msg', 'ack', '17', '--to', 'MK'])).toBe('msg');
     expect(selectLightCliRoute(['msg', 'post', '--to', 'OP', '--body', 'hello'])).toBe('msg');
     expect(selectLightCliRoute(['msg', 'watch', '--to', 'OP', '--once'])).toBe('msg');

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: AUTOPSY-PR-SUPERSEDED, module: src/ux-sim/sim-world/supervisors/run-lifecycle.ts }

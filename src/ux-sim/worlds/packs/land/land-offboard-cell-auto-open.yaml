@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-OFFBOARD-CELL-AUTO-OPEN
+    module: src/ux-sim/sim-world/land/land-offboard-cell-auto-open.ts

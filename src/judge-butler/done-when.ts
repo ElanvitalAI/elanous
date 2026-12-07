@@ -124,7 +124,7 @@ export type Verdict =
   | { readonly kind: 'sign'; readonly why: string; readonly evidence: readonly string[]; readonly e4: string | null }
   /** JUD-LOOP-STANDARDS: `prs` = the bound PRs that hit · `findings` = their Terra security findings (a real defect → veto) */
   | { readonly kind: 'security'; readonly why: string; readonly hits: readonly string[]; readonly prs?: readonly number[]; readonly findings?: readonly string[] }
-  | { readonly kind: 'missing'; readonly why: string; readonly missing: readonly string[] };
+  | { readonly kind: 'missing'; readonly why: string; readonly missing: readonly string[]; readonly ownE4Required?: true };
 
 /** The receipt rules (goal.yaml `green_rules`) — read once per process. */
 export const GREEN_RULES: GreenRules = loadGreenRules();
@@ -153,7 +153,7 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
   const refs = evidencePrRefs(cell.evidence ?? '');
   const sim = simEvidenceLine(cell);
   const e4Cell = isE4Cell(cell.id);
-  if (e4Cell && !sim) return { kind: 'missing', why: `E4 cell: its own E4 evidence run («E4 test|sim 층 — … · 칸 ${cell.id} · … · rc 0») — a parent PR's focused receipt is not E4 evidence`, missing: ['own E4 evidence run'] };
+  if (e4Cell && !sim) return { kind: 'missing', why: `E4 cell: its own E4 evidence run («E4 test|sim 층 — … · 칸 ${cell.id} · … · rc 0») — a parent PR's focused receipt is not E4 evidence`, missing: ['own E4 evidence run'], ownE4Required: true };
   const cited = refs.map(pr => facts.get(pr)).filter((f): f is PrFacts => !!f && f.merged);
   // JUDGE-GREEN-PR-BINDING: a cited PR is judged only when it is this cell's PR (the kit's boundPrs — green-triage splits the
   // same way); the others are named, not judged

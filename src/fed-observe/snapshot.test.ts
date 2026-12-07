@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { blockedOn, buildFedSnapshot, formatAnomalies, formatSnapshot, type FedSources } from './snapshot.js';
-import { latestAnomalyBlock, readLatestSnapshot, runFedSnapshotCli, saveSnapshot } from './fed-observe-cli.js';
+import { latestAnomalyBlock, liveTopBlocker, readLatestSnapshot, runFedSnapshotCli, saveSnapshot } from './fed-observe-cli.js';
 import { readFedAnomalyDigest } from '../op-control/pulse-digest.js';
 
 const NOW = new Date('2026-11-26T14:30:00.000Z');
@@ -26,6 +26,12 @@ describe('fed snapshot (pure)', () => {
     expect(s.anomalies).toEqual([]);
     expect(formatSnapshot(s)).toContain('anomalies: none');
     expect(formatAnomalies(s)).toBe('');
+  });
+
+  test('memo skips appear beside successful and failed fires', () => {
+    const sources = quiet();
+    const s = buildFedSnapshot({ ...sources, loops: { ...sources.loops!, memoSkipped: 3 } });
+    expect(formatSnapshot(s)).toContain('ok 10 · memo-skipped 3 · goal-not-met 0 · failed 0 · running 0');
   });
 
   test('pane unread counter wins over the msg store; no-pane hands are hidden unless --all', () => {
@@ -90,18 +96,38 @@ describe('fed snapshot (pure)', () => {
   // OP-OBSERVE-LANDED neighbour (11-27 22:39): «hands idle 0» next to `fed kpi` «idle-with-work 11» — two measures, both named.
   test('head line names the pool count (free · no cell) and the KPI idle-with-work count side by side', () => {
     const s = buildFedSnapshot(quiet({
-      panes: [{ seat: 'H-1', status: { state: 'IDLE' } }, { seat: 'H-2', status: { state: 'IDLE' } }],
-      pool: [{ seat: 'H-1', home: 'TC', state: 'idle' }, { seat: 'H-2', home: 'TC', state: 'working', cell: 'CELL-A' }],
-      kpi: { landedPerHour: 4, opInboundPerHour: 9, idleWithWork: ['H-1', 'H-2'] },
+      panes: [{ seat: 'H-1', status: { state: 'IDLE' } }, { seat: 'H-2', status: { state: 'IDLE' } }, { seat: 'H-4', status: { state: 'EXITED' } }],
+      pool: [{ seat: 'H-1', home: 'TC', state: 'idle' }, { seat: 'H-2', home: 'TC', state: 'working', cell: 'CELL-A' }, { seat: 'H-3', home: 'TC', state: 'no-pane' }],
+      kpi: { landedPerHour: 4, opInboundPerHour: 9, idleWithWork: ['H-1', 'H-2', 'H-3', 'H-4'] },
     }));
     const head = formatSnapshot(s).split('\n')[0]!;
-    expect(head).toContain('· hands free 1 (no cell) · holding 0 · working 1 (cell or busy) · no-pane 0');
-    expect(head).toContain('· idle-with-work 2 (pane idle · work ready · = fed kpi)');
+    expect(head).toContain('· hands free 1 (no cell) · holding 0 · working 1 (cell or busy) · no-pane 1');
+    expect(head).toContain('· idle-with-work 1 (pane idle · work ready · = fed kpi)');
+    expect(s.anomalies.filter(a => a.rule === 'idle-with-work').map(a => a.seat)).toEqual(['H-1']);
     expect(head).not.toContain('hands idle');
   });
 });
 
 describe('fed snapshot CLI · saving · pulse digest', () => {
+  test('a fresh idle-wake receipt makes the saved idle blocker AUTO', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fed-idle-wake-'));
+    const loops = join(root, 'loops');
+    mkdirSync(loops);
+    const ledger = join(loops, 'idle-wake.jsonl');
+    const snap = buildFedSnapshot(quiet({
+      panes: [{ seat: 'HAND-1', status: { state: 'IDLE' } }],
+      kpi: { landedPerHour: 4, opInboundPerHour: 9, idleWithWork: ['HAND-1'] },
+    }));
+    const rank = () => liveTopBlocker(snap, {}, NOW, { fedRoot: root, instanceRoot: root }).top;
+    writeFileSync(ledger, [
+      { at: ago(11), posted: ['HAND-1'] },
+      { at: ago(1), posted: [], would: ['HAND-1'] },
+    ].map(row => JSON.stringify(row)).join('\n'));
+    expect(rank()).toMatchObject({ kind: 'idle-with-work', ids: ['HAND-1'], owner: 'DSP', route: 'owner', result: null });
+    writeFileSync(ledger, JSON.stringify({ at: ago(2), posted: [], claimed: ['HAND-1'] }) + '\n');
+    expect(rank()).toMatchObject({ kind: 'idle-with-work', ids: ['HAND-1'], owner: 'DSP', route: 'auto', result: 'posted 0 · claimed 1 (14:28Z)' });
+  });
+
   test('save rotates to the newest N and writes latest.json', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fed-snap-'));
     for (let i = 0; i < 5; i++) expect(saveSnapshot(buildFedSnapshot(quiet({ now: new Date(NOW.getTime() + i * 60_000) })), dir, 3)).toBe(true);

@@ -58,7 +58,7 @@ test('NO-PATH: no decision path → null for every part, one human.needed line',
 
 test('LATE-PART: an answered card answers a later part at once — no second ask', async () => {
   let raises = 0; let answered = false;
-  const port: OrganAskPort = { async raise() { raises += 1; return { id: 'D-1' }; }, async answer() { return answered ? { answer: 'rejected', by: 'human' } : null; } };
+  const port: OrganAskPort = { async raise() { raises += 1; return { id: 'D-1', options: [] }; }, async answer() { return answered ? { answer: 'rejected', by: 'human' } : null; } };
   const desk = createAskDesk({ organ: 'o', run: 'o@1', port, sleep: async () => { answered = true; }, event: () => undefined });
   expect(await desk.portFor({ role: 'admin' }).ask(card('elan-admin-1'))).toBe('rejected');
   expect(await desk.portFor({ role: 'admin' }).ask(card('elan-admin-2'))).toBe('rejected');

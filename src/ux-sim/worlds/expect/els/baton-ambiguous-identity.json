@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-BATON-AMBIGUOUS-IDENTITY": {
+      "expect": "green",
+      "greenSince": "0.4.7 ELS-BATON-AMBIGUOUS-IDENTITY",
+      "reason": "Update-all hands the lease to a healthy acting seat, verifies a replacement OP on the desired build, then returns the lease."
+    }
+  }
+}

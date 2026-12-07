@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path';
+
 export interface RemoteChildUniverse {
   universe: 'test' | 'sim' | 'prod';
   configDir: string;
@@ -10,7 +12,7 @@ type EnvelopeInput = { universe?: unknown; configDir?: unknown; treeSha?: unknow
 export function validateRemoteChildUniverse(parent: EnvelopeInput, child: EnvelopeInput): RemoteChildUniverse {
   for (const [name, value] of [['parent', parent], ['child', child]] as const) {
     if (!value || !['test', 'sim', 'prod'].includes(value.universe as string)
-      || typeof value.configDir !== 'string' || value.configDir.trim() === ''
+      || typeof value.configDir !== 'string' || !isAbsolute(value.configDir)
       || typeof value.treeSha !== 'string' || !/^[0-9a-f]{40}$/.test(value.treeSha)) {
       throw new Error(`Invalid ${name} universe envelope`);
     }

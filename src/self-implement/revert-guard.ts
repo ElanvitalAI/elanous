@@ -1,9 +1,30 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 
 export type RevertGuardResult = { reverted: string[]; protected: string[]; staleDeleted?: string[]; outsideDeleted?: string[]; warning?: string };
+
+export interface RevertGuardPolicy {
+  readonly depth: number;
+}
+
+/** Read the history depth from a policy pack, rejecting malformed values. */
+export function loadRevertGuardPolicy(
+  path = join(import.meta.dir, '../../graphs/policies/revert-guard.yaml'),
+): RevertGuardPolicy {
+  const pack = parse(readFileSync(path, 'utf8')) as {
+    version?: unknown;
+    revert_guard?: { depth?: unknown };
+  } | null;
+  const depth = pack?.revert_guard?.depth;
+  if (pack?.version !== 1) throw new Error('revert-guard policy: version must be 1');
+  if (typeof depth !== 'number' || !Number.isSafeInteger(depth) || depth <= 0) {
+    throw new Error('revert-guard policy: revert_guard.depth must be a positive safe integer');
+  }
+  return { depth };
+}
 
 function isTargetPath(file: string, targets: readonly string[]): boolean {
   return targets.some((target) => {
@@ -13,12 +34,13 @@ function isTargetPath(file: string, targets: readonly string[]): boolean {
 }
 
 /** Compare the worktree's exact bytes with blobs from recent HEAD ancestry, before add -A. */
-export function dropStaleReverts(cwd: string, targets: readonly string[], runId: string, depth = 50, base?: string): RevertGuardResult {
+export function dropStaleReverts(cwd: string, targets: readonly string[], runId: string, depth?: number, base?: string): RevertGuardResult {
+  // Invalid policy must surface before Git inspection's fail-open recovery.
+  const limit = depth !== undefined && Number.isSafeInteger(depth) && depth > 0 ? depth : loadRevertGuardPolicy().depth;
   const result: RevertGuardResult = { reverted: [], protected: [] };
   const git = (...args: string[]): Buffer => execFileSync('git', args, { cwd, timeout: 20_000, maxBuffer: 16 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
   const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 240);
   try {
-    const limit = Number.isSafeInteger(depth) && depth > 0 ? depth : 50;
     const commits = git('rev-list', `--max-count=${limit + 1}`, 'HEAD').toString('utf8').trim().split('\n');
     const changed = git('diff', '--name-only', '--diff-filter=M', '-z', 'HEAD', '--').toString('utf8').split('\0').filter(Boolean);
     const staged = git('diff', '--cached', '--name-only', '--diff-filter=M', '-z', 'HEAD', '--').toString('utf8').split('\0').filter(Boolean);

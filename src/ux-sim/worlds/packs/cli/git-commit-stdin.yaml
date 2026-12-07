@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: ELN-GIT-COMMIT-STDIN
+    module: src/ux-sim/sim-world/cli/git-commit-stdin.ts

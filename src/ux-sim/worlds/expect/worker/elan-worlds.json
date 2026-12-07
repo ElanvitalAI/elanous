@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-03 ELAN-WORLDS-ADAPT-DEMO",
       "reason": "ELAN-WORLDS-ADAPT-DEMO: the real land-repair template on the real Elan life runs one constant request in every world of src/ux-sim/worlds/elan-world-catalog.yaml (fixture world guide · fake organs walking world physics) — every world is done with 0 hints or names a typed missing organ (its gap cell); the per-world literal table lives in elan-worlds.sim.test.ts."
+    },
+    "worker/ELAN-WORLD-ASK-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELAN-WORLD-ASK-ONCE",
+      "reason": "The Elan raises one Jev credential card before work. The synthetic world guide answers on the next tick, and the Elan acquires and revokes the lease while completing four repairs with zero hints."
     }
   }
 }

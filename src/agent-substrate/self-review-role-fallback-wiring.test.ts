@@ -18,6 +18,13 @@ test('self review action wires roleFallbackModel: OR key → glm-5.3 · no key �
   restore.push(() => run.mockRestore());
   const key = spyOn(config, 'getOpenRouterApiKey').mockReturnValue('fixture-openrouter-key');
   restore.push(() => key.mockRestore());
+  // This fixture starts after placement and checks the CLI dependency wiring without a fleet ledger.
+  const placed = process.env.ELANOUS_REVIEW_PLACED;
+  process.env.ELANOUS_REVIEW_PLACED = '1';
+  restore.push(() => {
+    if (placed === undefined) delete process.env.ELANOUS_REVIEW_PLACED;
+    else process.env.ELANOUS_REVIEW_PLACED = placed;
+  });
   await program.parseAsync(['node', 'elanous', 'self', 'review', '1', '--intent', 'wiring probe']);
   expect(seen).toHaveLength(1);
   expect(typeof seen[0]!.roleFallbackModel).toBe('function');

@@ -42,6 +42,8 @@ export const HAND_CEO_COPY_TO = 'CLAUDE-OP';
 
 // HandAction lives in the leaf hand-action.ts so seat/space-lead.ts can name it without this ladder (CHAIN-CUT-HAND-RAISE-LADDER).
 export { HAND_ACTIONS, type HandAction } from './hand-action.js';
+import { appendOnce } from './append-once.js';
+export { appendOnce } from './append-once.js';
 import { HAND_ACTIONS, type HandAction } from './hand-action.js';
 
 /** A ✋ NEED HUMAN mail: NEED-HUMAN-PUSH (and every escalation) carries `block:<id>` and `reason:<code>` refs. */
@@ -316,6 +318,13 @@ export function readHandMailsSince(store: Pick<MsgStore, 'db'>, sinceMs: number)
 
 const like = (ref: string): string => `%${JSON.stringify(ref)}%`;
 
+/** The first request delivered to a named decision owner. Loop-agent routes retain their own SLA. */
+export function isOwnerRoutedHand(hand: HandMail): boolean {
+  if (hand.id !== hand.rootId || !refValue(hand.refs, 'hand-routed-from:')) return false;
+  const { readHandRoutes } = require('../kit/mail-route/hand-routes.js') as typeof import('../kit/mail-route/hand-routes.js');
+  return !readHandRoutes().loopHands.receivers.has(canon(hand.receiver));
+}
+
 /**
  * How ✋ #id was closed, or null while it is open:
  *   resolved / rejected = an outcome row on its chain · escalated = a forward from it (or the same block already at the
@@ -339,7 +348,8 @@ export function handClosedOn(store: Pick<MsgStore, 'db'>, hand: HandMail, ladder
     if (parent !== HAND_CEO && store.db.query(`SELECT 1 FROM msg_messages WHERE id > ? AND recipient = ? AND refs_json LIKE ? AND refs_json LIKE '%"reason:%'${before} LIMIT 1`)
       .get(hand.id, canon(parent), like(`block:${hand.blockId}`), ...at)) return 'escalated';
   }
-  const responders = [canon(hand.receiver), HAND_CEO_COPY_TO];
+  const receiver = canon(hand.receiver);
+  const responders = [receiver, isOwnerRoutedHand(hand) ? receiver : HAND_CEO_COPY_TO];
   const correlation = hand.correlationId && hasColumn(store, 'correlation_id') ? ' OR correlation_id = ?' : '';
   const replies = store.db.query(`SELECT body, refs_json FROM msg_messages WHERE id > ? AND sender IN (?, ?) AND recipient = ?
     AND (reply_to = ?${correlation}) AND (refs_json IS NULL OR refs_json NOT LIKE '%"reason:%')
@@ -440,15 +450,6 @@ function escalationEnvelope(store: MsgStore, hand: HandMail, to: string, text: s
   };
 }
 
-/** Write `envelope` under provenance `key` unless that key exists — one IMMEDIATE transaction, so exactly one writer is fresh. */
-export function appendOnce(store: MsgStore, key: string, envelope: () => MessageEnvelope): { mail: Message; fresh: boolean } {
-  return store.db.transaction(() => {
-    const before = store.findByProvenanceKey(key);
-    if (before) return { mail: before, fresh: false };
-    return { mail: store.appendWithProvenance(envelope(), key), fresh: true };
-  }).immediate();
-}
-
 /** Forward ✋ `hand` to `to` exactly once (provenance `hand-escalate:<id>`). Returns the forward and whether this call wrote it. */
 export function forwardOnce(store: MsgStore, hand: HandMail, to: string, text: string, auto: boolean, waitedMs: number, deps: HandLadderDeps, members?: readonly HandMail[], extraRefs: readonly string[] = []): { mail: Message; fresh: boolean } {
   const key = `hand-escalate:${hand.id}`;
@@ -532,6 +533,21 @@ export function applyHandOutcome(store: MsgStore, input: { msgId: number; action
 
 export interface HandSweepAction { readonly msgId: number; readonly from: string; readonly to: string; readonly waitedMin: number; readonly mailId: number | null }
 
+/**
+ * A silent owner's original request becomes one first-class HQ card. The original ledger timestamp
+ * sets the deadline. Recheck under the write lock so an arriving outcome wins before the card is posted.
+ */
+export function escalateOwnerHand(store: MsgStore, hand: OpenHand, ladder: FederationLadder): Message | null {
+  if (hand.waitedMs < HAND_AUTO_ESCALATE_AFTER_MS || canon(hand.receiver) === canon(ladder.hq)) return null;
+  return store.db.transaction(() => {
+    if (handClosedOn(store, hand, ladder)) return null;
+    const key = `hand-escalate:${hand.id}`;
+    if (store.findByProvenanceKey(key)) return null;
+    const envelope = escalationEnvelope(store, hand, ladder.hq, `No outcome from the decision owner for request #${hand.id}.`, true, hand.waitedMs);
+    return store.appendWithProvenance({ ...envelope, refs: [...(envelope.refs ?? []), 'lane:first-class', 'owner-response-overdue'] }, key);
+  }).immediate();
+}
+
 /** HQ-NEXT-RUNG — hand-routes.yaml `hqNext` (null = none declared · unreadable table = none). */
 function hqNextRung(): string | null {
   try { return (require('../kit/mail-route/hand-routes.js') as typeof import('../kit/mail-route/hand-routes.js')).readHandRoutes().hqNext; } catch { return null; }
@@ -554,7 +570,12 @@ export function sweepHandRaises(store: MsgStore, deps: HandLadderDeps & { readon
   const leads = deps.humanLead?.leads;
   const longest = leads?.size ? Math.max(...[...leads.values()].map((l) => l.escalateAfterMs)) + HAND_SWEEP_WINDOW_MS / 2 : 0;
   // BEACON-FLOOD (11-25 21:4x · 180 mails): one forward per cause (receiver · blocked seat · reason), never per ✋.
-  const groups = dedupeHands(openHands(store, { now, ladder: deps.ladder, windowMs: longest, ...(deps.involving ? { involving: deps.involving } : {}) }));
+  const opens = openHands(store, { now, ladder: deps.ladder, windowMs: longest, ...(deps.involving ? { involving: deps.involving } : {}) });
+  const routed = (hand: OpenHand) => canon(hand.receiver) !== canon(deps.ladder.hq) && isOwnerRoutedHand(hand);
+  const groups = [
+    ...opens.filter(routed).map(hand => ({ lead: hand, members: [hand], repeat: 1 })),
+    ...dedupeHands(opens.filter(hand => !routed(hand))),
+  ];
   const membersOf = new Map(groups.map((g) => [g.lead.id, g.members] as const));
   for (const group of groups) {
     const hand = group.lead;
@@ -564,6 +585,19 @@ export function sweepHandRaises(store: MsgStore, deps: HandLadderDeps & { readon
         const card = deps.humanLead!.raiseCard(hand, lead);
         if (card.fresh) safeLog(deps, 'needhuman.human-lead-card', { msgId: hand.id, space: lead.coordinator, who: lead.who, decisionId: card.decisionId, seat: hand.blockedSeat });
       } catch (error) { safeLog(deps, 'needhuman.human-lead-failed', { msgId: hand.id, step: 'card', error: String(error).slice(0, 200) }); }
+    }
+    if (routed(hand)) {
+      try {
+        const mail = escalateOwnerHand(store, hand, deps.ladder);
+        if (mail) {
+          const action = { msgId: hand.id, from: hand.receiver, to: mail.to, waitedMin: minutes(hand.waitedMs), mailId: mail.id };
+          safeLog(deps, 'needhuman.auto-escalated', action);
+          done.push(action);
+        }
+      } catch (error) {
+        safeLog(deps, 'needhuman.sweep-failed', { msgId: hand.id, error: String(error).slice(0, 200) });
+      }
+      continue;
     }
     if (hand.waitedMs < (lead ? lead.escalateAfterMs : HAND_AUTO_ESCALATE_AFTER_MS)) continue;
     if (canon(hand.receiver) === HAND_CEO_COPY_TO) continue; // the coach rung is the last tab rung
@@ -575,7 +609,7 @@ export function sweepHandRaises(store: MsgStore, deps: HandLadderDeps & { readon
     if (to === hand.receiver) continue;
     // a chain that already passed the next rung stays with HQ (its beacon card) — never bounced back and forth
     if (next && to === next && chainVisited(store, hand.rootId, next)) continue;
-    // Escalation to HQ (OP) happens ONLY through the steward beacon card (one card per cause) — the timer never mails OP.
+    // Ordinary ladder traffic reaches HQ through the steward beacon. Owner-routed requests use the deadline above.
     if (canon(to) === canon(deps.ladder.hq)) continue;
     try {
       const { mail, fresh } = forwardOnce(store, hand, to, `${hand.receiver} gave no outcome (resolve / reject / escalate) in ${minutes(hand.waitedMs)}m${group.repeat > 1 ? ` · ×${group.repeat} same cause` : ''}`, true, hand.waitedMs, deps, membersOf.get(hand.id));
@@ -770,8 +804,16 @@ export function beaconHands(store: MsgStore, deps: HandLadderDeps & { readonly d
   const now = deps.now();
   // OP absent (down) → the card goes straight to the Claude OP coach.
   const hq = deps.dormantSeats.map(canon).includes(deps.ladder.hq) ? HAND_CEO_COPY_TO : deps.ladder.hq;
-  const opens = openHands(store, { now, ladder: deps.ladder });
+  const opened = openHands(store, { now, ladder: deps.ladder });
+  const opens = opened.filter(h => !isOwnerRoutedHand(h));
   const fired: BeaconFire[] = [];
+  if (deps.live !== false) for (const hand of opened) {
+    if (!isOwnerRoutedHand(hand)) continue;
+    const mail = escalateOwnerHand(store, hand, deps.ladder);
+    if (!mail) continue;
+    fired.push({ leadId: hand.id, leader: hand.receiver, seat: hand.blockedSeat, repeat: 1, why: 'owner response overdue', cardId: mail.id, dormant: null });
+    safeLog(deps, 'needhuman.beacon', { leadId: hand.id, leader: hand.receiver, to: mail.to, cardId: mail.id, why: 'owner response overdue' });
+  }
   const cap = deps.maxCardsPerWindow ?? HAND_BEACON_CAP;
   const sentRecently = (): number => (store.db.query(`SELECT COUNT(*) AS n FROM msg_messages WHERE created_at >= ? AND recipient = ? AND refs_json LIKE ?`)
     .get(new Date(now - HAND_BEACON_CAP_WINDOW_MS).toISOString(), canon(hq), like('hand-beacon')) as { n: number }).n;

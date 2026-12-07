@@ -24,7 +24,7 @@ import {
   type BrowserDriver,
   type BrowserDriverErrorCode,
   type BrowserSessionFacts,
-  type BrowserVisitResult,
+  type BrowserVisitRequest, type BrowserVisitResult,
   type ExecFn,
   type WhichFn,
   type DesktopBridgeSeam,
@@ -341,6 +341,7 @@ export async function routeBrowserTask(opts: {
   ledger: BrowserLedger;
   runId: string;
   now: () => Date;
+  /** Explicit cloud selection requires an approved overflow reason and shares the normal overflow budget. */
   requested?: string;
   overflowReason?: string;
   friction: FrictionRow[];
@@ -360,12 +361,18 @@ export async function routeBrowserTask(opts: {
     return false;
   };
 
+  const requestedProvider = opts.requested ? policy.providers[opts.requested] : undefined;
   if (opts.requested) {
-    if (!policy.providers[opts.requested]) {
+    if (!requestedProvider) {
       return { kind: 'card', card: { reason: 'unknown-provider', title: 'Browser task needs you', body: `There is no browser called «${opts.requested}». Known: ${Object.keys(policy.providers).join(', ')}.` } };
     }
-    if (await probeOk(opts.requested, false)) return { kind: 'run', candidates: [opts.requested], overflow: null };
-    return { kind: 'card', card: { reason: 'requested-unavailable', title: 'Browser task needs you', body: `${policy.providers[opts.requested]!.label} cannot take this task right now (${friction.at(-1)?.detail ?? 'unavailable'}).` } };
+    if (requestedProvider.runtime === 'local') {
+      if (await probeOk(opts.requested, false)) return { kind: 'run', candidates: [opts.requested], overflow: null };
+      return { kind: 'card', card: { reason: 'requested-unavailable', title: 'Browser task needs you', body: `${requestedProvider.label} cannot take this task right now (${friction.at(-1)?.detail ?? 'unavailable'}).` } };
+    }
+    if (!opts.overflowReason) {
+      return { kind: 'card', card: { reason: 'overflow-reason-required', title: 'Cloud browser needs an overflow reason', body: 'Choose a local browser or provide an allowed overflow reason.' } };
+    }
   }
 
   let reason = opts.overflowReason ?? null;
@@ -379,7 +386,7 @@ export async function routeBrowserTask(opts: {
     reason = 'local-unavailable';
   }
 
-  const cloud = Object.values(policy.providers).find((p) => p.runtime === 'cloud');
+  const cloud = requestedProvider ?? Object.values(policy.providers).find((p) => p.runtime === 'cloud');
   if (!cloud || !(await probeOk(cloud.id, false))) {
     return { kind: 'card', card: { reason: 'no-overflow-provider', title: 'Browser task needs you', body: 'No browser on this machine can take this task and no cloud browser is connected. Open the Elanous desktop app or ego lite, or connect a cloud browser, then retry.' } };
   }
@@ -422,6 +429,8 @@ export function createRoutedBrowserRunner(opts: {
   screenshotPath: string;
   friction: FrictionRow[];
   now: () => Date;
+  signal?: AbortSignal;
+  preview?: BrowserVisitRequest['preview'];
 }): AsideBrowserTaskRunner & { outcome(workerId: string): BrowserRunOutcome | null } {
   const { policy, drivers, ledger, runId, friction, now } = opts;
   const tasks = new Map<string, PendingTask>();
@@ -441,16 +450,17 @@ export function createRoutedBrowserRunner(opts: {
     for (const id of opts.candidates) {
       const driver = drivers[id]!;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
-        if (t.abort.signal.aborted) { t.error = new BrowserDriverError('refused', 'stopped'); return; }
+        if (t.abort.signal.aborted || opts.signal?.aborted) { t.error = new BrowserDriverError('refused', 'stopped'); return; }
         const started = Date.now();
         try {
           const res = await driver.visit({
             url: t.input.url ?? '',
             goal: t.input.goal,
             screenshotPath: opts.screenshotPath,
+            preview: opts.preview,
             timeoutMs: policy.visitMs,
             textMaxChars: policy.textMaxChars,
-            signal: t.abort.signal,
+            signal: opts.signal ? AbortSignal.any([t.abort.signal, opts.signal]) : t.abort.signal,
           });
           const ms = Date.now() - started;
           log.push({ provider: id, ok: true, ms });
@@ -541,6 +551,8 @@ export interface RunBrowserTaskOpts {
   readonly owner?: string;
   readonly now?: () => Date;
   readonly runId?: string;
+  readonly signal?: AbortSignal;
+  readonly preview?: BrowserVisitRequest['preview'];
 }
 
 /** Spawn a browser worker for one URL, observe it, collect the result envelope, and write the run record.
@@ -586,7 +598,7 @@ export async function runBrowserTask(opts: RunBrowserTaskOpts): Promise<BrowserR
   }
 
   const routeRows = friction.length;
-  const runner = createRoutedBrowserRunner({ policy, drivers, candidates: route.candidates, overflow: route.overflow, ledger: opts.ledger, runId, screenshotPath, friction, now });
+  const runner = createRoutedBrowserRunner({ policy, drivers, candidates: route.candidates, overflow: route.overflow, ledger: opts.ledger, runId, screenshotPath, friction, now, signal: opts.signal, preview: opts.preview });
   const adapter = createBrowserWorkerAdapter({ store: opts.store, runner, now });
   const workerId = `browser-${runId}`;
   await adapter.spawn({ id: workerId, goal, url: opts.url, owner: opts.owner });

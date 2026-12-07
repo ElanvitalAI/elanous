@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COORD-KPI-ALIGN-FLOW-LINT
+    module: src/ux-sim/sim-world/supervisors/coord-kpi-align.ts

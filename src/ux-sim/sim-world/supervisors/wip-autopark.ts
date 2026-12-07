@@ -34,7 +34,7 @@ const MOVED = '1111111111111111111111111111111111111111';
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 
 type Case = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6';
-interface CaseOut { readonly code: number; readonly cell: string | undefined; readonly line: string; readonly parks: readonly Record<string, unknown>[]; readonly writerCells: readonly string[] }
+interface CaseOut { readonly code: number; readonly cell: string | undefined; readonly line: string; readonly parks: readonly Record<string, unknown>[]; readonly heldCells: readonly string[] }
 
 function factsFor(c: Case): ParkFacts | null {
   if (c === 'P6') return null;
@@ -58,7 +58,6 @@ function runCase(root: string, c: Case, engine: string, sinceClaimMin: number, f
   if (w.outcome !== 'swapped') throw new Error(`writer seed ${w.outcome}`);
   for (let i = 0; i < fillers; i++) {
     addItem(nextV, { id: `NEXT-${i}`, title: `next cell ${i}`, priority: 'P1', doneCriterion: 'next' });
-    setItem(nextV, `NEXT-${i}`, { owner: 'OP' }, 'sim');
   }
   const now = Date.now() + sinceClaimMin * MIN;
   const facts = factsFor(c);
@@ -73,9 +72,9 @@ function runCase(root: string, c: Case, engine: string, sinceClaimMin: number, f
   });
   const r: WorkNextResult = engine === 'graph'
     ? workNextAcrossBoards(HAND, { versions: ['9.9.1', '9.9.2'], depsFor })
-    : workNext(HAND, depsFor('9.9.1'));
-  const writerCells = ['9.9.1', '9.9.2'].flatMap((v) => listChecklist(v).items.filter((i) => (i as { writer?: { seat?: string } }).writer?.seat === HAND).map((i) => i.id)).sort();
-  return { code: r.code, cell: 'cell' in r ? r.cell?.id : undefined, line: r.line, parks: rows.filter((x) => x.outcome === 'auto-park'), writerCells };
+    : workNext(HAND, depsFor('9.9.1'), { handPull: true });
+  const heldCells = ['9.9.1', '9.9.2'].flatMap((v) => listChecklist(v).items.filter((i) => i.owner === HAND || (i as { writer?: { seat?: string } }).writer?.seat === HAND).map((i) => i.id)).sort();
+  return { code: r.code, cell: 'cell' in r ? r.cell?.id : undefined, line: r.line, parks: rows.filter((x) => x.outcome === 'auto-park'), heldCells };
 }
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -91,7 +90,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       if (p1.code !== 0 || !p1.cell?.startsWith('NEXT-')) return fail('P1 ready+green parked cell still blocks the claim', JSON.stringify({ seed, p1 }));
       if (p1.parks.length !== 1 || p1.parks[0]!.owner !== 'JUDGE-BUTLER' || p1.parks[0]!.cell !== 'LOOP-TAB-PARITY' || p1.parks[0]!.wait !== 'awaiting-verdict')
         return fail('P1 park row', JSON.stringify(p1.parks));
-      if (p1.writerCells.join(',') !== ['LOOP-TAB-PARITY', p1.cell].sort().join(',')) return fail('P1 writer rows', JSON.stringify(p1.writerCells));
+      if (p1.heldCells.join(',') !== ['LOOP-TAB-PARITY', p1.cell].sort().join(',')) return fail('P1 assignment rows', JSON.stringify(p1.heldCells));
       const p2 = at('P2');
       if (p2.code !== 0 || p2.parks[0]?.owner !== 'TRAIN-MANAGER' || p2.parks[0]?.wait !== 'awaiting-land') return fail('P2 PASS verdict → land train park', JSON.stringify(p2));
       const p3 = at('P3', 20);
@@ -100,7 +99,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
         const o = at(c);
         if (o.code !== 4 || o.cell !== 'LOOP-TAB-PARITY' || !o.line.includes('continue your own cell') || o.line.includes('concurrent claim') || o.parks.length)
           return fail(`${c} control must continue its own cell`, JSON.stringify({ seed, o }));
-        if (o.writerCells.join(',') !== 'LOOP-TAB-PARITY') return fail(`${c} wrote a claim`, JSON.stringify(o.writerCells));
+        if (o.heldCells.join(',') !== 'LOOP-TAB-PARITY') return fail(`${c} wrote a claim`, JSON.stringify(o.heldCells));
       }
       rows.push({ seed, sinceClaimMin, fillers, claimed: p1.cell });
     }

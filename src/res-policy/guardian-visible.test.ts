@@ -196,7 +196,7 @@ describe('② patrol run --shadow-cards (fake world: unknown VM gcp3 · no signa
       expect(w.counts()).toEqual({ reaps: 0, vmRuns: 0 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
-  test('live mode inside 04:00–06:30 KST is forced to shadow: an allowed VM start is not executed', async () => {
+  test('the release window preserves the VM start refusal and prevents actuation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'res-forced-'));
     try {
       mkdirSync(join(root, 'inflight'));
@@ -208,7 +208,7 @@ describe('② patrol run --shadow-cards (fake world: unknown VM gcp3 · no signa
       const result = await runResPatrol(w.deps);
       expect(result.forcedShadow).toBe('release-window 04:00–06:30 KST');
       expect(result.mode).toBe('shadow');
-      expect(result.vm).toEqual([{ host: 'aws1', action: 'vm-start', verdict: 'allow', rule: 'vm-start-within-budget', executed: false, detail: 'aws1: $2.40 projected ≤ $30 daily cap' }]);
+      expect(result.vm).toEqual([{ host: 'aws1', action: 'vm-start', verdict: 'ask', rule: 'vm-start-safety-evidence-missing', executed: false, detail: 'aws1: explicit budget approval, complete daily spend including stopped VMs, and atomic start reservation required; hand off to RES' }]);
       expect(w.counts()).toEqual({ reaps: 0, vmRuns: 0 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

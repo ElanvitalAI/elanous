@@ -5,7 +5,7 @@
 // order through ctx.random). Expectations are independent literals (규칙 11) — behaviour, not a numeric ceiling.
 import {
   BodyLostError, createFleetPool, loadFleetPoolPolicy, type AccountGate, type AttemptContext, type BodyFact, type BodyKind,
-  type FleetPool, type PoolEnvelope, type PoolNotification, type TaskResult,
+  type FleetPool, type PoolEnvelope, type PoolEvent, type PoolNotification, type TaskResult,
 } from '../../../worker/fleet-pool.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -35,6 +35,7 @@ export function poolWorld(opts: { bodies?: readonly BodyFact[]; random?: () => n
   const facts: BodyFact[] = [...(opts.bodies ?? [LOCAL, ...WORKERS])];
   const gates: Record<string, AccountGate> = { ...(opts.gates ?? {}) };
   const pending: PoolPending[] = [];
+  const events: PoolEvent[] = [];
   const store = new Map<string, string>();
   const notes: (PoolNotification & { turnOpen: boolean })[] = [];
   const podUsed: Record<string, number> = {};
@@ -50,6 +51,7 @@ export function poolWorld(opts: { bodies?: readonly BodyFact[]; random?: () => n
     }),
     store: (key: string, content: string): string => { store.set(key, content); return `store://${key}`; },
     now: (): number => clock,
+    event: (event: PoolEvent) => { events.push(event); },
   };
   const podCap: Record<string, number> = {};
   for (const b of facts) if (b.freeSlots !== undefined) podCap[b.id] = b.freeSlots;
@@ -62,7 +64,7 @@ export function poolWorld(opts: { bodies?: readonly BodyFact[]; random?: () => n
     return out;
   };
   return {
-    pool, notes, pending, store, facts, gates, policy, ports, mkPool,
+    pool, notes, pending, store, facts, gates, policy, ports, mkPool, events,
     advance: (sec: number): void => { clock += sec * 1000; },
     closeTurn: (): void => { turnOpen = false; },
     join: (b: BodyFact): void => { facts.push(b); if (b.freeSlots !== undefined) podCap[b.id] = b.freeSlots; },
@@ -373,6 +375,7 @@ async function mixedPlan(ctx: SimWorldScenarioContext): Promise<Outcome> {
 
 // 13 · the cross-body contract matrix: body × failure → the SAME literal outcome for every body
 const MATRIX_BODIES: readonly BodyFact[] = [
+  { id: 'wk-cli/claude', kind: 'hetero-cli', cli: 'claude', payer: 'claude', host: 'wk-cli', universe: 'prod', online: true, ramFreeMb: 1800, cpus: 2 },
   { id: 'local/in-process', kind: 'in-process', host: 'local', universe: 'prod', online: true, ramTotalMb: 8000, ramFreeMb: 1760 },
   { id: 'wk-a/child-harness', kind: 'child-harness', host: 'wk-a', universe: 'prod', online: true, ramTotalMb: 32000, ramFreeMb: 9000 },
   { id: 'pods/pod', kind: 'pod', host: 'pods', universe: 'prod', online: true, freeSlots: 4 },
@@ -392,13 +395,16 @@ export const MATRIX_EXPECT: Readonly<Record<Failure, readonly [boolean, string, 
   'test-universe-on-prod': [false, 'unserved for 20 min — no {order} body serves universe test', 1, 0],
 };
 
-export async function matrixCase(kind: BodyKind, failure: Failure, random?: () => number): Promise<{ got: unknown[]; want: unknown[]; ranOnKind: string | null }> {
+// `gate` is a pregate placement body (POOL-GATE-BODY) — no task shape routes to it, so the task-body matrix leaves it out.
+export type MatrixBodyKind = Exclude<BodyKind, 'gate'>;
+export async function matrixCase(kind: MatrixBodyKind, failure: Failure, random?: () => number): Promise<{ got: unknown[]; want: unknown[]; ranOnKind: string | null }> {
   const main = MATRIX_BODIES.find((b) => b.kind === kind)!;
   const twin: BodyFact = { ...main, id: `${main.id}-twin`, host: `${main.host}-twin` };
   const w = poolWorld({ random, bodies: [main, twin] });
-  const shape = { 'in-process': 'light', 'child-harness': 'artifact', pod: 'heavy', 'hand-tab': 'interactive' } as const;
-  const e = env(1, { shape: shape[kind], ...(failure === 'test-universe-on-prod' ? { universe: 'test' } : {}) });
-  if (failure === 'account-throttled') w.gates.openrouter = { concurrency: 48, factor: 0 };
+  const shape = { 'in-process': 'light', 'child-harness': 'artifact', pod: 'heavy', 'hand-tab': 'interactive', 'hetero-cli': 'light' } as const;
+  const payer = main.payer ?? 'openrouter';
+  const e = env(1, { shape: shape[kind], payer, ...(failure === 'test-universe-on-prod' ? { universe: 'test' } : {}) });
+  if (failure === 'account-throttled') w.gates[payer] = { concurrency: 1, factor: 0 };
   w.pool.launch(e);
   const throttledLive = w.pending.length;
   switch (failure) {
@@ -413,7 +419,7 @@ export async function matrixCase(kind: BodyKind, failure: Failure, random?: () =
       await w.finish(); w.pool.acceptResult('t01', main.host, { ok: true, output: 'second copy' }); break;
     case 'parent-turn-ended': w.closeTurn(); await w.finish(); break;
     case 'cancel-mid-run': w.pool.cancel('user stop'); await w.fail(() => true, () => new Error('aborted')); break;
-    case 'account-throttled': w.gates.openrouter = { concurrency: 48, factor: 1 }; w.pool.tick(); await w.finish(); break;
+    case 'account-throttled': w.gates[payer] = { concurrency: 1, factor: 1 }; w.pool.tick(); await w.finish(); break;
     case 'test-universe-on-prod': w.advance(w.policy.unservedWaitMin * 60 + 1); w.pool.tick(); break;
   }
   await flushPool();
@@ -434,13 +440,13 @@ export async function matrixCase(kind: BodyKind, failure: Failure, random?: () =
 async function matrix(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const failures: string[] = [];
   let cases = 0;
-  for (const kind of ['in-process', 'child-harness', 'pod', 'hand-tab'] as const) for (const failure of MATRIX_FAILURES) {
+  for (const kind of ['in-process', 'child-harness', 'pod', 'hand-tab', 'hetero-cli'] as const) for (const failure of MATRIX_FAILURES) {
     cases++;
     const r = await matrixCase(kind, failure, ctx.random);
     if (canon(r.got) !== canon(r.want)) failures.push(`body=${kind} failure=${failure} got ${canon(r.got)} want ${canon(r.want)}`);
     ctx.recorder.event('fleet-pool.matrix', { kind, failure, ok: canon(r.got) === canon(r.want) });
   }
-  return first(same('cases', cases, 32), failures.length === 0 ? null : { ok: false, reason: `${failures.length} contract cases differ`, diff: failures[0]! });
+  return first(same('cases', cases, 40), failures.length === 0 ? null : { ok: false, reason: `${failures.length} contract cases differ`, diff: failures[0]! });
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -458,5 +464,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'FLEET-POOL-CHAOS-30', title: '40 tasks × 4 nodes · 30 % of hosts killed mid-node → all complete · loss ≤ one node step', run: chaos },
   { id: 'FLEET-POOL-SIZE-BODIES', title: 'big + workspace → hand tab · heavy RAM → Pod · human in the loop → hand tab · too big → «decompose first»', run: sizeBodies },
   { id: 'FLEET-POOL-SIZE-MIXED-PLAN', title: 'one big piece on a hand tab while its satellites run on child harnesses and quick ones in-process', run: mixedPlan },
-  { id: 'FLEET-POOL-CONTRACT-MATRIX', title: '4 bodies × 8 failures → the same literal outcome per body (one envelope · lease · note · cancel · result shape)', run: matrix },
+  { id: 'FLEET-POOL-CONTRACT-MATRIX', title: '5 bodies × 8 failures → the same literal outcome per body (one envelope · lease · note · cancel · result shape)', run: matrix },
 ];

@@ -18,63 +18,14 @@
 // 인계 = an unreadable file is the pre-policy board ({@link legacyPullPolicy} — what the code did before this file), the
 // reader's error names it.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
-import { LEASE_MINUTES } from '../../steward/space/model.js';
+import { join } from 'node:path';
 import { prNamesCell } from '../../steward/space/cell-wait.js';
 import { blockState } from '../../steward/space/cell-block.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
 import { deadlineRule, judgePinWith } from '../pin-liveness/index.js';
 import { cellLeaseSpec, workBlockSpec, type CellLeaseFacts, type WorkBlockFacts } from '../pin-liveness/kinds.js';
-import { parseStimulusPolicy, type StimulusPolicy } from './stimulus.js';
-
-export type ProgressSignal = 'claim' | 'cell-change' | 'activity' | 'pr-update';
-export type BlockResolve = 'reply-to' | 'cell-ref' | 'cell-touch' | 'addressed-mail';
-const PROGRESS: readonly ProgressSignal[] = ['claim', 'cell-change', 'activity', 'pr-update'];
-const RESOLVE: readonly BlockResolve[] = ['reply-to', 'cell-ref', 'cell-touch', 'addressed-mail'];
-
-export interface PullPolicy {
-  readonly coordinatorDepths: readonly number[];
-  readonly priorities: readonly string[];
-  readonly reserveMarkers: readonly string[];
-  readonly neverMarkers: readonly string[];
-  readonly writerLeaseMin: number;
-  readonly progress: readonly ProgressSignal[];
-  readonly blockResolve: readonly BlockResolve[];
-  /** ASSIGN-SINGLE-WRITER-AT-DOOR — an open PR (draft too) naming a cell, from another seat, holds the cell this many
-   *  minutes past its last update (`door.open_pr_hold_min`). */
-  readonly doorPrHoldMin: number;
-  /** WORK-NEXT-CURRENT-BOARD-FIRST — how many later scheduled boards a pull falls through to when every earlier board has
-   *  0 claimable (`fallthrough.next_boards` · 0 = the working board only). */
-  readonly fallthroughBoards: number;
-  /** WORK-BLOCK-CLOCK — `block.clock` (null = no clock: the pre-policy board, a block waits forever). */
-  readonly blockClock: BlockClock | null;
-  /** WORK-BLOCK-KIND — `block.kinds` · `block.refuse_kinds` · `block.default_kind` (empty kinds = no kind check). */
-  readonly blockKinds: readonly string[];
-  readonly blockRefuseKinds: readonly string[];
-  readonly blockDefaultKind: string;
-  /** BLOCK-CHURN-AT-DOOR ② — unanswered blocks one hand may hold at a time, every board (`block.open_blocks_per_hand` ·
-   *  null = no cap: the pre-cap board). */
-  readonly blockMaxOpenPerHand: number | null;
-  /** BLOCK-CHURN-AT-DOOR ③ — does a re-blocked cell get the 15-min re-offer to its hand after the answer
-   *  (`block.reoffer_after_reblock` · absent = true: the pre-rule board)? */
-  readonly reofferAfterReblock: boolean;
-  /** WORK-STIMULUS-PULL — Bonabeau·Theraulaz stimulus-threshold pull & supply-hole policy (`stimulus:` · null = off). */
-  readonly stimulus: StimulusPolicy | null;
-  /** WORK-NEXT-ALL-ACTIVE-VERSIONS ② — a coordinator-held cell the coordinator ITSELF changed last stays with it this many
-   *  minutes before a pool hand may take it as writer (`coordinator_hold_min` · absent/0 = no hold: lent at once). */
-  readonly coordinatorHoldMin?: number;
-}
-
-/** WORK-BLOCK-CLOCK — minutes from the block row's `at` (graphs/policies/work-pull.yaml `block.clock`). */
-export interface BlockClock {
-  readonly answerMin: number; readonly escalateMin: number; readonly releaseMin: number;
-  /** The first climb rung (= escalateLadder[0]) — the owner fallback when the awaited seat has no coordinator. */
-  readonly escalateTo: string;
-  /** BLOCK-CHURN-AT-DOOR ④ — the climb ladder (`block.clock.escalate_to` list · a string = one rung): {@link climbTarget}. */
-  readonly escalateLadder: readonly string[];
-  readonly sender: string;
-}
+import type { BlockClock, ProgressSignal, PullPolicy } from './policy.js';
+export { legacyPullPolicy, livePullPolicy, loadPullPolicy, parsePullPolicy, pullPolicyPath, type BlockClock, type BlockResolve, type ProgressSignal, type PullPolicy } from './policy.js';
 
 /** BLOCK-CHURN-AT-DOOR ④ — where a case owned by `owner` climbs: the first ladder rung that is not the owner itself (a block
  *  awaiting OP is owned by OP — «climb to OP» was a dead end). Undefined = no rung above the owner (no climb mail). */
@@ -103,102 +54,6 @@ export function blockKindRefusal(kind: string, cellId: string, p: Pick<PullPolic
   if (p.blockKinds.length && !p.blockKinds.includes(kind)) return `work block: unknown --kind ${kind} (kinds: ${p.blockKinds.join(' · ')})`;
   if (!p.blockRefuseKinds.includes(kind)) return undefined;
   return `work block: --kind ${kind} is a return, not a wait — run \`eln work release ${cellId}\` (the cell goes back to the board) and then \`eln work next\` · block only waits on another seat's answer`;
-}
-
-/** The board before this policy (fail-open): depth-2 coordinators only · P0>P1>P2 · no roster classes · the 45-min
- *  lease on claim/cell/activity · a block answered by any later mail to the hand or its coordinator. */
-// A function, not a const: model.ts ⇄ this module import each other, and LEASE_MINUTES must be read after both load.
-export const legacyPullPolicy = (): PullPolicy => ({
-  coordinatorDepths: [2], priorities: ['P0', 'P1', 'P2'], reserveMarkers: [], neverMarkers: [],
-  writerLeaseMin: LEASE_MINUTES, progress: ['claim', 'cell-change', 'activity'], blockResolve: ['reply-to', 'addressed-mail'],
-  doorPrHoldMin: LEASE_MINUTES, fallthroughBoards: 0,
-  blockClock: null, blockKinds: [], blockRefuseKinds: [], blockDefaultKind: 'question', blockMaxOpenPerHand: null, reofferAfterReblock: true,
-  stimulus: null, coordinatorHoldMin: 0,
-});
-
-export const pullPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'work-pull.yaml');
-
-const strings = (v: unknown, key: string): string[] => {
-  if (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || !x.trim())) throw new Error(`work-pull policy: ${key} must be a list of strings`);
-  return v as string[];
-};
-const oneOf = <T extends string>(v: unknown, key: string, allowed: readonly T[]): T[] => {
-  const list = strings(v, key);
-  const bad = list.filter((x) => !(allowed as readonly string[]).includes(x));
-  if (bad.length) throw new Error(`work-pull policy: ${key} has unknown ${bad.join(', ')} (allowed: ${allowed.join(' · ')})`);
-  return list as T[];
-};
-
-export function parsePullPolicy(text: string): PullPolicy {
-  const raw = parse(text) as Record<string, unknown> | null;
-  if (!raw || typeof raw !== 'object') throw new Error('work-pull policy: not a mapping');
-  const depths = raw.coordinator_depths;
-  if (!Array.isArray(depths) || !depths.length || depths.some((d) => !Number.isInteger(d) || (d as number) < 1)) throw new Error('work-pull policy: coordinator_depths must be a list of ladder depths ≥ 1');
-  const order = (raw.order ?? {}) as Record<string, unknown>;
-  const writer = (raw.writer ?? {}) as Record<string, unknown>;
-  const block = (raw.block ?? {}) as Record<string, unknown>;
-  const door = (raw.door ?? {}) as Record<string, unknown>;
-  const fall = (raw.fallthrough ?? {}) as Record<string, unknown>;
-  const nextBoards = fall.next_boards ?? 0;
-  if (typeof nextBoards !== 'number' || !Number.isInteger(nextBoards) || nextBoards < 0) throw new Error('work-pull policy: fallthrough.next_boards must be an integer ≥ 0');
-  const lease = writer.lease_min;
-  if (typeof lease !== 'number' || !Number.isFinite(lease) || lease <= 0) throw new Error('work-pull policy: writer.lease_min must be a number > 0');
-  const prHold = door.open_pr_hold_min ?? lease;
-  if (typeof prHold !== 'number' || !Number.isFinite(prHold) || prHold < 0) throw new Error('work-pull policy: door.open_pr_hold_min must be a number ≥ 0');
-  const clockRaw = block.clock;
-  let blockClock: BlockClock | null = null;
-  if (clockRaw !== undefined && clockRaw !== null) {
-    const c = clockRaw as Record<string, unknown>;
-    const mins = ['answer_min', 'escalate_min', 'release_min'].map((k) => {
-      const v = c[k];
-      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`work-pull policy: block.clock.${k} must be a number > 0`);
-      return v;
-    });
-    const [answerMin, escalateMin, releaseMin] = mins as [number, number, number];
-    if (!(answerMin <= escalateMin && escalateMin <= releaseMin)) throw new Error('work-pull policy: block.clock needs answer_min ≤ escalate_min ≤ release_min');
-    const word = (k: string): string => { const v = c[k]; if (typeof v !== 'string' || !v.trim()) throw new Error(`work-pull policy: block.clock.${k} must be a seat/address`); return v.trim().toUpperCase(); };
-    const rungs = Array.isArray(c.escalate_to) ? strings(c.escalate_to, 'block.clock.escalate_to').map((x) => x.trim().toUpperCase()) : [word('escalate_to')];
-    if (!rungs.length) throw new Error('work-pull policy: block.clock.escalate_to needs at least one seat');
-    blockClock = { answerMin, escalateMin, releaseMin, escalateTo: rungs[0]!, escalateLadder: rungs, sender: word('sender') };
-  }
-  const blockKinds = block.kinds === undefined ? [] : strings(block.kinds, 'block.kinds');
-  const blockRefuseKinds = block.refuse_kinds === undefined ? [] : strings(block.refuse_kinds, 'block.refuse_kinds');
-  const blockDefaultKind = block.default_kind === undefined ? 'question' : strings([block.default_kind], 'block.default_kind')[0]!;
-  if (blockKinds.length && [...blockRefuseKinds, blockDefaultKind].some((k) => !blockKinds.includes(k))) throw new Error('work-pull policy: block.refuse_kinds and block.default_kind must be listed in block.kinds');
-  if (blockRefuseKinds.includes(blockDefaultKind)) throw new Error('work-pull policy: block.default_kind cannot be a refused kind');
-  const cap = block.open_blocks_per_hand ?? null;
-  if (cap !== null && (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1)) throw new Error('work-pull policy: block.open_blocks_per_hand must be an integer ≥ 1');
-  const reoffer = block.reoffer_after_reblock ?? true;
-  if (typeof reoffer !== 'boolean') throw new Error('work-pull policy: block.reoffer_after_reblock must be true or false');
-  const hold = raw.coordinator_hold_min ?? 0;
-  if (typeof hold !== 'number' || !Number.isFinite(hold) || hold < 0) throw new Error('work-pull policy: coordinator_hold_min must be a number ≥ 0');
-  const stimulus = raw.stimulus === undefined || raw.stimulus === null ? null : parseStimulusPolicy(raw.stimulus);
-  return {
-    coordinatorDepths: depths as number[],
-    priorities: strings(order.priorities, 'order.priorities'),
-    reserveMarkers: order.reserve_markers === undefined ? [] : strings(order.reserve_markers, 'order.reserve_markers'),
-    neverMarkers: order.never_markers === undefined ? [] : strings(order.never_markers, 'order.never_markers'),
-    writerLeaseMin: lease,
-    progress: oneOf(writer.progress, 'writer.progress', PROGRESS),
-    blockResolve: oneOf(block.resolve_on, 'block.resolve_on', RESOLVE),
-    doorPrHoldMin: prHold,
-    fallthroughBoards: nextBoards,
-    blockClock, blockKinds, blockRefuseKinds, blockDefaultKind, blockMaxOpenPerHand: cap as number | null, reofferAfterReblock: reoffer,
-    stimulus, coordinatorHoldMin: hold,
-  };
-}
-
-export function loadPullPolicy(path = pullPolicyPath()): PullPolicy {
-  if (!existsSync(path)) throw new Error(`work-pull policy missing: ${path}`);
-  return parsePullPolicy(readFileSync(path, 'utf8'));
-}
-
-let cached: { policy: PullPolicy; source: 'yaml' | 'legacy'; error?: string } | undefined;
-/** The live read (once per process): the shipped file, else the pre-policy board with the error named. */
-export function livePullPolicy(): { policy: PullPolicy; source: 'yaml' | 'legacy'; error?: string } {
-  if (cached) return cached;
-  try { cached = { policy: loadPullPolicy(), source: 'yaml' }; } catch (error) { cached = { policy: legacyPullPolicy(), source: 'legacy', error: String(error).slice(0, 200) }; }
-  return cached;
 }
 
 // ── pure rules ─────────────────────────────────────────────────────────────────────────────────

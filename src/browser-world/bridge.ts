@@ -29,13 +29,20 @@ import { StepLedger, stepCardView, type BrainPick, type StepCard, type StepCardV
 
 export interface ToolRun { ok: boolean; text: string; code?: string }
 
+export interface MemberPublishRequest {
+  handle: string;
+  text: string;
+}
+
 export interface WorldPorts {
+  /** Publish browser text through the member file publisher. */
+  publishMemberPage?(request: MemberPublishRequest): Promise<ToolRun>;
   /** One daemon MCP tool (POST /v1/mcp tools/call). */
   callTool(tool: string, args: Record<string, unknown>): Promise<ToolRun>;
   /** The daemon's MCP tool names, or null when no daemon answers. */
   listTools(): Promise<string[] | null>;
   /** `elanous <argv>` (no shell). `detach` = start it and return at once. */
-  runCli(argv: readonly string[], detach: boolean): Promise<ToolRun>;
+  runCli(argv: readonly string[], detach: boolean, limits?: { timeoutMs: number; outputChars: number }): Promise<ToolRun>;
   /** One local program (argv, no shell) from the person's home. */
   runLocal(argv: readonly string[]): Promise<ToolRun>;
   /** The brain door: which brain thinks for this role on this host now. Absent = the surface cannot ask (recorded as such). */
@@ -99,7 +106,7 @@ export class WorldBridge {
     const tools = await this.daemonTools();
     return this.o.policy.verbs.map((v) => ({
       id: v.id, label: v.label, help: v.help, needsInput: v.needsInput, consent: v.consent, needsPage: verbNeedsPage(v),
-      available: v.via !== 'mcp' || listedName(tools, v.tool) !== null,
+      available: v.via === 'member-publish' ? !!this.o.ports.publishMemberPage : v.via !== 'mcp' || listedName(tools, v.tool) !== null,
     }));
   }
 
@@ -131,6 +138,10 @@ export class WorldBridge {
     if (!verb) return this.refuse(req, `there is no Elanous action «${req.verb}»`, 'unknown-verb');
     const host = hostOf(req.ctx.url);
     const values = contextValues(req.ctx, this.o.policy, this.now(), this.o.home);
+    if (verb.via === 'member-publish') {
+      if (!req.ctx.input?.trim()) return { status: 'needs-input', text: 'Enter the test member handle in the request field.' };
+      if (!values.selection && !values.page) return { status: 'needs-input', text: 'Select text or open a page with text to publish.' };
+    }
     if (verb.needsInput && !values.input) return { status: 'needs-input', text: `Select the text on the page first — it becomes the request for «${verb.label}».` };
     if (verb.consent === 'card') return this.raiseCard(verb, req.ctx, values.input);
     if (verb.consent === 'once' && !req.confirmed && !this.granted(host, verb.id)) {
@@ -186,10 +197,11 @@ export class WorldBridge {
   }
 
   /** A plain browser action (open · click · type · snapshot · screenshot · navigate · …) → one receipt. */
-  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursor?: CursorStatus; card?: string }): StepReceipt {
+  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursor?: CursorStatus; card?: string; run?: string; actorId?: string }): StepReceipt {
     const kind = a.action === 'snapshot' || a.action === 'screenshot' || a.action === 'tabs' || a.action === 'state' ? 'read' : 'act';
     return this.ledger.record({
       surface: this.o.surface, kind, action: a.action, url: a.url, title: a.title, input: a.input ?? '',
+      ...(a.actorId && a.run ? { actorId: a.actorId, run: a.run } : {}),
       status: a.card ? 'waiting' : a.ok ? 'ok' : a.code === 'refused' || a.code === 'not-shared' || a.code === 'human-space' ? 'refused' : 'failed',
       result: a.result, ...(a.cursor ? { cursor: a.cursor } : {}), ...(a.card ? { card: a.card } : {}), ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),
     });
@@ -221,6 +233,7 @@ export class WorldBridge {
     let brain: BrainPick | { refused: string } | undefined;
     if (role) brain = this.o.ports.chooseBrain ? await this.o.ports.chooseBrain(role).catch((e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) })) : { refused: 'this surface cannot ask the brain door' };
     let run: ToolRun;
+    let handoff = false;
     try {
       if (verb.via === 'mcp') {
         const tools = await this.daemonTools();
@@ -235,6 +248,24 @@ export class WorldBridge {
         }
       } else if (verb.via === 'cli') {
         run = await this.o.ports.runCli(verb.argv.map((a) => fillTemplate(a, values)), verb.detach);
+      } else if (verb.via === 'kr-docs') {
+        const policy = this.o.policy.krDocs!;
+        const attachment = (ctx.input && /^https?:\/\//i.test(ctx.input.trim()) ? ctx.input.trim() : ctx.attachmentUrl) ?? ctx.url;
+        const command = await this.o.ports.runCli(
+          ['--config-dir', this.o.configDir, 'work', 'browser', 'world', 'kr-docs-run', '--', ctx.url, attachment, values.page],
+          false, { timeoutMs: policy.runTimeoutMs, outputChars: policy.maxReportChars },
+        );
+        run = command;
+        if (command.ok) {
+          const result = JSON.parse(command.text.split('\n').find(line => line.startsWith('{"krDocs":')) ?? 'null')?.krDocs;
+          if (typeof result?.ok !== 'boolean' || typeof result.text !== 'string') throw new Error('The RFP graph returned no readable result.');
+          run = result;
+          handoff = result.ok && result.handoff === true && /^https?:\/\//i.test(ctx.url);
+        }
+      } else if (verb.via === 'member-publish') {
+        run = this.o.ports.publishMemberPage
+          ? await this.o.ports.publishMemberPage({ handle: ctx.input?.trim() ?? '', text: values.selection || values.page })
+          : { ok: false, code: 'publisher-unavailable', text: 'Member file publishing is unavailable on this surface.' };
       } else {
         const argv = splitArgv(values.input);
         run = argv.length === 0 ? { ok: false, code: 'bad-request', text: 'Nothing to run — select a command first.' } : await this.o.ports.runLocal(argv);
@@ -243,12 +274,19 @@ export class WorldBridge {
       run = { ok: false, code: 'error', text: err instanceof Error ? err.message : String(err) };
     }
     const ms = this.now().getTime() - started;
+    const card = handoff ? this.ledger.raiseCard({
+      surface: this.o.surface, verb: verb.id, manualBrowserAction: true, browserTarget: 'person-browser',
+      question: 'Check certificate requirements in your browser',
+      detail: 'Open the RFP page in your own browser and complete any required verification.',
+      url: ctx.url, title: ctx.title, ctx: { url: ctx.url, title: ctx.title },
+    }) : undefined;
     const receipt = this.ledger.record({
       surface: this.o.surface, kind: verb.step, action: verb.id, tool: toolName(verb), url: ctx.url, title: ctx.title, input: values.input,
-      status: run.ok ? 'ok' : 'failed', result: run.text, ...(run.code ? { code: run.code } : {}), ms,
-      ...(brain ? { brain } : {}), ...(cardId ? { card: cardId } : {}),
+      status: card ? 'waiting' : run.ok ? 'ok' : 'failed', result: run.text, ...(run.code ? { code: run.code } : {}), ms,
+      ...(brain ? { brain } : {}), ...((card?.id ?? cardId) ? { card: card?.id ?? cardId } : {}),
     });
     this.log(`[world] ${verb.id} ${run.ok ? 'ok' : `failed code=${run.code ?? 'error'}`} ${ms}ms${brain && 'id' in brain ? ` brain=${brain.id}` : ''}`);
+    if (card) return { status: 'waiting', text: run.text, card, view: stepCardView(card), receipt };
     return { status: run.ok ? 'ok' : 'failed', text: run.text, receipt };
   }
 }
@@ -261,6 +299,8 @@ export function listedName(tools: readonly string[] | null, tool: string): strin
 }
 
 function toolName(verb: WorldVerb): string {
+  if (verb.via === 'member-publish') return 'member file publish';
+  if (verb.via === 'kr-docs') return 'Korean RFP graph';
   return verb.via === 'mcp' ? verb.tool : verb.via === 'cli' ? `elanous ${verb.argv.slice(0, 2).join(' ')}` : 'local argv';
 }
 

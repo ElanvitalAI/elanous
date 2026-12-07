@@ -10,7 +10,7 @@
 // 세 얼굴: 관측 = StimulusEvaluation (stimulus · threshold · area · responseRatio · stimulated) recorded on work-next rows ·
 //          판단 근거 = YAML policy numbers + cell/contract facts (deterministic, 0 LLM) ·
 //          수복과 인계 = invalid/missing YAML throws explicitly on load; sustained high-stimulus holes open one incident.
-import type { BoardCell } from '../../steward/space/work-next.js';
+import type { BoardCell } from './board-cell.js';
 import { seatTakesCell, type SeatRolesPolicy } from '../seat-area/index.js';
 
 export interface StimulusPriorityWeights {

@@ -459,6 +459,22 @@ export function planReviewProviderAttempts(
   return { attempts: out, skipped };
 }
 
+/** GLM review is prohibited (대표) — the same test the planner and runner enforce. */
+export function isGlmReviewModel(model: string): boolean {
+  return /(?:^|[/:])glm(?:[-_.\d]|$)/i.test(resolveReviewModelAlias(model));
+}
+
+/**
+ * REVIEW-GLM-INHERITED-SKIP (12-07) — a child harness whose hand runs on GLM inherits GLM as the review role, and the planner
+ * then threw «GLM review is prohibited» before the run even started: 24 fleet goals died that way and each held a host for an
+ * hour as an «infra» failure. GLM still never reviews — the review simply moves to the first configured non-GLM fallback,
+ * else Terra (대표 chain terra → claude → grok). Returns undefined when the model is not GLM.
+ */
+export function replacementForGlmReviewer(model: string, configuredFallbacks: readonly string[]): string | undefined {
+  if (!isGlmReviewModel(model)) return undefined;
+  return configuredFallbacks.find((m) => !isGlmReviewModel(m)) ?? resolveModelAlias('terra')!;
+}
+
 /** `no-usable-provider:` error that also carries the structured skips (provider names + fixed reason codes only). */
 export class NoUsableReviewProviderError extends Error {
   constructor(message: string, readonly skipped: readonly ReviewProviderCandidateSkip[]) { super(message); this.name = 'Error'; }

@@ -14,6 +14,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { readHolds } from '../hold-ledger/hold-ledger.js';
 import type { CommitmentEntry } from './ledger.js';
 
 export const COMMITMENT_HYGIENE_PATH = join(import.meta.dir, '../../graphs/policies/commitment-hygiene.yaml');
@@ -205,6 +207,7 @@ export interface HygieneDeps {
   readonly post: (m: { from: string; to: string; body: string; refs: string[]; key: string }) => number | null;
   /** One incident (kit/incident raise · merged per key) → an outcome line. */
   readonly raise: (i: { key: string; owner: string; by: string; severity: string; detail: string; refs: string[] }) => string;
+  readonly holdOn?: (now: Date) => string | undefined;
   readonly audit?: (row: Record<string, unknown>) => void;
   /** S6: where a nudge / incident for `owner` goes — the owner itself · a forward · gone (no mail · incident to `coordinator`, '' =
    *  the incident policy's coordinator fallback). Absent = every owner live. */
@@ -212,10 +215,15 @@ export interface HygieneDeps {
   /** S8 protection facts (crown origin · open PRs) · absent = only the recent-activity rule (and no open-PR knowledge → PR-referencing rows are not known). */
   readonly facts?: ProtectFacts | null;
 }
-export interface HygieneResult { readonly reowned: number; readonly nudged: number; readonly closed: number; readonly ownerless: number; readonly incidents: readonly string[]; readonly gone?: readonly string[] }
+export interface HygieneResult { readonly reowned: number; readonly nudged: number; readonly closed: number; readonly ownerless: number; readonly incidents: readonly string[]; readonly gone?: readonly string[]; readonly heldBy?: string }
 
 /** Apply one sweep to a seat's ledger (each step fail-soft: a row that moved meanwhile is skipped). */
 export function sweepHygiene(seat: string, deps: HygieneDeps): HygieneResult {
+  const heldBy = deps.holdOn?.(new Date(deps.nowMs));
+  if (heldBy) {
+    deps.audit?.({ at: new Date(deps.nowMs).toISOString(), seat, sweep: 'commitment-hygiene', heldBy });
+    return { reowned: 0, nudged: 0, closed: 0, ownerless: 0, incidents: [], heldBy };
+  }
   const entries = deps.ledger.list(seat);
   const plan = hygienePlan(seat, entries, deps.policy, deps.nowMs, deps.facts ?? null);
   const at = new Date(deps.nowMs).toISOString();
@@ -296,8 +304,10 @@ export function liveResolveOwner(owner: string, _stateRoot?: string, policy: Hyg
   } catch { return { to: owner }; }
 }
 
-export function liveHygienePorts(stateRoot?: string): Pick<HygieneDeps, 'post' | 'raise' | 'resolveOwner'> {
+export function liveHygienePorts(stateRoot?: string): Pick<HygieneDeps, 'post' | 'raise' | 'resolveOwner' | 'holdOn'> {
   return {
+    holdOn: now => readHolds(stateRoot ?? effectiveInstanceRoot(), now)
+      .find(hold => hold.state === 'active' && hold.cells.includes('COMMITMENT-HYGIENE'))?.id,
     post: (m) => {
       try {
         const { openMsgStore, defaultMsgStorePath } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');

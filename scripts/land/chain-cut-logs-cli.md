@@ -1,10 +1,23 @@
-# CHAIN-CUT-LOGS-CLI-4 evidence packet
+# Logs CLI chain-cut evidence and scope handoff
 
 Parent: CHAIN-CUT-LOGS-CLI · Release: 0.4.7
+
+Evidence: CHAIN-CUT-LOGS-CLI-4 · Scope handoff: CHAIN-CUT-LOGS-CLI-R2-2
 
 Outcome: bounded partial result
 
 The combined contract extraction and trace late binding leave `src/cli/logs-cli.ts` in the largest SCC. Its size is 1,431 before and after (reduction 0 against the target of at least 17). The contract moves shared types out of the CLI, and trace dispatch defers loading the handler until requested. The land graph includes type imports and literal dynamic imports, so the trace edge remains visible after late binding. This PR records the partial result and follow-ups. Runtime changes are in the sibling PRs.
+
+## PR readiness review
+
+- **Parent graph requirement.** Largest SCC: 1431 → 1431 (reduction 0). The candidate still includes `src/cli/logs-cli.ts` in that component and falls short of the 17-file reduction target. The graph blocks below are the historical baseline and combined candidate measurements.
+- **Handoff checkout.** The same graph command at base `f0779821d8776f84e8240c6a47c943a86b311de6`, with the report and its contract test in progress, measured a largest SCC of 1486 and confirmed dispatcher membership and the same 11 direct SCC edges. That is a separate checkout observation, outside the historical comparison window.
+- **Parent behavior requirement.** The focused verification below covers registered CLI dispatch through the actual trace handler and records the candidate test counts.
+- **Scope decision.** Cut status: scope-blocked. The dispatcher edit requires authorization beyond this cell's allowlist. This handoff is ready for review as a measured partial result. The parent cut remains open.
+
+| Required path | FU owner | Edit to authorize in a follow-up PR | Acceptance check |
+| --- | --- | --- | --- |
+| `src/cli/logs-cli.ts` | OP | Add the dispatcher and its resolver consumers to the follow-up allowlist. Extract a shared target resolver and repoint the dispatcher and the relevant consumers so handlers can resolve targets without importing command dispatch. Use the remaining-edge inventory below to scope subsequent authorized slices. | Run `bun test src/cli/logs-cli-chain-cut.test.ts src/cli/logs-contract.test.ts src/cli/logs-cli.test.ts` and replay `bun scripts/land/tsc-radius.ts graph --why src/cli/logs-cli.ts` against the FU base and head. Check dispatcher SCC membership and largest SCC reduction before reporting cut status. |
 
 ## Measurement scope and replay
 
@@ -57,7 +70,7 @@ TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-abandoned-draft-prs.ts closure
 
 ## Remaining-edge follow-ups
 
-Paths are direct imports from `src/cli/logs-cli.ts` into the largest SCC. Start by separating shared target resolution from command dispatch, then remeasure to determine which edges still have return paths. Keep graph-template and ledger changes in separate reviewed slices.
+Paths are direct imports from `src/cli/logs-cli.ts` into the largest SCC. OP owns this follow-up inventory and requests path authorization before each slice. Start by separating shared target resolution from command dispatch, then remeasure to determine which edges still have return paths. Keep graph-template and ledger changes in separate reviewed slices.
 
 | Import target | Follow-up |
 | --- | --- |

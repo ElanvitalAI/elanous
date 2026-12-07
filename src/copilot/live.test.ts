@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { copilotEventLine } from '../cli/copilot-cli.js';
 import type { CopilotEvent } from './events.js';
+import { verifyElanousLiveProgress } from '../ux-sim/sim-world/copilot/copilot-elanous-live-progress.js';
 import { loadCopilotPolicy } from './goal.js';
 import { runCopilotGoal } from './graph.js';
 import { bodySignedOut } from '../graph-runner/body-handler.js';
@@ -25,6 +26,7 @@ case "$1 $2" in
     mkdir -p "$FAKE_STATE/agent-missions"
     printf 'hello from %s\\n' "$4" > hello.txt
     echo '{"ts":"2026-12-04T00:00:00Z","missionId":"m-1","event":{"kind":"tool","name":"apply_patch","phase":"start"}}' >> "$FAKE_STATE/agent-missions/m-1.worker-events.jsonl"
+    echo '{"missionId":"m-1","event":{"kind":"output","stream":"stdout","text":"Writing hello.txt"}}' >> "$FAKE_STATE/agent-missions/m-1.worker-events.jsonl"
     echo '{"ts":"2026-12-04T00:00:01Z","missionId":"m-1","event":{"kind":"tool","name":"apply_patch","phase":"end"}}' >> "$FAKE_STATE/agent-missions/m-1.worker-events.jsonl"
     echo '{"id":"m-1","missionId":"m-1","status":"running","artifacts":[]}' ;;
   "mission status")
@@ -87,11 +89,11 @@ describe('copilot live door', () => {
         expect([out.terminal, out.artifacts]).toEqual(['done', ['hello.txt']]);
         expect(existsSync(join(work, '.git'))).toBe(false);
         const argv = readFileSync(join(state, 'argv.log'), 'utf8').trim().split('\n').map((l) => (l.split(' :: ')[1] ?? '').trim());
-        if (mode === 'elanous') expect(argv).toEqual(['usage --json', 'agent --json Goal:']);
+        if (mode === 'elanous') expect(argv).toEqual(['usage --json', 'agent --json --stream-events']);
         else {
           if (mode === 'auto-no-elanous') expect(events.find((x) => x.type === 'goal')).toMatchObject({ mode: 'auto', bodies: ['codex', 'claude', 'agy'] });
           expect(argv).toEqual(['usage --json', 'mission run --agent', 'mission status m-1']);
-          expect(events.filter((x) => x.type === 'pane-message' && x.direction === 'from').map((x) => x.type === 'pane-message' ? x.kind : '')).toEqual(['tool', 'tool', 'reply']);
+          expect(events.filter((x) => x.type === 'pane-message' && x.direction === 'from').map((x) => x.type === 'pane-message' ? x.kind : '')).toEqual(['tool', 'progress', 'tool', 'reply']);
           expect(out.receipts[0]?.body).toBe('codex');
           // the real door says status «done» (workerState done) — the receipt must read it as ok, not error
           expect(out.receipts[0]?.ended).toBe('ok');
@@ -101,6 +103,12 @@ describe('copilot live door', () => {
       } finally { rmSync(root, { recursive: true, force: true }); }
     }, 60_000);
   }
+  test('Elanous persists tool and progress events while the agent is still running', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-elanous-events-'));
+    try { await verifyElanousLiveProgress(root); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   // HETERO-BODY-SIGNIN-FALLBACK (12-06 msb1 live): the mission starts, the body CLI dies at its own sign-in before any tool turn —
   // the part keeps turns 0 so handler:body reads it as the body's sign-in (next body), never as the work failing the node
   for (const [agent, error] of [

@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: HETERO-M2-BODY-ADAPTER-5
+    module: src/ux-sim/sim-world/elan-organ/make-review-verify.ts

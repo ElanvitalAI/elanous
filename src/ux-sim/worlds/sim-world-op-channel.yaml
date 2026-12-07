@@ -10,6 +10,7 @@ scenarios:
   - { id: OP-C3, module: src/ux-sim/sim-world/op-channel/scenarios.ts }
   - { id: OP-FIRST-PRINCIPLE, module: src/ux-sim/sim-world/op-channel/scenarios.ts }
   - { id: OP-SEAT-MODEL, module: src/ux-sim/sim-world/op-channel/seat-model.ts }
+  - { id: OP-SEAT-MODEL-MIGRATION-E4, module: src/ux-sim/sim-world/op-channel/seat-model-migration-e4.ts }
   - { id: OP-SEAT-MODEL-DESIRED, module: src/ux-sim/sim-world/op-channel/seat-model-desired.ts }
   - { id: OP-QUEUE-LANES, module: src/ux-sim/sim-world/op-channel/queue-lanes.ts }
   - { id: OP-PLAN-LIMIT, module: src/ux-sim/sim-world/op-channel/plan-limit.ts }
@@ -18,3 +19,4 @@ scenarios:
   - { id: OP-BUS-QOS-LANES, module: src/ux-sim/sim-world/op-channel/bus-qos.ts }
   - { id: OP-SIGNAL-OWNER-BATCH, module: src/ux-sim/sim-world/op-channel/signal-owner-batch.ts }
   - { id: OP-STATUS-MODEL, module: src/ux-sim/sim-world/op-channel/status-model-truth.ts }
+  - { id: OP-BRAIN-ACP-CLAUDE, module: src/ux-sim/sim-world/op-channel/brain-acp-claude.ts }

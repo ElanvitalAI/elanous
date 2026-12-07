@@ -1,0 +1,4 @@
+# Paths are relative to the Elanous config directory.
+missing_feature_minimum: 3
+report_path: browser-friction/partner-report.md
+drafts_path: browser-friction/draft-checklist.jsonl

@@ -407,7 +407,8 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'export W',
     'ELANOUS_MODULE_ROOT=$(dirname "$(readlink -f "$(command -v eln)")")/../current/node_modules/elanous; export ELANOUS_MODULE_ROOT',
     'log_cleanup_failure() { ELANOUS_STATE_DIR="$HOME/.elanous" ELANOUS_MODULE_ROOT="$ELANOUS_MODULE_ROOT" bun -e \'const root=process.env.ELANOUS_MODULE_ROOT; const {debug}=await import(`${root}/src/debug/log.ts`); debug.log("git-fs.worktree", "dependency-scratch.cleanup-failed", {target:"gate-remote", reason:"scratch-cleanup-failed"}, {level:"warn"});\' >/dev/null 2>&1 || :; }',
-    'cleanup() { status=$?; trap - EXIT; cd "$HOME" || :; parent=$(realpath -e /var/tmp 2>/dev/null) || parent=; target=$(realpath -e "$W" 2>/dev/null) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then find -P "$target" -type d -exec chmod u+rwx {} \\; >/dev/null 2>&1 || :; rm -rf -- "$target" || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
+    // `cd -P … && pwd -P`, not `realpath -e`: BSD realpath (macOS gate hosts) has no -e, so the scratch was never removed.
+    'cleanup() { status=$?; trap - EXIT; cd "$HOME" || :; parent=$(cd -P -- /var/tmp 2>/dev/null && pwd -P) || parent=; target=$(cd -P -- "$W" 2>/dev/null && pwd -P) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then find -P "$target" -type d -exec chmod u+rwx {} \\; >/dev/null 2>&1 || :; rm -rf -- "$target" || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
     'command -v perl >/dev/null 2>&1 && command -v ps >/dev/null 2>&1 || infra supervisor-tool',
     'GATE_REMOTE_SSH_SHELL=$$; export GATE_REMOTE_SSH_SHELL',
     ...payloadLines,
@@ -427,6 +428,35 @@ function revParse(runner: GateRemoteRunner, repo: string, ref: string): string |
   const r = runner.local('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], repo);
   const sha = r.stdout.trim();
   return r.rc === 0 && shaPattern.test(sha) ? sha : undefined;
+}
+
+const GATE_PUSH_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=10', GIT_TERMINAL_PROMPT: '0' });
+const REF_EXISTS = /reference already exists/u;
+const SHALLOW_REFUSED = /shallow update not allowed/u;
+/** GATE-PUSH-REF-IDEMPOTENT (12-06): push the gate refs to the host mirror. Gate refs are content-addressed
+ *  (refs/elanous/gate/<sha> → <sha>), so «reference already exists» from a concurrent push of the same sha is success once
+ *  ls-remote shows every ref naming its own sha; a ref naming another sha stays a failure. A shallow mirror («shallow update
+ *  not allowed») is unshallowed once on the host and the push retried exactly once. Returns the push's own result shape. */
+export function pushGateRefs(runner: GateRemoteRunner, p: { repo: string; host: string; mirror: string; pushTarget: string; shas: readonly string[] }): ExecResult {
+  const refs = p.shas.map((sha) => `${sha}:refs/elanous/gate/${sha}`);
+  const push = (): ExecResult => runner.local('git', ['push', '--quiet', p.pushTarget, ...refs], p.repo, { timeoutMs: PUSH_TIMEOUT_MS, env: GATE_PUSH_ENV() });
+  const alreadyThere = (r: ExecResult): boolean => {
+    if (r.rc === 0 || !REF_EXISTS.test(r.stderr)) return false;
+    const ls = runner.local('git', ['ls-remote', p.pushTarget, ...p.shas.map((sha) => `refs/elanous/gate/${sha}`)], p.repo, { timeoutMs: PUSH_TIMEOUT_MS, env: GATE_PUSH_ENV() });
+    if (ls.rc !== 0) return false;
+    const have = new Map(ls.stdout.split('\n').map((l) => l.trim().split(/\s+/u)).filter((x) => x.length === 2).map(([sha, ref]) => [ref!, sha!] as const));
+    return p.shas.every((sha) => have.get(`refs/elanous/gate/${sha}`) === sha);
+  };
+  let r = push();
+  if (r.rc === 0) return r;
+  if (alreadyThere(r)) return { rc: 0, stdout: r.stdout, stderr: '' };
+  if (!SHALLOW_REFUSED.test(r.stderr)) return r;
+  const mirror = p.mirror.startsWith('~/') ? `"$HOME"/${quote(p.mirror.slice(2))}` : quote(p.mirror);
+  const deepen = runner.ssh(p.host, `git -C ${mirror} fetch --quiet --unshallow origin || git -C ${mirror} fetch --quiet --depth=2147483647 origin\n`, PUSH_TIMEOUT_MS);
+  if (deepen.rc !== 0) return { ...r, stderr: `${r.stderr.trimEnd()}\nunshallow ${p.host}:${p.mirror} failed rc=${deepen.rc}` };
+  r = push();
+  if (r.rc === 0 || alreadyThere(r)) return { rc: 0, stdout: r.stdout, stderr: '' };
+  return r;
 }
 
 export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = realGateRemoteRunner): RemoteRunOutcome {
@@ -470,10 +500,7 @@ export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = r
   const shas = [...new Set([commit, mainSha, ...extra])];
   const pushTarget = `${opts.host}:${opts.mirror.startsWith('~/') ? opts.mirror.slice(2) : opts.mirror}`;
   // Non-interactive and time-bounded: a stuck connection or auth prompt must end without hanging.
-  const push = runner.local('git', ['push', '--quiet', pushTarget, ...shas.map((sha) => `${sha}:refs/elanous/gate/${sha}`)], opts.repo, {
-    timeoutMs: PUSH_TIMEOUT_MS,
-    env: { ...process.env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=10', GIT_TERMINAL_PROMPT: '0' },
-  });
+  const push = pushGateRefs(runner, { repo: opts.repo, host: opts.host, mirror: opts.mirror, pushTarget, shas });
   if (push.rc !== 0 || push.error) return { kind: 'infra', stage: 'push', rc: push.rc, stderr: push.stderr || push.error || '', reason: `push-failed rc=${push.rc}: ${(push.stderr || push.error || '').trim().split('\n').slice(-2).join(' | ')}` };
   const sshTimeoutMs = opts.timeoutMs ?? 120 * 60_000;
   const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,

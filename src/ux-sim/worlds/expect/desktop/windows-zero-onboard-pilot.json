@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-ZERO-ONBOARD-PILOT": {
+      "expect": "green",
+      "reason": "Synthetic receipts cover three complete onboarding runs, installer read denial, practice output write denial, restart and resume, and the fallback when a participant exceeds 15 minutes.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

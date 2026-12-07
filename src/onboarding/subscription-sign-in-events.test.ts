@@ -48,9 +48,9 @@ test('questions go out with ids and come back from stdin lines', async () => {
   ], 'claude', false);
   input.write('{"id":"q2","answer":"claude"}\n');
   expect(await pick).toBe('claude');
-  // Google (Antigravity) needs a terminal: not offered unless it is already signed in.
+  // Google (Antigravity) is offered in the desktop picker.
   const choose = events.find((e) => e.t === 'choose');
-  expect(choose && choose.t === 'choose' ? choose.options.map((o) => o.vendor) : []).toEqual(['codex', 'claude']);
+  expect(choose && choose.t === 'choose' ? choose.options.map((o) => o.vendor) : []).toEqual(['codex', 'agy', 'claude']);
   const key = hooks.askSecret!('Paste your key: ');
   input.write('{"id":"q3","answer":"sk-or-v1-secret"}\n');
   expect(await key).toBe('sk-or-v1-secret');

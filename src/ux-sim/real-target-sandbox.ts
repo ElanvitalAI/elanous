@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getTestStateRoot } from '../nexus/paths.js';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
-import type { SuiteCase, SuiteReceipt } from './world.js';
+import type { SuiteCase, SuiteReceipt } from './world-contract.js';
 
 const UNAVAILABLE = 'real target is unmeasured: isolated worker is unavailable';
 const DEFAULT_TIMEOUT_MS = 30_000; // Source: 내부 문서 `sim-scenario-regression-load` §S; real-target worker must have a finite parent deadline.

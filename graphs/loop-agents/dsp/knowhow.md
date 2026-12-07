@@ -33,3 +33,11 @@
 - 종류: warning
 - 검증: 2026-11-27 참 (src/seat/seat-assign.ts SEAT-ASSIGN-GUARD)
 - 출처: SEAT-ASSIGN-GUARD · 상태: active
+
+## K-DSP-101 플릿 배치 dry-run «planned» 는 발사가 아니다 (2026-12-06)
+- 상황: 12-06 플릿 배치 dry-run 의 «planned» 를 발사로 읽어 손이 노는 것을 늦게 알았다.
+- 처방(힐링): 실제 batch.out 의 «launched / refused» 를 본다 · 골마다 completion 을 정한다(code-pr · artifact · research-report · ops-action · content · watch-brief) · 칸(cell)은 서로 다르게 — 같은 cell 은 직렬 1레인으로 줄어든다.
+- 재는 명령: (없음)
+- 종류: warning
+- 검증: 2026-12-06 참 (Claude OP · #42900 FLEET-BATCH-GOAL-DELIVERABLE)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active

@@ -63,7 +63,7 @@ function configureTraffic(root: string): void {
 function installReleaseRecipes(checkout: string): void {
   const target = join(checkout, 'graphs/release');
   mkdirSync(target, { recursive: true });
-  for (const name of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'release-graph.schema.yaml',
+  for (const name of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml',
     'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml']) copyFileSync(join(releaseGraphDir, name), join(target, name));
 }
 
@@ -1094,7 +1094,10 @@ test('RLA-REHEARSAL-INCIDENT-GRAPH sim: graph-run cloud boundary persists and th
   // not the unrelated production release-loop HITL declaration.
   const pluginPath = join(graphDir, 'plugin.json');
   const plugin = JSON.parse(readFileSync(pluginPath, 'utf8'));
-  plugin.extensions['ai.elanous'].graphManifests['release-loop'].hitl = [];
+  const extension = plugin.extensions['ai.elanous'];
+  extension.graphs = ['./release-loop.yaml'];
+  delete extension.graphManifests['desktop-feed-publish'];
+  extension.graphManifests['release-loop'].hitl = [];
   const allowedRecipes = plugin.extensions['ai.elanous'].graphManifests['release-loop'].allow.recipes as string[];
   if (!allowedRecipes.includes('cloud-join')) allowedRecipes.push('cloud-join');
   writeFileSync(pluginPath, `${JSON.stringify(plugin, null, 2)}\n`);
@@ -1977,7 +1980,7 @@ function buildRecoverSeat(root: string, options: { partialTestChange?: boolean }
   seatGit(work, 'config', 'core.hooksPath', noHooks);
   seatGit(origin, 'config', 'core.hooksPath', noHooks);
   mkdirSync(join(work, 'graphs', 'release'), { recursive: true });
-  for (const file of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'release-graph.schema.yaml',
+  for (const file of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml',
     'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
     copyFileSync(join(import.meta.dir, '../../graphs/release', file), join(work, 'graphs', 'release', file));
   mkdirSync(join(work, 'node_modules'), { recursive: true });

@@ -1,6 +1,21 @@
 {
   "schema": 1,
   "entries": {
+    "machine-infra/HOSTFACTS-HQ-NET-BLIP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic HQ outage preserves the pregate pool and clears one incident on recovery"
+    },
+    "machine-infra/WORLD-SWEEP-LIVENESS-RESTORE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 (WORLD-SWEEP-LIVENESS-RESTORE, isolated fixture)",
+      "reason": "Failed probes and denied log access preserve old proof. The next live cron window needs a new, valid host observation."
+    },
+    "machine-infra/WORKER-HOST-SSH-MESH-4": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The read-only resource door follows synthetic membership and SSH address changes in the existing ledgers"
+    },
     "machine-infra/OPS-HEAL-RESTART": {
       "expect": "green",
       "greenSince": "2026-11-22 (SIM-WORLD-0333-DEVICES · CX-15 원문 052cd31d)",

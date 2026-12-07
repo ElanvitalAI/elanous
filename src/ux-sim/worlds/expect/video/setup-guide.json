@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "video/VIDEO-AUTOMATION-PIPELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 VIDEO-AUTOMATION-PIPELINE",
+      "reason": "The Windows setup pipeline publishes the approved video and stops on rejection, pending approval, an insufficient credit ceiling, or an unsafe identity review."
+    }
+  }
+}

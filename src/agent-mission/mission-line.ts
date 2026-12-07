@@ -107,7 +107,7 @@ export function createMissionLineStore(root: string) {
 }
 
 /** Child/hook client: credentials are read only from the per-mission child environment. */
-export async function postMissionLineEvent(input: MissionLineInput, deps: { fetch?: typeof fetch; env?: NodeJS.ProcessEnv; resolveUrl?: () => string | null } = {}): Promise<MissionLineEvent> {
+export async function postMissionLineEvent(input: MissionLineInput, deps: { fetch?: (input: string, init: RequestInit) => Promise<Response>; env?: Readonly<Record<string, string | undefined>>; resolveUrl?: () => string | null } = {}): Promise<MissionLineEvent> {
   const env = deps.env ?? process.env;
   const token = env.ELANOUS_HAND_TOKEN?.trim();
   const base = env.ELANOUS_NEXUS_URL?.trim() || deps.resolveUrl?.() || resolveDaemonEndpoint()?.baseUrl;

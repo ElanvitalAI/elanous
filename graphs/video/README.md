@@ -173,3 +173,23 @@ cp graphs/video/overlays/*.yaml   <내 프로젝트>/graphs/overlays/
 ② 정기 잡의 수집 «엔진을 못 박아라» — 자동 라우팅은 산출 «형식»을 회차마다 바꾼다
 ③ 외부 도구 계약을 «먼저 밟아라» — 없는 인자를 지어내면 그 노드가 예산만큼 헛돈다
 ```
+
+### Windows setup kit video
+
+Run `bun scripts/windows-setup-video.ts <policy.yaml> <run-id>` from the repository root.
+The YAML sets `maxCredits` (a nonnegative integer), `timeoutMs` (per operation),
+and `adapterCommand` (an executable followed by its arguments). The command
+receives an operation name as its final argument and JSON `{runId, input}` on
+stdin. It returns one JSON value on stdout. The IO contract is in
+`src/video-pipeline/setup-guide.ts`.
+
+Configure a trusted command to route script generation, Firecrawl, browser and
+PTY recording, clip generation, TTS, assembly, the approval card and the
+publishing API. Use a stable run ID for retries. The adapter must preserve the
+script, quotes and artifacts for that run, bind approvals to the exact video,
+and deduplicate generation by run and clip index and publication by run ID.
+Clip submissions must enforce their supplied credit ceilings. Review the final
+video for imitation of real people or brands before approving it.
+
+`bun test src/ux-sim/sim-world/video/setup-guide.sim.test.ts` exercises
+the pipeline with synthetic provider and approval events.

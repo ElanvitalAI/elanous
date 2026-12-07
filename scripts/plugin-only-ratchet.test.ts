@@ -238,6 +238,7 @@ describe('PLUGIN-ONLY-RATCHET', () => {
       expect(() => checkPluginOnlyRatchet(clone)).toThrow(`plugin-only baseline sourceRef is not an ancestor of HEAD: ${sourceRef}`);
 
       git(clone, 'checkout', '--', PLUGIN_ONLY_BASELINE);
+      git(clone, 'update-ref', 'refs/heads/origin/main', mainRef);
       git(clone, 'update-ref', '-d', 'refs/remotes/origin/main');
       expect(() => checkPluginOnlyRatchet(clone)).toThrow(`plugin-only baseline sourceRef is not an ancestor of HEAD: ${sourceRef}`);
     } finally {

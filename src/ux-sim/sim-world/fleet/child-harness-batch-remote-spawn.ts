@@ -1,60 +1,73 @@
-// Done-when: HQ census selects worker-b rather than HQ or worker-a.
-// Done-when: the assignment door claims CELL-1 before the selected host starts its child harness for "build feature".
-// Done-when: the child is collected to completion and the claim is released; HQ never starts it locally.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { runFleetBatch, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
+import { runFleetBatch, type BatchFleet } from '../../../worker/fleet-batch.js';
+import { createRemoteBatchFleet } from '../../../worker/fleet-batch-remote.js';
+import type { FleetCollect } from '../../../worker/fleet.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHILD-HARNESS-BATCH-REMOTE-SPAWN',
-  title: 'Placed batch work starts a child harness on its assigned host',
+  title: 'The placed batch forwards its capsule and stop to the selected SSH host',
   async run(ctx) {
-    const root = join(ctx.universeRoot, 'fleet-devices');
-    mkdirSync(root, { recursive: true });
-    const log = join(root, 'actions.jsonl');
-    const record = (action: string, host: string, detail: string) => {
-      appendFileSync(log, JSON.stringify({ action, host, detail }) + '\n');
-      ctx.recorder.event('fleet.device', { action, host, detail });
+    const events: string[] = [];
+    const record = (event: string) => {
+      events.push(event);
+      ctx.recorder.event('fleet.remote-capsule', { event });
     };
-    let childHost = 'hq';
-    const fleet: RunFleetBatchInput['fleet'] = {
-      async spawn(request) {
-        // A fake transport routes only an explicit targetHost; absent a target it is HQ-local.
-        const target = (request as typeof request & { targetHost?: string }).targetHost;
-        childHost = target ?? 'hq';
-        record('spawn', childHost, request.goal ?? '');
-        return { ok: true, workerId: 'child-1', selection: null } as Awaited<ReturnType<RunFleetBatchInput['fleet']['spawn']>>;
-      },
-      async collect(id) {
-        record('collect', childHost, id);
-        return { workerId: id, final: true, state: 'done', result: { ok: true, summary: 'completed' }, tail: null, cleanup: { salvaged: [], removed: [id], left: [] } };
-      },
-      async stop(id) { record('stop', 'hq', id); return { ok: true } as Awaited<ReturnType<RunFleetBatchInput['fleet']['stop']>>; },
+    const localFleet: BatchFleet = {
+      async spawn() { throw new Error('Unexpected local spawn'); },
+      async collect() { throw new Error('Unexpected local collect'); },
+      async stop() { throw new Error('Unexpected local stop'); },
     };
+    const abort = new AbortController();
+    const sha = '0123456789abcdef0123456789abcdef01234567';
     const result = await runFleetBatch({
-      goals: [{ goal: 'build feature', cellId: 'CELL-1' }], kind: 'child-harness', fleet,
-      host: { hostname: 'hq', totalRamMb: 32768, freeRamMb: 32768, cpus: 8, load1: 0 }, hqHost: 'hq',
-      byHost: { hq: { idle: 9, working: 0 }, 'worker-a': { idle: 1, working: 0 }, 'worker-b': { idle: 2, working: 0 } },
-      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true },
+      goals: [{ goal: "build 'feature'", cellId: 'CELL-1', pr: 123 }, { goal: 'wait to stop', cellId: 'CELL-2' }],
+      kind: 'child-harness', fleet: localFleet, signal: abort.signal,
+      sleep: () => new Promise((resolve) => setTimeout(resolve, 0)),
+      remoteFleet: (host) => createRemoteBatchFleet(host, {
+        timeoutMs: 1000, log: () => {},
+        captureUniverse: async () => ({ patch: null, stamp: {
+          kind: 'sim', headSha: sha, baseSha: sha, configDirId: 'scene', stateRootName: 'scene', patchHash: null, patchBytes: 0,
+        } }),
+        async ssh(target, command, stdin, opts) {
+          if (target !== 'worker-b' || !command.includes('launcher') || !opts.controlStdin
+            || !stdin?.includes(sha) || !stdin.includes('ELANOUS_REMOTE_UNIVERSE=sim')) throw new Error('Wrong SSH destination or universe');
+          const first = stdin.includes('"repairPr":123') && stdin.includes('"goalId":"g1"') && stdin.includes('feature');
+          if (first) record(`spawn:${target}:CELL-1`);
+          else {
+            if (!stdin.includes('wait to stop')) throw new Error('Missing goal in the SSH launch');
+            record(`spawn:${target}:CELL-2`);
+            abort.abort('operator stop');
+            const signal = opts.signal!;
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) resolve();
+              else signal.addEventListener('abort', () => resolve(), { once: true });
+            });
+            record(`stop:${target}:${signal.reason}`);
+          }
+          const completion: FleetCollect = {
+            workerId: 'synthetic-capsule', final: true, state: first ? 'done' : 'failed', tail: null,
+            result: first ? { ok: true, summary: 'completed', outputPr: '#123' } : { ok: false, summary: 'stopped' },
+            cleanup: { salvaged: [], removed: [], left: [] },
+          };
+          record(`complete:${target}:${completion.state}`);
+          return { code: 0, stdout: JSON.stringify({ reply: JSON.stringify(completion) }), stderr: '' };
+        },
+      }),
+      host: { hostname: 'hq', totalRamMb: 32768, freeRamMb: 32768, cpus: 8 }, hqHost: 'hq',
+      byHost: { 'worker-a': { idle: 1, working: 0 }, 'worker-b': { idle: 2, working: 0 } },
+      llmSlots: 1,
+      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true },
       cellDoor: {
-        claim(req) { record('claim', 'door', req.cellId); return { ok: true }; },
-        bind(req, id) { record('bind', 'door', `${req.cellId}:${id}`); },
-        release(req) { record('release', 'door', req.cellId); },
+        claim(req) { record(`claim:${req.cellId}`); return { ok: true }; },
+        bind() {},
+        release(req) { record(`release:${req.cellId}`); },
       },
     });
-    ctx.recorder.event('fleet.batch', { placement: result.plan.placement, envelopes: result.envelopes });
-    const actions: Array<{ action: string; host: string; detail: string }> = (() => {
-      try { return readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)); } catch { return []; }
-    })();
-    const checks: Array<[boolean, string, string]> = [
-      [result.plan.placement.mode === 'placed' && result.plan.placement.host === 'worker-b', 'census did not select worker-b', JSON.stringify(result.plan.placement)],
-      [actions.some((a) => a.action === 'claim' && a.detail === 'CELL-1') && actions.some((a) => a.action === 'spawn' && a.host === 'worker-b' && a.detail === 'build feature') && actions.findIndex((a) => a.action === 'claim') < actions.findIndex((a) => a.action === 'spawn'), 'placed batch does not claim and spawn a child on the selected host', JSON.stringify(actions)],
-      [actions.some((a) => a.action === 'collect' && a.host === 'worker-b') && actions.some((a) => a.action === 'release' && a.detail === 'CELL-1') && !actions.some((a) => a.action === 'spawn' && a.host === 'hq') && result.envelopes[0]?.state === 'done', 'remote child is not collected and claim released without HQ spawn', JSON.stringify({ actions, envelopes: result.envelopes })],
-    ];
-    for (const [passed, reason, observed] of checks) {
-      ctx.recorder.event('fleet.check', { passed, reason, observed });
-      if (!passed) return { ok: false, reason, diff: `${reason}: ${observed}` };
+    const expected = ['claim:CELL-1', 'spawn:worker-b:CELL-1', 'complete:worker-b:done', 'release:CELL-1',
+      'claim:CELL-2', 'spawn:worker-b:CELL-2', 'stop:worker-b:operator stop', 'complete:worker-b:failed', 'release:CELL-2'];
+    if (JSON.stringify(events) !== JSON.stringify(expected) || result.envelopes[0]?.outputPr !== '#123'
+      || result.envelopes[0]?.state !== 'done' || result.envelopes[1]?.state !== 'stopped') {
+      return { ok: false, reason: 'Selected host did not confirm completion and stop in claim order', diff: JSON.stringify({ events, envelopes: result.envelopes }) };
     }
     return { ok: true };
   },

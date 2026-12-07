@@ -119,6 +119,7 @@ test.skipIf(!REAL_TIMEOUT)('FENCE-LIGHT fast path: a fresh «this host holds» c
 test.skipIf(!REAL_TIMEOUT)('SAFETY fail-closed: every unusable cache falls back to the installed CLI check and never runs the payload from the file', () => {
   const n = nowS();
   const cases: Array<[string, (fx: LightFixture) => void]> = [
+    ['HQ write freeze', fx => writeFileSync(join(fx.configDir, 'hq', 'WRITE-FREEZE'), '')],
     ['other holder', fx => fx.cache(`fixture-node 2 ${n + 600} mbp ${MACHINE} ${n}\n`)],
     ['other holder named by this host', fx => fx.cache(`fixture-node 2 ${n + 600} fixture-node ${MACHINE} ${n}\n`)],
     ['cache written on another host', fx => fx.cache(`mbp 2 ${n + 600} other ${MACHINE} ${n}\n`)],
@@ -462,8 +463,8 @@ test('a dangling symlink at the wrapper path is refused, not silently replaced',
 
 test('audit detection warns only for wrapper worktree cd, not installed build cd', () => {
   expect(repositoryWorktreeCdWarning('cd /Users/example/src/wt-ops-hq || exit 1')).toContain('warning');
-  expect(repositoryWorktreeCdWarning('cd /home/ubuntu/repo.worktrees/wt-ops-hq && bun entry')).toContain('warning');
-  expect(repositoryWorktreeCdWarning('cd /home/ubuntu/.local/share/elanous/current/node_modules/elanous && bun entry')).toBeUndefined();
+  expect(repositoryWorktreeCdWarning('cd /home/example/repo.worktrees/wt-ops-hq && bun entry')).toContain('warning');
+  expect(repositoryWorktreeCdWarning('cd /home/example/.local/share/elanous/current/node_modules/elanous && bun entry')).toBeUndefined();
   expect(repositoryWorktreeCdWarning('cd /Users/example/src/wt-ops-hq # fence tree')).toContain('warning');
   expect(repositoryWorktreeCdWarning('cd /Users/example/src/wt-ops-hq#x')).toContain('warning');
   // Known limit: a worktree path assembled from a variable is not detected.

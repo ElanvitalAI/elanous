@@ -16,6 +16,11 @@
       "reason": "Security review PASS boards, FAIL without a security-4 defect boards, a real security-4 defect becomes a stacked-fix HOLD.",
       "greenSince": "2026-12-04"
     },
+    "land/LAND-TRAIN-REVIEW-CWD": {
+      "expect": "green",
+      "reason": "The train records the missing verdict reason on the parked head's review row.",
+      "greenSince": "2026-12-07"
+    },
     "land/LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED": {
       "expect": "green",
       "reason": "A security car whose review gives no verdict reaches the human node after the rest of the queue has landed.",

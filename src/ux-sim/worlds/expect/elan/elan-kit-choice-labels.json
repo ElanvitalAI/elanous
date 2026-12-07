@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-KIT-CHOICE-LABELS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The Work board offers Go ahead as the default and Hold for a kit approval, and the ledger answer closes the card."
+    }
+  }
+}

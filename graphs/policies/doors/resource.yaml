@@ -24,6 +24,11 @@ door:
     unit_usd_per_h: 1.0           # 최악 예상용 대당 시간당 요금 상한(카탈로그 클라우드 $0.3~0.7/h 위로 넉넉히)
     over_to: OP
   intents:
+    mesh-status:
+      ref: 'res:mesh-status'
+      describe: "Read current worker mesh membership and SSH addresses from the ledgers"
+      run:
+        - { label: Mesh status, argv: [eln, res, mesh-status] }
     status:
       ref: 'res:status'
       describe: "자원 현황 한 장 — 호스트·임대·부하·게이트 슬롯·월 지출"

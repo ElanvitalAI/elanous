@@ -18,7 +18,7 @@ const n = (p: Readonly<Record<string, number>>, k: string): number | undefined =
 /** The v2 card text agent.yaml defines (null when the agent has no `card:` block — not a v2-shell supervisor). */
 export function genGoalYaml(c: CompiledAgent): string | null {
   if (!c.card) return null;
-  const k = c.kpis[0];
+  const k = c.card.controlKpi ? c.kpis.find(kpi => kpi.name === c.card?.controlKpi) : c.kpis[0];
   if (!k) return null;
   const p = c.policies;
   const doc: Record<string, unknown> = {

@@ -55,7 +55,7 @@ describe('parseRemoteRows (space name · seat)', () => {
 describe('side list (remote hands under HND · display names)', () => {
   test('a remote row whose space is HND joins the local HND band', () => {
     const rows = [
-      { pane: 'p0', wsId: 'whnd', workspace: 'HND', title: 'HAND-01', state: 'idle', seat: 'HAND-01', display: '🖐️ HAND-01', agent: 'eln' },
+      { pane: 'p0', wsId: 'whnd', workspace: 'HND', title: 'HAND-01', state: 'idle', seat: 'HAND-01', display: 'HAND-01', agent: 'eln' },
       { pane: 'hosta:w29/t1/p1', wsId: 'hosta:w29', workspace: '⇄hosta HND', title: 'HAND-21', state: 'idle', seat: 'HAND-21', remote: 'hosta', remoteSpace: 'HND', display: '🛰️ HAND-21 · hosta', agent: 'eln' },
     ];
     const lines = layoutSpaceList(rows, undefined, 60, 40).lines.map((l) => l.replace(/\u001b\[[0-9;]*m/gu, '').trimEnd());

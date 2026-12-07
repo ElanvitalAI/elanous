@@ -130,7 +130,7 @@ describe('대화 화면 문면과 기존 동작', () => {
     selected = [];
     requests = 0;
     Object.defineProperty(globalThis, 'document', { configurable: true, value: documentStub });
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { location: { search: '' } }) });
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { setItem: () => {}, getItem: () => null } });
   });
   afterEach(async () => {

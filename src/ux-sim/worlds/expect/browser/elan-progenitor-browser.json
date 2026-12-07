@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ELAN-PROGENITOR-BROWSER": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A queued synthetic browser request is claimed after readiness. Releasing the claim and cooling an idle spare remove both isolated profiles."
+    }
+  }
+}

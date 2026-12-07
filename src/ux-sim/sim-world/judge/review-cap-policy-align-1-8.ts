@@ -24,12 +24,11 @@ interface FakePregateRecord {
 
 function runFakePregateDevice(
   host: string,
-  capFile: string,
+  cap: number,
   logFile: string,
   at: Date,
   gateRange: { readonly min: number; readonly max: number },
 ): FakePregateRecord {
-  const cap = Number.parseInt(readFileSync(capFile, 'utf8').trim(), 10);
   const valid = Number.isInteger(cap) && cap >= gateRange.min && cap <= gateRange.max;
   const record: FakePregateRecord = valid
     ? { at: at.toISOString(), host, cap, status: 'PASS', reason: 'ok' }
@@ -47,12 +46,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const root = join(ctx.universeRoot, 'review-cap-policy-align-1-8');
       const stateRoot = join(root, 'state');
       const poolCapsFile = join(root, 'RES-INFRA', 'POOL-CAPS.json');
-      const hostCapFile = join(root, 'K-EAST', 'tools', 'heavy-slot-review-cap.txt');
-      const probeCapFile = join(root, 'K-EAST', 'tools', 'probe-invalid-cap.txt');
       const pregateLogFile = join(root, 'pregate-records.jsonl');
       mkdirSync(stateRoot, { recursive: true });
       mkdirSync(dirname(poolCapsFile), { recursive: true });
-      mkdirSync(dirname(hostCapFile), { recursive: true });
 
       const hostName = resourceFacts().hosts.find(h => (h.ncpu ?? 0) === 18)?.host ?? 'sim-18c-host';
       const policy = loadReviewHostCapsPolicy();
@@ -63,30 +59,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       // Start the 18c/128GiB host at cap 7, let GUARDIAN raise it once to 8, then verify 24h stability at 8 under wait breach.
       writeFileSync(poolCapsFile, JSON.stringify({ review_cap: { [hostName]: 7 } }, null, 2));
-      writeFileSync(hostCapFile, '7\n');
       const fakePolicy = { ...policy, poolCapsFile };
       const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
       const probes: HostProbe[] = [{ host: hostName, reachable: true, load1: 1.8, ncpu: 18 }];
       const raises: string[] = [];
 
-      const syncCap = (host: string) => {
-        const doc = JSON.parse(readFileSync(poolCapsFile, 'utf8')) as { review_cap: Record<string, number> };
-        const val = doc.review_cap[host];
-        writeFileSync(hostCapFile, `${val}\n`);
-        return { rc: 0, line: `${host} cap=${val}` };
-      };
+      const readCap = () => (JSON.parse(readFileSync(poolCapsFile, 'utf8')) as { review_cap: Record<string, number> }).review_cap[hostName]!;
 
       const deps = (now: Date): PulseDeps => {
         const view: GuardianView = { now, probes, procs: new Map([[hostName, []]]), registry: new Map(), ready: null, hands: null };
         const ports: GuardianPorts = { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post: () => 1, audit: () => {} };
-        const currentCap = (JSON.parse(readFileSync(poolCapsFile, 'utf8')) as { review_cap: Record<string, number> }).review_cap[hostName] ?? null;
+        const currentCap = readCap();
         return {
           stateRoot, now, memory,
           probes: () => probes, fuelSnapshot: () => null, credentials: () => [], scanSecrets: () => [], refreshFuel: () => {},
           supervisors: () => [], post: () => 1, heavy: () => ({ view, ports, close: () => {} }), beat: () => {},
           reviewHostCaps: () => ({ policy: fakePolicy, waitP50: 18, hosts: [{ host: hostName, ncpu: 18, ramGiB: 128, load1: 1.8, cap: currentCap }] }),
           setReviewHostCap: (host, from, to) => {
-            const res = liveSetReviewHostCap(host, from, to, fakePolicy, { sync: syncCap });
+            const res = liveSetReviewHostCap(host, from, to, fakePolicy);
             if (res.ok) raises.push(`${host} ${from}->${to}`);
             return res;
           },
@@ -96,13 +86,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       // Boot pulse (-2h): GUARDIAN raises 18c/128GiB host from 7 -> 8 and stops at bound 8.
       runResidentPulse(deps(atHour(-2)));
-      const capAfterBoot = Number.parseInt(readFileSync(hostCapFile, 'utf8').trim(), 10);
+      const capAfterBoot = readCap();
 
-      // 24h retention pulses (hours 0..24): heavy-slot-review-cap.txt stays 8 across all 24h despite continuous wait breach.
+      // 24h retention pulses (hours 0..24): POOL-CAPS review budget stays 8 across all 24h despite continuous wait breach.
       const capHistory24h: number[] = [];
       for (const hour of [0, 4, 8, 12, 16, 20, 24]) {
         runResidentPulse(deps(atHour(hour)));
-        capHistory24h.push(Number.parseInt(readFileSync(hostCapFile, 'utf8').trim(), 10));
+        capHistory24h.push(readCap());
       }
 
       const hostPlanAt8 = planReviewHostCaps({
@@ -111,12 +101,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         hosts: [{ host: hostName, ncpu: 18, ramGiB: 128, load1: 1.8, cap: 8 }],
         policy,
       });
-      const refusedAbove8 = liveSetReviewHostCap(hostName, 8, 9, fakePolicy, { sync: syncCap });
+      const refusedAbove8 = liveSetReviewHostCap(hostName, 8, 9, fakePolicy);
 
       // Fake pregate device: verify cap 9 produces RED (OFFICIAL_REVIEW_CAP_NOT_1_TO_8) and real host cap 8 records PASS.
-      writeFileSync(probeCapFile, '9\n');
-      const invalidProbe = runFakePregateDevice(hostName, probeCapFile, join(root, 'probe-pregate.jsonl'), atHour(0), gateRange);
-      const pregatePass = runFakePregateDevice(hostName, hostCapFile, pregateLogFile, atHour(24), gateRange);
+      const invalidProbe = runFakePregateDevice(hostName, 9, join(root, 'probe-pregate.jsonl'), atHour(0), gateRange);
+      const pregatePass = runFakePregateDevice(hostName, readCap(), pregateLogFile, atHour(24), gateRange);
       const recordedPasses = readFileSync(pregateLogFile, 'utf8')
         .trim()
         .split('\n')
@@ -148,7 +137,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         raises.length !== 1 || raises[0] !== `${hostName} 7->8` ? `unexpected GUARDIAN raises: ${raises.join(',')}` : '',
         hostPlanAt8.rows[0]?.status !== 'at-bound' ? `${hostName} at 8 status ${hostPlanAt8.rows[0]?.status} !== at-bound` : '',
         refusedAbove8.ok ? 'liveSetReviewHostCap allowed cap 9' : '',
-        capHistory24h.length !== 7 || capHistory24h.some(c => c !== 8) ? `heavy-slot-review-cap.txt drifted over 24h: ${capHistory24h.join(',')}` : '',
+        capHistory24h.length !== 7 || capHistory24h.some(c => c !== 8) ? `POOL-CAPS review budget drifted over 24h: ${capHistory24h.join(',')}` : '',
         invalidProbe.status !== 'RED' || invalidProbe.reason !== 'OFFICIAL_REVIEW_CAP_NOT_1_TO_8' ? `fake pregate failed to reject cap 9: ${JSON.stringify(invalidProbe)}` : '',
         recordedPasses.length < 1 || pregatePass.status !== 'PASS' ? `${hostName} pregate PASS missing: ${JSON.stringify(pregatePass)}` : '',
       ].filter(Boolean);

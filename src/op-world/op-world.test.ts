@@ -26,7 +26,7 @@ describe('WORLD block render', () => {
     ].join('\n'));
   });
 
-  test('partial facts + stale (published) plan + OP holding cells', () => {
+  test('partial facts + stale (published) plan + OP pool cells', () => {
     const f: WorldFacts = {
       ...EMPTY,
       release: { version: '0.3.36', source: 'plan', cutAt: '2026-11-25T19:00:00.000Z', publishAt: '2026-11-25T21:00:00.000Z', published: true },
@@ -39,7 +39,7 @@ describe('WORLD block render', () => {
     expect(renderWorldBlock(f, NOW, KST).split('\n').slice(1, 6)).toEqual([
       '- Release: 0.3.36 (from plan) · cut 04:00 · publish 06:00 · ⚠ STALE: already published — check the next plan',
       '- Board: 1 green / 3 yellow / 5 total · open owners: OP 2 · (none) 1 · TC 1',
-      '  ⚠ OP holds 2 open cell(s) — hands cannot pull them; OP should hold 0 (release or hand them out)',
+      '  OP pool: 1 open cell(s) · pull eligibility depends on work-next rules',
       '- Release graph: unknown',
       '- Last 1h: landed 4/10 ↓ · green unknown/10 (target 10/10)',
     ]);
@@ -145,7 +145,7 @@ describe('live collector over a sim world', () => {
 describe('synthetic event seeds', () => {
   const rng = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   for (const seed of [1, 2, 3, 7]) {
-    test(`seed ${seed}: random facts/events → ≤40 lines, header first, OP flag iff OP holds`, () => {
+    test(`seed ${seed}: random facts/events → ≤40 lines, header first, OP pool line iff pool has open cells`, () => {
       const r = rng(seed);
       const owners = ['OP', 'TC', 'UX', 'MK', 'JUD', ''];
       const statuses = ['green', 'yellow', 'red', 'done'];
@@ -164,8 +164,8 @@ describe('synthetic event seeds', () => {
       const lines = text.split('\n');
       expect(lines.length).toBeLessThanOrEqual(40);
       expect(lines[0]!.startsWith('## WORLD')).toBe(true);
-      const opHeld = f.board ? items.filter(i => i.owner === 'OP' && i.status !== 'green' && i.status !== 'done').length : 0;
-      expect(text.includes('⚠ OP holds')).toBe(opHeld > 0);
+      const opPool = f.board ? items.filter(i => i.owner === 'OP' && i.status !== 'green' && i.status !== 'done').length : 0;
+      expect(text.includes('OP pool:')).toBe(opPool > 0);
       for (const l of lines) expect(l.length).toBeLessThanOrEqual(400);
     });
   }

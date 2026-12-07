@@ -32,7 +32,7 @@ import { addPtyManifestOutputBytes, upsertPtyManifest, updatePtyManifestSnapshot
 import { appendPtyEvent } from './pty-event-log.js';
 import { resolveInstanceName } from '../instance-identity.js';
 import { decidePtyBudgetGuard, parsePtyHostBudgetEnv, PTY_BUDGET_DENY_AT_PCT } from './pty-budget-guard.js';
-import { processPtyControlRequests } from './pty-control-ipc.js';
+import { processPtyControlRequests, watchPtyControlRequests } from './pty-control-ipc.js';
 import { tapPtyOutput, autoStopPtyRecording } from './pty-recording.js';
 import { forgetExternalWriteProvenance, noteExternalWrite, notePtyAccessMode } from './pty-write-provenance.js';
 import { resolveRunIdentity } from '../harness/harness-space.js';
@@ -996,6 +996,7 @@ export function startPty(opts: StartOpts): PtyHandle {
     // ⭐ Mark death from the FACT that the adapter fired, never from the code
     //    (which may legitimately be null — "죽었지만 모름").
     exited = true;
+    stopHolderControlIfIdle(id);
     for (const cb of exitListeners.splice(0)) {
       try { cb(); } catch { /* 한 구독자의 실패가 종료 기록을 막지 않는다 */ }
     }
@@ -1060,6 +1061,12 @@ export function startPty(opts: StartOpts): PtyHandle {
       debug.log('pty-shell.registry', 'run-participant-registered', { runId, ptyId: id, directories: parentRegistered ? [localDir, parentDir] : [localDir] });
     }
     ensurePtyManifestHeartbeat();   // ★ 라이브 하트비트 시작(유휴 라이브 셸이 stale reap 에 오제거되지 않게)
+    if (handle.isAlive()) {
+      if (opts.purpose === 'els-pane') {
+        holderControlIds.add(id);
+        stopHolderControl ??= watchPtyControlRequests(getPtyControlTarget, requestPtyTakeover);
+      } else startPtyControlPoller();
+    }
   }
   emitPtyEvent({ type: 'spawned', id });
   return handle;
@@ -1091,10 +1098,16 @@ const PTY_MANIFEST_OUTPUT_RETRY_MS = 100;
 const PTY_CONTROL_POLL_MS = 25;
 let _ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let _ptyControlTimer: ReturnType<typeof setInterval> | null = null;
+const holderControlIds = new Set<string>();
+let stopHolderControl: (() => void) | undefined;
+
+function stopHolderControlIfIdle(id: string): void {
+  if (!holderControlIds.delete(id) || holderControlIds.size > 0) return;
+  stopHolderControl?.();
+  stopHolderControl = undefined;
+}
+
 function ensurePtyManifestHeartbeat(): void {
-  // ⚠️두 타이머를 **독립 ensure** — 하나가 alive=0 로 자기정지해도 새 PTY spawn 시 그것만 재시작한다.
-  //   맨 앞 공통 guard(if _ptyHeartbeatTimer return)로 묶으면, control 이 먼저 정지하고 heartbeat 만
-  //   남은 순간 재호출 시 조기반환하여 control 폴러가 **영구 미배선**된다(review must-fix). 각 개별 가드.
   if (!_ptyHeartbeatTimer) {
     _ptyHeartbeatTimer = setInterval(() => {
       try {
@@ -1105,7 +1118,6 @@ function ensurePtyManifestHeartbeat(): void {
     }, PTY_MANIFEST_HEARTBEAT_MS);
     _ptyHeartbeatTimer.unref?.();
   }
-  if ([...processes.values()].some((h) => h.isAlive())) startPtyControlPoller();
 }
 
 /** ELN-TUI-TYPING-LATENCY: how often a foreground TUI's stdout byte count reaches the manifest DB. */
@@ -1269,6 +1281,7 @@ export function requestPtyTakeover(id: string, actor: PtyWriteActor): boolean {
 export function unregisterPty(id: string): boolean {
   const existed = processes.delete(id);
   if (existed) {
+    stopHolderControlIfIdle(id);
     try { autoStopPtyRecording(id); }
     catch (error) { debug.log('pty.record', 'auto-stop-error', { ptyId: id, error: String(error) }); }
     const outputFlush = pendingManifestOutputFlushers.get(id);
@@ -1534,6 +1547,9 @@ export function resetForTesting(): void {
     registry.unregister('pty', handle.id);
   }
   processes.clear();
+  for (const id of holderControlIds) stopHolderControlIfIdle(id);
+  if (_ptyHeartbeatTimer) clearInterval(_ptyHeartbeatTimer);
+  _ptyHeartbeatTimer = null;
   pendingManifestOutputFlushers.clear();
   controlTargets.clear();
   if (_ptyControlTimer) clearInterval(_ptyControlTimer);

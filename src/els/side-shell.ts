@@ -347,7 +347,8 @@ function settle(ports: SideShellPorts, state: SideShellState, capture: Capture, 
     if (state.active === capture) state.active = undefined;
     state.last = { command: capture.command, output: capped.text, endedAt: ports.now() };
   }
-  return { ok: true, pane: capture.pane, command: capture.command, running: !idle, output: capped.text, ...(capped.cut ? { cut: capped.cut } : {}) };
+  return { ok: true, pane: capture.pane, command: capture.command, running: !idle, output: capped.text,
+    ...(idle ? { ms: Math.max(0, ports.now() - capture.startedAt) } : {}), ...(capped.cut ? { cut: capped.cut } : {}) };
 }
 
 async function history(ports: SideShellPorts, pane: string, max: number): Promise<{ lines: string[]; cursorAt: number; cursorCol?: number }> {
@@ -416,9 +417,9 @@ async function typeLine(ports: SideShellPorts, shellState: SideShellState, shell
   // The line was typed only now (a held line waited for its card): the idle check counts probes from this moment.
   capture.startedAt = ports.now();
   shellState.active = capture;
-  if (!options.wait) return answer(0, { ok: true, pane, command: capture.command, running: true, danger: outcome.danger });
+  if (!options.wait) return answer(0, { ok: true, pane, ptyId: shell.ptyId, command: capture.command, running: true, danger: outcome.danger });
   const idle = await waitIdle(ports, pane, capture.startedAt, options.timeoutMs);
-  return answer(0, { ...settle(ports, shellState, capture, idle), danger: outcome.danger });
+  return answer(0, { ...settle(ports, shellState, capture, idle), ptyId: shell.ptyId, danger: outcome.danger });
 }
 
 const MISSION_ACTIONS: readonly string[] = ['mission', 'need', 'secret', 'script', 'record', 'snapshot'];
@@ -479,15 +480,15 @@ export async function serveSideShell(ports: SideShellPorts, states: SideShellSta
     case 'wait': {
       const active = shellState.active && shellState.active.pane === pane ? shellState.active : undefined;
       const idle = await waitIdle(ports, pane, active?.startedAt ?? ports.now() - policy.settleMs, timeout());
-      if (active) return answer(0, settle(ports, shellState, active, idle));
+      if (active) return answer(0, { ...settle(ports, shellState, active, idle), ptyId: ensured.ptyId });
       const tail = await history(ports, pane, 40);
-      return answer(0, { ok: true, pane, running: !idle, output: clean(tail.lines.join('\n')) });
+      return answer(0, { ok: true, pane, ptyId: ensured.ptyId, running: !idle, output: clean(tail.lines.join('\n')) });
     }
     case 'read': {
       const want = Math.max(1, Math.min(policy.readMaxLines, typeof request.lines === 'number' ? Math.floor(request.lines) : 60));
       const got = await history(ports, pane, want);
       const fg = ports.foreground(pane);
-      return answer(0, { ok: true, pane, cwd: ensured.cwd ?? '', busy: fg.kind !== undefined && fg.kind !== 'shell', lines: got.lines.length, text: clean(got.lines.join('\n')) });
+      return answer(0, { ok: true, pane, ptyId: ensured.ptyId, cwd: ensured.cwd ?? '', busy: fg.kind !== undefined && fg.kind !== 'shell', lines: got.lines.length, text: clean(got.lines.join('\n')) });
     }
     case 'stop': {
       const done = await ports.interrupt(pane);

@@ -11,12 +11,17 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { loadDesktopTerminalLaunchers, resolveDesktopAgy } from './desktop-terminal-launchers-route.js';
+import type { ResolveAcpBinPathOpts } from '../../acp/client.js';
 import { HandLoopDetector } from '../../acp/hand-loop-detect.js';
+import type { DesktopPaneHandoff, DesktopPaneInbox } from '../../maturity/desktop-pane-handoff.js';
+import { DESKTOP_PANE_PROMOTION_PATH, type DesktopPromotedOrgan } from '../../desktop-overview/pane-promotion.js';
 import { paneStatus } from '../../els/pane-status.js';
 import {
   classifyPane,
   DESKTOP_PANE_ID,
   launchLine,
+  shellQuote,
   paneInputBytes,
   parseDesktopOverviewPolicy,
   type DesktopOverviewPolicy,
@@ -57,7 +62,10 @@ export interface DesktopOverviewDeps {
   readonly listPanes: () => readonly DesktopPaneSource[];
   /** The last Elanous event of a pane and its children (pane-events-host.ts). */
   readonly paneEvents: (terminalId: string) => { event: PaneEventFacts | null; children: OverviewChild[] };
+  readonly readHandoffs?: (activePanes: readonly string[]) => readonly DesktopPaneHandoff[];
   readonly listElans?: () => readonly DesktopOverviewElan[];
+  readonly listPromotedOrgans?: () => readonly DesktopPromotedOrgan[];
+  readonly promotePanes?: (terminalIds: readonly string[]) => DesktopPromotedOrgan;
   readonly now?: () => number;
 }
 
@@ -65,7 +73,8 @@ export interface DesktopOverviewElanItem { readonly id: string; readonly title: 
 
 export interface DesktopOverviewBody {
   readonly panes: OverviewPane[];
-  readonly elans: { readonly ok: boolean; readonly items: DesktopOverviewElanItem[]; readonly error?: string };
+  readonly handoffs?: DesktopPaneInbox;
+  readonly elans: { readonly ok: boolean; readonly items: DesktopOverviewElanItem[]; readonly organs?: readonly DesktopPromotedOrgan[]; readonly error?: string };
 }
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -97,6 +106,7 @@ export function overviewPane(source: DesktopPaneSource, events: { event: PaneEve
 
 export async function handleDesktopOverview(req: Request, deps: DesktopOverviewDeps): Promise<Response> {
   if (!deps.authorize(req)) return json({ error: 'unauthorized' }, 401);
+  if (new URL(req.url).pathname === DESKTOP_PANE_PROMOTION_PATH) return handlePanePromotion(req, deps);
   if (req.method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
   let policy: DesktopOverviewPolicy;
   try { policy = deps.policy(); } catch (error) { return json({ error: 'policy-unreadable', reason: error instanceof Error ? error.message : String(error) }, 500); }
@@ -114,12 +124,24 @@ export async function handleDesktopOverview(req: Request, deps: DesktopOverviewD
     try {
       elans = { ok: true, items: deps.listElans().filter((row) => row.state === 'active').map((row) => ({
         id: row.id, title: row.goal.trim().split(/\r?\n/, 1)[0] || row.template, steps: row.steps, lastTickAt: row.lastTickAt,
-      })) };
-    } catch (error) { elans = { ok: false, items: [], error: error instanceof Error ? error.message : String(error) }; }
+      })), ...(deps.listPromotedOrgans ? { organs: deps.listPromotedOrgans() } : {}) };
+    } catch (error) {
+      console.error('[desktop] overview Elans read failed', error);
+      elans = { ok: false, items: [], error: error instanceof Error ? error.message : String(error) };
+    }
   }
   const needs = panes.filter((p) => p.state === 'needs-approval' || p.state === 'needs-reply' || p.state === 'error-loop').length;
   console.log(`[desktop] overview tiles=${panes.length} needs=${needs} events=${panes.filter((p) => p.source === 'events').length}`);
-  const body: DesktopOverviewBody = { panes, elans };
+  let handoffs: DesktopPaneInbox | undefined;
+  if (deps.readHandoffs) {
+    try {
+      handoffs = { ok: true, items: deps.readHandoffs(panes.filter((pane) => pane.alive).map((pane) => pane.terminalId)) };
+    } catch {
+      console.warn('[desktop] overview handoff inbox unreadable');
+      handoffs = { ok: false, items: [], error: 'inbox-unreadable' };
+    }
+  }
+  const body: DesktopOverviewBody = { panes, elans, ...(handoffs ? { handoffs } : {}) };
   return json(body);
 }
 
@@ -133,6 +155,27 @@ export interface DesktopOverviewInputDeps {
 const readJson = async (req: Request): Promise<Record<string, unknown> | null> => {
   try { const body = await req.json(); return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null; } catch { return null; }
 };
+
+async function handlePanePromotion(req: Request, deps: DesktopOverviewDeps): Promise<Response> {
+  if (req.method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+  const body = await readJson(req);
+  if (!Array.isArray(body?.terminalIds) || body.terminalIds.length === 0 ||
+    !body.terminalIds.every((id): id is string => typeof id === 'string' && DESKTOP_PANE_ID.test(id))) {
+    return json({ error: 'invalid-pane-selection' }, 400);
+  }
+  const terminalIds = [...new Set<string>(body.terminalIds)];
+  const known = new Set(deps.listPanes().map((pane) => pane.terminalId));
+  if (terminalIds.some((id) => !known.has(id))) return json({ error: 'pane-not-found' }, 404);
+  if (!deps.promotePanes) return json({ error: 'promotion-unavailable' }, 503);
+  try {
+    const organ = deps.promotePanes(terminalIds);
+    console.log(`[desktop] overview promoted organ=${organ.id} members=${terminalIds.length}`);
+    return json(organ, 201);
+  } catch (error) {
+    console.error('[desktop] overview promotion write failed', error);
+    return json({ error: 'promotion-write-failed' }, 500);
+  }
+}
 
 export async function handleDesktopOverviewInput(req: Request, deps: DesktopOverviewInputDeps): Promise<Response> {
   if (!deps.authorize(req)) return json({ error: 'unauthorized' }, 401);
@@ -161,6 +204,7 @@ export interface DesktopOverviewPaneDeps {
   /** DESKTOP-FIRST-SCREEN — the folder a desktop pane ran in (Resume continues there), or null when the daemon does not know it. */
   readonly paneFolder?: (terminalId: string) => Promise<string | null>;
   /** Start a desktop pane shell in `cwd` and type `command` + Enter into it (empty = a plain shell). Returns its id. */
+  readonly agyOptions?: ResolveAcpBinPathOpts;
   readonly spawnPane: (opts: { cwd: string; command: string }) => Promise<string>;
 }
 
@@ -184,9 +228,24 @@ export async function handleDesktopOverviewPane(req: Request, deps: DesktopOverv
     // DESKTOP-FIRST-SCREEN — Resume (continue the CLI's last session here) or the «What do you want to do?» line as its prompt.
     const resume = body?.resume === true;
     const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
-    const terminalId = await deps.spawnPane({ cwd, command: launchLine(launcher, { resume, prompt }) });
+    let command = launchLine(launcher, { resume, prompt });
+    let resolvedPath: string | null | undefined;
+    if (launcher.id === 'agy') {
+      const agy = await resolveDesktopAgy(deps.agyOptions);
+      resolvedPath = agy.resolvedPath;
+      if (resolvedPath) {
+        command = launchLine(launcher, { resume, prompt, resolvedPath });
+      } else if (agy.gatekeeperHeld) {
+        const message = loadDesktopTerminalLaunchers().launchers.find((entry) => entry.id === launcher.id)?.gatekeeperMessage;
+        if (!message) throw new Error('Antigravity Gatekeeper message is missing from the launcher policy');
+        command = `printf '%s\\n' ${shellQuote(message)}`;
+      } else {
+        return json({ error: 'launcher-unavailable', resolvedPath }, 409);
+      }
+    }
+    const terminalId = await deps.spawnPane({ cwd, command });
     console.log(`[desktop] split agent=${launcher.id} pane=${terminalId} project=${projectId ?? 'none'}${resume ? ' resume' : ''}${prompt ? ' prompt' : ''}`);
-    return json({ terminalId, launcher: launcher.id, cwd });
+    return json({ terminalId, launcher: launcher.id, cwd, ...(resolvedPath !== undefined ? { resolvedPath } : {}) });
   } catch (error) {
     return json({ error: 'spawn-failed', reason: error instanceof Error ? error.message : String(error) }, 500);
   }

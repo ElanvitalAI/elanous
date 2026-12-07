@@ -1,0 +1,4 @@
+# A reviewer can name a sim-world pack scene or a registered synthetic operation scene.
+# {finding} expands to a stable digest when the review supplies no scene ID.
+edge_recipe:
+  fallback_scene: "review-edge-{finding}"

@@ -33,6 +33,7 @@ const READONLY = ['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSea
 const CREATIVE_CLI = ['creative_generate', 'creative_cost', 'creative_account', 'creative_jobs', 'creative_upload', 'creative_soul_id', 'creative_workflow'];
 const CHAT_CORE = [
   'creative_widget_generate',
+  'convene_organ',
   // DESKTOP-APPS-FIND-RUN PR3 — «Open Photo Booth» → an app card with Run.
   'app_card',
   // #37807 pack-only query and parent #37791 discovery are intentional chat/webterm tools.

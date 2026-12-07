@@ -1,5 +1,6 @@
 // HQ promotion runbook: read-only preview by default; all remote mutations are behind --apply.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { getUserConfig } from '../user-config/reader.js';
@@ -10,6 +11,8 @@ import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import { runGraph } from '../graph-runner/runner.js';
 import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } from '../seat-dispatch/seat-request-ledger.js';
 import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from './lease.js';
+import { holdEventsPath } from '../hold-ledger/hold-ledger.js';
+import { DEVICES_RECONCILE_NODE, parseTemporaryHoldEvents, reconcileTemporaryDevices, type TemporaryDeviceSnapshot } from './temporary-devices.js';
 import { checkStandbyServicePlists } from './standby-services.js';
 
 export interface PromoteRunner {
@@ -137,6 +140,9 @@ def mirror_tag():
     return parts[1] if len(parts) == 2 else None
 stage = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-promote-', dir=parent))
 backup = None
+secret_lock = target / 'secrets.json.lock'
+lock_stat = None
+protected = {'secrets.json', 'secrets.json.bak', 'secrets.json.lock', 'vault', 'secret-sync.generation', 'app-secret-ledger.json'}
 try:
     if mirror.is_symlink() or not mirror.is_dir():
         raise ValueError('mirror missing: ~/.elanous-hqstate-mirror')
@@ -146,6 +152,9 @@ try:
     for root, dirs, files in os.walk(mirror, followlinks=False):
         here = pathlib.Path(root)
         rel = here.relative_to(mirror)
+        if here == mirror:
+            dirs[:] = [name for name in dirs if name not in protected]
+            files = [name for name in files if name not in protected]
         for name in dirs + files:
             if (here / name).is_symlink():
                 raise ValueError('symlinked mirror entry: ' + str(rel / name))
@@ -184,6 +193,42 @@ try:
         raise ValueError('core promotion files missing')
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise ValueError('promotion target is not a directory')
+    target.mkdir(mode=0o700, exist_ok=True)
+    # Same exclusive-create protocol as FileBackend. Fail closed while a sync
+    # or any other writer owns the lock. Carry the lock through the swap.
+    try:
+        fd = os.open(secret_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError('secret store is busy; retry promotion after final sync') from None
+    with os.fdopen(fd, 'w') as lock_file:
+        lock_stat = os.fstat(lock_file.fileno())
+        lock_file.write(str(os.getpid()))
+    os.link(secret_lock, stage / secret_lock.name)
+    marker = target / 'secret-sync.generation'
+    for name in sorted(protected - {secret_lock.name}):
+        src = target / name
+        dest = stage / name
+        if src.is_symlink():
+            raise ValueError('symlinked local secret-store path: ' + name)
+        if src.is_file():
+            shutil.copy2(src, dest)
+        elif src.is_dir() and name == 'vault':
+            if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in src.rglob('*')):
+                raise ValueError('unsupported local vault entry')
+            shutil.copytree(src, dest)
+        elif src.exists():
+            raise ValueError('unsupported local secret-store path: ' + name)
+    if marker.exists():
+        try:
+            import json
+            required = int(marker.read_text())
+            actual = json.loads((stage / 'secrets.json').read_text()).get('syncGeneration', 0)
+            if required < 1 or type(actual) is not int or actual < required:
+                raise ValueError()
+        except (OSError, ValueError, AttributeError):
+            raise ValueError('local secret generation is missing or stale; final sync required') from None
+    if not os.path.samestat(secret_lock.stat(), lock_stat):
+        raise ValueError('secret store lock changed during promotion')
     if target.exists():
         backup = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-old-', dir=parent))
         backup.rmdir()
@@ -195,12 +240,19 @@ try:
             backup.rename(target)
             backup = None
         raise
-    bytes_count = sum(p.stat().st_size for p in target.rglob('*') if p.is_file())
+    bytes_count = sum(p.stat().st_size for p in target.rglob('*')
+                      if p.relative_to(target).parts[0] not in protected and p.is_file())
     if backup is not None:
         shutil.rmtree(backup)
         backup = None
     print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag)
 finally:
+    if lock_stat is not None:
+        try:
+            if os.path.samestat(secret_lock.stat(), lock_stat):
+                secret_lock.unlink()
+        except FileNotFoundError:
+            pass
     if stage.exists():
         shutil.rmtree(stage)
 PY`],
@@ -845,6 +897,7 @@ export interface HqMoveContext {
   readonly direction: HqMoveDirection;
   readonly dryRun: boolean;
   readonly runId: string;
+  readonly now?: Date;
   readonly failedNode?: string;
   readonly failedReason?: string;
 }
@@ -855,6 +908,7 @@ export interface HqMovePorts {
   leaseSwitch(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
   promoteServices(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
   verify(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  reconcileDevices(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
   rollback(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
 }
 
@@ -897,7 +951,20 @@ export function resolveHqMoveGraphPath(): string {
   return resolve(import.meta.dir, '../../graphs/hq/move.yaml');
 }
 
-export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner()): HqMovePorts {
+function localTemporaryDevices(): TemporaryDeviceSnapshot {
+  const root = effectiveInstanceRoot();
+  if (!statSync(root).isDirectory()) throw new Error('Source state root is unavailable');
+  const ps = spawnSync('ps', ['-axww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', timeout: 15_000 });
+  if (ps.status !== 0) throw new Error('Source temporary device process census unavailable');
+  let events = '';
+  try { events = readFileSync(holdEventsPath(root), 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  return { events: parseTemporaryHoldEvents(events), processes: ps.stdout };
+}
+
+export function defaultHqMovePorts(
+  runner: PromoteRunner = defaultPromoteRunner(), readSourceDevices = localTemporaryDevices,
+): HqMovePorts {
   return {
     preflight(ctx) {
       const probe = runner.run(ctx.to, 'true');
@@ -970,6 +1037,35 @@ export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner(
       const ok = Boolean(lease.holder && targetNames.includes(lease.holder) && !lease.expired);
       return { ok, measurement: ok ? `verified holder=${lease.holder} gen=${lease.generation}` : `verify failed: holder=${lease.holder ?? 'none'}` };
     },
+    reconcileDevices(ctx) {
+      if (ctx.dryRun) return { ok: true, measurement: 'Would compare both hold ledgers and census legacy temporary devices' };
+      if (runner.local) return { ok: false, measurement: 'Destination temporary device census requires a remote runner' };
+      const lease = runner.lease();
+      if (!lease.holder || lease.expired || !hostNamesFor(ctx.to).includes(lease.holder)) {
+        return { ok: false, measurement: 'Destination must hold the active HQ lease before device reconciliation' };
+      }
+      const source = readSourceDevices();
+      const target = runner.run(ctx.to, 'ps -axww -o pid= -o command=');
+      if (target.status !== 0) return { ok: false, measurement: 'Destination temporary device process census unavailable' };
+      const path = `${state}/hold-ledger/events.jsonl`;
+      const readTargetLedger = () => runner.run(ctx.to, `test -d ${state} && test -x ${state} && { if [ -e ${state}/hold-ledger ]; then test -d ${state}/hold-ledger && test -x ${state}/hold-ledger || exit 1; fi; if [ -e ${path} ]; then cat ${path}; else test ! -L ${path}; fi; }`);
+      const remote = readTargetLedger();
+      if (remote.status !== 0) return { ok: false, measurement: 'Destination hold ledger unreadable' };
+      // The append-only ledgers must both be stable over the overlap between these reads.
+      const sourceRecheck = readSourceDevices();
+      const remoteRecheck = readTargetLedger();
+      if (remoteRecheck.status !== 0) return { ok: false, measurement: 'Destination hold ledger unreadable on recheck' };
+      if (!isDeepStrictEqual(source.events, sourceRecheck.events) || remote.stdout !== remoteRecheck.stdout) {
+        return { ok: false, measurement: 'Hold ledger changed during device reconciliation' };
+      }
+      const receipt = reconcileTemporaryDevices(
+        source,
+        { events: parseTemporaryHoldEvents(remote.stdout), processes: target.stdout },
+        ctx.now ?? new Date(),
+      );
+      return { ok: receipt.holdsMatch && !receipt.sourcePids.length && !receipt.destinationPids.length,
+        measurement: JSON.stringify(receipt) };
+    },
     rollback(ctx) {
       return {
         ok: true,
@@ -1003,6 +1099,7 @@ export async function runHqMoveGraph(options: RunHqMoveGraphOptions): Promise<Hq
     leaseSwitch: options.ports?.leaseSwitch ?? basePorts.leaseSwitch,
     promoteServices: options.ports?.promoteServices ?? basePorts.promoteServices,
     verify: options.ports?.verify ?? basePorts.verify,
+    reconcileDevices: options.ports?.reconcileDevices ?? basePorts.reconcileDevices,
     rollback: options.ports?.rollback ?? basePorts.rollback,
   };
 
@@ -1027,6 +1124,7 @@ export async function runHqMoveGraph(options: RunHqMoveGraphOptions): Promise<Hq
       direction,
       dryRun,
       runId,
+      now: now(),
       ...(failedNode ? { failedNode } : {}),
       ...(failedReason ? { failedReason } : {}),
     };
@@ -1055,6 +1153,7 @@ export async function runHqMoveGraph(options: RunHqMoveGraphOptions): Promise<Hq
     'hq-move-a3-lease-switch': wrap('a3-lease-switch', direction === 'promote' ? 'A3 lease switch' : 'R4 lease handback', ports.leaseSwitch),
     'hq-move-a3-promote-services': wrap('a3-promote-services', direction === 'promote' ? 'A3 promote services' : 'R5 restore services', ports.promoteServices),
     'hq-move-a3-verify': wrap('a3-verify', direction === 'promote' ? 'A3 verify' : 'R6 verify', ports.verify),
+    'hq-move-devices-reconcile': wrap(DEVICES_RECONCILE_NODE, 'Temporary device reconciliation', ports.reconcileDevices),
     'hq-move-rollback': wrap('rollback', 'automatic rollback', ports.rollback, true),
   };
 

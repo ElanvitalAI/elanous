@@ -20,7 +20,7 @@ export interface TryResult { ok: boolean; turns: number; toolRuns: { command: st
 
 /** One tool loop through a provider: every RunShell call executes here, in `cwd`. Pure over the provider and the runner. */
 export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?: Record<string, unknown>) => AsyncGenerator<LLMStreamEvent> }, prompt: string, cwd: string,
-  run: (command: string, cwd: string) => { exit: number | null; out: string } = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`): Promise<TryResult> {
+  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`): Promise<TryResult> {
   const started = Date.now();
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
   const toolRuns: TryResult['toolRuns'] = [];
@@ -43,13 +43,18 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
       return { ok: !error, turns: turn, toolRuns, answer: text.trim(), provider: resolved, ms: Date.now() - started, ...(error ? { error } : {}) };
     }
     messages.push({ role: 'assistant', content: [...(text ? [{ type: 'text' as const, text }] : []), ...calls.map(c => ({ type: 'tool_use' as const, id: c.id, name: c.name, input: c.args }))] });
-    messages.push({ role: 'user', content: calls.map(c => {
+    const results = [];
+    for (const c of calls) {
       const command = typeof c.args.command === 'string' ? c.args.command : '';
-      if (!/RunShell$/.test(c.name) || !command) return { type: 'tool_result' as const, tool_use_id: c.id, content: `unknown tool ${c.name}`, isError: true };
-      const r = run(command, cwd);
+      if (!/RunShell$/.test(c.name) || !command) {
+        results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: `unknown tool ${c.name}`, isError: true });
+        continue;
+      }
+      const r = await run(command, cwd);
       toolRuns.push({ command, host: hostname().split('.')[0]!, cwd, exit: r.exit, out: r.out.slice(0, 400) });
-      return { type: 'tool_result' as const, tool_use_id: c.id, content: r.out.slice(0, 8000) || `(exit ${r.exit})`, isError: r.exit !== 0 };
-    }) });
+      results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: r.out.slice(0, 8000) || `(exit ${r.exit})`, isError: r.exit !== 0 });
+    }
+    messages.push({ role: 'user', content: results });
   }
   return { ok: false, turns: maxTurns, toolRuns, answer: '', provider: resolved, ms: Date.now() - started, error: 'max turns' };
 }
@@ -99,6 +104,50 @@ export function registerBrainRelayCommands(brain: Command): void {
         console.log(`${r.ok ? 'ok' : 'FAIL'} · brain ${r.provider ?? '?'} · ${r.turns} turn(s) · ${r.ms} ms${r.error ? ` · ${r.error}` : ''}\n${r.answer}`);
       }
       if (!r.ok) process.exitCode = 1;
+    });
+  relay.command('usage').description('(HQ) what the relay served: per backend turns · refusals · tools · tokens · capsules · p50 (audit rows)')
+    .option('--hours <n>', 'window', '24').option('--json')
+    .action(async (o: { hours: string; json?: boolean }) => {
+      const { relayAuditPath } = await import('./serve.js');
+      const u = await import('./usage.js');
+      const hours = Number(o.hours) > 0 ? Number(o.hours) : 24;
+      const path = relayAuditPath();
+      const rows = u.readRelayAudit(path);
+      if (rows === null && !o.json) {
+        console.log(`no relay audit on this host (${path})`);
+        return;
+      }
+      const sum = u.summarizeRelayAudit(rows ?? [], Date.now() - hours * 3_600_000);
+      if (o.json) { console.log(JSON.stringify(sum)); return; }
+      const lines = u.relayUsageLines(sum, `${hours}h`);
+      console.log(lines.length ? lines.join('\n') : `no relayed turns in the last ${hours}h`);
+    });
+  relay.command('install').description('(HQ) run the relay as a resident launchd agent (KeepAlive) — the guardian baseline calls it on HQ with --hq')
+    .option('--state-dir <dir>', 'the state dir the relay serves under (default: this process\'s)')
+    .option('--hq', 'serve under the HQ state (~/.elanous-hqstate — where the HQ services and the fleet conductor run)')
+    .action(async (o: { stateDir?: string; hq?: boolean }) => {
+      const { installRelayAgent } = await import('./install.js');
+      const { elanousStateDir } = await import('../../instance/cli-bin.js');
+      const { homedir } = await import('node:os');
+      const stateDir = o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : elanousStateDir());
+      const r = installRelayAgent({ stateDir });
+      (r.ok ? console.log : console.error)(r.detail);
+      if (!r.ok) process.exitCode = 1;
+    });
+  relay.command('uninstall').description('(HQ) stop and remove the resident relay agent').action(async () => {
+    const { uninstallRelayAgent } = await import('./install.js');
+    const r = uninstallRelayAgent();
+    (r.ok ? console.log : console.error)(r.detail);
+    if (!r.ok) process.exitCode = 1;
+  });
+  relay.command('resident').description('(HQ) is the relay agent loaded in launchd now (and serving the expected state) — prints resident=yes|no (the guardian baseline senses it with --hq)')
+    .option('--state-dir <dir>', 'the state dir the agent must serve')
+    .option('--hq', 'the agent must serve the HQ state (~/.elanous-hqstate) — what `install --hq` writes')
+    .action(async (o: { stateDir?: string; hq?: boolean }) => {
+      const { relayAgentResident } = await import('./install.js');
+      const { homedir } = await import('node:os');
+      const r = relayAgentResident({}, homedir(), o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : undefined));
+      console.log(`resident=${r.resident ? 'yes' : 'no'} · ${r.detail}`);
     });
   relay.command('close').description('(spot) end a capsule\'s parked turns on HQ now — name the capsule its turns used')
     .requiredOption('--capsule <id>', 'the capsule id the turns used (ELANOUS_BRAIN_RELAY_CAPSULE of that process)')

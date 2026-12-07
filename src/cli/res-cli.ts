@@ -302,6 +302,17 @@ export function registerResCommands(program: Command): void {
       if (opts.json) { await writeStdoutJson(`${JSON.stringify(s)}\n`); return; }
       console.log(sp.spendLine(s));
     });
+  res.command('mesh-status').description('Read current worker mesh membership and SSH addresses from the ledgers')
+    .allowExcessArguments(false)
+    .action(async () => {
+      const { loadWorkerMeshPolicy, readWorkerMeshPeers } = await import('../res-graphs/worker-mesh.js');
+      try {
+        await writeStdoutJson(JSON.stringify({ peers: readWorkerMeshPeers(loadWorkerMeshPolicy()) }) + '\n');
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      }
+    });
   res.command('catalog').description('host catalog: ram/cpu/kind/cost/ready/lease (defaults ⊕ discovered cache ⊕ config)')
     .option('--discover', 'refresh by ssh sysctl/proc and cloud-vm.sh map').option('--json').option('--root <dir>')
     .action(async (opts: { discover?: boolean; json?: boolean; root?: string }) => {

@@ -1,0 +1,127 @@
+$schema: http://json-schema.org/draft-07/schema#
+title: Elanous skill tool declaration
+description: >-
+  Installed plugins grant process:spawn (or process:exec) for each executable
+  and declare secret:<name> for each requested secret in their plugin manifest.
+type: object
+additionalProperties: false
+required: [apiVersion, id, input]
+oneOf:
+  - required: [locate, probe, steps, output]
+    not: {required: [adapter]}
+  - required: [adapter]
+    not:
+      anyOf:
+        - {required: [locate]}
+        - {required: [probe]}
+        - {required: [steps]}
+        - {required: [output]}
+        - {required: [secrets]}
+        - {required: [secret_env]}
+        - {required: [query_templates]}
+properties:
+  apiVersion: {const: elanous/tool@1}
+  id: {$ref: '#/definitions/id'}
+  locate:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      minProperties: 1
+      maxProperties: 1
+      additionalProperties: false
+      properties:
+        env: {$ref: '#/definitions/env'}
+        path: {$ref: '#/definitions/text'}
+  probe:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [id]
+      oneOf:
+        - required: [cmd]
+        - required: [file]
+      dependencies:
+        expect: [cmd]
+      properties:
+        id: {$ref: '#/definitions/id'}
+        cmd: {$ref: '#/definitions/argv'}
+        file: {$ref: '#/definitions/text'}
+        expect: {$ref: '#/definitions/text'}
+  secrets: {type: array, uniqueItems: true, items: {$ref: '#/definitions/env'}}
+  secret_env: {type: object, propertyNames: {$ref: '#/definitions/env'}, additionalProperties: {$ref: '#/definitions/env'}}
+  input:
+    type: object
+    additionalProperties: false
+    required: [schema]
+    properties:
+      schema:
+        type: object
+        required: [type, properties, additionalProperties]
+        additionalProperties: false
+        properties:
+          type: {const: object}
+          additionalProperties: {const: false}
+          required: {type: array, items: {$ref: '#/definitions/text'}}
+          properties:
+            type: object
+            additionalProperties:
+              type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type: {const: string}
+                minLength: {type: integer, minimum: 0}
+                maxLength: {type: integer, minimum: 1}
+                pattern: {$ref: '#/definitions/text'}
+                enum:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: {$ref: '#/definitions/text'}
+      deny_patterns: {type: array, items: {$ref: '#/definitions/text'}}
+  query_templates: {type: object, additionalProperties: {$ref: '#/definitions/text'}}
+  adapter:
+    type: object
+    required: [aiTool]
+    additionalProperties: false
+    properties:
+      aiTool: {const: bookforge_pdf}
+  steps:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, cmd]
+      properties:
+        id: {$ref: '#/definitions/id'}
+        cmd: {$ref: '#/definitions/argv'}
+        timeout_s: {type: number, exclusiveMinimum: 0}
+        env:
+          type: object
+          additionalProperties: false
+          properties:
+            ELANOUS_KEEP_ENV_KEYS: {const: "1"}
+  output:
+    type: object
+    additionalProperties: false
+    required: [kind, to]
+    properties:
+      kind: {const: json}
+      to: {$ref: '#/definitions/text'}
+      begin: {$ref: '#/definitions/text'}
+      end: {$ref: '#/definitions/text'}
+    dependencies:
+      begin: [end]
+      end: [begin]
+definitions:
+  text: {type: string, minLength: 1}
+  id: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
+  env: {type: string, pattern: '^[A-Z_][A-Z0-9_]*$'}
+  argv:
+    description: Executable and argument templates passed directly to the process without a shell.
+    type: array
+    minItems: 1
+    items: {$ref: '#/definitions/text'}

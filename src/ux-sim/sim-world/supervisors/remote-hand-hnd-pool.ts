@@ -6,7 +6,7 @@
 //   P3 hand pool: local L ⊕ remote 2×M hands all live (none «no pane») — the same count the guardian's scale reads
 //   P4 fed snapshot → hand tab health: every remote hand is a hand row with its pane state (it was NO-PANE → never judged)
 //   P5 HQ els side list: the remote hands sit under the local HND band (not «HOSTA»/«HOSTB») with the seat-roles.yaml display
-//      names «🖐️ HAND-01» · «🛰️ HAND-21 · hosta» — the id stays the row key
+//      names «HAND-01» · «🛰️ HAND-21 · hosta» — the id stays the row key
 // Seeded: L, M, pane states and whether the origin is new (names seat ⊕ space) or old (seat null, no space) — the outcome must
 // not change. Only the outside is faked (the local owner's answer · each host's /els/ls body); federation, the pool, the
 // snapshot, the tab judge, the side list and the policy file are the product's. LLM 0 · no network · no files written.
@@ -96,7 +96,7 @@ async function runRemoteHandHndPool(ctx: SimWorldScenarioContext): Promise<SimWo
   const inside = (i: number): boolean => i > hnd && (nextBand < 0 || i < nextBand);
   if (hnd < 0 || strays.length || !inside(at(firstRemote)) || !inside(at(lastRemote)) || !inside(at(seatDisplayName('HAND-01', undefined, policy)!)))
     return fail('P5-side-list', { hnd, strays, firstRemote: at(firstRemote), lastRemote: at(lastRemote), nextBand, lines: lines.filter(Boolean).slice(0, 40) });
-  if (firstRemote !== `🛰️ ${remoteSeats[0]} · hosta` || seatDisplayName('HAND-01', undefined, policy) !== '🖐️ HAND-01' || seatDisplayName('OP', undefined, policy) !== undefined)
+  if (firstRemote !== `🛰️ ${remoteSeats[0]} · hosta` || seatDisplayName('HAND-01', undefined, policy) !== 'HAND-01' || seatDisplayName('OP', undefined, policy) !== undefined)
     return fail('P5-display', { firstRemote });
   ctx.recorder.event('sup:remote-hand-hnd-pool', { local, remote: 2 * perHost, newOrigin, pool: pool.length });
   return { ok: true };

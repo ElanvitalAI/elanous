@@ -89,7 +89,7 @@ export async function doorPermanentRefusal(): Promise<{ ok: boolean; reason?: st
     emit: (l) => { events.push(l as unknown as { type: string }); },
     now: () => new Date(clock += 30_000),
     sleep: (ms) => new Promise(r => setTimeout(r, Math.min(ms, 2))),
-    human: { ask: (q) => { asks.push(q); return { id: `D-${asks.length}` }; }, answer: () => (--answerAfter <= 0 ? { choice: 'stop', by: 'sim-owner' } : null) },
+    human: { ask: (q) => { asks.push(q); return { id: `D-${asks.length}`, options: q.choices }; }, answer: () => (--answerAfter <= 0 ? { choice: 'stop', by: 'sim-owner' } : null) },
   };
   const units = [{ id: 'requirements', role: 'mice', goal: 'requirements table' }, { id: 'budget', role: 'admin', goal: 'budget sheet' }];
   const r = await driveLiveOrgan({ spec: sp, units, maxTicks: 60, tickEveryMs: 2 }, deps);

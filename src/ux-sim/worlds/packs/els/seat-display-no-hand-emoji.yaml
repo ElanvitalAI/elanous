@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: SEAT-DISPLAY-NO-HAND-EMOJI
+    module: src/ux-sim/sim-world/els/seat-display-no-hand-emoji.ts

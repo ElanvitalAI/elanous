@@ -43,7 +43,7 @@ const num = (p: Readonly<Record<string, number>>, k: string, d: number): number 
 /** The v2 card with the agent.yaml numbers and L0 (duty → seat now). */
 export function cardFromCompiled(card: AgentCard, c: CompiledAgent, orgPath?: string): AgentCard {
   const p = c.policies;
-  const kpi = c.kpis.find(k => k.name === card.kpi.name) ?? c.kpis[0];
+  const kpi = c.kpis.find(k => k.name === (c.card?.controlKpi ?? card.kpi.name)) ?? c.kpis[0];
   return {
     ...card,
     supervisor: supervisorSeat(c.supervisor, card.supervisor, orgPath ? { path: orgPath } : {}, c.address),
@@ -108,7 +108,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
     memory: r.compiled.memory ?? null,
     elan: r.compiled.elan ?? null,
     ...(r.compiled.elan?.contract ? { elanKpis: r.compiled.kpis, elanKpiMaxAgeMin: r.compiled.policies.elan_kpi_max_age_min ?? 60 } : {}), // not-policy: fallback = guardian's elan_kpi_max_age_min when an agent names none
-    kpiRef: (r.compiled.kpis.find(k => k.name === card.kpi.name) ?? r.compiled.kpis[0])?.ref ?? null,
+    kpiRef: (r.compiled.kpis.find(k => k.name === (r.compiled?.card?.controlKpi ?? card.kpi.name)) ?? r.compiled.kpis[0])?.ref ?? null,
   };
 }
 

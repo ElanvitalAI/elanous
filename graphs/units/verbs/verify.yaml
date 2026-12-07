@@ -3,6 +3,7 @@ version: 1
 entry_node: prepare
 terminal_nodes: [done, rework, needs-human, failed]
 unit:
+  shape_points: { recipe: [prepare, review, rework-loop] }
   inputs: [ask, context, prior]
   outputs: [result, evidence]
   exits: [done, rework, needs-human, failed]

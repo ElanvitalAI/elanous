@@ -4,6 +4,7 @@
 # (provides.nodes · their tests and the supervisors sim world are the spec) · ③ fuzzy judgment = the voice block (one LLM turn when spoken to · role router · facts-only fold).
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/<registered_as>.yaml is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen) — only the fallback when this file is refused.
 apiVersion: elanous/loop-agent@3
+authority: super
 manifest:
   name: train-manager
   version: 1.0.0
@@ -32,6 +33,7 @@ supervisor:
   liaison: up
 # v2 card fields that live only here — graphs/loop-agents/train-manager/goal.yaml is GENERATED from this file (eln loop agent gen train-manager)
 card:
+  control_kpi: hot_file_churn_refusals
   name: 기차 매니저
   role: &purpose 착지 열차의 박자를 맞춘다 — 같은 파일을 건드리는 PR 들의 착지 순서(핀)를 직접 걸어 충돌 거부를 없앤다
   temperament: &voice 짧고 단정하다. 줄(PR 번호들)과 파일 이름으로 말한다
@@ -64,6 +66,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   churn_window_min: 60   # 같은 파일 충돌 거부를 세는 창
   pin_ttl_min: 120   # SUPERVISORS-EXECUTE-NOT-PROPOSE: a runtime pin lives this long, then reads as absent (auto-release)
   pins_active_max: 4   # runtime pins at once — a fifth hot lane waits for one to release
+  stall_min: 20   # HOMEOSTASIS-MEASURE-TO-ACTION-1: no landing progress this long, with cars queued, is a stall
   # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
   act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
   lesson_repeat_min: 3   # the same action failing 3× in a row on one kind of subject → ONE lesson with the cause
@@ -80,6 +83,12 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # command is a GATE-DESK land-run job (graphs/policies/job-kinds.yaml) collected by the next tick. Past this budget the tick submits
   # no new land (deferred · next tick) — well inside the land-graph recipe's run_timeout (1800 s) and the rail canary's land-tick-age.
   tick_budget_sec: 600
+  # LAND-TICK-INFLIGHT-SERIAL-HOLD (12-07 실측: decide 1,817 s · 19 lands deferred · no decision row for 46 min): past this the decide
+  # pass re-measures no PR (parked · next tick · cache kept) and in-flight lands are never re-measured — the tick ends, the 2-min
+  # cooldown fires again, decision rows keep flowing (done-when: gap between ledger decision rows ≤ 5 min).
+  # Allowance: the check runs before each re-measure, so one item may overrun — decide ≤ 180 s + one item (12-07 slowest 143 s → ≤ 323 s).
+  # Parked work rings {stateRoot}/land-graph/parked.bell (a land trigger part) → the next tick fires after the 2-min cooldown. plan (dry) never parks.
+  decide_budget_sec: 180
   # TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x «의뢰 실패 시 옛 방식 자동 복귀 → 수정»): a desk that refuses a land (submit throws ·
   # its dispatch pass stopped firing) never sends the land back inside the tick — the reservation stays, the next try waits
   # min(base × 2^(k−1), max) ticks (1 · 2 · 4 · 4 …) and this many failed tries in a row raise ONE incident ⊕ OP card ⊕ run-doctor
@@ -105,7 +114,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   land_merge_race_gap_sec: 10    # GitHub recomputes mergeability a few seconds after the base moves
   land_merge_lock_wait_sec: 600  # a batch of 16 serialised merges ≈ 16 × (gap ⊕ fetch ⊕ merge) — inside land-run timeout_min 45
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
-  lands_per_hour_min: 20   # Source: throughput-targets lands_per_hour 20
+  lands_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml (one source · LAND-TARGET-50)
   landing_heal_stall_max_min: 60   # Source: 착지 수리 줄 한 시간 넘게 멈추면 정지(12-04 2928분)
   # LAND-REFUSAL-PATTERN (대표 12-06 09:4x «에이전트 엘란 안에서 해결 · R&R·KPI 수정») — 거절 꼴 기관의 KPI 목표 · 기관의 숫자(창 · 문턱 · 올림)는
   # graphs/land/train-situations.yaml `refusals:` 한 곳(감독 = land-train v2 그래프의 adapt 노드 · 설계 seat-state/OP/TRAIN-MANAGER-ELAN-BLOOM45-1206.md)
@@ -131,14 +140,13 @@ phase:
     queue_age_min: { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queueAgeMin] }
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
+  - { name: lands_per_hour, tier: primary, at_least: $policies.lands_per_hour_min, unit: "/h", source: situation }
   - { name: hot_file_churn_refusals, tier: info, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
-  - { name: lands_per_hour, tier: primary, at_least: $policies.lands_per_hour_min, unit: "/h", source: land-graph, note: "측정 = 착지 카드 graphs/loop-agents/train-manager/land-graph/agent.yaml kpi.landsLastHour(그 카드 홈) · 이 틱 파일엔 없다" }
   - { name: review_waiver_decision_age_min, tier: info, at_most: $policies.review_waiver_decision_age_max_min, unit: "분", source: review-waiver, note: "마지막 리뷰 면제 판정 나이 · 측정 = eln land review-waiver status (land-graph/review-waiver-tick.json) · 경보 = review-waiver-stale-absent 채널 1줄 (REVIEW-WAIVER-OWN-TICK)" }
   - { name: landing_heal_stall_min, tier: info, at_most: $policies.landing_heal_stall_max_min, unit: "분", source: pending, note: "landing-heal 마지막 성공 런 나이 · 측정원 = LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE" }
   # LAND-REFUSAL-PATTERN — 측정원 = land-train v2 그래프의 adapt 노드(이 에이전트가 감독자 · src/land-graph/train/refusals.ts) · 매 런 train-supervision.json
-  - { name: land_refusal_top1_cleared_1h, tier: primary, at_least: $policies.land_refusal_top1_cleared_1h_min, unit: "0/1", from: { file: train-supervision.json, path: kpi.land_refusal_top1_cleared_1h }, note: "지난 1h 1위 거절 사유가 이번 1h 에 반 이하로 줄었나(꼴 없으면 1)" }
+  - { name: land_refusal_top1_cleared_1h, tier: info, at_least: $policies.land_refusal_top1_cleared_1h_min, unit: "0/1", from: { file: train-supervision.json, path: kpi.land_refusal_top1_cleared_1h }, note: "지난 1h 1위 거절 사유가 이번 1h 에 반 이하로 줄었나(꼴 없으면 1)" }
   - { name: land_regate_same_identity, tier: info, at_most: $policies.land_regate_same_identity_max, unit: "건/1h", from: { file: train-supervision.json, path: kpi.land_regate_same_identity }, note: "같은 PR ⊕ head|patch-id ⊕ 사유 코드가 다시 찍힌 수 — 재검사·재판정 낭비" }
   - { name: land_ready_but_zero_ticks, tier: info, at_most: $policies.land_ready_but_zero_ticks_max, unit: "틱", from: { file: train-supervision.json, path: kpi.land_ready_but_zero_ticks }, note: "ready > 0 인데 착지 0 연속 틱 — 모순 자기 검사" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
@@ -225,7 +233,7 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: clash-card, channel: mail, target: receiver, serves: [hot_file_churn_refusals], cost: $policies.cost_act }     # two cells, same doc/decision, same symbol/conflict → one incident
   - { id: abandon-feature, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }   # liveness below threshold → cell back / PR triage c·d
   - { id: overlap-settle, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }    # strong / abandon cases whose condition is gone → resolved
-authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — the pin is applied, not proposed; TC gets an FYI line only
+execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — the pin is applied, not proposed; TC gets an FYI line only
   executes: [apply-pin, serialize-pair]   # the clash card · abandon hand-off · settle are card rights (medium pairs: recorded only, no mail) (mail / the node's own door)
   undo: { apply-pin: release-pin, serialize-pair: release-pin }
   limits: [pin_ttl_min, pins_active_max, max_per_tick, cooldown_min, tick_budget_sec]

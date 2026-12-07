@@ -119,8 +119,13 @@ export function loadReleaseGraphManifest(path: string): ReleaseGraphManifest {
     || JSON.stringify([...schema.terminalStates!].sort()) !== JSON.stringify([...terminalStates].sort())
     || JSON.stringify([...schema.terminalStates!].sort()) !== JSON.stringify(templateTerminals.slice().sort()))
     throw new Error('graph schema, manifest and template terminal states must match');
+  const graphSources = [readFileSync(resolveEntry(graphEntry, 'graph'), 'utf8')];
   for (const [index, source] of graphEntries.slice(1).map((entry, index) => [index + 1, readFileSync(resolveEntry(entry, 'graphs'), 'utf8')] as const)) {
     const alternate = parseYaml(source) as Record<string, unknown>;
+    // Independently declared graphs are loaded by the graph plugin loader.
+    // They must never enter the release-loop execution source allowlist.
+    if (typeof alternate.graph_id === 'string' && alternate.graph_id !== schema.graphId &&
+      declarations && Object.hasOwn(declarations, alternate.graph_id)) continue;
     if (alternate.graph_id !== schema.graphId || !Array.isArray(alternate.nodes) || !Array.isArray(alternate.edges)
       || !Array.isArray(alternate.terminal_nodes) || !alternate.terminal_nodes.every((nodeId) => templateTerminals.includes(nodeId)))
       throw new Error(`declared release graph variant ${index} does not match graph schema identity`);
@@ -142,6 +147,7 @@ export function loadReleaseGraphManifest(path: string): ReleaseGraphManifest {
         || Object.values(edge.map ?? {}).some((target) => !alternateIds.has(target)))
         throw new Error(`declared release graph variant ${index} has an invalid edge`);
     }
+    graphSources.push(source);
   }
   for (const [key, policy] of Object.entries(policies)) {
     if (!['string', 'integer', 'boolean', 'string-list'].includes(policy.type)) throw new Error(`invalid policy type: ${key}`);
@@ -152,7 +158,6 @@ export function loadReleaseGraphManifest(path: string): ReleaseGraphManifest {
       throw new Error(`invalid policy default: ${key}`);
     if (policy.allowed && !policy.allowed.includes(policy.default)) throw new Error(`policy default is outside allowlist: ${key}`);
   }
-  const graphSources = graphEntries.map((entry) => readFileSync(resolveEntry(entry, 'graphs'), 'utf8'));
   return { name: plugin.name, version: plugin.version, identity: extension.identity, purpose: declaration.purpose, inputs,
     graph: graph.graph_id, graphSources, nodeIds: [...nodeIds], recipes, skills, domainPacks, domainPackRules, hitlNodes,
     policies, edgeVocabulary, observations, terminalStates, schema: schema as ReleaseGraphManifest['schema'] };

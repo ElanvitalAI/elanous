@@ -19,7 +19,7 @@ function seeded(seed: number): () => number {
 
 test('the scene list is literal', () => {
   expect(simWorldScenarios.map(s => s.id)).toEqual(['TRIG-ABSENT-LOOP-VOICE', 'TRIG-ABSENT-LANDING', 'TRIG-MISMATCH-SEAT-COUNT', 'TRIG-MISMATCH-SUPPLY',
-    'TRIG-NOFIRE-FLAP-COOLDOWN', 'TRIG-NOFIRE-EQUAL', 'TRIG-SHIPPED-OP-SILENCE', 'TRIG-SHIPPED-MIRROR-FRESH']);
+    'TRIG-NOFIRE-FLAP-COOLDOWN', 'TRIG-NOFIRE-EQUAL', 'TRIG-SHIPPED-OP-SILENCE', 'TRIG-SHIPPED-MIRROR-FRESH', 'LOOP-ABSENT-WINDOW-EQ-PERIOD']);
 });
 
 for (const scene of simWorldScenarios) {

@@ -1,0 +1,5 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - id: CHAIN-CUT-MAIL-QUEUE-KIND-R2-2
+    module: src/ux-sim/sim-world/loop-agent/mail-queue-consumer-boundaries.ts

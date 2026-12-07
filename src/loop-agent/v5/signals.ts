@@ -19,7 +19,8 @@ export interface ElanSignal {
   /** No owner resolved — kept for the next resolver run (lost 0). */
   readonly held: boolean;
   /** Where it went: the board file or the log. */
-  readonly to: 'board' | 'log';
+  readonly to: 'board' | 'log' | 'nexus';
+  readonly source?: string;
 }
 
 export interface ElanSignalPort {
@@ -27,7 +28,7 @@ export interface ElanSignalPort {
   readonly sent: readonly ElanSignal[];
 }
 
-export function createSignalPort(input: { world: ElanWorld; elan: string; template: string; now: () => Date; log: (event: string, data: Record<string, unknown>) => void }): ElanSignalPort {
+export function createSignalPort(input: { world: ElanWorld; elan: string; template: string; now: () => Date; remote?: (signal: ElanSignal) => void; log: (event: string, data: Record<string, unknown>) => void }): ElanSignalPort {
   const sent: ElanSignal[] = [];
   return {
     sent,
@@ -38,8 +39,9 @@ export function createSignalPort(input: { world: ElanWorld; elan: string; templa
         if (r) { owner = r.owner; subscribers = r.subscribers; }
       } catch { /* resolver failure = held */ }
       const line: ElanSignal = { seq: sent.length + 1, at: input.now().toISOString(), kind, elan: input.elan, template: input.template, body,
-        owner, subscribers, held: owner === null, to: input.world.signalBoard ? 'board' : 'log' };
-      if (input.world.signalBoard) {
+        owner, subscribers, held: owner === null, to: input.remote ? 'nexus' : input.world.signalBoard ? 'board' : 'log' };
+      if (input.remote) input.remote(line);
+      else if (input.world.signalBoard) {
         try {
           mkdirSync(dirname(input.world.signalBoard), { recursive: true });
           appendFileSync(input.world.signalBoard, `${JSON.stringify(line)}\n`);

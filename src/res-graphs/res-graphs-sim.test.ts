@@ -222,6 +222,26 @@ describe('burst lease', () => {
     }
   });
 
+  test.each([
+    { stderr: '⛔ aws3: 표에 없음(cloud-vm.sh map)', outcome: 'ok', state: 'stopped', kind: 'lease-stop-host-gone' },
+    { stderr: 'cloud-vm.sh: invalid stop arguments', outcome: 'fail', state: 'draining', kind: 'lease-stop-failed' },
+  ])('exit 2: $stderr → $state', ({ stderr, outcome, state: expectedState, kind }) => {
+    requestLease(root(), { host: 'aws3', ttlMin: 60, reason: 'sim', requester: 'OP' }, clock);
+    expect(walk('res-burst-lease', 'start', 'route', LEASE_EDGES, LEASE_RECIPE).at(-1)).toBe('done');
+    markRequesterDone(root(), 'aws3', clock);
+    const input = ctx('res-burst-lease', 'stop');
+    const d = deps();
+    const actuate = d.actuate!;
+    d.actuate = (step, host, lease) => step === 'stop' ? { status: 2, stdout: '', stderr } : actuate(step, host, lease);
+    expect(runNode(LEASE_RECIPE.route, input, d).outcome).toBe('drain');
+    expect(runNode(LEASE_RECIPE.drain, input, d).outcome).toBe('stop');
+    expect(runNode(LEASE_RECIPE.stop, input, d).outcome).toBe(outcome);
+    expect(loadLeases(root())[0]?.state).toBe(expectedState);
+    expect(readFileSync(join(root(), 'receipts.jsonl'), 'utf8')).toContain(`"kind":"${kind}"`);
+    expect(existsSync(permitPath(root(), 'aws3'))).toBe(false);
+    if (expectedState === 'stopped') expect(dueLeases(root(), clock)).toEqual([]);
+  });
+
   test('a leased host is never picked by the ready pool', () => {
     requestLease(root(), { host: 'aws1', ttlMin: 60, reason: 'sim', requester: 'OP' }, clock);
     expect(staleHosts(root(), ['aws1', 'aws2'], 7, clock).map(s => s.host)).toEqual(['aws2']);

@@ -3,6 +3,7 @@ version: 1
 entry_node: decision
 terminal_nodes: [done, rework, needs-human, failed]
 unit:
+  shape_points: { recipe: [decision] }
   inputs: [ask, context, prior]
   outputs: [result, evidence]
   exits: [done, rework, needs-human, failed]

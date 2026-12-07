@@ -12,6 +12,7 @@ import { loadGrantPolicy, parseUsd, usd, type GrantPolicy } from './policy.js';
 import { runpodAdapter } from './providers.js';
 import { qrPng, qrText } from './qr.js';
 import { makeGrantRelay } from './relay.js';
+import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
 import { GrantStore } from './store.js';
 
 export const grantDbPath = (root = effectiveInstanceRoot()) => join(root, 'compute-grant', 'grants.db');
@@ -32,6 +33,8 @@ async function secretPresent(id: string): Promise<boolean> {
 
 export function registerGrantCommands(program: Command): void {
   const g = program.command('grant').description('Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT');
+
+  registerRunpodGpuCommands(g);
 
   g.command('create')
     .description('Create a grant from a key you stored with `eln secret set` (the key never leaves this machine)')

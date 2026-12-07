@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN": {
-      "expect": "red",
-      "reason": "The HQ batch currently returns a placement plan without dispatching the child or claiming its cell.",
-      "redReason": "placed batch does not claim and spawn a child on the selected host"
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The production SSH adapter forwards a placed capsule and its stop to the selected worker and returns completion before release."
     }
   }
 }

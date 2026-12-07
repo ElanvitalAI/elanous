@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HOT-FILE-SPLIT-RUNNER-6A0F28": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic overlap events produce a seven-day runner split receipt from 137.61 to 34.44."
+    }
+  }
+}

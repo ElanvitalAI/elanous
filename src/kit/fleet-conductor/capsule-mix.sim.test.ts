@@ -125,7 +125,7 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
         readBatch: () => reply,
         pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prView: () => null, prReady: () => true, mail: () => false,
       };
-      const d: ConductorDeps = { now: NOW, dir: root, runId: 'sim', policy: { ...policy, placement: { ...policy.placement, batchGoalsMax: 1 } }, ports };
+      const d: ConductorDeps = { now: NOW, dir: root, runId: 'sim', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
       expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } }, { host: 'hand-b', env: { ELANOUS_CODEX_ACCOUNT: 'third' } }]);
       const batches = Object.values(readLedger(d).batches);

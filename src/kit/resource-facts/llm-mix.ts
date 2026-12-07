@@ -27,7 +27,9 @@ export const MIX_USES = ['hand-hard', 'hand-medium', 'hand-easy', 'loop-voice-su
 export type MixUse = typeof MIX_USES[number];
 
 export interface DatedFactor { readonly fromMs: number | null; readonly untilMs: number; readonly payers: Readonly<Record<string, number>>; readonly why: string }
-export interface PacingRules { readonly spillTo: readonly string[]; readonly target: number; readonly warmAbove: number; readonly hotAbove: number; readonly coldBelow: number; readonly coldWindowHours: number; readonly minElapsedPercent: number; readonly windowHours: Readonly<Record<string, number>> }
+export interface PacingRules { readonly spillTo: readonly string[];
+  /** LLM-HYDROGEN-SUB-FIRST (대표 12-07): a spill payer's member gets weight only when every subscription member of the row is at 0. */
+  readonly prepaidLast?: boolean; readonly target: number; readonly warmAbove: number; readonly hotAbove: number; readonly coldBelow: number; readonly coldWindowHours: number; readonly minElapsedPercent: number; readonly windowHours: Readonly<Record<string, number>> }
 export interface MixPolicy {
   readonly pacing: PacingRules;
   readonly adjust: Readonly<Record<PaceState, number>>;
@@ -61,7 +63,8 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
     if (h === null || h <= 0) errors.push(`${file} pacing.window_hours.${k}: hours > 0`); else windowHours[k] = h;
   }
   const spillTo = Array.isArray(p.spill_to) ? p.spill_to.filter((x): x is string => typeof x === 'string') : typeof p.spill_to === 'string' ? [p.spill_to] : [...DEFAULT_RULES.spillTo];
-  const pacing: PacingRules = { spillTo, target: rule('target', 1, 0.01), warmAbove: rule('warm_above', DEFAULT_RULES.warmAbove), hotAbove: rule('hot_above', DEFAULT_RULES.hotAbove), coldBelow: rule('cold_below', 0.7), coldWindowHours: rule('cold_window_hours', 48), minElapsedPercent: rule('min_elapsed_percent', 5), windowHours };
+  if (p.prepaid_last !== undefined && typeof p.prepaid_last !== 'boolean') errors.push(`${file} pacing.prepaid_last: true | false`);
+  const pacing: PacingRules = { spillTo, prepaidLast: p.prepaid_last === true, target: rule('target', 1, 0.01), warmAbove: rule('warm_above', DEFAULT_RULES.warmAbove), hotAbove: rule('hot_above', DEFAULT_RULES.hotAbove), coldBelow: rule('cold_below', 0.7), coldWindowHours: rule('cold_window_hours', 48), minElapsedPercent: rule('min_elapsed_percent', 5), windowHours };
   if (!(pacing.coldBelow < pacing.warmAbove && pacing.warmAbove <= pacing.hotAbove)) errors.push(`${file} pacing: cold_below (${pacing.coldBelow}) < warm_above (${pacing.warmAbove}) ≤ hot_above (${pacing.hotAbove}) must hold`);
   const adjust: Record<PaceState, number> = { ...DEFAULT_ADJUST };
   if (isObj(raw.adjust)) for (const [k, v] of Object.entries(raw.adjust)) {
@@ -232,16 +235,31 @@ export function payerPace(rows: readonly PaceRow[], payer: string): number | nul
 export function effectiveMix(base: Readonly<Record<string, number>>, policy: MixPolicy, factors: Readonly<Record<string, number>>): Record<string, number> {
   const fOf = (m: string) => factors[policy.payers[m] ?? m] ?? 1;
   const spill = new Set(policy.pacing.spillTo);
+  const isSpill = (m: string) => spill.has(policy.payers[m] ?? m);
+  const keys = Object.keys(base);
   const w: Record<string, number> = {};
   let removed = 0;
   for (const [m, b] of Object.entries(base)) { const f = fOf(m); w[m] = b * f; if (f < 1) removed += b * (1 - f); }
-  const recv = (pick: (m: string) => boolean): string[] => Object.keys(base).filter(m => pick(m) && w[m]! > 0);
-  const free = recv(m => fOf(m) >= 1 && !spill.has(policy.payers[m] ?? m));
-  const to = free.length ? free : recv(m => spill.has(policy.payers[m] ?? m));
-  const toSum = to.reduce((a, m) => a + w[m]!, 0);
-  if (removed > 0 && toSum > 0) for (const m of to) w[m]! += removed * (w[m]! / toSum);
+  // LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:0x~13:2x «구독 먼저 → 구독이 pace 상 막힌 몫만 OpenRouter»): with pacing.prepaid_last a spill
+  // member's OWN base share moves to the subscription members still above 0 — OpenRouter then carries only the share the pace took
+  // away (below) or the whole row once every subscription member is at 0 (the «OpenRouter stage», split by the spill base weights).
+  const prepaidLast = policy.pacing.prepaidLast === true && keys.some(m => !isSpill(m) && w[m]! > 0);
+  if (prepaidLast) {
+    const subs = keys.filter(m => !isSpill(m) && w[m]! > 0);
+    const subSum = subs.reduce((a, m) => a + w[m]!, 0);
+    const moved = keys.filter(isSpill).reduce((a, m) => a + w[m]!, 0);
+    for (const m of keys) if (isSpill(m)) w[m] = 0;
+    if (moved > 0 && subSum > 0) for (const m of subs) w[m]! += moved * (w[m]! / subSum);
+  }
+  const free = keys.filter(m => fOf(m) >= 1 && !isSpill(m) && w[m]! > 0);
+  // the spill receivers: by current weight, or (prepaid_last emptied them) by their base weight while their payer is not at 0
+  const spillTo = keys.filter(m => isSpill(m) && (prepaidLast ? fOf(m) > 0 && base[m]! > 0 : w[m]! > 0));
+  const to = free.length ? free : spillTo;
+  const share = (m: string) => (free.length || !prepaidLast ? w[m]! : base[m]! * fOf(m));
+  const toSum = to.reduce((a, m) => a + share(m), 0);
+  if (removed > 0 && toSum > 0) { const sh = Object.fromEntries(to.map(m => [m, share(m)])); for (const m of to) w[m]! += removed * (sh[m]! / toSum); }
   const sum = Object.values(w).reduce((a, x) => a + x, 0);
-  return Object.fromEntries(Object.keys(base).map(m => [m, sum > 0 ? r1((w[m]! / sum) * 100) : 0]));
+  return Object.fromEntries(keys.map(m => [m, sum > 0 ? r1((w[m]! / sum) * 100) : 0]));
 }
 
 /** FNV-1a ⊕ the murmur3 finaliser (sequential seeds like CELL-1, CELL-2 spread evenly) → [0, 1). */

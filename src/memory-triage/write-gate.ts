@@ -465,7 +465,7 @@ const DAILY_LEDGER_FILE = '.triage-daily.json';
 export function fileDailyLedger(root: string): MemoryDailyLedger {
   const { existsSync, readFileSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
   const { join } = require('node:path') as typeof import('node:path');
-  const { writeFileDurable } = require('../memory.js') as typeof import('../memory.js');
+  const { writeFileDurable } = require('../seat-memory/memory-files.js') as typeof import('../seat-memory/memory-files.js');
   const path = join(root, DAILY_LEDGER_FILE);
   const read = (): Record<string, Record<string, number>> => {
     if (!existsSync(path)) return {};

@@ -41,7 +41,7 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
   const graphSlice = { ...productionGraph, entry_node: 'gate' };
   writeFileSync(graphPath, stringifyYaml(graphSlice));
   writeFileSync(join(graphDir, 'recipes.yaml'), await Bun.file(join(import.meta.dir, '../../graphs/release/recipes.yaml')).text());
-  for (const file of ['plugin.json', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
+  for (const file of ['plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
     writeFileSync(join(graphDir, file), await Bun.file(join(import.meta.dir, `../../graphs/release/${file}`)).text());
 
   const runId = 'postland-recovery-hitl';

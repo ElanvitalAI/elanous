@@ -61,11 +61,12 @@ export interface AsideTaskCollectResult {
   readonly summary: string;
   readonly issues?: readonly string[];
   readonly evidence?: readonly string[];
-  readonly artifacts?: readonly WorkerArtifact[];
+  readonly artifacts?: readonly (Pick<WorkerArtifact, 'path'> & Partial<Pick<WorkerArtifact, 'sha256'>>)[];
 }
 
 export interface AsideBrowserTaskRunner {
   spawn(input: AsideTaskSpawnInput): Promise<{ readonly taskRef?: string } | void>;
+  registered?(workerId: string): void;
   observe(workerId: string): Promise<AsideTaskObservation>;
   send(workerId: string, command: string): Promise<{ readonly ok: boolean; readonly output?: string }>;
   steer(workerId: string, directive: string): Promise<void>;
@@ -203,6 +204,7 @@ export function createBrowserWorkerAdapter(opts: BrowserWorkerAdapterOpts): Brow
         }
       }
 
+      runner.registered?.(input.id);
       return row;
     },
 

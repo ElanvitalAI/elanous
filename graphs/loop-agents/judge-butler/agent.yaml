@@ -8,6 +8,7 @@
 # tick` (node kind judge-butler.tick · src/loop-agent/v3/kind-runners.ts · `eln loop butler tick` is its alias) · `eln loop agent
 # list|status` read the KPIs below from last-tick.json (kpis[].from) · the trigger owner is the L0 (JUD) so its loop shows in JUD's space.
 apiVersion: elanous/loop-agent@3
+authority: super
 manifest:
   name: judge-butler
   version: 1.0.0
@@ -72,6 +73,12 @@ policies:
   # past this nothing is read: a never-read PR waits a tick (read first next pass) — the pass always ends (Terra #43107 must-fix)
   collect_hard_budget_sec: 600
   collect_carry_max_min: 180
+  # JUDGE-TICK-COMPLETE (12-07): the whole tick (process start → report) ends inside the trigger's sub-thread cap (1800 s ·
+  # graphs/triggers/recipes.yaml judge-butler-tick). 12-06 07:40Z → 12-07 03:00Z: 19 ticks in a row were killed mid sign pass
+  # (collect ~6 min + ~2 min per sign under HQ load 75–90) → no last-tick, no state, no beat for 15 h. Past (wall − tail) no new
+  # sign starts (the rest runs first next tick · state.signCarry); voice turns get the room left (≈ brain_timeout_sec each).
+  tick_wall_budget_sec: 1440
+  tick_tail_reserve_sec: 300
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
@@ -234,7 +241,7 @@ actions:                            # for one HOLD-narrowing proposal (security-
   - { id: request-review, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: return-rework, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: dispose, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
-authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
+execution_authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
   executes: [sign-green, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
   undo: { sign-green: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
           hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }

@@ -26,6 +26,13 @@ pacing:
   # Where a slowed payer's share goes when no other subscription member is free (factor ≥ 1): the prepaid payer (OpenRouter ·
   # its own daily budget / floor in accounts.yaml still apply) — over-demand spills to prepaid instead of burning every window early.
   spill_to: [openrouter]
+  # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:0x «왜 openrouter 로 hydrogen 을 부르나 · agy 가 먼저» ⊕ 13:1x «glm 구독 먼저 그다음 openrouter
+  # glm» ⊕ 13:2x «hydrogen 도 섞어서 · openrouter 로 luna, hydrogen, glm, glm flash»): a spill payer's member (OpenRouter) gets weight
+  # only when every subscription member of the row is at 0 (window at cap · phase 0) — then the row's OpenRouter members share the
+  # draw among themselves by their base weights (the «OpenRouter stage»). While any subscription can think, an OpenRouter member is
+  # weight 0 → last in every reader's order (hands · loop voices · capsules · hand-spawn). One rule for every model with a
+  # subscription and a credit route (Hydrogen: agy ⇢ or-hydrogen · GLM: zai ⇢ or-glm · luna: codex ⇢ or-luna).
+  prepaid_last: true
   min_elapsed_percent: 5   # the first 5 % of a window is judged as if 5 % had passed (no divide-by-almost-zero spike)
   # Window length per payer (`<provider>` or `<provider>:<account>` — the account key wins). The window END comes from the usage
   # snapshot (resetsAt · resetsIn); its start = end − this length.
@@ -34,6 +41,7 @@ pacing:
     grok: 168
     zai:plan-week: 168
     zai:plan-5h: 5
+    agy: 168                # LLM-HYDROGEN-SUB-FIRST — the agy week (Gemini Models · resets in the usage snapshot) gets a pace
     claude: 168
 
 # Declared factor per pace state (the payer's weight is multiplied by it).
@@ -71,6 +79,7 @@ payers:
   or-glm-flash: openrouter
   or-hydrogen: openrouter
   luna-openrouter: openrouter
+  luna-default: openai-codex
   glm-openrouter: openrouter
   gemini-openrouter: openrouter
   hand-tab: mixed          # an eln hand tab runs whatever model its directive names — factor 1
@@ -105,25 +114,32 @@ dated:
 # them here (payers: claude-hand · agy-hand · codex-hand). Review and authoring keep their own tables (roles.yaml review mix is PR-sticky · uses.yaml author pays credits) — not mixed here.
 mix:
   hand-hard:
-    subscription:    { terra: 35, luna: 15, glm: 25, grok: 15, or-hydrogen: 10 }   # 대표 12-02 17:1x codex terra + luna
-    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-hydrogen: 5 }
+    # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:2x): the or-* members are the OpenRouter stage only (pacing.prepaid_last) — their base
+    # weights split that stage: GLM-led, Hydrogen kept for hard cells (strongest OR model) · luna small. Hard OR stage = or-glm 50 :
+    # or-hydrogen 30 : or-luna 20.
+    subscription:    { terra: 35, luna: 15, glm: 25, grok: 15, or-glm: 5, or-hydrogen: 3, or-luna: 2 }   # 대표 12-02 17:1x codex terra + luna
+    no-subscription: { glm: 55, grok: 35, or-glm: 5, or-hydrogen: 3, or-luna: 2 }
   hand-medium:
     # 대표 12-02 17:2x «중간 난이도는 glm 으로도 섞게»: codex terra 40 · GLM 정액 40 (glm 25 + glm-flash 15) · luna 10 · grok 10.
     # agy's share of medium cells is the DSP worker kind (dispatch.yaml mix medium agy-hand) — a hand model row names models only.
-    subscription:    { terra: 40, glm: 25, glm-flash: 15, luna: 10, grok: 10 }
-    no-subscription: { glm: 40, glm-flash: 35, grok: 20, or-glm: 5 }
+    # OpenRouter stage (prepaid_last) = or-glm 40 : or-glm-flash 30 : or-luna 20 : or-hydrogen 10.
+    subscription:    { terra: 36, glm: 23, glm-flash: 14, luna: 9, grok: 8, or-glm: 4, or-glm-flash: 3, or-luna: 2, or-hydrogen: 1 }
+    no-subscription: { glm: 40, glm-flash: 35, grok: 15, or-glm: 4, or-glm-flash: 3, or-luna: 2, or-hydrogen: 1 }
   hand-easy:
-    subscription:    { luna: 40, glm-flash: 40, grok: 20 }                  # 대표 12-02 17:1x «난이도 낮은 건 luna»
-    no-subscription: { glm-flash: 50, or-luna: 25, glm: 15, grok: 10 }   # luna on OpenRouter while codex is out
+    # OpenRouter stage (prepaid_last) = or-glm-flash 50 : or-luna 30 : or-glm 20 (no Hydrogen on easy cells).
+    subscription:    { luna: 36, glm-flash: 36, grok: 18, or-glm-flash: 5, or-luna: 3, or-glm: 2 }   # 대표 12-02 17:1x «난이도 낮은 건 luna»
+    no-subscription: { glm-flash: 50, glm: 20, grok: 20, or-glm-flash: 5, or-luna: 3, or-glm: 2 }
+  # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x): loop voices on subscriptions first — agy (gemini-acp) joins every grade · base starts on
+  # codex luna (subscription_only) · OpenRouter stage (prepaid_last) = glm-openrouter 60 : luna-openrouter 40.
   loop-voice-super:
-    subscription:    { grok: 40, glm-plan: 40, luna-openrouter: 20 }
-    no-subscription: { grok: 40, glm-plan: 40, luna-openrouter: 20 }
+    subscription:    { grok: 35, glm-plan: 30, gemini-acp: 25, glm-openrouter: 6, luna-openrouter: 4 }
+    no-subscription: { grok: 35, glm-plan: 30, gemini-acp: 25, glm-openrouter: 6, luna-openrouter: 4 }
   loop-voice-high:
-    subscription:    { glm-plan: 50, grok: 35, luna-openrouter: 15 }
-    no-subscription: { glm-plan: 50, grok: 35, luna-openrouter: 15 }
+    subscription:    { glm-plan: 40, grok: 25, gemini-acp: 25, glm-openrouter: 6, luna-openrouter: 4 }
+    no-subscription: { glm-plan: 40, grok: 25, gemini-acp: 25, glm-openrouter: 6, luna-openrouter: 4 }
   loop-voice-base:
-    subscription:    { luna-openrouter: 60, glm-plan: 40 }
-    no-subscription: { luna-openrouter: 60, glm-plan: 40 }
+    subscription:    { luna-default: 40, glm-plan: 35, gemini-acp: 15, glm-openrouter: 6, luna-openrouter: 4 }
+    no-subscription: { luna-default: 40, glm-plan: 35, gemini-acp: 15, glm-openrouter: 6, luna-openrouter: 4 }
 
 # HQ-ACP-RELAY (대표 12-06 13:0x·13:1x «HQ 경유 ACP 가 스팟을 넓히는 핵심 · claude·codex·agy·grok 모두») — a spot capsule thinks with a
 # session HQ holds under its own login; its tools run on the spot host. 🔗 내부 문서 `WORKER-UNIFY` §20 · one reader:
@@ -145,6 +161,15 @@ hq_relay:
   listen_port: 7841
   max_request_mb: 8                # the whole conversation travels with each relayed turn
   fallback_provider: openrouter
+  # BRAIN-DOOR (대표 12-06 15:1x «원격이든 본부든 LLM 크레덴셜 문제가 한 번에»): per body kind, its brain is the relay — off · remote (a
+  # body on a host that is not HQ) · all (HQ too: it reaches the relay at its own tailnet address). Readers: src/llm/brain-relay/
+  # policy.ts relayBrainFor ⊕ each body's launcher (WORKER-UNIFY §20-7). A body whose relay is not serving keeps its own brain.
+  bodies:
+    spot-capsule: remote           # fleet capsules on preemptible (spot) hosts
+    fleet-capsule: remote          # permanent remote hosts can use an existing relay lease without a local login; HQ retains its payer mix
+    self-implement: remote         # the harness child-implement on a remote host
+    child-harness: remote          # a detached child harness run on a remote host
+    hand-mission: remote           # an eln mission on a remote hand tab
 
 # HETERO-BODY-PROBE-WHY · body fallback (대표 12-06 13:2x «워커 통합 + 연합 하니스는 codex 구독을 먼저 쓰면 안정적»). Read by
 # src/graph-runner/body-handler.ts (handler:body): when the asked body cannot run (probe_reasons in graphs/contracts/hetero-body.yaml),
@@ -152,4 +177,4 @@ hq_relay:
 # weigh 0 (still tried, by fit). Not a mixed use (no draw · no phase columns) — only this row is read; the mix rules above are untouched.
 body_fallback:
   weights: { codex: 50, claude-acp: 20, claude: 15, agy: 15 }
-  payers: { codex: openai-codex, claude-acp: claude, claude: claude, agy: agy }
+  payers: { codex: openai-codex, claude-acp: claude, claude: claude, agy: agy, grok: grok }

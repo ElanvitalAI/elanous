@@ -93,12 +93,16 @@ export function registerPulseCommands(program: Command): void {
       const tc = await import('./throughput-controller.js');
       const live = await import('./throughput-controller-live.js');
       const roots = { stateRoot: await stateRoot(), seatState: seatState() };
-      if (!o.snapshot && !o.saveSnapshot && !o.json) { console.log((await live.runThroughputLive(roots, new Date(), o.execute ? 'live' : 'manual')).block); return; }
+      if (!o.snapshot && !o.saveSnapshot && !o.json) {
+        const { block } = await live.runThroughputLive(roots, new Date(), o.execute ? 'live' : 'manual');
+        console.log(block.slice(block.indexOf('\n') + 1));
+        return;
+      }
       const snap = o.snapshot ? JSON.parse(readFileSync(o.snapshot, 'utf8')) as import('./throughput-controller.js').ThroughputSnapshot : await live.liveThroughputSnapshot(roots, new Date());
       if (o.saveSnapshot) writeFileSync(o.saveSnapshot, `${JSON.stringify(snap, null, 2)}\n`);
       const verdict = tc.decideThroughput(snap);
       const did = await tc.executeThroughput(verdict, o.execute && !o.snapshot ? live.liveThroughputActuators(roots) : null, o.execute && !o.snapshot ? 'live' : 'manual');
-      console.log(o.json ? JSON.stringify({ verdict, did }) : tc.renderThroughputBlock(verdict, did));
+      console.log(o.json ? JSON.stringify({ verdict, did }) : tc.renderThroughputBlock(verdict, did).split('\n').slice(1).join('\n'));
     });
   // THROUGHPUT-FAST-MODE (대표 12-01 «사용자가 FAST 확장을 원하면 더 공격적으로»): a time-boxed window for the stage slot allocator.
   pulse.command('fast').description('FAST window — lane room at the overload line · queue jump · no shrink unless a loss surge · ends by itself (graphs/policies/throughput-targets.yaml fast)')

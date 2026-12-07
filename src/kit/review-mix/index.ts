@@ -356,19 +356,20 @@ export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: Mix
 
 const LEVEL_RANK: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
-export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals; defaultHome?: string;
+export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals | null; defaultHome?: string;
   /** JUD-KINGDOM-LOOP-TAKEOVER: the author's model families (authorFamilies) — a reviewer of the same family is out (independence) ·
    *  undefined = not asked (callers that review their own PR on purpose) · [] = asked, unknown author (the mix as is). */
   authorFamilies?: readonly string[] }): ReviewDecision {
   const { pr, policy, signals } = input;
   const { reviewer: primary, slot, total } = mixSlot(pr, policy.mix);
+  // Placement passes null and resolves supply per execution host through the brain door.
   // Why each reviewer cannot run now (its own signal) — independent of its weight.
   const why: Partial<Record<Reviewer, string>> = {};
-  if (signals.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) why.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
-  if (!signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
-  if (signals.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
-  if (!signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
-  for (const r of REVIEWERS) if (!why[r] && signals.failing?.[r]) why[r] = signals.failing[r];
+  if (signals?.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) why.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
+  if (signals && !signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
+  if (signals?.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
+  if (signals && !signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
+  for (const r of REVIEWERS) if (!why[r] && signals?.failing?.[r]) why[r] = signals.failing[r];
   // Independence (review-mix.yaml `independence`): the author's own model family never judges its PR — counts as blocked.
   const ind = policy.independence;
   if (ind && input.authorFamilies?.length) for (const r of REVIEWERS) {
@@ -391,12 +392,12 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
     else if (policy.mix[r] <= 0) blocked[r] = 'weight 0';
   }
   const reviewer = order[0] ?? null;
-  const claudeAccount = signals.claude.account;
-  const env: Record<string, string> = order.includes('claude-acp') && signals.claude.home && signals.claude.home !== input.defaultHome ? { CLAUDE_CONFIG_DIR: signals.claude.home } : {};
+  const claudeAccount = signals?.claude.account ?? null;
+  const env: Record<string, string> = order.includes('claude-acp') && signals?.claude.home && signals.claude.home !== input.defaultHome ? { CLAUDE_CONFIG_DIR: signals.claude.home } : {};
   const base = { pr, primary, reviewer, slot, total, claudeAccount, ...(input.authorFamilies !== undefined ? { authorFamilies: [...input.authorFamilies] } : {}) };
   const fingerprint = reviewerFingerprint(base, policy);
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
-  const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount}${signals.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
+  const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount}${signals?.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
   return { ...base, order, fallback, blocked, env, fingerprint, line };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-EXT-ACCOUNT-4": {
+      "expect": "green",
+      "reason": "Signed-in browser_act targets the shared tab, requires a fresh phone approval per step, revokes approvals at Stop, and keeps field values out of relay frames.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

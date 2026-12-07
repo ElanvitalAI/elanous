@@ -45,5 +45,24 @@
   "traffic-prep": {
     "recipe": "cmd:traffic-prep",
     "command": "bun scripts/release-loop/traffic-prep-node.ts"
+  },
+  "desktop-feed-publish:plan": {
+    "recipe": "cmd:desktop-feed-plan",
+    "command": "bun \"$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts\""
+  },
+  "desktop-feed-publish:desktop-feed-approval": {
+    "recipe": "approval:desktop-feed-approval"
+  },
+  "desktop-feed-publish:upload": {
+    "recipe": "cmd:desktop-feed-upload",
+    "command": "bun \"$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts\""
+  },
+  "desktop-feed-publish:verify-cdn": {
+    "recipe": "cmd:desktop-feed-verify",
+    "command": "bun \"$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts\""
+  },
+  "desktop-feed-publish:autopsy": {
+    "recipe": "cmd:desktop-feed-autopsy",
+    "command": "bun \"$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts\""
   }
 }

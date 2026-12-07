@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('role-model.transition', receipts);
     const expected = {
       transition: ['no-subscription', 'subscription', true], notices: ['no-subscription->subscription'],
-      coordinator: [['or-hydrogen'], ['terra']],
+      coordinator: [['gemini-acp'], ['terra']],   // LLM-HYDROGEN-SUB-FIRST: agy Hydrogen before OpenRouter
       hand: [['glm', 'glm-flash'], ['agy', 'terra']],
       review: [{ 'claude-acp': 50, 'gemini-acp': 50 }, { terra: 50, 'claude-acp': 50 }],
     };

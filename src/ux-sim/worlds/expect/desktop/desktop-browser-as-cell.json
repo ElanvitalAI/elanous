@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-AS-CELL": {
+      "expect": "green",
+      "reason": "With the page drawing cells the app view keeps the whole window (right panel closed), an empty browser is not reopened on restore, the browser opens as a cell (dual focus at 2560 beside the asking cell, the focus slot at 1440) with the native view on the cell's box, the driving agent's cell pins left and the focus returns after, pop-out takes the cell out and docking brings it back, closing the cell closes the browser, Files is a cell the same way, and a page without hello keeps the old right panel.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

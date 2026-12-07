@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUTOPSY-PR-STALE-24H": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The autopsy graph classifies three stale PR closures, opens one repair cell with all three references, and preserves it on replay."
+    }
+  }
+}

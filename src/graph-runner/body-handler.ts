@@ -22,6 +22,7 @@ import {
   doorFor, fallbackEnvelopes, handoffPaths, loadHeteroBodyContract, parseHandoffReference, probeReasonOf, type HandoffReference, verifyHandoffManifest, writeHandoffManifest, type HeteroBodyContract, type HeteroDoor,
 } from '../kit/hetero-body/contract.js';
 import { parseArtifactEnvelope } from '../kit/elan-organ/artifact.js';
+import { resolveUnitInputBinding } from './runner/subgraph.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
 
 /** One body row of graphs/policies/copilot-goal.yaml bodies (the one body list). */
@@ -49,6 +50,7 @@ export interface BodyDoorRequest {
   readonly runId: string;
   readonly node: string;
   readonly signal?: AbortSignal;
+  readonly focusedTest?: string;
 }
 export interface BodyDoorResult {
   /** unavailable / rate-limit → the next body by fit · error / timeout → the node fails. */
@@ -136,15 +138,48 @@ const onPath = (bin: string): boolean => (process.env.PATH ?? '').split(delimite
  *  대표 12-06 13:2x «codex 구독을 먼저 쓰면 안정적»), then the best copilot fit for `kind` (list order breaks ties). No weights = fit only. */
 export function nextBodies(policy: BodyHandlerPolicy, c: HeteroBodyContract, kind: string, first: string, weights: Readonly<Record<string, number>> | null = null): string[] {
   const rest = Object.keys(policy.bodies).filter((b) => b !== first && c.doors[b] !== undefined);
-  const w = (b: string) => weights?.[b] ?? 0;
-  return [first, ...rest.sort((a, b) => (w(b) - w(a)) || ((policy.bodies[b]!.fit[kind] ?? 0) - (policy.bodies[a]!.fit[kind] ?? 0)))];
+  return [first, ...rankBodyRows(policy, kind, rest, weights)];
+}
+
+export function bodyFitScore(policy: BodyHandlerPolicy, kind: string, body: string, pace = 1): number {
+  return (policy.bodies[body]?.fit[kind] ?? 0) * pace;
+}
+
+export function rankBodyRows(
+  policy: BodyHandlerPolicy, kind: string, bodies: readonly string[],
+  weights: Readonly<Record<string, number>> | null, pace?: Readonly<Record<string, number>>,
+): string[] {
+  const weight = (body: string) => weights?.[body] ?? 0;
+  const fit = (body: string) => bodyFitScore(policy, kind, body, pace?.[body]);
+  return [...bodies].sort((a, b) => {
+    const fallback = weight(b) - weight(a);
+    const suitability = fit(b) - fit(a);
+    return pace ? suitability || fallback : fallback || suitability;
+  });
+}
+
+/** The payer aliases in the same fallback row that supplies the weights. */
+export function bodyFallbackPayers(raw: unknown): Record<string, string> {
+  const row = obj(raw) && obj(raw.body_fallback) ? raw.body_fallback : null;
+  return row && obj(row.payers)
+    ? Object.fromEntries(Object.entries(row.payers).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    : {};
+}
+
+function readBodyMix(): unknown {
+  const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+  return parseYaml(readFileSync(mix.llmMixPath(), 'utf8'));
+}
+
+export function loadBodyFallbackPayers(): Record<string, string> {
+  return bodyFallbackPayers(readBodyMix());
 }
 
 /** mix.yaml body_fallback (weight per body ⊕ its payer) × the payer's live pace factor (at_cap 0 · hot ½ …) — null = no row (fit only). */
 export function parseBodyFallback(raw: unknown, factors: Readonly<Record<string, number>>): Record<string, number> | null {
   const row = obj(raw) && obj(raw.body_fallback) ? raw.body_fallback : null;
   if (!row || !obj(row.weights)) return null;
-  const payers = obj(row.payers) ? row.payers : {};
+  const payers = bodyFallbackPayers(raw);
   const out: Record<string, number> = {};
   for (const [b, v] of Object.entries(row.weights)) {
     if (typeof v !== 'number' || v < 0) continue;
@@ -157,9 +192,7 @@ export function parseBodyFallback(raw: unknown, factors: Readonly<Record<string,
 /** The shipped mix.yaml body_fallback row × the given payer factors ({} = base weights) — null = no row / unreadable (fit order). */
 export function mixBodyFallback(factors: Readonly<Record<string, number>>): Record<string, number> | null {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
-    return parseBodyFallback(parseYaml(readFileSync(mix.llmMixPath(), 'utf8')), factors);
+    return parseBodyFallback(readBodyMix(), factors);
   } catch { return null; } // never a block
 }
 
@@ -228,8 +261,26 @@ export function tryReason(text: string, c?: HeteroBodyContract): string {
 export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler {
   return async (ctx): Promise<InProcessHandlerResult> => {
     const c = (deps.contract ?? loadHeteroBodyContract)();
-    const input = bodyNodeInput(ctx);
+    const node = obj(ctx.nodeInput) ? ctx.nodeInput : {};
+    const verdict = node.verdict === true;
+    const focusedTest = node.focused_test === true;
+    const handoffFrom = str(node.handoff_from);
+    const handoff = handoffFrom ? resolveUnitInputBinding(handoffFrom, ctx.outputs) : undefined;
+    if (handoffFrom && !str(handoff)) {
+      return { ok: false, outcome: 'failed', error: 'Required upstream handoff is missing', evidence: { handler: 'body' } };
+    }
+    const input = bodyNodeInput({ input: ctx.input, nodeInput: { ...node, ...(handoffFrom ? { handoff_in: handoff } : {}) } });
     if ('refused' in input) return { ok: false, outcome: 'failed', error: input.refused, evidence: { handler: 'body' } };
+    const runContext = obj(ctx.input) && obj(ctx.input.context) ? ctx.input.context : {};
+    const testPath = focusedTest ? str(runContext.focused_test) : null;
+    if (focusedTest && (!testPath || !/^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.test\.[cm]?[jt]sx?$/.test(testPath))) {
+      return { ok: false, outcome: 'failed', error: 'Provide a relative focused test path in context.focused_test', evidence: { handler: 'body' } };
+    }
+    const goal = focusedTest
+      ? `Run bun test ./${testPath} against the implementation in the verified handoff. Reply with exactly PASS if the test ran and passed, or FAIL otherwise.`
+      : verdict
+        ? `Review the verified handoff against this goal without editing any files: ${input.goal}\nReply with exactly PASS or FAIL.`
+        : input.goal;
     const first = doorFor(c, input.body);
     if ('refused' in first) return { ok: false, outcome: 'failed', error: first.refused, evidence: { handler: 'body', body: input.body } };
     // what the node receives is checked BEFORE any body runs (a changed file never reaches a body)
@@ -258,7 +309,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
     const tried: { body: string; ended: string; why?: string }[] = [];
     // the fallback order is read only when the asked body cannot run (the live pace read is not free)
     const weights = deps.fallbackWeights ?? liveFallbackWeights;
-    const order = function* (): Generator<string> { yield input.body; yield* nextBodies(policy, c, input.kind, input.body, weights()).slice(1); };
+    const order = function* (): Generator<string> { yield input.body; if (node.allow_fallback !== false) yield* nextBodies(policy, c, input.kind, input.body, weights()).slice(1); };
     for (const body of order()) {
       const door = c.doors[body]!;
       const row = policy.bodies[body];
@@ -285,7 +336,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
         }
         const handoffIn = handoffRef?.manifestPath ?? null;
         const env = { ...(handoffIn ? { [c.handoff.envIn]: handoffIn } : {}), [c.handoff.envOut]: input.artifactsDir };
-        r = await doors[door]({ body, door, goal: input.goal, workdir: input.workdir, artifactsDir: input.artifactsDir, env, handoffIn, handoffRef,
+        r = await doors[door]({ body, door, goal, ...(testPath ? { focusedTest: testPath } : {}), workdir: input.workdir, artifactsDir: input.artifactsDir, env, handoffIn, handoffRef,
           timeoutMs: policy.timeoutMs, runId: ctx.runId, node: ctx.nodeId, ...(ctx.signal ? { signal: ctx.signal } : {}) });
       } finally {
         if (snapshotDir) rmSync(snapshotDir, { recursive: true, force: true });
@@ -294,6 +345,16 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       tried.push(ended === 'ok' ? { body, ended } : { body, ended, why: tryReason(r.text, c) });
       if (ended === 'unavailable' || ended === 'rate-limit') continue;
       const after = snapshot(input.workdir, policy.ignore, handoffTree);
+      const decision = verdict || focusedTest ? r.text.trim() : null;
+      if (ended === 'ok' && decision !== null) {
+        if (decision !== 'PASS' && decision !== 'FAIL') {
+          return { ok: false, outcome: 'failed', error: 'Expected an explicit PASS or FAIL verdict',
+            evidence: { handler: 'body', tried } };
+        }
+        return { ok: true, outcome: decision,
+          result: { body, verdict: decision, handoff: incoming?.ref.manifestPath ?? null },
+          evidence: { handler: 'body', tried, verdict: decision } };
+      }
       let artifacts = [...after].filter(([f, h]) => before.get(f) !== h).map(([f]) => f).sort();
       // HETERO-ENVELOPE-FALLBACK: the output contract outranks the goal's wording — a maker that wrote its deliverable but no envelope
       // (12-06 HQ agy: «Write only that file» taken literally) gets one per deliverable from the harness, marked envelope_by — a maker
@@ -401,11 +462,13 @@ const fleetDoor: BodyDoor = async (req) => {
   const workdir = resolveCurrentElanWorkdir({ run: `body-${req.runId}-${req.node}`, repo: req.workdir });
   let ref: string;
   try {
-    ref = (await driver.spawn({ goal: req.goal, owner: `graph:${req.runId}`, params: { repo: req.workdir, workdir, deliverable: 'document',
+    ref = (await driver.spawn({ goal: req.focusedTest ?? req.goal, owner: `graph:${req.runId}`, params: { repo: req.workdir, workdir, deliverable: 'document',
+      ...(req.focusedTest ? { completion: 'focused-test' } : {}),
       ...(req.handoffIn ? { handoffIn: req.handoffIn, handoffRef: req.handoffRef } : {}) } }, policy, () => {})).ref;
   } catch (e) { return { ended: 'error', text: e instanceof Error ? e.message : String(e) }; }
   await driver.cleanup!(ref, policy);
   const end = driver.end(ref);
+  if (req.focusedTest && end?.state === 'done') return { ended: 'ok', text: 'PASS' };
   return { ended: end?.state === 'done' ? 'ok' : 'error', text: end?.reply ?? 'no end', handoff: driver.handoff(ref) };
 };
 

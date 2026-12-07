@@ -1,0 +1,208 @@
+import { expect, test } from 'bun:test';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BrainDoor } from '../kit/brain-door/live.js';
+import { decideReviewer, loadReviewMixPolicy } from '../kit/review-mix/index.js';
+import { placedReviewArgv, placedReviewBrain, REVIEW_BRAIN_ENV, type PlacedReviewBrain } from './review-brain-placement.js';
+import { runSelfReviewCliCommand } from './self-review-cli.js';
+import { HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
+import { claimLocalReviewAcpSlot, loadReviewPlacementPolicy, placeSelfReview, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
+
+// 출처: #43687 · 12-07 11:1x KST. HQ switched Claude accounts; the hand hosts still had expired sessions.
+const reviewState = isolateReviewState();
+const now = Date.parse('2026-12-07T11:15:00+09:00');
+const claudePRs = [43687, 43689, 43691]; // 출처: #43687 · the affected sticky Claude PR and two more Claude mix slots.
+const terraPR = 43688; // 출처: #43687 · adjacent Terra mix slot.
+const hosts: PlacementHost[] = [
+  { host: 'mshq', cap: 0, load1: 140, ncpu: 18 }, // 출처: #43687 HQ excluded from heavy slots; load and cores from #43111.
+  { host: 'minim5', cap: 8, load1: 2, ncpu: 10 }, // 출처: #43218 load-based spreading fixture.
+  { host: 'msb1', cap: 8, load1: 3, ncpu: 10 }, // 출처: #43218 fixture with a small load difference so inflight breaks a burst.
+  { host: 'minih', cap: 8, load1: 5, ncpu: 10 }, // 출처: #43687 remote host fixture with a higher load.
+  { host: 'mbp', cap: 8, load1: 6, ncpu: 10 }, // 출처: #43687 remote host fixture with a higher load.
+];
+
+test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to load-spread Terra', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-brain-sim-'));
+  const path = join(dir, 'events.jsonl');
+  const placement = loadReviewPlacementPolicy();
+  const policy = {
+    ...loadReviewMixPolicy(),
+    mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 }, // 출처: #43687 · production's two equal halves at 12-07 11:1x.
+  };
+  const door = new BrainDoor({
+    ledgerPath: path, now: () => now, gradeSteps: () => [],
+    append: fact => appendFileSync(path, JSON.stringify(fact) + '\n'),
+    buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 100 /* 출처: #43687 sim quota ceiling for an unmetered account */, pace: {}, routerUses: {}, routerRoutes: {} }),
+  });
+  const remote: Array<{ host: string; pr: string; brain: PlacedReviewBrain }> = [];
+  const local: PlacedReviewBrain[] = [];
+  const inflight = new Map<string, number>();
+  let refuseClaude = false;
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const deps: PlacementRunDeps = {
+    hosts: () => ({ localCap: hosts[0]!.cap, hosts: hosts.map(h => ({ ...h, inflight: inflight.get(h.host) ?? 0 })) }),
+    isHq: () => true,
+    brainChoices: () => {
+      const rows = door.status();
+      return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows);
+    },
+    claimLocalAcp: slots => claimLocalReviewAcpSlot(dir, slots),
+    ssh: (host, command) => {
+      if (!command.includes(' self review ')) return { rc: 0 };
+      const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
+      const brain = placedReviewBrain({ [REVIEW_BRAIN_ENV]: raw })!;
+      const pr = / self review '(\d+)'/u.exec(command)![1]!;
+      if (brain.reviewer === 'claude-acp' && refuseClaude) return { rc: 255 }; // 출처: #43690 · SSH connection refusal.
+      expect(command).toContain(" '--model' ");
+      expect(command).not.toContain(" '--acp-backend' 'claude'");
+      remote.push({ host, pr, brain });
+      inflight.set(host, (inflight.get(host) ?? 0) + 1);
+      return { rc: 0 };
+    },
+    localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
+    mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene',
+    sleep: () => { throw new Error('the scene has an immediately available eligible reviewer'); },
+    log: () => {}, now: () => now,
+  };
+  const run = (pr: number) => {
+    const decision = decideReviewer({ pr, policy, signals: {
+      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
+    } });
+    const arg = String(pr);
+    return placeSelfReview({ localHost: 'mshq', reviewArgv: [arg, '--json'], prArgs: [arg], env: {}, policy: placement,
+      brain: { reviewer: decision.reviewer!, decision },
+      remoteArgv: brain => placedReviewArgv(arg, ['--json'], ['--json'], brain, false),
+      runLocal: async brain => { local.push(brain); await held; return 0; },
+    }, deps);
+  };
+  const active: Promise<number | null>[] = [];
+  try {
+    for (const { host } of hosts) {
+      door.signin(host, 'codex', true, '12-07 scene');
+      door.signin(host, 'claude', host === 'mshq', '12-07 scene');
+    }
+    active.push(run(claudePRs[0]!), run(claudePRs[1]!));
+    expect(local.map(b => b.reviewer)).toEqual(['claude-acp', 'claude-acp']); // 출처: #43687 · two local ACP slots.
+    expect(await run(terraPR)).toBe(0);
+    const third = run(claudePRs[2]!); // 출처: #43687 · the third Claude call must fall back while both slots are held.
+    active.push(third);
+    expect(local.map(b => b.reviewer)).toEqual(['claude-acp', 'claude-acp']);
+    expect(await third).toBe(0);
+    expect(remote).toMatchObject([
+      { host: 'minim5', pr: String(terraPR), brain: { reviewer: 'terra' } },
+      { host: 'msb1', pr: String(claudePRs[2]), brain: { reviewer: 'terra', fallback: 'no claude-acp slot on mshq' } },
+    ]);
+    finish();
+    await Promise.all(active);
+    expect(await run(claudePRs[0]!)).toBe(0);
+    expect(local.at(-1)?.reviewer).toBe('claude-acp');
+    door.signin('mshq', 'claude', false, '12-07 scene');
+    expect(await run(claudePRs[0]!)).toBe(0);
+    expect(remote.at(-1)?.brain.fallback).toBe('claude-acp not signed-in on mshq');
+    expect(remote.every(r => r.brain.reviewer === 'terra')).toBe(true);
+
+    door.signin('minim5', 'claude', true, 'remote Claude can think');
+    door.signin('msb1', 'claude', true, 'remote Claude can think');
+    refuseClaude = true;
+    expect(await run(claudePRs[0]!)).toBe(0);
+    const { pr, brain } = remote.at(-1)!;
+    const reason = brain.fallback!;
+    expect(reason).toStartWith('claude-acp remote dispatch refused: ');
+    expect(reason).toContain('minim5: ssh 255');
+    expect(reason).toContain('msb1: ssh 255');
+    const review = harness();
+    const outcome = await runSelfReviewCliCommand([pr], {
+      ...OPTS, reviewerMix: undefined, json: true, acp: true, acpBackend: 'claude', placedBrain: brain,
+    }, review.deps);
+    expect(outcome.failed).toBe(0);
+    expect(review.acpLlmOpts.filter(o => o.backend === 'claude')).toEqual([]);
+    expect(outcome.results[0]).toMatchObject({ reviewer: 'terra', fallback: reason });
+    const result = readFileSync(join(reviewState.root, 'review-results', `pr-${pr}-${HEAD_NORMAL.slice(0, 12)}.json`), 'utf8'); // 출처: #43687 · canonical receipt uses the first 12 head digits.
+    expect(JSON.parse(result)).toMatchObject({ reviewer: 'terra', fallback: reason });
+    const rows = readFileSync(join(reviewState.root, 'stage-ledger', 'review.jsonl'), 'utf8');
+    expect(rows).toContain(`fallback: ${reason}`);
+  } finally {
+    finish();
+    await Promise.allSettled(active);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed placed review re-places the next eligible lane on the same head', async () => {
+  const pr = String(claudePRs.at(-1));
+  const review = harness({ reviewErrorByAcpBackend: { claude: new Error('Claude handshake failed') } });
+  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 1 } }; // 출처: #43690 · three candidates exercise a blocked intermediate lane.
+  const decision = {
+    ...decideReviewer({ pr: Number(pr), policy, signals: {
+      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
+    } }),
+    primary: 'claude-acp', reviewer: 'claude-acp', order: ['claude-acp', 'gemini-acp', 'terra'],
+  } as const;
+  const home = mkdtempSync(join(tmpdir(), 'review-brain-retry-'));
+  try {
+    const ledgerPath = join(home, 'events.jsonl');
+    const door = new BrainDoor({ ledgerPath, now: () => now, gradeSteps: () => [],
+      append: fact => appendFileSync(ledgerPath, JSON.stringify(fact) + '\n'),
+      buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 100 /* 출처: #43690 · unmetered test login */, pace: {}, routerUses: {}, routerRoutes: {} }) });
+    door.signin('dev', 'claude', true, 'test');
+    door.signin('dev', 'codex', true, 'test');
+    door.signin('dev', 'agy', true, 'test');
+    const attempts: PlacedReviewBrain[] = [];
+    const results: Record<string, unknown>[] = [];
+    const failures: unknown[][] = [];
+    const code = await placeSelfReview({
+      localHost: 'dev', reviewArgv: [pr], prArgs: [pr], env: {}, policy: loadReviewPlacementPolicy(),
+      brain: { reviewer: 'claude-acp', decision },
+      runLocal: async brain => {
+        attempts.push(brain);
+        return runSelfReviewCliCommand([pr], { ...OPTS, reviewerMix: undefined, json: true, placedBrain: brain }, review.deps);
+      },
+      takeResults: rows => results.push(...rows),
+    }, {
+      hosts: () => ({ localCap: null, hosts: [] }),
+      brainChoices: () => {
+        const rows = door.status();
+        return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows);
+      },
+      reviewerBlocked: reviewer => reviewer === 'gemini-acp',
+      recordRetryFailure: (...failure) => failures.push(failure),
+      ssh: () => { throw new Error('signed-in unmanaged host must run locally'); },
+      localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
+      mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'review-retry',
+      sleep: () => { throw new Error('eligible fallback is available'); }, log: () => {}, now: () => now,
+    });
+    expect(code).toBe(0);
+    expect(attempts).toMatchObject([{ reviewer: 'claude-acp' }, { reviewer: 'terra', expectedHead: HEAD_NORMAL }]);
+    expect(results).toMatchObject([{ reviewer: 'terra', reviewed: true, fallback: expect.stringContaining('Claude handshake failed') }]);
+    expect(failures).toEqual([[Number(pr), HEAD_NORMAL, 'claude-acp', expect.stringContaining('Claude handshake failed')]]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('SIGTERM wakes a live placement wait and exits 75 within one second', async () => {
+  const placementModule = JSON.stringify(import.meta.resolve('./review-placement.js'));
+  const shutdownModule = JSON.stringify(import.meta.resolve('../cli/cli-shutdown.js'));
+  const root = mkdtempSync(join(tmpdir(), 'review-term-scene-'));
+  const child = Bun.spawn([process.execPath, '-e', `
+    import { livePlacementDeps, loadReviewPlacementPolicy, placeSelfReview } from ${placementModule};
+    import { installCliShutdown } from ${shutdownModule};
+    installCliShutdown(['self', 'review', '43740']);
+    const ports = livePlacementDeps(${JSON.stringify(root)});
+    process.exitCode = await placeSelfReview({
+      localHost: ports.localHost, reviewArgv: ['43740'], prArgs: ['43740'], env: {}, policy: loadReviewPlacementPolicy(),
+    }, {
+      ...ports, hosts: () => ({ localCap: 0, hosts: [] }),
+      log: event => { if (event === 'wait') setTimeout(() => process.kill(process.pid, 'SIGTERM'), 0); },
+    });
+  `], { stdout: 'ignore', stderr: 'pipe' });
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 1000); // Source: OP's TERM scene requires exit within one second.
+  try {
+    expect(await child.exited).toBe(75);
+    expect(await new Response(child.stderr).text()).toContain('interrupted by SIGTERM');
+    console.log('[synthetic] SIGTERM during live wait → exit 75 within 1 s');
+  } finally {
+    clearTimeout(deadline);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

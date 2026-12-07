@@ -2,6 +2,9 @@ import { appendFileSync, mkdirSync, readSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { hostname, userInfo } from 'node:os';
+import { arbiterTransferEvents } from './transfer-events.js';
+import type { HqTransferEvents } from './transfer-events.contract.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
@@ -186,6 +189,8 @@ export interface TransferStep { step: string; status: 'done' | 'failed' | 'ready
 export interface TransferResult { ok: boolean; direction: Direction; from: string; to: string; runId: string; journal: string | null; steps: TransferStep[] }
 export interface TransferDeps {
   store: LeaseStore;
+  events?: HqTransferEvents;
+  actor?: string;
   run: SshRunner;
   confirm: (question: string) => boolean;
   promote: (host: string) => PromoteResult;
@@ -327,11 +332,18 @@ export function reallocatePoolsThroughRunner(fromHost: string, toHost: string, r
   } catch { return null; }
 }
 
+export function transferHostRunner(localHost: string, local: SshRunner = localShellRunner, ssh: SshRunner = defaultSshRunner): SshRunner {
+  return (host, command, input) => (host === localHost ? local : ssh)(host, command, input);
+}
+
 export function defaultTransferDeps(): TransferDeps {
   const arbiter = getUserConfig().hq?.arbiter ?? 'gcp-dream';
+  const run = transferHostRunner(hostname());
   return {
+    events: arbiterTransferEvents(arbiter),
+    actor: userInfo().username,
     store: sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : defaultSshRunner),
-    run: defaultSshRunner,
+    run,
     confirm: (question) => {
       // A piped literal TRANSFER (echo TRANSFER | eln hq promote --partial --planned --apply) is the same typed consent; EOF is a refusal.
       process.stderr.write(`${question}\nType TRANSFER to continue: `);
@@ -347,7 +359,7 @@ export function defaultTransferDeps(): TransferDeps {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${shellQuote(script)}`], { encoding: 'utf8', timeout: 600_000 });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
     }),
-    services: sshServiceController(defaultSshRunner),
+    services: sshServiceController(run),
     ensureStandbyPlists: (host) => {
       const h = defaultSshRunner(host, 'printf "%s\\n%s" "$HOME" "$(uname -s)"');
       const [home = '', os = ''] = h.stdout.trim().split('\n');
@@ -503,12 +515,23 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       record('⑥ return sync', 'done', synced.measurement);
     }
     const acquired = JSON.parse(remote(to, leaseCommand('acquire'))) as { ok?: boolean; record?: { holder?: string; generation?: number } };
-    const current = lease().current;
+    const { current, now } = lease();
     if (acquired.ok !== true || acquired.record?.holder !== target || acquired.record.generation !== before.current.generation + 1 || current?.holder !== target || current.generation !== acquired.record.generation) {
       record('⑦ acquire new lease', 'failed', `expected=${target} generation=${before.current.generation + 1} observed=${current?.holder ?? 'none'} generation=${current?.generation ?? 'none'}; keep old host fenced, recover manually`);
       return result(false);
     }
     record('⑦ acquire new lease', 'done', `holder=${target} generation=${current.generation}`);
+    let eventRecorded = true;
+    if (deps.events) {
+      try {
+        deps.events.append({ at: new Date(now * 1000).toISOString(), actor: deps.actor ?? userInfo().username,
+          direction, from: source, to: target, generation: current.generation,
+          reason: direction === 'promote' ? 'Planned standby promotion' : 'Planned return to primary' });
+        record('Arbiter event', 'done', `generation=${current.generation}`);
+      } catch (error) {
+        eventRecorded = record('Arbiter event', 'failed', String(error));
+      }
+    }
     if (direction === 'promote') {
       const promoted = deps.promote(to);
       for (const line of promoted.lines) record(`⑧ promotion ${line.step}`, line.status, line.measurement);
@@ -561,7 +584,7 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       return result(false);
     }
     record('⑨ final fence', 'done', `source=skipped target=allowed generation=${current.generation}`);
-    return result(true);
+    return result(eventRecorded);
   } catch (error) {
     record('halt', 'failed', error instanceof Error ? error.message : String(error));
     return result(false);

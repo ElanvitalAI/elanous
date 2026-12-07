@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BLOCK-ON-NO-PANE-ROUTE": {
+      "expect": "green",
+      "greenSince": "0.4.7 BLOCK-ON-NO-PANE-ROUTE",
+      "reason": "A confirmed no-pane target is refused before an owner change, mail, or block record. Live targets and incomplete observations preserve ordinary blocking."
+    }
+  }
+}

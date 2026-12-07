@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELANOUS-BROWSER-POPOUT": {
+      "expect": "green",
+      "reason": "Independent popout window opens via Shift+Cmd+O (CmdOrCtrl+Shift+O), preserves session cookies and agent driving, supports Dock return via toolbar / Shift+Cmd+O / window close with bounds persistence and off-screen recovery, has zero keymap conflicts, and passes desktop/ELANOUS-BROWSER-POPOUT (#42943).",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

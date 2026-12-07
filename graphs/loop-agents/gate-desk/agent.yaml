@@ -6,6 +6,7 @@
 # The hysteresis numbers live in graphs/policies/job-kinds.yaml `capacity:` (one place · the guardian reads the same block).
 # Schema: src/loop-agent/v3/agent-yaml.ts · lint: eln loop agent lint gate-desk · tick: eln loop agent gate-desk tick
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: gate-desk
   version: 1.0.0
@@ -105,7 +106,7 @@ body:
     - { node_id: failed, kind: gate }
   edges:
     - { from: scale, on: outcome, map: { ok: done, fail: failed, error: failed } }
-authority:
+execution_authority:
   executes: [scale-request]
   undo: { scale-request: observe-only }
   limits: [tick_budget_sec, scale_slots_max, prio_shift_e4_evidence, prio_shift_sim_scene, prio_shift_phase_dryrun]   # prio_shift_* = the desk pass kind order (liveDeskPhase)

@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: HETERO-M1-VERB-ON-HAND-TAB-2
+    module: src/ux-sim/sim-world/hands/hand-runtime-selection.ts

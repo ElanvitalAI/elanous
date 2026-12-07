@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-MISSION-WORKBENCH
+    module: src/ux-sim/sim-world/desktop/mission-workbench.ts

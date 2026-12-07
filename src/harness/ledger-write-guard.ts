@@ -3,6 +3,13 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { isInsideOpsRoot, physicalPath, testProcessSignal } from '../instance/test-write-guard.js';
 
+/** Require the caller's host to match the resolved headquarters host before a ledger write. */
+export function assertHeadquartersLedgerWrite(host: string, headquarters: string | null): void {
+  if (!host || !headquarters || host !== headquarters) {
+    throw new Error('Ledger writes require headquarters; send the request to headquarters.');
+  }
+}
+
 /** Refuse a test's write to the production instance, including an explicitly supplied ledger directory. */
 export function refuseProductionLedgerWriteInTest(
   root: string,

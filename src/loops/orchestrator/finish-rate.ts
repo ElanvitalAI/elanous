@@ -6,7 +6,7 @@ import { resolveDevRepoRoot } from '../throughput-controller-live.js';
 import { loadRunLedger, resolveFederatedRunLedgerTargets } from '../../self-implement/run-ledger.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { resolveCliBin } from '../../storage/cli-bin.js';
-import type { LogTarget } from '../../cli/logs-cli.js';
+import type { LogTarget } from '../../cli/logs-contract.js';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /** Host-side records a Pod-dispatched launch leaves when its run starts inside the Pod. */

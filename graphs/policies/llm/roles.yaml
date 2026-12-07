@@ -55,7 +55,8 @@ tiers:
   seat:                # 상 — coordinator seats (대표 18:1x «조율자 자리는 terra» · 17:5x «TC, UX, MK → neon» when codex is out)
     grade: 상
     subscription:    { order: [terra] }
-    no-subscription: { order: [or-hydrogen], fallback: [grok] }
+    # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x): the same Hydrogen on the agy subscription first · OpenRouter (GLM, then Hydrogen) last.
+    no-subscription: { order: [gemini-acp], fallback: [grok, or-glm, or-hydrogen] }
   loop-super:          # 상 — super loops
     grade: 상
     voice_grade: super
@@ -68,21 +69,23 @@ tiers:
   # LLM-COST-DOWN (대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash» ⊕ 23:1x «glm 구독과 grok 구독 그리고 luna
   # openrouter 로 분산»): the hands run the zai GLM plan (glm · glm-flash) ⊕ grok subscription first · OpenRouter (or-*) is the
   # fallback only · or-hydrogen only on the coordinator seats (seat tier) and the last hard step.
+  # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x~13:2x): every column = subscriptions first → the OpenRouter stage (or-glm · or-glm-flash ·
+  # or-luna · or-hydrogen — GLM first, its share in mix.yaml) · uses.yaml implement walks subscription-headroom first in both phases.
   # LLM-SUBSCRIPTION-PACING (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기 · 난이도 낮은 건 luna»): with codex, hard ·
   # medium run terra (luna after it) and easy runs luna · without, easy may run luna on OpenRouter (or-luna). The first pick per
   # cell is drawn by mix.yaml hand-<tier> (base × pace × eln phase) — this order is the walk after it.
   hand-hard:           # 상 — Claude Code ⊕ terra with codex · zai GLM first without
     grade: 상
-    subscription:    { order: [claude-hand, terra], fallback: [luna, glm, grok, or-hydrogen] }
-    no-subscription: { order: [glm], fallback: [grok, or-glm, or-hydrogen] }
+    subscription:    { order: [claude-hand, terra], fallback: [luna, glm, grok, or-glm, or-luna, or-hydrogen] }
+    no-subscription: { order: [glm], fallback: [grok, or-glm, or-luna, or-hydrogen] }
   hand-medium:         # 중 — agy ⊕ terra with codex · zai GLM ⊕ GLM flash mixed without
     grade: 중
-    subscription:    { order: [agy, terra], fallback: [luna, glm, glm-flash, grok, or-glm] }
-    no-subscription: { order: [glm, glm-flash], mix: { glm: 50, glm-flash: 50 }, fallback: [grok, or-glm] }
+    subscription:    { order: [agy, terra], fallback: [luna, glm, glm-flash, grok, or-glm, or-glm-flash, or-luna, or-hydrogen] }
+    no-subscription: { order: [glm, glm-flash], mix: { glm: 50, glm-flash: 50 }, fallback: [grok, or-glm, or-glm-flash, or-luna, or-hydrogen] }
   hand-easy:           # 하 — agy with codex · zai GLM flash first without
     grade: 하
-    subscription:    { order: [agy], fallback: [luna, glm-flash, grok, or-glm-flash] }
-    no-subscription: { order: [glm-flash], fallback: [or-luna, glm, grok, or-glm-flash] }
+    subscription:    { order: [agy], fallback: [luna, glm-flash, grok, or-glm-flash, or-glm, or-luna] }
+    no-subscription: { order: [glm-flash], fallback: [glm, grok, or-glm-flash, or-glm, or-luna] }
   review:              # 리뷰 — never GLM (대표 11-01) · terra 50 : Claude ACP 50 with codex · Claude ACP 50 : Gemini ACP 50 without
     grade: 리뷰
     subscription:    { order: [terra, claude-acp], mix: { terra: 50, claude-acp: 50 }, fallback: [gemini-acp, grok] }   # REVIEW-REFUSAL-NOT-REVIEWER (대표 12-05 «agy 놀리지 말 것»): agy before grok

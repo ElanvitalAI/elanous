@@ -1,3 +1,4 @@
+import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 // The capsule's salvage lists only its own commits — even when the repo's remote-tracking refs are stale (22:20 measure:
 // `rev-list HEAD --not --remotes` patched 6~7 default-branch commits as the capsule's). Real git in a temp repo.
 import { expect, test } from 'bun:test';
@@ -8,7 +9,7 @@ import type { ChildProcess } from 'node:child_process';
 import { loadWorkerFleetPolicy } from './fleet.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createChildHarnessFleetDriver, processTreeRssBytes, realChildHarnessHost } from './fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
 import type { FleetDriverPolicy } from './fleet.js';
 
 test('process tree RSS includes descendants, excludes siblings and preserves missing root', () => {
@@ -44,12 +45,18 @@ const git = (cwd: string, ...args: string[]): string =>
 test('graph child receives the policy verify_how in its goal file', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'child-brief-'));
   let goal = '';
+  let parentRunId: string | undefined;
+  let childSeat: string | undefined;
+  let childBase: string | undefined;
   const base = loadWorkerFleetPolicy();
   const policy = { ...base, brief: { verifyHow: 'custom child verify' } };
   try {
     const driver = createChildHarnessFleetDriver({
       git: (_cwd, args) => args[0] === 'rev-parse' ? 'base0\n' : '',
-      start: (argv) => {
+      start: (argv, _cwd, env) => {
+        parentRunId = env.ELANOUS_PARENT_RUN_ID;
+        childSeat = env.ELANOUS_HARNESS_SEAT;
+        childBase = argv[argv.indexOf('--base') + 1];
         goal = readFileSync(argv[argv.indexOf('--feature-file') + 1]!, 'utf8');
         const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
@@ -58,9 +65,87 @@ test('graph child receives the policy verify_how in its goal file', async () => 
       },
       rssBytes: () => null,
     }, { salvagePushPolicy: null, afterDone: null });
-    await driver.spawn({ goal: 'fix it', owner: 'test', params: { repo } }, policy.drivers['child-harness']!, () => {}, policy);
+    const original = 'fix it\ncause: preserve this exact line\nbody\n';
+    await driver.spawn({ goal: original, owner: 'test', params: { repo, askRunId: 'ask-parent-123', base: 'feature/base', seat: 'OP' } }, policy.drivers['child-harness']!, () => {}, policy);
+    expect(goal.startsWith(original)).toBe(true);
     expect(goal).toContain(policy.brief.verifyHow);
+    expect(parentRunId).toBe('ask-parent-123');
+    expect(childSeat).toBe('OP');
+    expect(childBase).toBe('feature/base');
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+async function launchFleetAsk(original: string) {
+  const repo = mkdtempSync(join(tmpdir(), 'child-brief-'));
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'requested base');
+    git(repo, 'branch', 'feature/base');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'default HEAD');
+    const expectedBaseSha = git(repo, 'rev-parse', 'feature/base').trim();
+    const base = loadWorkerFleetPolicy();
+    const policy = { ...base, brief: { verifyHow: 'custom child verify' } };
+    let launch: { goal: string; parentRunId?: string; childSeat?: string; childBase?: string; baseSha: string } | undefined;
+    let verificationRange: string | undefined;
+    const driver = createChildHarnessFleetDriver({
+      ...realChildHarnessHost,
+      git: (cwd, args) => {
+        if (args[0] === 'rev-list' && args[1] === '--parents') verificationRange = args[2];
+        return git(cwd, ...args);
+      },
+      start: (argv, cwd, env) => {
+        launch = {
+          parentRunId: env.ELANOUS_PARENT_RUN_ID,
+          childSeat: env.ELANOUS_HARNESS_SEAT,
+          childBase: argv[argv.indexOf('--base') + 1],
+          goal: readFileSync(argv[argv.indexOf('--feature-file') + 1]!, 'utf8'),
+          baseSha: git(cwd, 'rev-parse', 'HEAD').trim(),
+        };
+        const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        setTimeout(() => child.emit('close', 1), 1);
+        return child as unknown as ChildProcess;
+      },
+      rssBytes: () => null,
+    }, { salvagePushPolicy: null, afterDone: null });
+    const driverPolicy = policy.drivers['child-harness']!;
+    const { ref } = await driver.spawn({ goal: original, owner: 'test', params: { repo, askRunId: 'ask-parent-123', base: 'feature/base', seat: 'OP' } }, driverPolicy, () => {}, policy);
+    await driver.cleanup!(ref, driverPolicy);
+    return { ...launch!, expectedBaseSha, verifyHow: policy.brief.verifyHow, verificationRange };
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+}
+
+test('fleet ask uses the explicit base for both graph argv and capsule verification', async () => {
+  const ask = await launchFleetAsk('fix it');
+  expect(ask.childBase).toBe('feature/base');
+  expect(ask.baseSha).toBe(ask.expectedBaseSha);
+  expect(ask.verificationRange).toBe(`${ask.expectedBaseSha}..HEAD`);
+  expect(ask.parentRunId).toBe('ask-parent-123');
+  expect(ask.childSeat).toBe('OP');
+});
+
+const verifyBlock = (body: string) => `<!-- verify_how -->\n${body}\n<!-- /verify_how -->`;
+
+test.each([
+  ['no markers', 'fix it\ncause: preserve this exact line\nbody\n'],
+  ['stray opener', 'fix it\n<!-- verify_how -->'],
+  ['blank block', verifyBlock('   ')],
+  ['duplicate blocks', `${verifyBlock('first')}\n\n${verifyBlock('second')}`],
+  ['nested markers', verifyBlock(verifyBlock('nested'))],
+  ['inline marker pair', 'mention <!-- verify_how --> and <!-- /verify_how --> here'],
+  ['valid block followed by a lone opener', `${verifyBlock('Run the focused tests.')}\n<!-- verify_how -->\n`],
+  ['valid block followed by a lone closer', `${verifyBlock('Run the focused tests.')}\n<!-- /verify_how -->\n`],
+  ['valid block followed by an inline marker pair', `${verifyBlock('Run the focused tests.')}\nmention <!-- verify_how --> and <!-- /verify_how --> here\n`],
+])('fleet ask appends guidance and preserves the goal with %s', async (_name, original) => {
+  const ask = await launchFleetAsk(original);
+  expect(ask.goal).toBe(`${original}\n\n${verifyBlock(ask.verifyHow)}\n`);
+});
+
+test('fleet ask preserves a goal with one non-empty verify_how block', async () => {
+  const original = `fix it\n\n${verifyBlock('Run the focused tests.')}\n`;
+  const ask = await launchFleetAsk(original);
+  expect(ask.goal).toBe(`${original}\n`);
 });
 
 test('stale remotes: salvage patches = the capsule commits only (2), not the default-branch commits after the stale ref', async () => {

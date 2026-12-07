@@ -209,7 +209,9 @@ describe('cloud overflow slot', () => {
       expect(rec.friction.map((f) => f.kind)).toEqual(['unavailable', 'unavailable', 'unavailable', 'overflow']);
 
       // 2 used + 1 minimum = 3 ≤ 3 → one more allowed; then 4 used → the next stops.
-      await runBrowserTask({ store: w.store, ledger: w.ledger, policy: w.policy, url: 'https://example.test/', command: 'x', drivers, overflowReason: 'machine-asleep', runId: 'c2' });
+      const explicit = await runBrowserTask({ store: w.store, ledger: w.ledger, policy: w.policy, url: 'https://example.test/', command: 'x', drivers, provider: 'cloud', overflowReason: 'machine-asleep', runId: 'c2' });
+      expect(explicit.provider).toBe('cloud');
+      expect(explicit.overflow).toBe('machine-asleep');
       const capped = await runBrowserTask({ store: w.store, ledger: w.ledger, policy: w.policy, url: 'https://example.test/', command: 'x', drivers, overflowReason: 'machine-asleep', runId: 'c3' });
       expect(capped.ok).toBe(false);
       expect(capped.card?.reason).toBe('cap-reached');
@@ -218,6 +220,23 @@ describe('cloud overflow slot', () => {
     } finally {
       p.server.stop(true);
     }
+  });
+
+  test('ELAN-ASK-FIRST-RULES: explicitly requesting cloud still requires an overflow reason and budget', async () => {
+    const w = world({ dailyMinutesCap: 0 });
+    const cloud = fakeDriver('cloud', { isolation: 'remote' });
+    const request = {
+      store: w.store, ledger: w.ledger, policy: w.policy, url: 'https://example.test/',
+      command: 'browser test', drivers: { cloud: cloud.driver }, provider: 'cloud',
+    };
+    const direct = await runBrowserTask({ ...request, runId: 'direct-cloud' });
+    expect(direct.card?.reason).toBe('overflow-reason-required');
+    const invalid = await runBrowserTask({ ...request, runId: 'invalid-cloud', overflowReason: 'because' });
+    expect(invalid.card?.reason).toBe('overflow-reason-not-allowed');
+    const capped = await runBrowserTask({ ...request, runId: 'capped-cloud', overflowReason: 'machine-asleep' });
+    expect(capped.card?.reason).toBe('cap-reached');
+    expect(cloud.calls).toEqual([]);
+    expect(w.store.listWorkers()).toEqual([]);
   });
 
   test('nothing local and no provider connected → card, no worker row; a reason outside the policy is refused', async () => {

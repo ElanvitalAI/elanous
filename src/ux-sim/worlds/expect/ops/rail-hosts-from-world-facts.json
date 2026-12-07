@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-HOSTS-FROM-WORLD-FACTS-1": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-1",
+      "reason": "The production rail binding installs a newly registered spot worker through a fake device and rejects unsafe hosts before pinning or installation."
+    }
+  }
+}

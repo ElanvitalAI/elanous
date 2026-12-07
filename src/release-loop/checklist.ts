@@ -19,7 +19,7 @@ import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
 import type { CellOrigin, DoneProof } from '../kit/principles-lint/index.js';
 import { normalizeCellDataPointer, validateCellDataPointer, type CellDataPointer } from '../kit/cell-data-pointer/index.js';
 import { principlesDoor } from '../kit/principles-lint/live.js';
-import { checkAssignDoor, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
+import { checkAssignDoor, isNeverWork, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
 export { parseTargetPathHintLine } from './checklist-target-path-hint.js';
 export type { TargetPathHintLine } from './checklist-target-path-hint.js';
 
@@ -358,6 +358,15 @@ function writerOf(history: readonly ChecklistHistory[], id?: string): Map<string
   return out;
 }
 
+function changesOwnership(entry: ChecklistHistory, id: string): boolean {
+  return entry.id === id && ['claim', 'owner', 'writer', 'add', 'remove', 'move', 'status'].includes(entry.field);
+}
+
+/** Ownership-affecting entries are append-only and scoped to this cell and board. */
+function ownershipRevision(history: readonly ChecklistHistory[], id: string): number {
+  return history.filter((entry) => changesOwnership(entry, id)).length;
+}
+
 function decodeWriterHistory(data: Checklist): Checklist {
   const writers = writerOf(data.history);
   if (!writers.size) return data;
@@ -408,18 +417,47 @@ function findActiveWipConflict(
   return null;
 }
 
+export class HandPushWipError extends CliUserError {}
+
+/** Pushes use the same transactional holder check as work-next. SeatAssign can first return stale cells through veto. */
+function guardHandPush(
+  data: Checklist,
+  item: Pick<ChecklistItem, 'id' | 'status' | 'dispatchKind'>,
+  owner: string,
+  readVersion: (version: string) => Checklist,
+  request: AssignRequest,
+): void {
+  if (item.status !== 'yellow' || isNeverWork(item)) return;
+  const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
+  const { poolHands } = require('../seat/hand-pool.js') as typeof import('../seat/hand-pool.js');
+  const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+  const root = effectiveInstanceRoot();
+  const ladder = loadFederationLadder({ home: root === prodInstanceRoot() ? homedir() : root });
+  const seat = owner.split('/')[0]!;
+  if (!poolHands(new Set([seat]), ladder).length) return;
+  const holder = findActiveWipConflict(seat, data.version, item.id, data, readVersion, {
+    versions: data.dev ? [data.dev.replace(/-dev\.\d+$/, '')] : [],
+    excludeCells: [item.id], // A rollover can carry the same cell on both boards.
+  });
+  if (!holder) return;
+  const reason = `WIP-1: ${seat} already holds ${holder}; finish or return it before assigning ${item.id}`;
+  recordAssign(request, 'refused', { refusal: reason });
+  throw new HandPushWipError(reason);
+}
+
 /**
  * WORK-PULL-REACHES-ROSTER — compare-and-set the WRITER of a yellow cell whose owner (a coordinator) stays: succeeds only
  * when the owner is still `expectedOwner` and the current writer seat is `expectedWriter` (null = none). `to` null =
  * release. One `writer` history event (by = actor · reason) — the claim ledger every reader restores the writer from.
  */
-export function setWriterIf(v: string, id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }):
-  { outcome: 'swapped' | 'lost' | 'missing'; writer: string | null; wipConflict?: string } {
+export function setWriterIf(v: string, id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; captureParkedRevision?: boolean }):
+  { outcome: 'swapped' | 'lost' | 'missing'; writer: string | null; wipConflict?: string; parkedRevision?: number } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
   let writer: string | null = null;
   let priority: string | undefined;
   let wipConflict: string | undefined;
+  let parkedRevision: number | undefined;
   mutate(v, (data, _otherItems, readVersion) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) return false;
@@ -434,13 +472,14 @@ export function setWriterIf(v: string, id: string, input: { expectedOwner: strin
     item.updatedAt = at;
     item.updatedBy = input.actor;
     data.history.push({ at, by: input.actor, id, field: 'writer', from: writer, to: input.to === null ? null : { seat: input.to }, released: data.released, dev: data.dev, reason: input.reason });
+    if (input.captureParkedRevision) parkedRevision = ownershipRevision(data.history, id);
     outcome = 'swapped';
     writer = input.to;
     return true;
   });
   debug.log('release-loop.checklist', 'set-writer', { version: v, id, expectedOwner: input.expectedOwner, expectedWriter: input.expectedWriter, to: input.to, actor: input.actor, outcome, ...(wipConflict ? { wipConflict } : {}) });
   atDoor({ version: v, cell: id, via: 'writer', field: 'writer', actor: input.actor, reason: input.reason, from: input.expectedWriter, to: input.to, ...(priority ? { priority } : {}) }, outcome);
-  return { outcome, writer, ...(wipConflict ? { wipConflict } : {}) };
+  return { outcome, writer, ...(wipConflict ? { wipConflict } : {}), ...(parkedRevision !== undefined ? { parkedRevision } : {}) };
 }
 
 /** ASSIGN-ONE-DOOR — every writer / owner write is one request at DSP's door (kit/stage-ledger/assign · assign.yaml): request ⊕
@@ -1127,7 +1166,7 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
 function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion'>>): Checklist {
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
-  return mutate(v, (data, otherItems) => {
+  return mutate(v, (data, otherItems, readVersion) => {
     let changed = false;
     for (const id of ids) {
       let patch = originalPatch;
@@ -1212,6 +1251,10 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       }
       const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       if (fields.length === 0) continue;
+      if (fields.includes('owner') && patch.owner) {
+        guardHandPush(data, { id, status: patch.status ?? item.status, dispatchKind: patch.dispatchKind ?? item.dispatchKind },
+          patch.owner, readVersion, { version: v, cell: id, via: 'assign', field: 'owner', actor: by, reason: 'checklist set owner', from: item.owner ?? null, to: patch.owner });
+      }
       changed = true;
       const at = new Date().toISOString();
       for (const field of fields) {
@@ -1285,7 +1328,7 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
   let found = false;
   let moved: AssignRequest[] = [];
   try {
-    const result = mutate(v, (data) => {
+    const result = mutate(v, (data, _otherItems, readVersion) => {
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
       found = true;
@@ -1306,11 +1349,19 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
       item.updatedBy = options.force ? actor : by;
       data.history.push({ at, by: options.force ? actor : by, id, field: 'claim', from, to: options.force ? { owner: by, force: true, actor, reason: options.reason!.trim() } : by,
         released: data.released, dev: data.dev, ...(options.force ? { force: true as const, reason: options.reason!.trim() } : {}) });
-      moved = vacateMovedWriter(data, by, id, options.force ? actor : by);
+      const vacated = vacateMovedWriter(data, by, id, options.force ? actor : by);
+      if (from?.split('/')[0] !== requested.seat) {
+        guardHandPush(data, item, by, readVersion, { version: v, cell: id, via: 'claim', field: 'owner',
+          actor: actor || by, reason: options.reason?.trim() || 'release checklist claim', from, to: by, ...(options.force ? { force: true } : {}) });
+      }
+      moved = vacated;
       outcome = 'claimed';
       return true;
     });
     return result;
+  } catch (error) {
+    if (error instanceof HandPushWipError) found = false;
+    throw error;
   } finally {
     debug.log('release-loop.checklist', 'claim', { version: v, id, from, to: by, force: options.force === true, outcome });
     if (found) atDoor({ version: v, cell: id, via: 'claim', field: 'owner', actor: (options.force ? actor : by) || 'cli', reason: options.reason?.trim() || 'release checklist claim',
@@ -1335,7 +1386,7 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
   let outcome: 'assigned' | 'same' = 'same';
   let priority: string | undefined;
   let moved: AssignRequest[] = [];
-  const checklist = mutate(v, (data) => {
+  const checklist = mutate(v, (data, _otherItems, readVersion) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
     priority = item.priority;
@@ -1348,7 +1399,9 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
     const forced = from !== null;
     data.history.push({ at, by: actor, id, field: 'claim', from, to: forced ? { owner: seat, force: true, actor, reason } : seat,
       released: data.released, dev: data.dev, ...(forced ? { force: true as const, reason } : {}) });
-    moved = vacateMovedWriter(data, seat, id, actor);
+    const vacated = vacateMovedWriter(data, seat, id, actor);
+    guardHandPush(data, item, seat, readVersion, { version: v, cell: id, via: 'assign', field: 'owner', actor, reason, from, to: seat, ...(options.force ? { force: true } : {}) });
+    moved = vacated;
     outcome = 'assigned';
     return true;
   });
@@ -1364,19 +1417,48 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
  * seats racing for one cell: the first commit wins, the second sees a changed owner and gets `lost`. History keeps a
  * `claim` row (actor ⊕ reason) like a forced claim.
  */
-export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }):
-  { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null; wipConflict?: string } {
+export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; parkedAt?: string; parkedRevision?: number; parkedClaim?: { by: string; on: string; reason?: string }; captureParkedRevision?: boolean }):
+  { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null; wipConflict?: string; parkedRevision?: number; ambiguousPark?: true } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
   let owner: string | null = null;
   let priority: string | undefined;
   let wipConflict: string | undefined;
+  let parkedRevision: number | undefined;
+  let ambiguousPark = false;
   mutate(v, (data, _otherItems, readVersion) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) return false;
     priority = item.priority;
     owner = item.owner ?? null;
     if (owner !== input.expectedOwner || item.status !== 'yellow') { outcome = 'lost'; return false; }
+    // Pool releases can only clear the ownership that was parked with the block.
+    if (input.parkedAt !== undefined || input.parkedRevision !== undefined) {
+      const parkedMs = Date.parse(input.parkedAt ?? '');
+      const legacy = input.parkedRevision === undefined;
+      const reassigned = legacy
+        ? data.history.some((entry) => changesOwnership(entry, id) && Date.parse(entry.at) > parkedMs)
+        : input.parkedRevision !== ownershipRevision(data.history, id);
+      if (input.to !== null || reassigned || writerOf(data.history, id).has(id)) {
+        outcome = 'lost';
+        return false;
+      }
+      if (legacy) {
+        const tied = data.history.filter((entry) => changesOwnership(entry, id) && Date.parse(entry.at) === parkedMs);
+        if (!Number.isFinite(parkedMs) || tied.length) {
+          const claim = input.parkedClaim;
+          const reason = claim?.reason === undefined ? undefined : `work block · blocked-on:${claim.on} · ${claim.reason}`;
+          const parked = reason === undefined ? [] : tied.filter((entry) => entry.by === claim?.by && entry.reason === reason
+            && (entry.field === 'claim' || entry.field === 'writer'));
+          if (parked.length !== 1 || tied.at(-1) !== parked[0]) {
+            // A unique parking entry can order a legacy tie. Otherwise retain the block for explicit resolution.
+            ambiguousPark = parked.length !== 1;
+            outcome = 'lost';
+            return false;
+          }
+        }
+      }
+    }
     if (input.to !== null && input.wipGuard) {
       const conflict = findActiveWipConflict(input.to, v, id, data, readVersion, input.wipGuard);
       if (conflict) { outcome = 'lost'; wipConflict = conflict; return false; }
@@ -1388,13 +1470,14 @@ export function swapOwnerIf(v: string, id: string, input: { expectedOwner: strin
     const forced = owner !== null;
     data.history.push({ at, by: input.actor, id, field: 'claim', from: owner, to: forced ? { owner: input.to, force: true, actor: input.actor, reason: input.reason } : input.to,
       released: data.released, dev: data.dev, ...(forced ? { force: true as const, reason: input.reason } : {}) });
+    if (input.captureParkedRevision) parkedRevision = ownershipRevision(data.history, id);
     outcome = 'swapped';
     owner = input.to;
     return true;
   });
   debug.log('release-loop.checklist', 'swap-owner', { version: v, id, expected: input.expectedOwner, to: input.to, actor: input.actor, outcome, ...(wipConflict ? { wipConflict } : {}) });
   atDoor({ version: v, cell: id, via: 'swap', field: 'owner', actor: input.actor, reason: input.reason, from: input.expectedOwner, to: input.to, ...(priority ? { priority } : {}) }, outcome);
-  return { outcome, owner, ...(wipConflict ? { wipConflict } : {}) };
+  return { outcome, owner, ...(wipConflict ? { wipConflict } : {}), ...(parkedRevision !== undefined ? { parkedRevision } : {}), ...(ambiguousPark ? { ambiguousPark: true } : {}) };
 }
 
 export function removeItem(v: string, id: string, by: string): Checklist {

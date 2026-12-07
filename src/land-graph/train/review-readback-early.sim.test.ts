@@ -21,16 +21,16 @@ const result = (over: Partial<TrainRunResult>): TrainRunResult =>
   ({ status: 'done', path: [], runId: undefined, landed: [], refused: [], culprits: [], sentBack: [], deferred: [], trains: [], human: [], ...over }) as TrainRunResult;
 const HOLD = 'hold: security-4 review gave no verdict (review requested from REVIEW-LOOP (one per head · its slot cap) — read back next backoff)';
 
-function world(o: { settleAtMs: number | null; port: boolean; holdsBeforeClear?: number }) {
+function world(o: { settleAtMs: number | null; port: boolean; holdsBeforeClear?: number; newHead?: string; sameIdentity?: boolean }) {
   let lines = [{ pr: 43156, note: '' }];
   let t = 0; let runs = 0; const events: Record<string, unknown>[] = []; const landed: { pr: number; at: number }[] = [];
   const holds = o.holdsBeforeClear ?? 1;
   const deps: ServeDeps = {
     queue: { read: () => lines, take: (prs) => { lines = lines.filter((l) => !prs.includes(l.pr)); }, requeue: (ls) => { lines = [...ls, ...lines]; } } as ServeDeps['queue'],
-    resolve: async (prs) => ({ cars: prs.map(() => car), skipped: [] }),
+    resolve: async (prs) => ({ cars: prs.map(() => ({ ...car, head: runs > 0 && o.newHead ? o.newHead : H })), skipped: [] }),
     runTrain: async () => {
       runs++;
-      if (runs <= holds) return result({ sentBack: [{ pr: 43156, why: HOLD, park: { head: H, backoff: true, transport: true } }] });
+      if (runs <= holds) return result({ sentBack: [{ pr: 43156, why: HOLD, park: { head: runs > 1 && o.newHead ? o.newHead : H, backoff: true, transport: true } }] });
       landed.push({ pr: 43156, at: t }); return result({ landed: [{ pr: 43156, head: H, train: 1 }] });
     },
     ledger: (e) => { events.push(e); },
@@ -38,6 +38,7 @@ function world(o: { settleAtMs: number | null; port: boolean; holdsBeforeClear?:
     now: () => t,
     stop: () => landed.length > 0 || t > 3 * policy.intake.holdBackoffSec * 1000,
     ...(o.port ? { reviewSettled: () => o.settleAtMs !== null && t >= o.settleAtMs } : {}),
+    ...(o.sameIdentity !== undefined ? { sameIdentity: () => o.sameIdentity! } : {}),
   };
   return { deps, events, landed, runs: () => runs };
 }
@@ -62,6 +63,17 @@ describe('land train: a settled review unparks its held car before the backoff',
     const w = world({ settleAtMs: 0, port: false });
     await serveQueue(w.deps, policy);
     expect(w.landed[0]!.at).toBeGreaterThanOrEqual(policy.intake.holdBackoffSec * 1000); // 출처: #43181 graphs/policies/land-train.yaml intake.hold_backoff_sec (the shipped backoff)
+  });
+  test('same identity across heads consumes early readback only once', async () => {
+    const w = world({ settleAtMs: 0, port: true, holdsBeforeClear: 2, newHead: 'f'.repeat(40), sameIdentity: true });
+    await serveQueue(w.deps, policy);
+    expect(w.events.filter(e => e.event === 'train.unpark').map(e => e.why)).toEqual(['review settled', 'backoff']);
+    expect(w.runs()).toBe(3);
+  });
+  test('unmeasured identity does not suppress new-head unpark', async () => {
+    const w = world({ settleAtMs: null, port: true, newHead: 'f'.repeat(40), sameIdentity: false });
+    await serveQueue(w.deps, policy);
+    expect(w.events.find(e => e.event === 'train.unpark')?.why).toBe('new head');
   });
   test('held again on the same settled head → once per head: the second hold waits the full backoff (no hot loop)', async () => {
     const w = world({ settleAtMs: 0, port: true, holdsBeforeClear: 2 });

@@ -1,4 +1,5 @@
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: market-chain-steward
   version: 1.0.0

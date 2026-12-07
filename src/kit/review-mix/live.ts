@@ -1,87 +1,16 @@
-// REVIEW-MIX-CLAUDE-ACP-HALF — the live signals of the review mix (IO side of ./index.ts). Every review caller asks
-// `liveReviewDecision(pr)`; nothing else reads these signals for a review.
-//   codex level : kit/resource-facts llmAccountDecision (guardian ledger levels · llm-accounts.yaml) — lowest level across codex accounts
-//   Claude pool : claude-hands.yaml review accounts → home (accountHome) → login present? → latest rate_limit_event sample
-//                 (<state>/review-mix/claude-fuel.json · re-read by one cheap `claude -p … --output-format stream-json` per
-//                 logged-in account when older than claude_pool.probe_max_age_min)
-//   grok        : the cached grok usage (readCachedGrokQuota · weekly cap of llm-accounts.yaml) — unknown = not usable
-//   gemini-acp  : agy installed with its login home (~/.gemini/antigravity-cli) ⊕ no usage-limit block in force
-//                 (<state>/review-mix/gemini-block.json — written by recordReviewerFailure when an agy review fails on its
-//                 quota/limit or login; until = the stated reset, else blocked.gemini-acp.usage_limit_block_min)
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { agyBinCandidatePaths } from '../../acp/agy-bin-policy.js';
-import { accountHome, fuelSampleFromEvent, loadClaudeHandsPolicy, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
-import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, reviewFailureStreaks, type ClaudeAccountState, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
+// Live reviewer routing. Provider-specific I/O lives in the corresponding signal modules.
+import { accountHome, loadClaudeHandsPolicy, type ClaudeHandsPolicy } from '../claude-hands/index.js';
+import { liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
+import { liveGeminiBlocked } from './gemini-availability.js';
+import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, reviewFailureStreaks, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
 
-export const claudeFuelPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel.json');
-/** REVIEW-LOOP-TICK-FAST: when each account was last PROBED (success or not) — a probe that saw no rate_limit_event used to leave
- *  no trace, so every decision (one per waiting PR, every tick, every door) spawned `claude -p` again with its 90 s timeout. */
-export const claudeProbePath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel-probes.json');
+export { claudeFuelPath, claudeProbePath, homeLoggedIn, liveClaudeAccounts, probeClaudeFuel } from './claude-fuel.js';
+export { agyInstalled, geminiBlockPath, liveGeminiBlocked, recordReviewerFailure } from './gemini-availability.js';
 
-/** A home holds a login: `<home>/.credentials.json`, or a `.claude.json` with an oauthAccount (the default home's sits beside it). */
-export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedir()): boolean {
-  if (existsSync(join(home, '.credentials.json'))) return true;
-  for (const f of [join(home, '.claude.json'), ...(isDefault ? [join(userHome, '.claude.json')] : [])]) {
-    try { const d = JSON.parse(readFileSync(f, 'utf8')) as { oauthAccount?: unknown }; if (d.oauthAccount && typeof d.oauthAccount === 'object') return true; } catch { /* next */ }
-  }
-  return false;
-}
-
-function readFuel(path: string): Record<string, FuelSample> {
-  try { const d = JSON.parse(readFileSync(path, 'utf8')) as unknown; return d && typeof d === 'object' && !Array.isArray(d) ? d as Record<string, FuelSample> : {}; } catch { return {}; }
-}
-function readProbes(path: string): Record<string, number> {
-  try {
-    const d = JSON.parse(readFileSync(path, 'utf8')) as unknown;
-    if (!d || typeof d !== 'object' || Array.isArray(d)) return {};
-    return Object.fromEntries(Object.entries(d as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === 'number'));
-  } catch { return {}; }
-}
-/** Claim this account's probe under a lock (re-read inside it): true = this process probes now · false = another process claimed it
- *  inside the window. A lock failure claims nothing (no probe this decision — the stale sample stands; the next decision retries). */
-function claimProbe(path: string, account: string, now: number, maxAgeMs: number): boolean {
-  try {
-    const { acquireLockSync } = require('../../storage/file-lock.js') as typeof import('../../storage/file-lock.js');
-    mkdirSync(dirname(path), { recursive: true });
-    const release = acquireLockSync(`${path}.lock`);
-    try {
-      const cur = readProbes(path); const at = cur[account];
-      if (typeof at === 'number' && now >= at && now - at < maxAgeMs) return false;
-      cur[account] = now; writeFuel(path, cur as unknown as Record<string, FuelSample>);
-      return true;
-    } finally { release(); }
-  } catch { return false; }
-}
-function writeFuel(path: string, d: Record<string, FuelSample>): void {
-  try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify(d)}\n`); renameSync(tmp, path); } catch { /* fail-open: the next decision re-probes */ }
-}
-
-/** One cheap subscription call on the account's home; its stream-json `rate_limit_event` line → a sample (null = none seen). */
-export function probeClaudeFuel(account: string, home: string, isDefault: boolean, model: string, now = Date.now()): FuelSample | null {
-  // A test run never spends a subscription call: no sample (the account reads as unmeasured).
-  if (process.env.NODE_ENV === 'test') return null;
-  const { resolveBackendSpawn, claudeBackend } = require('../../agent-mission/backends.js') as typeof import('../../agent-mission/backends.js');
-  const { env } = resolveBackendSpawn(claudeBackend, process.env);
-  const r = spawnSync('claude', ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', 'reply with: ok'], {
-    encoding: 'utf8', timeout: 90_000, env: { ...env, NODE_ENV: process.env.NODE_ENV, ...(isDefault ? {} : { CLAUDE_CONFIG_DIR: home }) },
-  });
-  for (const line of (r.stdout ?? '').split('\n')) {
-    if (!line.includes('"rate_limit_event"')) continue;
-    try { const s = fuelSampleFromEvent(JSON.parse(line), account, now); if (s) return s; } catch { /* next line */ }
-  }
-  return null;
-}
-
-export interface LiveSignalDeps {
-  readonly stateRoot: string;
+export interface LiveSignalDeps extends ClaudeSignalDeps {
   readonly now?: number;
   readonly policy?: ReviewMixPolicy;
   readonly hands?: ClaudeHandsPolicy;
-  readonly probe?: typeof probeClaudeFuel;
-  readonly loggedIn?: (home: string, isDefault: boolean) => boolean;
   readonly codexLevel?: () => CodexLevel | null;
   readonly grokUsable?: () => boolean;
   readonly geminiBlocked?: () => string | null;
@@ -91,7 +20,7 @@ export interface LiveSignalDeps {
 
 /** LAND-CAPACITY-AUTOSCALE ⑤: the review stage ledger's result rows (`stage-ledger/review.jsonl` · REVIEW-STAGE-ONE-LEDGER) → the
  *  reviewers out on a failure streak (policy blocked.failure_streak) · unreadable ledger / no rule → none (fail-open: the mix as is). */
-function liveReviewFailing(stateRoot: string, policy: ReviewMixPolicy, now = Date.now()): Partial<Record<Reviewer, string>> {
+export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPolicy = loadReviewMixPolicy(), now = Date.now()): Partial<Record<Reviewer, string>> {
   if (!policy.failureStreak) return {};
   try {
     const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
@@ -112,41 +41,6 @@ function liveReviewFailing(stateRoot: string, policy: ReviewMixPolicy, now = Dat
 /** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */
 const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid)\b/u;
 
-export const geminiBlockPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'gemini-block.json');
-
-/** agy present (binary ⊕ its login home) — the same probe the provider detector uses for agy (src/llm/provider-detect.ts). */
-export function agyInstalled(userHome = homedir()): boolean {
-  const bin = agyBinCandidatePaths(userHome).some((p) => existsSync(p));
-  return bin && existsSync(join(userHome, '.gemini', 'antigravity-cli'));
-}
-
-/** Why gemini-acp cannot review now (null = usable): no agy · a usage-limit / login block still in force. */
-export function liveGeminiBlocked(stateRoot: string, now = Date.now(), installed = agyInstalled): string | null {
-  if (!installed()) return 'agy not installed or no login home';
-  try {
-    const d = JSON.parse(readFileSync(geminiBlockPath(stateRoot), 'utf8')) as { until?: number; reason?: string };
-    if (typeof d.until === 'number' && d.until > now) return `${d.reason ?? 'blocked'} until ${new Date(d.until).toISOString()}`;
-  } catch { /* no block */ }
-  return null;
-}
-
-/** A review lane on an ACP reviewer failed: a quota/limit or login failure of gemini-acp blocks it until the stated reset
- *  (else the policy's usage_limit_block_min) so the next decision moves its PRs to the other half. Other failures: no block. */
-export function recordReviewerFailure(input: { stateRoot: string; reviewer: string; message: string; now?: number; policy?: ReviewMixPolicy }): string | null {
-  if (input.reviewer !== 'gemini-acp') return null;
-  const now = input.now ?? Date.now();
-  const { classifyHandFailure } = require('../../acp/acp-hand-event-adapter.js') as typeof import('../../acp/acp-hand-event-adapter.js');
-  const f = classifyHandFailure(new Error(input.message), () => new Date(now));
-  if (f.class !== 'usage_limit' && f.class !== 'auth') return null;
-  const policy = input.policy ?? loadReviewMixPolicy();
-  const reset = f.resetAt ? Date.parse(f.resetAt) : NaN;
-  const until = Number.isFinite(reset) && reset > now ? reset : now + policy.geminiUsageBlockMin * 60_000;
-  const reason = f.class === 'usage_limit' ? 'agy usage limit' : 'agy login';
-  const path = geminiBlockPath(input.stateRoot);
-  try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify({ until, reason, at: now })}\n`); renameSync(tmp, path); } catch { /* fail-open */ }
-  return `${reason} until ${new Date(until).toISOString()}`;
-}
-
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */
 export function liveCodexLevel(): CodexLevel | null {
   try {
@@ -157,35 +51,25 @@ export function liveCodexLevel(): CodexLevel | null {
   } catch { return null; }
 }
 
-export function liveGrokUsable(): boolean {
-  try { return (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).readCachedGrokQuota() === 'usable'; } catch { return false; }
+/** REVIEW-GROK-SIGNAL (12-07 10:1x P0 · Claude subscription limit until 12-11 → review = terra only · cap 4): the grok half read only the
+ *  usage-store snapshot, which nothing on HQ writes any more — «unknown» → «grok blocked» while the brain door (the same account facts
+ *  the guardian routes on · statusline llm-usage cache) said grok 7 % of its 80 % cap. Now: the usage-store verdict when it has one,
+ *  else the account facts row (weekly used % against the resource-facts cap `grokWeeklyExhaustedPercent`). No row = not usable. */
+export function grokUsableFromFacts(rows: ReadonlyArray<{ provider?: string; usedPercent?: number | null; status?: string }> | null | undefined, capPercent: number): boolean {
+  const g = (rows ?? []).filter((r) => r.provider === 'grok' && typeof r.usedPercent === 'number' && Number.isFinite(r.usedPercent));
+  if (!g.length) return false;
+  return g.some((r) => (r.usedPercent as number) < capPercent && !/exhaust|reject|limit/i.test(r.status ?? ''));
 }
-
-/** The Claude pool states, probing a stale logged-in account once (sample cache under the state root). */
-export function liveClaudeAccounts(deps: LiveSignalDeps, policy: ReviewMixPolicy, hands: ClaudeHandsPolicy, now: number): ClaudeAccountState[] {
-  const path = claudeFuelPath(deps.stateRoot);
-  const cache = readFuel(path);
-  let dirty = false;
-  const probePath = claudeProbePath(deps.stateRoot);
-  const probes = readProbes(probePath);
-  const out = reviewAccounts(hands).map((account) => {
-    const isDefault = account === 'default';
-    const home = accountHome(account, hands);
-    const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
-    let sample = cache[account] ?? null;
-    const maxAgeMs = policy.claudePool.probeMaxAgeMin * 60_000;
-    // one probe per account per probe_max_age_min, whatever it returned (a failed probe is not retried on the next PR)
-    const probedAt = probes[account];
-    const probedRecently = typeof probedAt === 'number' && now >= probedAt && now - probedAt < maxAgeMs;
-    if (loggedIn && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, account, now, maxAgeMs)) {
-      // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
-      const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
-      if (fresh) { sample = fresh; cache[account] = fresh; dirty = true; }
-    }
-    return { account, home, loggedIn, sample, resetHint: hands.accounts[account]?.resetHint ?? null };
-  });
-  if (dirty) writeFuel(path, cache);
-  return out;
+export function liveGrokUsable(): boolean {
+  try {
+    const q = (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).readCachedGrokQuota();
+    if (q !== 'unknown') return q === 'usable';
+  } catch { /* the account facts below */ }
+  try {
+    const rs = require('../../llm-route/route-store.js') as typeof import('../../llm-route/route-store.js');
+    const { capOf } = require('../resource-facts/index.js') as { capOf: (k: 'grokWeeklyExhaustedPercent') => number };
+    return grokUsableFromFacts(rs.readAccountFacts()?.accounts as never, capOf('grokWeeklyExhaustedPercent'));
+  } catch { return false; }
 }
 
 /** REVIEW-LOOP-TICK-FAST (12-07 01:0x P0 · REVIEW-LOOP ticks 6–16 min on a loaded HQ): the signals below do not depend on the PR,
@@ -210,7 +94,7 @@ function liveSignals(deps: LiveSignalDeps, now: number): Signals {
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
   const v: Signals = { policy, hands, signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
     geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
-    failing: (deps.failing ?? (() => liveReviewFailing(deps.stateRoot, policy, now)))() } };
+    failing: (deps.failing ?? (() => liveReviewFailureBlocks(deps.stateRoot, policy, now)))() } };
   if (!injected) signalsMemo = { key, at: Date.now(), v }; // the window starts when the reading is done (a slow probe never expires it at once)
   return v;
 }

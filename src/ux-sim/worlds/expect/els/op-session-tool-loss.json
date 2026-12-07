@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/OP-SESSION-TOOL-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-07 OP-SESSION-TOOL-LOSS",
+      "reason": "The ACP provider keeps native tools across five turns in one session over four synthetic hours, and emits one warning when an injected missing attachment is recovered."
+    }
+  }
+}

@@ -1,9 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-// KNOCK-USES-WORK-NEXT (OP 11-25 20:4x) — the TUI idle pull knock claims through the SAME function as `eln work next`.
-// Live finding: the knock said «대상(내 칸·주인 없음) 0칸» while 5 leader-held READY cells sat on the board.
-// Expectations are independent literals (rule 11): cell ids, seats and the notice prefix are spelled out here.
-
+// The idle knock uses the same unsolicited hand-pull contract as eln work next.
 import { createSeatWorkPull, fileWipKnockStore, type WipKnockStore } from './seat-work-pull.js';
 import { wireWorkPullKnock } from './work-pull-knock.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -56,15 +53,13 @@ function knock(seat: string, deps: () => WorkNextDeps, store: WipKnockStore = me
 const leaderCells = (): BoardCell[] => ['L-1', 'L-2', 'L-3', 'L-4', 'L-5'].map((id) => ({ id, title: `leader cell ${id}`, status: 'yellow', owner: 'TC', priority: 'P1', updatedAt: OLD }));
 
 describe('KNOCK-USES-WORK-NEXT', () => {
-  test('0 unowned + 5 leader-held READY cells → the knock claims one (assignedBy: TC)', () => {
-    const u = universe([...leaderCells(), { id: 'OTHER', title: 'other hand', status: 'yellow', owner: 'TC-H-2', priority: 'P0', updatedAt: OLD }]);
+  test('the knock leaves coordinator-owned cells on the board', () => {
+    const u = universe(leaderCells());
     const k = knock('TC-H-1', u.deps);
-    const out = k.pull();
-    expect(out).toEqual({ claimed: 'L-1' });
-    expect(u.swaps).toEqual([{ id: 'L-1', to: 'TC-H-1', reason: 'work next · board cell (assignedBy: TC)' }]);
-    expect(k.notices.length).toBe(1);
-    expect(k.notices[0]!.startsWith('[SEAT-WORK-PULL · eln work next] L-1 · leader cell L-1')).toBe(true);
-    expect(k.injects()).toBe(1);
+    expect(k.pull()).toMatchObject({ noWork: expect.stringContaining('coordinator-owned 5') });
+    expect(u.swaps).toEqual([]);
+    expect(k.notices).toEqual([]);
+    expect(k.injects()).toBe(0);
   });
 
   test('judge seat never claims an implementation cell → «일감 0» with the work-next breakdown', () => {
@@ -77,14 +72,27 @@ describe('KNOCK-USES-WORK-NEXT', () => {
     expect(out.noWork).toContain('claimable 0 · side judge');
   });
 
-  test('blocked cell re-offered → its last holder gets it before a higher-priority leader cell', () => {
+  test('an answered block in the pool is re-offered ahead of higher priority work', () => {
     const u = universe([
-      { id: 'HI', title: 'p0 leader cell', status: 'yellow', owner: 'TC', priority: 'P0', updatedAt: OLD },
-      { id: 'BLK', title: 'blocked earlier', status: 'yellow', owner: 'TC', priority: 'P2', updatedAt: OLD },
+      { id: 'HI', title: 'p0 pool cell', status: 'yellow', priority: 'P0', updatedAt: OLD },
+      { id: 'BLK', title: 'blocked earlier', status: 'yellow', priority: 'P2', updatedAt: OLD },
     ], { blockOf: (c) => (c.id === 'BLK' ? 'reoffer' : undefined), resume: () => {} });
     const out = knock('TC-H-1', u.deps).pull();
     expect(out).toEqual({ claimed: 'BLK' });
-    expect(u.swaps[0]!.reason).toBe('work next · re-offered after block (assignedBy: TC)');
+    expect(u.swaps.map((swap) => swap.id)).toEqual(['BLK']);
+  });
+
+  test('an unanswered own block does not reopen the turn through PR-DONE or an open PR', () => {
+    const u = universe([
+      { id: 'WAIT', title: 'waiting for an answer', status: 'yellow', owner: 'TC-H-1', priority: 'P0', updatedAt: OLD },
+      { id: 'READY', title: 'ready pool cell', status: 'yellow', priority: 'P1', updatedAt: OLD },
+    ], {
+      blockOf: (cell) => cell.id === 'WAIT' ? 'blocked' : undefined,
+      prDone: (cell) => cell.id === 'WAIT' ? 'push commits' : null,
+      ownPrCells: () => [{ pr: 1, cell: 'WAIT' }],
+    });
+    expect(knock('TC-H-1', u.deps).pull()).toEqual({ claimed: 'READY' });
+    expect(u.swaps.map((swap) => swap.id)).toEqual(['READY']);
   });
 
   test('idle hand holding a cell → one wip-continue turn; repeat within 15 min (even after restart) → none; after 15 min → one more', () => {
@@ -128,7 +136,7 @@ describe('KNOCK-USES-WORK-NEXT', () => {
     const uHand = universe([
       { id: 'PRE-OPEN', title: 'open predecessor', status: 'yellow', owner: 'TC-H-2', priority: 'P1', updatedAt: OLD },
       { id: 'WAIT-PRE', title: 'blocked by predecessor', status: 'yellow', owner: 'TC-H-1', predecessors: ['PRE-OPEN'], priority: 'P0', updatedAt: OLD },
-      { id: 'READY-CELL', title: 'ready cell', status: 'yellow', owner: 'TC', priority: 'P1', updatedAt: OLD },
+      { id: 'READY-CELL', title: 'ready cell', status: 'yellow', priority: 'P1', updatedAt: OLD },
     ]);
     const kHand = knock('TC-H-1', uHand.deps);
     expect(kHand.pull()).toEqual({ claimed: 'READY-CELL' });

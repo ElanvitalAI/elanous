@@ -73,6 +73,8 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
       ['hands_stalled_min', 'at_most', 'hand-stall-kpi.json', 'handsStalledMin'],
       ['stall_to_resolve_p50', 'at_most', 'hand-stall-kpi.json', 'stallToResolveP50'],
       ['hands_idle_with_work', 'at_most', 'hand-stall-kpi.json', 'handsIdleWithWork'],
+      ['block_resolve_p50_min', 'at_most', undefined, undefined],
+      ['deputy_takeover_min', 'at_most', undefined, undefined],
     ]);
     expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'restart-hand', 'provider-repair', 'release-lease']);
   });

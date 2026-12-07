@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/JEV-SITE-CEO-INTENT": {
+      "expect": "green",
+      "reason": "Nine synthetic owner Telegram messages follow literal question, task and empty routes with Jev only in the grey band.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -23,8 +23,8 @@ import { lintAgentDir, type CompiledAgent } from './agent-yaml.js';
 import { listedRow } from './listed.js';
 import { findAgent, loopMembership, readAgents, type AgentDecl, type LoopMember } from '../../kit/supervisor-index/owners.js';
 import { DEFAULT_ORG, type OrgMap } from '../../org/org-map.js';
-import { nextRuns } from '../../domains/schedule-state.js';
-import { canonicalMessageAddress, unreadArmsOn, type MsgStore } from '../../msg/msg-store.js';
+import { nextRuns } from '../../domains/next-runs.js';
+import type { MsgStore } from '../../msg/msg-store.js';
 import type { SeatState } from '../../agent-events/protocol.js';
 import type { PaneSeatStatus } from '../../els/seat-status.js';
 
@@ -70,6 +70,7 @@ export interface LoopMailPort {
 
 /** The port over a msg store (read-only use: list · one SELECT by sender — no cursor or ack moves). */
 export function storeMailPort(store: MsgStore): LoopMailPort {
+  const { canonicalMessageAddress, unreadArmsOn } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
   return {
     unread(addresses, max) {
       try {
@@ -149,6 +150,12 @@ export function loopLiveness(level: string, ageMin: number | null, cadenceMin: n
   return ageMin > cadenceMin * staleAfterCadences ? 'stalled' : 'alive';
 }
 
+export function ageLoopView(snapshot: LoopViewSnapshot, now: Date): LoopViewSnapshot {
+  const ageMin = minutesBetween(snapshot.lastTickAt, now);
+  if (ageMin === snapshot.ageMin) return snapshot;
+  return { ...snapshot, ageMin, liveness: loopLiveness(snapshot.level, ageMin, snapshot.staleAfterMin, 1) };
+}
+
 export interface CollectInput {
   /** graphs/loop-agents (the agent.yaml tree) — the repo root is its grandparent. */
   readonly cardsRoot: string;
@@ -177,6 +184,16 @@ export function collectLoopView(i: CollectInput): LoopViewSnapshot {
   const org = i.org ?? DEFAULT_ORG;
   const { decl, member } = resolveLoopTarget(i.cardsRoot, i.target, org);
   const lint = lintAgentDir(join(i.cardsRoot, decl.id), { triggersDir: join(i.cardsRoot, '..', 'triggers') });
+  return collectResolvedLoopView(i, decl, member, lint);
+}
+
+/** Collect a view using the declaration and lint result already loaded by the caller. */
+export function collectResolvedLoopView(
+  i: Omit<CollectInput, 'target' | 'org'>,
+  decl: AgentDecl,
+  member: LoopMember,
+  lint: ReturnType<typeof lintAgentDir>,
+): LoopViewSnapshot {
   const compiled = lint.ok ? lint.compiled : null;
   let card: AgentCard | null = null;
   try { card = loadCard(decl.id, i.cardsRoot); } catch { /* a v3-only agent has no card */ }

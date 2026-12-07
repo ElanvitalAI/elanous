@@ -45,8 +45,8 @@ test('one table: dispatch.yaml ⊕ llm/hands.yaml (tiers · runtimes · claude_c
   expect(lintDispatch(shipped(), { llmTiers, claudeTiers: claude.route.tiers })).toEqual([]);
   expect(lintDispatch(shipped(), { llmTiers, claudeTiers: [] })).toEqual(['route.tiers.hard: claude-hand is first but llm/hands.yaml claude_code.route.tiers does not list hard']);
   const lines = dispatchTableLines(shipped(), { llmTiers, claudeModel: 'claude/opus' });
-  expect(lines[0]).toBe('hard\tclaude-hand(claude/opus) → hand-tab(glm>grok>or-glm>or-hydrogen) → remote-hand(glm>grok>or-glm>or-hydrogen) → agy-hand(agy) → codex-hand(glm>grok>or-glm>or-hydrogen)');
-  expect(lines[2]).toBe('easy\thand-tab(glm-flash>or-luna>glm>grok>or-glm-flash) → remote-hand(glm-flash>or-luna>glm>grok>or-glm-flash) → agy-hand(agy) → codex-hand(glm-flash>or-luna>glm>grok>or-glm-flash)');
+  expect(lines[0]).toBe('hard\tclaude-hand(claude/opus) → hand-tab(glm>grok>or-glm>or-luna>or-hydrogen) → remote-hand(glm>grok>or-glm>or-luna>or-hydrogen) → agy-hand(agy) → codex-hand(glm>grok>or-glm>or-luna>or-hydrogen)');
+  expect(lines[2]).toBe('easy\thand-tab(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna) → remote-hand(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna) → agy-hand(agy) → codex-hand(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna)');
 });
 
 test('workerKindOf: registry runtime ⊕ host → kind · claude-code = claude-hand · agy = agy-hand · codex = codex-hand · unknown runtime / reserved = none', () => {

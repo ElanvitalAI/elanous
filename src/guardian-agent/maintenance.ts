@@ -14,6 +14,7 @@
 //    (shadow first — the same rule as the reaper and host-gc's audit).
 // State lives in the host's WORLD-REGISTRY row (`meta.maintenance`) — no new ledger.
 import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import type { MaintWindowRotation } from '../kit/maint-window/cutover.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
 
 /** The maintenance policy (RES data · code defaults when missing). */
@@ -71,6 +72,7 @@ export interface MaintState {
   readonly windowStart?: string;
   readonly windowEnd?: string;
   readonly lastDoneAt?: string;
+  readonly workSucceeded?: boolean;
   readonly defers: number;
   readonly lastDeferAt?: string;
   readonly forced?: boolean;
@@ -178,7 +180,7 @@ export function maintStateOf(meta: Record<string, unknown> | undefined): MaintSt
   const phase = o.phase === 'draining' || o.phase === 'maintenance' ? o.phase : 'pool';
   const iso = (v: unknown) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : undefined);
   const ws = iso(o.windowStart); const we = iso(o.windowEnd); const ld = iso(o.lastDoneAt); const lda = iso(o.lastDeferAt);
-  return { phase, defers: nonNeg(o.defers, 0), ...(ws ? { windowStart: ws } : {}), ...(we ? { windowEnd: we } : {}), ...(ld ? { lastDoneAt: ld } : {}), ...(lda ? { lastDeferAt: lda } : {}), ...(o.forced === true ? { forced: true } : {}), ...(typeof o.why === 'string' ? { why: o.why.slice(0, 160) } : {}) };
+  return { phase, defers: nonNeg(o.defers, 0), ...(ws ? { windowStart: ws } : {}), ...(we ? { windowEnd: we } : {}), ...(ld ? { lastDoneAt: ld } : {}), ...(lda ? { lastDeferAt: lda } : {}), ...(o.workSucceeded === true ? { workSucceeded: true } : {}), ...(o.forced === true ? { forced: true } : {}), ...(typeof o.why === 'string' ? { why: o.why.slice(0, 160) } : {}) };
 }
 
 /** A host out of the pool for maintenance — host-pick excludes it (in-flight runs are not touched). */
@@ -237,24 +239,34 @@ export interface MaintPorts {
   save(host: string, state: MaintState, at: string): void;
   run(host: string, cmd: string): { ok: boolean; out: string };
   /** exact-PID orphan reap on the host (the reaper · registry · probation caps) → one line */
-  reap(host: string): string;
+  reap?(host: string): string;
   digest(line: string): void;
+  complete?(rotation: MaintWindowRotation): void;
 }
 
 /** One tick: plan → save state changes → on `begin` run the window's work → one digest line per begin/finish/cancel/defer. */
 export function runMaintenanceTick(ports: MaintPorts, now: Date): { actions: MaintAction[]; lines: string[] } {
   const p = ports.policy();
-  const actions = planMaintenance(ports.hosts(), now, p);
+  const hosts = ports.hosts();
+  const actions = planMaintenance(hosts, now, p);
   const lines: string[] = [];
   for (const a of actions) {
     if (a.kind === 'wait') continue;
-    ports.save(a.host, a.next, now.toISOString());
+    const at = now.toISOString();
+    const host = hosts.find(h => h.host === a.host);
+    const prior = host?.state;
+    ports.save(a.host, a.next, at);
+    if (a.kind === 'finish' && host?.healthy && prior?.workSucceeded && prior.windowStart && prior.windowEnd) {
+      ports.complete?.({ host: a.host, windowStart: prior.windowStart, windowEnd: prior.windowEnd, finishedAt: at });
+    }
     let steps: StepResult[] = [];
     if (a.kind === 'begin') {
       steps = runMaintenanceSteps(a.host, p, ports.run);
-      let reaped = ''; let reapOk = true;
-      try { reaped = ports.reap(a.host); } catch (e) { reapOk = false; reaped = (e as Error).message.slice(0, 80); }
-      steps = [...steps, { id: 'orphans', ok: reapOk, out: reaped, dry: false }];
+      if (ports.reap) {
+        try { steps.push({ id: 'orphans', ok: true, out: ports.reap(a.host), dry: false }); }
+        catch (error) { steps.push({ id: 'orphans', ok: false, out: String(error).slice(0, 80), dry: false }); }
+      }
+      if (ports.complete && steps.every(step => step.ok)) ports.save(a.host, { ...a.next, workSucceeded: true }, at);
     }
     if (a.kind === 'drain' || a.kind === 'begin' || a.kind === 'finish' || a.kind === 'cancel' || a.kind === 'defer') {
       const line = digestLine(a, steps);

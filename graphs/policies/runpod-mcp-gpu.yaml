@@ -1,0 +1,10 @@
+# Official external control plane and Serverless job API. No worker or billing approval is shipped.
+mcpUrl: https://mcp.runpod.io/
+serverlessUrl: https://api.runpod.ai/v2/
+gpuPool: ADA_24
+gpuType: NVIDIA GeForce RTX 4090
+model: TripoSR
+secretRef: RUNPOD_API_KEY
+idleSeconds: 5
+pollMs: 1000
+requestMs: 8000

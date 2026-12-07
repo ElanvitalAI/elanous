@@ -4,6 +4,7 @@
 // project on this device. Pure rules — no React, no window: TerminalPaneGrid.tsx renders them.
 
 import { parse } from 'yaml';
+import { shellQuote } from '../../../../src/maturity/desktop-overview';
 import launchersPack from '../../../../graphs/policies/desktop-terminal-launchers.yaml';
 import {
   launcherFixLine,
@@ -93,6 +94,16 @@ export function splitPane(layout: PaneLayout, paneId: string, direction: SplitDi
     return { kind: 'split', dir: direction === 'right' ? 'row' : 'column', ratio: 0.5, a: leaf, b: added };
   });
   return added ? { ...layout, root, focus: (added as PaneLeaf).id } : layout;
+}
+
+/**
+ * DESKTOP-PROJECT-SESSION-LIST (DESKTOP-SHELL-REDESIGN §3a «New terminal here») — a project's remembered layout with one new
+ * pane on the picker, split right of its focused pane; at the limit (or with no layout yet) the layout is left as it is —
+ * opening the project's terminal area then shows the picker (no layout) or its panes (full).
+ */
+export function layoutWithNewPane(layout: PaneLayout | null, mint: IdMint, maxPanes: number): PaneLayout | null {
+  if (!layout) return null;
+  return splitPane(layout, layout.focus, 'right', mint, maxPanes);
 }
 
 /** Remove a pane; its sibling takes the parent's place. Closing the last pane answers null (no terminal left). */
@@ -263,13 +274,21 @@ export function launcherForKey(launchers: readonly DesktopTerminalLauncherStatus
   return launchers.find((launcher) => launcher.key === key && launcher.installed)?.id ?? null;
 }
 
-/** Launchers before the daemon answers (or when it cannot): all listed, installed unknown = allowed. */
+/** Antigravity needs a probed path before it can start. Other launchers can start before the daemon answers. */
 export function unknownLauncherStatuses(policy: DesktopTerminalLaunchers): DesktopTerminalLauncherStatus[] {
-  return policy.launchers.map((launcher) => ({ ...launcher, installed: true }));
+  return policy.launchers.map((launcher) => ({ ...launcher, installed: launcher.id !== 'agy' }));
 }
 
 /** The line typed into a pane's fresh shell for its launcher; null = a plain shell (nothing typed). */
-export function launcherStartLine(policy: DesktopTerminalLaunchers, launcherId: string | null): string | null {
+export function launcherStartLine(
+  policy: DesktopTerminalLaunchers,
+  launcherId: string | null,
+  statuses?: readonly DesktopTerminalLauncherStatus[],
+): string | null {
+  if (launcherId === 'agy') {
+    const path = statuses?.find((status) => status.id === launcherId)?.resolvedPath;
+    return path ? `${shellQuote(path)}\r` : null;
+  }
   const launcher = policy.launchers.find((candidate) => candidate.id === launcherId);
   return launcher && launcher.command !== '' ? `${launcher.command}\r` : null;
 }

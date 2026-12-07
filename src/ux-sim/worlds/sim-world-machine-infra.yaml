@@ -3,6 +3,7 @@
 schema: 1
 world: machine-infra
 scenarios:
+  - { id: HOSTFACTS-HQ-NET-BLIP, module: src/ux-sim/sim-world/machine-infra/availability-net-blip.ts }
   - { id: OPS-HEAL-RESTART, module: src/ux-sim/sim-world/machine-infra/scenarios.ts }
   - { id: OPS-HEAL-DEAD-LOCK, module: src/ux-sim/sim-world/machine-infra/scenarios.ts }
   - { id: OPS-HEAL-CONCURRENT, module: src/ux-sim/sim-world/machine-infra/scenarios.ts }
@@ -12,6 +13,7 @@ scenarios:
   - { id: MAINT-CUT-WINDOW, module: src/ux-sim/sim-world/machine-infra/maintenance-scenarios.ts }
   - { id: MAINT-STEP-FAULT, module: src/ux-sim/sim-world/machine-infra/maintenance-scenarios.ts }
   - { id: MAINT-WORLD-ROW, module: src/ux-sim/sim-world/machine-infra/maintenance-scenarios.ts }
+  - { id: WORLD-SWEEP-LIVENESS-RESTORE, module: src/ux-sim/sim-world/machine-infra/world-sweep-liveness.ts }
   - { id: WORLD-UNREGISTERED, module: src/ux-sim/sim-world/machine-infra/world-registry.ts }
   - { id: WORLD-ZOMBIE, module: src/ux-sim/sim-world/machine-infra/world-registry.ts }
   - { id: WORLD-UNREACHABLE, module: src/ux-sim/sim-world/machine-infra/world-registry.ts }
@@ -37,3 +39,6 @@ scenarios:
   - { id: POD-JOB-ONE, module: src/ux-sim/sim-world/machine-infra/pod-job-one.ts }
   - { id: KIT-HOST-EXEC-RECEIPTS, module: src/ux-sim/sim-world/machine-infra/kit-host-exec.ts }
   - { id: CLOUD-VM-REMOTE-TAB, module: src/ux-sim/sim-world/machine-infra/cloud-vm-remote-tab.ts }
+  - { id: WORKER-HOST-SSH-MESH-4, module: src/ux-sim/sim-world/machine-infra/worker-mesh-policy.ts }
+  - { id: RES-ONBOARD-AINUC, module: src/ux-sim/sim-world/machine-infra/ainuc-onboarding-scene.ts }
+  - { id: NEXUS-SERVE-TAILNET-AUTH, module: src/ux-sim/sim-world/machine-infra/nexus-serve-tailnet-auth.ts }

@@ -29,6 +29,7 @@ import { dispatchHudSegmentEnvelope } from '@/lib/chat-runtime';
 import { restorableChatMessages } from '@/lib/session-restore';
 import { chatProjectId, generateSessionId, projectSessionId } from '@/lib/daemon-session';
 import { writeSharePrefill } from '@/lib/share-prefill';
+import { HOME_CHAT_SUBMIT_PARAM, takeHomeChatSubmit } from '@/lib/home-chat-submit';
 import { DebugTapDrawer, type DebugTapLine } from './blocks/DebugTapDrawer';
 import { applyFeedbackEnvelope } from '@/lib/feedback-block-accumulator';
 import {
@@ -165,7 +166,32 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per arrival on the page
   }, []);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [restoredSession, setRestoredSession] = useState<string | null>(null);
   const shell = useDesktopShell();
+  useEffect(() => {
+    if (!shell.desktop) return;
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (typeof detail?.id !== 'string' || typeof detail.text !== 'string') return;
+      let browserLink = '';
+      if (typeof detail.browserUrl === 'string') {
+        try {
+          const url = new URL(detail.browserUrl);
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+            browserLink = `\n\n[Open the certificate step in your browser](<${url.href}>)`;
+          }
+        } catch { /* A malformed address does not prevent the report from appearing. */ }
+      }
+      const id = `m-browser-rfp-${detail.id}`;
+      const text = detail.text + browserLink;
+      setMessages((prev) => prev.some((message) => message.id === id) ? prev : [...prev, {
+        id, role: 'assistant', text, timestamp: Date.now(),
+      }]);
+      event.preventDefault();
+    };
+    window.addEventListener('elanous:browser-rfp-result', receive);
+    return () => window.removeEventListener('elanous:browser-rfp-result', receive);
+  }, [shell.desktop]);
   const [projectBinding, setProjectBinding] = useState<{ session: string; project: string } | null>(null);
   const [projectTab, setProjectTab] = useState('Chat');
   useEffect(() => {
@@ -592,7 +618,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
           // ⛔⭐ 선별은 `session-restore.ts` 가 한다 — 여기 인라인으로 두면 시험이 못 문다.
           //   📏 2026-08-22: 이 자리가 `[tool_use]`/`[tool_result]` 를 «그대로» 그려서
           //     복원된 화면의 **69%(472 중 327줄)** 가 그 글자였다.
-          if (prev.some((message) => !message.id.startsWith('m-card-resume-'))) return prev; // 진행 중인 일반 턴 보존
+          if (prev.some((message) => !message.id.startsWith('m-card-resume-') && !message.id.startsWith('m-browser-rfp-'))) return prev; // 진행 중인 일반 턴 보존
           // The store has no card job/message ids. Equal text cannot prove that
           // a stored reply belongs to this poll, so preserve the entire history.
           return [...restorableChatMessages(r.messages!, Date.now()), ...prev];
@@ -601,6 +627,8 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         // ifExists=1 returns an empty successful response for a new session.
         // A rejected request means restore failed; keep that distinct for the user.
         if (alive) toast.error('대화를 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.');
+      } finally {
+        if (alive) setRestoredSession(sessionId);
       }
     })();
     return () => { alive = false; };
@@ -1024,6 +1052,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // Runs every render to track the closure of pending / messages /
   // pendingAttachments etc.
   handleSubmitRef.current = handleSubmit;
+
+  // Home already submitted. Wait for the destination conversation and its history before starting the turn.
+  useEffect(() => {
+    if (!config.baseUrl || !sessionId || restoredSession !== sessionId) return;
+    const id = new URLSearchParams(window.location.search).get(HOME_CHAT_SUBMIT_PARAM);
+    if (!id) return;
+    const projectId = chatProjectId();
+    if (projectId && projectSessionId(projectId) !== sessionId) return;
+    const text = takeHomeChatSubmit(id, projectId ?? null);
+    if (text) void handleSubmitRef.current(text);
+  }, [config.baseUrl, restoredSession, sessionId]);
 
   // COPILOT-ABSORB ① (대표 12-06 18:1x · 18:2x) — the first line of an empty desktop conversation may be a goal: the conductor drafts
   // its checks (one card · ⏎ accepts). The conversation's project is the folder (no question); without one, one project pick.

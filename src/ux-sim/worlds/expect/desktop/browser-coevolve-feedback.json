@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-COEVOLVE-FEEDBACK": {
+      "expect": "green",
+      "reason": "Aside research uses an explicit profile, ego lite captures the preview in an isolated agent task after a read failure, and the persisted provider feedback reports that recovery.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

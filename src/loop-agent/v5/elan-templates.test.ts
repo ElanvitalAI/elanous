@@ -2,6 +2,7 @@
 // dry-run plan has its literal shape, and the HQ mover's step-by-step approval cards run on the real Elan life with fake organs.
 // Expectations are literals (never read back from the templates).
 import { expect, test } from 'bun:test';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,7 +32,7 @@ test('hq-mover dry-run: heavy · 10 step units · an approval card before every 
   expect(r.ok).toBe(true);
   expect(r.lines[1]!.startsWith('weight heavy (10 units ≥ heavy_items_min 4)')).toBe(true);
   expect(r.lines[3]).toBe(`units 10: ${HQ_STEPS.join(' · ')}`);
-  expect(r.lines[4]).toBe('recipes handback · needs from,to,guardian · judges step-receipt');
+  expect(r.lines[4]).toBe('recipes handback · needs from,to,guardian,guardian_public_key · judges step-receipt');
   const steps = r.lines.slice(5);
   expect(steps.length).toBe(21);
   expect(steps.filter(l => l.includes('approval card «')).length).toBe(10);
@@ -69,11 +70,14 @@ function rig(answer: (node: string) => 'approved' | 'rejected' | null, organFail
   const store = new WorkerRegistryStore(join(dir, 'worker-registry.sqlite'), now);
   const spawned: string[] = [];
   const pending: { at: number; fire: () => void }[] = [];
+  const guardian = generateKeyPairSync('ed25519');
   const make = (id: string): FleetDriver => ({
     id,
     async spawn(input, _p, emit) {
       const n = spawned.push(`${id}:${(input.goal ?? '').split('\n')[0]}`);
-      const fire = () => emit({ kind: 'result', ok: !organFails, summary: organFails ? 'organ failed' : 'receipt: step ok · undo: step undo' });
+      const payload = (input.goal ?? '').split('\n').find(line => line.startsWith('guardian signing payload: '))?.slice('guardian signing payload: '.length);
+      const summary = payload ? `signature: ${sign(null, Buffer.from(payload), guardian.privateKey).toString('base64')}` : 'receipt: step ok · undo: step undo';
+      const fire = () => emit({ kind: 'result', ok: !organFails, summary: organFails ? 'organ failed' : summary });
       if (n === 1 && firstOrganMin > 0) pending.push({ at: clock + firstOrganMin * 60_000, fire }); // a slow organ: still working until then
       else setTimeout(fire, 0);
       return { ref: `${id}-${n}`, registryId: `organ:${id}-${n}`, adopt: false };
@@ -91,7 +95,7 @@ function rig(answer: (node: string) => 'approved' | 'rejected' | null, organFail
       const w = minimalWorld({ stateRoot: join(dir, 'pc'), localOrgan: 'hand', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] });
       // the places the mover's pack needs are world answers too (a minimal world names none → «unobservable: world locations»)
       return { ...w, host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 },
-        locations: { ...w.locations, from: 'sim-hq-a', to: 'sim-hq-b', guardian: 'sim-guardian' } };
+        locations: { ...w.locations, from: 'sim-hq-a', to: 'sim-hq-b', guardian: 'sim-guardian', guardian_public_key: guardian.publicKey.export({ type: 'spki', format: 'pem' }).toString() } };
     },
     memoryPort: (w) => createSqliteGraphMemoryPort({ root: w.memory.root, identity: { memberId: w.memory.tenant, universe: 'sim', provenance: 'sim' }, now }),
     secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now,

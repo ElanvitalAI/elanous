@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHELL-WORKER-SESSION-3": {
+      "expect": "green",
+      "greenSince": "0.4.7 SHELL-WORKER-SESSION-3",
+      "reason": "Synthetic chat-child frames show a long shell in its original session and queue one completion despite replay."
+    }
+  }
+}

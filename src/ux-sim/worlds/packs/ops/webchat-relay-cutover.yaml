@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WEBCHAT-RELAY-TO-USER-OPS
+    module: src/ux-sim/sim-world/ops/webchat-relay-cutover.ts

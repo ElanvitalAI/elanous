@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ELS-AGENT-STATUS-ICONS-CUSTOM": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELS-AGENT-STATUS-ICONS-CUSTOM",
+      "reason": "Seven fixed agent status icons render with one shared blink timer; federation.yaml agents.statusIcons accepts only the 7 keys and rejects unknown keys with English file:line errors, and the dots, activity, and faces built-in sets are selectable via agents.statusIconSet."
+    }
+  }
+}

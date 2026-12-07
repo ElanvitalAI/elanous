@@ -6,11 +6,11 @@ version: 1
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: host liveness sweep freshness — no world-sweep update in 20 min (absent · replaces legacy host-ready/readiness probes)
+  title: host liveness sweep freshness — no world-sweep update in 30 min (absent · replaces legacy host-ready/readiness probes)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Condition `absent`: `{stateRoot}/loop-agents/guardian/world-sweep.json` has not updated within 20 min.
+    Condition `absent`: `{stateRoot}/loop-agents/guardian/world-sweep.json` has no valid host observation within 30 min.
     Replaces scattered host-ready, host-convergence, readiness, and heartbeat crons with one world-sweep
     read through `src/kit/host-liveness/` where stopped VMs and probe timeouts never produce false reds.
   owner: OP
@@ -19,8 +19,9 @@ loop:
       predicate:
         kind: absent
         name: world-sweep-host-liveness
-        source: { file: '{stateRoot}/loop-agents/guardian/world-sweep.json' }
-        within_min: 20
+        source: { world_sweep_proof: '{stateRoot}/loop-agents/guardian/world-sweep.json' }
+        # world-sweep.yaml runs every 15 minutes. Allow two periods for a delayed write.
+        within_min: 30
       cooldown_min: 20
   goal:
     kind: ledger-line
@@ -45,7 +46,7 @@ nodes:
       to: OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
-      body: '[부재 · world-sweep 20분 미갱신] 호스트 생존 단일 탐침(world-sweep)이 멎었다 — eln loop trigger list 의 world-sweep · host-liveness-absent 확인.'
+      body: '[Host liveness stale] World sweep has no valid host observation in 30 minutes. Check world-sweep and host-liveness-absent in eln loop trigger list.'
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:

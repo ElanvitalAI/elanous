@@ -66,8 +66,8 @@ test('production els server registers a CLI tab in the shared worker ledger', as
   const fake = createFakeCodexAppServer('fake-only');
   const session = await openCodexWorkerSession(fake.client);
   try {
-    const tab = await openCliWorkerTab({ core: started.core, registry: started.workerRegistry, session, ws: 'HQ', cwd: stateRoot, title: 'hand' });
-    expect(store.getWorker(tab.worker.id)).toMatchObject({ kind: 'cli', paneId: tab.pane });
+    const tab = await openCliWorkerTab({ core: started.core, registry: started.workerRegistry, session, owner: 'test-seat', ws: 'HQ', cwd: stateRoot, title: 'hand' });
+    expect(store.getWorker(tab.worker.id)).toMatchObject({ kind: 'cli', owner: 'test-seat', paneId: tab.pane });
     const completions: unknown[] = [];
     started.workerRegistry.onCompletion(event => completions.push(event));
     const envelope: MessageEnvelope = { id: 'live-test', from: 'OP', to: tab.pane, kind: 'request', priority: 'normal', body: 'do work' };
@@ -118,7 +118,7 @@ for (const engine of ['codex', 'claude'] as const) {
     const registry = createUnifiedWorkerRegistry();
     const events: unknown[] = [];
     registry.onCompletion(event => events.push(event));
-    const tab = await openCliWorkerTab({ core, registry, session, ws: 'sim', cwd: '/', title: engine });
+    const tab = await openCliWorkerTab({ core, registry, session, owner: 'test-seat', ws: 'sim', cwd: '/', title: engine });
     expect(registry.list()).toMatchObject([{ id: 'pane-1', kind: 'cli', state: 'working' }]);
     const envelope: MessageEnvelope = { id: '1', from: 'OP', to: tab.pane, kind: 'request', priority: 'normal', body: 'do work' };
     expect((await tab.deliver('send', envelope)).ok).toBe(true);
@@ -148,7 +148,7 @@ for (const engine of ['codex', 'claude'] as const) {
     registry.register({ id: 'shell', kind: 'shell', title: 'shell', host: null, state: 'working', stop() { shellStopped = true; }, onCompletion() { return { dispose() {} }; } });
     const events: import('./worker-registry.js').WorkerCompletionEvent[] = [];
     registry.onCompletion(event => events.push(event));
-    const tab = await openCliWorkerTab({ core, registry, session, ws: 'sim', cwd: '/', title: engine });
+    const tab = await openCliWorkerTab({ core, registry, session, owner: 'test-seat', ws: 'sim', cwd: '/', title: engine });
     const envelope: MessageEnvelope = { id: '1', from: 'OP', to: tab.pane, kind: 'request', priority: 'normal', body: 'work' };
     expect((await tab.deliver('send', envelope)).ok).toBe(true);
     await until(() => tab.state() === 'needs-approval');

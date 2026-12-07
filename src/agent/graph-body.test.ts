@@ -102,6 +102,14 @@ describe('the body graph runs through runGraph', () => {
     expect(r.text).toBe('BLOCKED: needs a person to approve');
   });
 
+  test('a ledger failure before the first node is surfaced and does not start the fallback loop', async () => {
+    const f = fake(['unreachable']);
+    f.deps.runGraph = async () => { throw new Error('graph event ledger is unwritable'); };
+    await expect(runSubagentGraphBody(STRUCTURED, chooseSubagentBody(STRUCTURED, policy), policy, f.deps))
+      .resolves.toMatchObject({ status: 'error', text: expect.stringContaining('graph event ledger is unwritable') });
+    expect(f.steps()).toBe(0);
+  });
+
   test('a graph that cannot start throws NotStarted (the caller runs the tool loop; nothing ran)', async () => {
     const f = fake(['x']);
     const missing = { ...policy, template: join(tmpdir(), 'no-such-subagent-body.yaml') };

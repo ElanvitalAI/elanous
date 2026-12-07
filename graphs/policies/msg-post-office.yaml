@@ -1,0 +1,5 @@
+# Health and restart timings consumed by src/msg/msg-post-office.ts.
+health_timeout_ms: 500
+slow_health_timeout_ms: 2000
+# Allow a detached CLI to bind and publish its registration under load.
+startup_grace_ms: 30000

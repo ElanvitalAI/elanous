@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: POOL-GATE-ROOM
+    module: src/ux-sim/sim-world/fleet/pool-gate-room.ts

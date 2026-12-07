@@ -9,6 +9,10 @@ import { writeStdoutJson } from '../cli/stdout-json.js';
 import { debug } from '../debug/log.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { arbiterTransferEvents } from './transfer-events.js';
+import type { HqTransferEvents } from './transfer-events.contract.js';
+import { hqWriteFrozen } from './write-freeze.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { HqConfig, HqFenceRole } from '../user-config/types.js';
 import { fenceOutcomeDir, recordFenceOutcome } from './fence-outcomes.js';
@@ -65,6 +69,33 @@ export function registerHqMovePlanCommand(hqCmd: Command): void {
           process.exitCode = 2;
         }
       } catch (error) { console.error(`hq repo-maintenance: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
+  hqCmd.command('return-pointers').description('Verify or repair HQ pointers after a lease handback')
+    .requiredOption('--previous <host>', 'Previous HQ from the handback record')
+    .requiredOption('--peer <hosts...>', 'Required ELS peer names from federation')
+    .requiredOption('--hand-space <name>', 'Remote hand workspace from federation')
+    .requiredOption('--remote-config <path>', 'Mounted remote host config.json')
+    .option('--apply', 'Write the four settings before collecting the readback')
+    .action(async (opts: { previous: string; peer: string[]; handSpace: string; remoteConfig: string; apply?: boolean }) => {
+      try {
+        const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+        const { runHqReturnPointers } = await import('./return-pointers-live.js');
+        const receipt = await runHqReturnPointers({
+          configDir: getElanousConfigDir(), stateRoot: elanousStateRoot(), remoteConfig: opts.remoteConfig,
+          previous: opts.previous, peers: opts.peer, handSpace: opts.handSpace, apply: opts.apply === true,
+          leaseHeld: () => hqFenceDecision('ledger-cli').run,
+          readLeaseHolder: () => {
+            const lease = readHqLease();
+            if (!lease.record || lease.expired) throw new Error('HQ lease is unavailable');
+            return lease.record.holder;
+          },
+        });
+        console.log([...receipt.lines, receipt.ok ? 'PASS' : 'FAIL'].join('\n'));
+        if (!receipt.ok) process.exitCode = 1;
+      } catch {
+        console.error('FAIL: HQ return settings are unavailable');
+        process.exitCode = 1;
+      }
     });
   hqCmd.command('move').description('본부 이사 그래프 실행 (A0~A3 승격 · R 복귀 · 기본 --dry-run · 실패 시 자동 되돌림)')
     .requiredOption('--to <host>', '이동 대상 호스트')
@@ -475,7 +506,7 @@ export function hqHeartbeat(deps: HqDeps = {}) {
  * Arbiter check (cron on gcp-dream every 10 min, next to the file): probe the holder over the tailnet
  * (`tailscale ping` ⊕ nexus health · no ssh into home machines); propose to OP by default.
  */
-export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
+export function hqArbiterCheck(deps: HqDeps & { leasePath?: string; events?: HqTransferEvents } = {}) {
   const r0 = resolve(deps);
   const r = deps.store ? r0 : { ...r0, store: fileLeaseStore(deps.leasePath ?? join(process.env.HOME ?? '', '.elanous-hq', 'lease.json')) };
   let outcome: { promoted: boolean; streak: number; holder?: string; generation?: number; ping?: boolean; health?: boolean; runbookFailed?: string } = { promoted: false, streak: 0 };
@@ -484,8 +515,9 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   const threshold = config.autoPromote?.streak ?? 3;
   // CEO 12-01: emergency partial promotion is the default (opt out with autoPromote.enabled=false) — dual detection only.
   const autoPromote = config.autoPromote?.enabled !== false;
-  let leaseMoved: { from: string; to: string; generation: number } | undefined;
+  let leaseMoved: { from: string; to: string; generation: number; at: string } | undefined;
   const result = mutate(r, (record, now) => {
+    leaseMoved = undefined;
     if (!record) return { ok: false, reason: 'no lease' };
     let seen: { reachable: boolean; ping?: boolean; health?: boolean };
     // The existing two-host lease fixtures retain their configured standby. The three-host
@@ -516,15 +548,21 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
     proposal = !autoPromote && eligible && !seen.reachable && record.holder !== standby && checked.streak >= threshold
       ? { holder: record.holder, generation: record.generation, streak: checked.streak, standby } : undefined;
     // promoteHq's own precondition is «lease holder = target», so the lease moves first and the runbook follows.
-    if (checked.promoted) leaseMoved = { from: record.holder, to: checked.next.holder, generation: checked.next.generation };
+    if (checked.promoted) leaseMoved = { from: record.holder, to: checked.next.holder, generation: checked.next.generation, at: new Date(now * 1000).toISOString() };
     outcome = { promoted: false, streak: checked.streak, holder: checked.next.holder, generation: checked.next.generation, ping: seen.ping, health: seen.health };
     return { ok: true, next: checked.next };
   });
-  const moved = leaseMoved as { from: string; to: string; generation: number } | undefined; // assigned inside the mutate callback
+  const moved = leaseMoved as { from: string; to: string; generation: number; at: string } | undefined; // assigned inside the mutate callback
   if (result.ok && moved) {
     // The arbiter only moves the lease: it cannot ssh into home hosts (gcp-dream → msb1 host key refused · 12-01 실측).
     // The new holder's next heartbeat runs the partial promotion on itself (emergencyPartialPromotion).
     outcome = { ...outcome, promoted: true };
+    try {
+      const events = deps.events ?? (!deps.store && !deps.leasePath ? arbiterTransferEvents('local') : undefined);
+      events?.append({ ...moved, actor: r.me, direction: 'promote', reason: 'Holder unreachable from both arbiter and standby' });
+    } catch (error) {
+      try { r.log('hq.arbiter', 'transfer-event-failed', { ...moved, error: String(error) }); } catch { /* fail-soft */ }
+    }
     try { r.log('hq.arbiter', 'lease-moved', { ...moved, next: 'holder heartbeat runs partial promotion' }); } catch { /* observation is fail-soft */ }
   }
   const proposed = proposal as { holder: string; generation: number; streak: number; standby: string } | undefined;
@@ -575,8 +613,15 @@ function standbyGeneration(r: Resolved): number | undefined {
   try { const g = (JSON.parse(res.stdout || '{}') as LocalHqState).generation; return typeof g === 'number' ? g : undefined; } catch { return undefined; }
 }
 
-export function hqFenceDecision(role: HqFenceRole, deps: HqDeps = {}) {
+export function hqFenceDecision(role: HqFenceRole, deps: HqDeps = {}): ReturnType<typeof decideFence> {
   const r = resolve(deps);
+  const stateRoot = deps.localPath ? dirname(dirname(deps.localPath)) : elanousStateRoot();
+  if (hqWriteFrozen(stateRoot) || hqWriteFrozen(dirname(dirname(r.localPath)))) {
+    dropHeartbeatCache(r);
+    const reason = 'write-freeze' as const;
+    observe(r, 'hq.fence', 'skipped', { role, reason });
+    return { run: false, reason };
+  }
   const local = readLocal(r.localPath);
   let record: LeaseRecord | null | 'unreachable';
   try { record = parseLease(r.store.read().raw); } catch { record = 'unreachable'; }

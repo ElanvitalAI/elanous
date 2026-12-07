@@ -1,11 +1,13 @@
 import { Command, CommanderError } from 'commander';
 import { formatCliUserError, isCliUserError } from './cli/cli-user-error.js';
 import { registerPrLandOptions } from './cli/pr-land-options.js';
-import type { LightCliRoute } from './cli/light-entry-route.js';
+import { cliLightPolicy, type LightCliRoute } from './cli/light-cli-policy.js';
 
 /** Dispatch a small operational command without loading the full command registry. */
 export async function runLightCli(route: LightCliRoute): Promise<void> {
-  // Root instance flags stay on the full entry for the four hot commands.
+  const row = cliLightPolicy()?.routes.find(candidate => candidate.id === route);
+  if (!row) throw new Error(`Missing light CLI route: ${route}`);
+  // Root instance flags stay on the full entry for the existing hot roots.
   // Other light routes can still accept them; invoke the same shared bootstrap
   // helpers as src/index.ts, and only load those helpers when a flag is present.
   const args = process.argv.slice(2);
@@ -13,7 +15,8 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   // warns when the removed ELANOUS_CONFIG_DIR env var disagrees with it.
   // Preserve that observable warning on hot routes without loading the
   // resolver for the common case where the ignored env var is absent.
-  if (['msg', 'pty', 'logs', 'tasks', 'tasks-read', 'tasks-advance', 'work'].includes(route) && process.env.ELANOUS_CONFIG_DIR !== undefined) {
+  if (process.env.ELANOUS_CONFIG_DIR !== undefined && (row.isolated
+    || ['msg', 'msg-list', 'msg-thread', 'pty', 'logs', 'tasks', 'tasks-read', 'tasks-advance', 'work'].includes(route))) {
     const { getElanousConfigDir } = await import('./elanous-config-dir.js');
     getElanousConfigDir();
   }
@@ -33,63 +36,24 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   const program = new Command().name('elanous').enablePositionalOptions();
   // The legacy msg command maps parser failures to rc 2; use an override only
   // there so the other roots retain their native Commander exit behavior.
-  if (route === 'msg') program.exitOverride();
-  switch (route) {
-    case 'msg': {
-      if (args[1] === 'list') {
-        const { registerMsgListCommand } = await import('./cli/msg-list-cli.js');
-        registerMsgListCommand(program.command('msg').description('Durable seat-addressed messages'));
-      } else {
-        const { registerMsgCommands } = await import('./cli/msg-cli.js');
-        registerMsgCommands(program);
-      }
-      break;
+  if (route === 'msg-list' || route === 'msg') program.exitOverride();
+  if (row.module && row.register) {
+    const registrar = await import(new URL(`../${row.module}`, import.meta.url).href);
+    const parent = row.mount && row.mount !== 'root' ? program.command(row.mount) : program;
+    if (row.description) parent.description(row.description);
+    registrar[row.register](parent);
+    if (route === 'self-utterance') {
+      parent.hook('preAction', async () => {
+        const { establishExecutionOrigin } = await import('./agent/identity-env.js');
+        establishExecutionOrigin();
+        try {
+          const { selfCliSinkSurface } = await import('./self-implement/self-cli-sink-surface.js');
+          const surface = selfCliSinkSurface('utterance');
+          if (surface) await (await import('./domains/standalone-log-sink.js')).registerStandaloneLogSink(surface);
+        } catch { /* Keep the same fail-open observation contract as index. */ }
+      });
     }
-    case 'decisions': {
-      const { registerDecisionsListCommand } = await import('./cli/decisions-list-cli.js');
-      registerDecisionsListCommand(program);
-      break;
-    }
-    case 'release-landed': {
-      const { registerReleaseChecklistLandedCommand } = await import('./cli/release-checklist-landed-cli.js');
-      registerReleaseChecklistLandedCommand(program);
-      break;
-    }
-    case 'release-set': {
-      const { registerReleaseChecklistSetCommand } = await import('./cli/release-checklist-set-cli.js');
-      registerReleaseChecklistSetCommand(program);
-      break;
-    }
-    case 'release': {
-      const { registerReleaseChecklistReadCommands } = await import('./cli/release-checklist-read-cli.js');
-      registerReleaseChecklistReadCommands(program);
-      break;
-    }
-    case 'tasks': {
-      const { registerTasksCommands } = await import('./cli/tasks-cli.js');
-      registerTasksCommands(program);
-      break;
-    }
-    case 'tasks-read': {
-      const { registerTaskReadCommands } = await import('./cli/tasks-read-cli.js');
-      registerTaskReadCommands(program);
-      break;
-    }
-    case 'tasks-advance': {
-      const { registerTasksAdvanceCommand } = await import('./cli/tasks-advance-cli.js');
-      registerTasksAdvanceCommand(program);
-      break;
-    }
-    case 'pty': {
-      const { registerPtyTakeoverCommands } = await import('./cli/pty-takeover-cli.js');
-      registerPtyTakeoverCommands(program);
-      break;
-    }
-    case 'side': {
-      const { registerElsCommands } = await import('./cli/els-cli.js');
-      registerElsCommands(program);
-      break;
-    }
+  } else switch (route) {
     case 'pr-land': {
       const pr = program.command('pr').description('PR landing commands');
       const land = pr.command('land');
@@ -101,11 +65,6 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
         const prLandUserArgs = process.argv.slice(2);
         await fullProgram.parseAsync(prLandUserArgs, { from: 'user' });
       });
-      break;
-    }
-    case 'logs': {
-      const { registerLogsCommands } = await import('./cli/logs-cli.js');
-      registerLogsCommands(program);
       break;
     }
     case 'config': {
@@ -153,34 +112,10 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
         });
       break;
     }
-    case 'work': {
-      const { registerWorkCommands } = await import('./cli/work-cli.js');
-      registerWorkCommands(program);
-      break;
-    }
     case 'loop-dump': {
       const loop = program.command('loop').description('Loop agents — dump · probe (light lane)');
       const [{ registerDumpCommand }, { registerProbeCommand }] = await Promise.all([import('./loop-agent/v3/loop-dump-cli.js'), import('./loop-agent/v3/coord-probe-cli.js')]);
       registerDumpCommand(loop); registerProbeCommand(loop);
-      break;
-    }
-    case 'loop-agent': {
-      // CLI-SPAWN-LIGHT — `loop agent …` / `loop body …`: the same registrar src/loops/loop-cli.ts mounts on the full tree.
-      const loop = program.command('loop').description('Inspect and control graph-backed loop agents (light lane: agent · body)');
-      const { registerAgentCommands } = await import('./loop-agent/cli.js');
-      registerAgentCommands(loop);
-      break;
-    }
-    case 'hq-fence': {
-      const hq = program.command('hq').description('본부 임대 — 하트비트·중재·단일 작성자 래퍼');
-      const { registerHqFenceCommand } = await import('./hq/hq-fence-cli.js');
-      registerHqFenceCommand(hq);
-      break;
-    }
-    case 'fed': {
-      const fed = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
-      const { registerFedLedgerCommands } = await import('./fed-state/fed-ledger-commands.js');
-      registerFedLedgerCommands(fed);
       break;
     }
     case 'usage': {
@@ -189,23 +124,13 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
       registerUsageDailyCommand(program);
       break;
     }
-    case 'gateway': {
-      const { registerGitGhCommands } = await import('./cli/git-gh-cli.js');
-      registerGitGhCommands(program);
-      break;
-    }
-    case 'q': {
-      const { registerQCommands } = await import('./cli/q-cli.js');
-      registerQCommands(program);
-      break;
-    }
   }
 
   try {
     await program.parseAsync(['node', 'elanous', ...process.argv.slice(2)]);
   } catch (error) {
     if (error instanceof CommanderError) {
-      process.exitCode = ['commander.helpDisplayed', 'commander.version'].includes(error.code) ? 0 : route === 'msg' ? 2 : error.exitCode;
+      process.exitCode = ['commander.helpDisplayed', 'commander.version'].includes(error.code) ? 0 : (route === 'msg' || route === 'msg-list') ? 2 : error.exitCode;
       return;
     }
     console.error(error instanceof Error && isCliUserError(error) ? formatCliUserError(error) : error instanceof Error ? error.message : String(error));

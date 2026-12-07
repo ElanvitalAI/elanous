@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PUSH-NOTIFY": {
+      "expect": "green",
+      "greenSince": "0.4.7 DESKTOP-PUSH-NOTIFY",
+      "reason": "A synthetic first-class approval reaches the background OS notification plan and the opted-in web-push install using one decision ID. Answering closes the OS plan and emits a same-tag push update."
+    }
+  }
+}

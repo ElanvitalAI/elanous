@@ -4,6 +4,7 @@
  *
  *   bun scripts/disk-steward.ts run [--apply] [--json] [--repo <dir>]
  *   bun scripts/disk-steward.ts run --sweep-root <dir> --allow-top-level <name>... --candidate-pattern <regex>... --min-age-hours <n> [--apply]
+ *   bun scripts/disk-steward.ts recover <reviewed-plan.json> --apply
  *   bun scripts/disk-steward.ts request <path> --kind <worktree|graph-context|pod-dir|tmp> [--owner o] [--reason r]
  *   bun scripts/disk-steward.ts cadence-sim --tsv <file> [--host-state-json <file>] [--msg-db <isolated-db>]
  *       [--debug-log <file>] [--inject-failure <host:stage[:day]>] [--inject-reboot <host[:day]>]
@@ -12,8 +13,10 @@
  * ⭐ `run` 은 기본 dry-run 이다 — `--apply` 를 줘야 지운다.
  * ⭐ `cadence-sim` 은 시뮬 전용이며 실호스트 drain/start/stop/레일/설치나 실운영 msg.db 를 절대 건드리지 않는다.
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { isAbsolute, resolve } from 'node:path';
+import { readRecoveryDisk, readRecoveryStatus, reclaimRecoveryTargets, runDiskRecovery, type RecoveryPlan } from '../src/disk-steward/recovery.js';
 import { requestReclaim, RECLAIM_KINDS, type ReclaimKind } from '../src/disk-steward/ledger.js';
 import {
   defaultListOpenPrs,
@@ -111,6 +114,51 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return r.ok ? 0 : 1;
   }
 
+  if (sub === 'recover') {
+    if (!target || !argv.includes('--apply')) {
+      console.error('usage: recover <reviewed-plan.json> --apply');
+      return 2;
+    }
+    // The plan is the operator's allowlist of old worktrees and reproducible cache, temporary, or build directories.
+    const plan = JSON.parse(readFileSync(target, 'utf8')) as RecoveryPlan & { host: string; seat: string };
+    if (!plan.host || !plan.seat || hostname().split('.')[0] !== plan.host ||
+      typeof plan.volume !== 'string' || !isAbsolute(plan.volume) || !Array.isArray(plan.targets) ||
+      plan.targets.some(t => !t || typeof t.path !== 'string' || !isAbsolute(t.path) ||
+        !['tmp', 'worktree'].includes(t.kind))) {
+      throw new Error('Expected a reviewed plan with host, seat, absolute volume and targets on this host');
+    }
+    const volume = realpathSync(plan.volume);
+    const { liveWorkerCensus } = await import('../src/worker/census.js');
+    const result = await runDiskRecovery({
+      volume, targets: plan.targets.map(t => {
+        const st = lstatSync(t.path);
+        if (!st.isDirectory() || st.dev !== statSync(volume).dev) {
+          throw new Error(`Expected a directory on the data volume: ${t.path}`);
+        }
+        return { ...t, path: realpathSync(t.path) };
+      }),
+    }, {
+      readDisk: readRecoveryDisk,
+      readStatus: readRecoveryStatus,
+      async readAssignment() {
+        const census = await liveWorkerCensus();
+        if (census.sourceErrors.length || census.unobserved.some(w => w.seat === plan.seat)) {
+          return { ok: false, error: 'Worker census is incomplete for the requested seat' };
+        }
+        const worker = census.profiles.find(w => w.seat === plan.seat && w.host === plan.host);
+        if (!worker) return { ok: false, error: 'Worker was not observed on the requested host' };
+        if (census.assignable.includes(worker)) return { ok: true, value: 'assignable' };
+        if (!worker.cell && ['no-pane', 'failed', 'done'].includes(worker.state)) return { ok: true, value: 'stopped' };
+        return { ok: false, error: `Worker state does not establish stopped or assignable: ${worker.state}` };
+      },
+      cleanup: targets => reclaimRecoveryTargets(targets, {
+        listOpenPrs: () => defaultListOpenPrs(flag('--repo') ?? process.cwd()),
+      }),
+    });
+    console.log(JSON.stringify({ host: plan.host, seat: plan.seat, ...result }, null, 2));
+    return result.verdict === 'pass' ? 0 : 1;
+  }
+
   if (sub === 'run') {
     const repo = flag('--repo') ?? process.cwd();
     const sweepRoots = readMultiFlag(argv, '--sweep-root');
@@ -194,7 +242,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return report.diskAlert90Count === 0 && report.interruptionsTotal === 0 ? 0 : 1;
   }
 
-  console.error('usage: disk-steward.ts run [--apply] [--json] [--repo <dir>] | request <path> --kind <kind> | cadence-sim --tsv <path> [...]');
+  console.error('usage: disk-steward.ts run [--apply] [--json] [--repo <dir>] | recover <reviewed-plan.json> --apply | request <path> --kind <kind> | cadence-sim --tsv <path> [...]');
   return 2;
 }
 

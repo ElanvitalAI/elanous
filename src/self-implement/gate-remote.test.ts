@@ -54,6 +54,9 @@ const TEST_SUPERVISOR_TIMING = { pollIntervalSeconds: 0.05, termGraceSeconds: 0.
 const TEST_SUPERVISOR_OUTER_TIMEOUT_MS = 6_000;
 const sink = () => { const out: string[] = []; const err: string[] = []; return { out, err, write: { out: (t: string | Uint8Array) => { out.push(typeof t === 'string' ? t : Buffer.from(t).toString()); }, err: (t: string | Uint8Array) => { err.push(typeof t === 'string' ? t : Buffer.from(t).toString()); } } }; };
 
+// The light pregate runs this suite inside a remote gate child (ELANOUS_GATE_REMOTE_CHILD=1); dispatch tests drop that marker.
+const withoutRemoteChild = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => { const { ELANOUS_GATE_REMOTE_CHILD: _child, ...rest } = env; return rest; };
+
 describe('dispatch decision', () => {
   test('a PR range is remote-reproducible only when its exact head is checked out and its base commit exists', () => {
     const base = 'c'.repeat(40);
@@ -254,7 +257,7 @@ describe('host lock wiring', () => {
     let localCalls = 0;
     const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { remote: true, local: false },
       explicitRemoteOnly: true, stableCheckout: true, installPwa: true, remoteArgv: ['bun', 'run', 'scripts/ci-typecheck-changed.ts', '--local'],
-      runLocal: () => { localCalls++; return 0; } }, { runner, settings, write: io.write });
+      runLocal: () => { localCalls++; return 0; } }, { runner, settings, env: withoutRemoteChild(process.env), write: io.write });
     expect(rc).toBe(1);
     expect(localCalls).toBe(0);
     expect(io.err.join('')).toContain('remote unmeasured');
@@ -522,7 +525,7 @@ describe('self gate explicit remote placement', () => {
         const io = sink();
         const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: process.cwd(), flags: { local: false, remote: 'msb1' },
           reservationRoot: root, explicitRemoteOnly: true, localOnlyReason: 'intentional fixture stop', remoteArgv: ['x'], runLocal: () => 0 },
-        { settings, env: { ...fakeBins.env, ELANOUS_POD_POOL: 'probe-msb1@msb1:1', NODE_ENV: 'test' }, load1: 1, write: io.write });
+        { settings, env: { ...withoutRemoteChild(fakeBins.env), ELANOUS_POD_POOL: 'probe-msb1@msb1:1', NODE_ENV: 'test' }, load1: 1, write: io.write });
         expect(rc).toBe(1);
         expect(io.err.join('')).toContain('intentional fixture stop');
         expect(io.err.join('')).not.toContain('host-reserved');
@@ -1082,7 +1085,7 @@ describe('remote run and fallback', () => {
     expect(script).toContain(`git update-ref refs/remotes/origin/main ${MAIN}`);
     expect(script).toContain('ELANOUS_STATE_DIR="$W/state"');
     expect(script).toContain('ELANOUS_GATE_REMOTE_CHILD=1');
-    expect(script).toContain('realpath -e "$W"');
+    expect(script).toContain('target=$(cd -P -- "$W" 2>/dev/null && pwd -P)');
     expect(script).toContain('find -P "$target" -type d -exec chmod u+rwx {} \\;');
     expect(script).toContain('ELANOUS_MODULE_ROOT=$(dirname "$(readlink -f "$(command -v eln)")")/../current/node_modules/elanous');
     expect(script).toContain('dependency-scratch.cleanup-failed');
@@ -1350,6 +1353,8 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     const env = { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: join(scratch, '.state') };
     mkdirSync(join(env.ELANOUS_STATE_DIR, 'release', 'gate-host-reservations'), { recursive: true });
     mkdirSync(join(scratch, '.elanous-test', 'release', 'gate-host-reservations'), { recursive: true });
+    // The CLI writes its test-universe state here on startup; untracked, it would make the preflight stop at dirty-tree first.
+    writeFileSync(join(scratch, '.git', 'info', 'exclude'), '.elanous-test/\n.state/\n');
     const tsc = spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'msb1'], { cwd: scratch, encoding: 'utf8', env });
     expect(tsc.stderr).toContain('[tsc-gate] ⛔ 원격 판정 실패 원인 [base-env]');
     expect(tsc.stderr).toContain('merge-base(HEAD, origin/main) 을 이 트리에서 풀 수 없다');
@@ -1404,7 +1409,8 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     expect(local.stdout).toContain('[self gate] changed=0 base=HEAD reason=no-changes');
     expect((local.stdout.match(/\[self gate\]/g) ?? []).length).toBe(1);
     expect(`${local.stdout}${local.stderr}`).not.toContain('ssh: isolated gate failure');
-    const sshCalls = fakeBins.calls().filter((call) => call.name === 'ssh');
+    // Pushes only: the unnamed route also probes candidate hosts (disk/load · ssh -G ⊕ one ssh each), host-dependent in count.
+    const sshCalls = fakeBins.calls().filter((call) => call.name === 'ssh' && call.argv.some((arg) => arg.includes('git-receive-pack')));
     expect(sshCalls).toHaveLength(2);
     expect(sshCalls[0]?.argv).toContain('isolated-host');
     expect(sshCalls[1]?.argv).toContain('msb1');

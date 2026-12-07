@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-RAIL": {
+      "expect": "green",
+      "reason": "The menu policy lists a Browser rail action (globe, ⌘⇧B = the Browser menu's toggle) for a normal user without taking over a screen route; a click on another screen leaves a one-shot request the cells page takes once; with the browser closed the rail opens it as a focused cell with the same page view on the cell's box; while popped out the rail docks the same view back into the main area (same partition, sign-in kept); with the browser already a cell the rail only moves the focus; ⌘⇧B still closes and reopens the browser cell.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

@@ -10,3 +10,23 @@ availability:
   unreachable_after_min: 10
   # One `tailscale status --json` read reused across the pulse's probes (an offline peer answers without an ssh timeout).
   tailnet_status_ttl_sec: 60
+  # Hold the world rows when the same pulse loses most probes or HQ cannot reach its upstream.
+  common_failure_fraction: 0.6
+  max_degraded_min: 20
+  hq_probe_url: https://github.com/
+
+# Bound to Guardian's guardian.pulse node (src/kit/resource-facts/availability-pulse.ts).
+flow:
+  entry_node: common-mode
+  nodes:
+    - { node_id: common-mode, kind: decision, check: "HQ network check failed or probe failure fraction reached common_failure_fraction" }
+    - { node_id: observe-hosts, kind: code, action: "Update individual host health and clear any HQ network incident" }
+    - { node_id: hold-pool, kind: code, action: "Keep the last world rows and record the incident once" }
+    - { node_id: verify-pool, kind: verify, check: "Pregate pool size is unchanged" }
+    - { node_id: duration, kind: decision, check: "Degraded longer than max_degraded_min" }
+    - { node_id: network-card, kind: human, action: "Send one diagnostic card per incident" }
+  edges:
+    - { from: common-mode, yes: hold-pool, no: observe-hosts }
+    - { from: hold-pool, to: verify-pool }
+    - { from: verify-pool, to: duration }
+    - { from: duration, yes: network-card }

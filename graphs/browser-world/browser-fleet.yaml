@@ -1,0 +1,46 @@
+graph_id: browser-fleet
+version: 1
+entry_node: budget
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: budget, kind: observe, recipe: 'handler:fleet-budget', max_visits: 1 }
+  - node_id: local-budget
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [local, remote]
+      rules:
+        - { when: 'budget_local == true', choice: local }
+      default_choice: remote
+  - { node_id: local, kind: agent, recipe: 'handler:fleet-local', max_visits: 1 }
+  - { node_id: fanout, kind: agent, recipe: 'handler:fleet-fanout', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:fleet-verify', max_visits: 2 }
+  - { node_id: autopsy, kind: subgraph, recipe: 'handler:fleet-autopsy', max_visits: 1 }
+  - { node_id: reassign, kind: agent, recipe: 'handler:fleet-reassign', max_visits: 1 }
+  - { node_id: overflow-facts, kind: observe, recipe: 'handler:fleet-overflow-facts', max_visits: 1 }
+  - node_id: overflow-policy
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [approved, denied]
+      rules:
+        - { when: 'overflow_facts_approved == true', choice: approved }
+      default_choice: denied
+  - { node_id: cloud, kind: agent, recipe: 'handler:fleet-cloud', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: budget, on: outcome, map: { ok: local-budget, fail: failed } }
+  - { from: local-budget, on: outcome, map: { local: local, remote: fanout, failed: failed, hitl: failed } }
+  - { from: local, on: outcome, map: { ok: fanout, fail: failed } }
+  - { from: fanout, on: outcome, map: { ok: verify, fail: failed } }
+  - { from: verify, on: outcome, map: { ok: done, retry: autopsy, overflow: overflow-facts, fail: failed } }
+  - { from: autopsy, on: outcome, map: { ok: reassign, fail: failed } }
+  - { from: reassign, on: outcome, map: { ok: verify, fail: failed } }
+  - { from: overflow-facts, on: outcome, map: { ok: overflow-policy, fail: failed } }
+  - { from: overflow-policy, on: outcome, map: { approved: cloud, denied: failed, failed: failed, hitl: failed } }
+  - { from: cloud, on: outcome, map: { ok: done, fail: failed } }

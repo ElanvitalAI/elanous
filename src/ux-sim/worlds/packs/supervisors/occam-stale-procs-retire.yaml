@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OCCAM-STALE-PROCS-RETIRE
+    module: src/ux-sim/sim-world/supervisors/occam-stale-procs-retire.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: HETERO-M1-VERB-ON-HAND-TAB-6
+    module: src/ux-sim/sim-world/hands/verb-on-hand-tab-acceptance.ts

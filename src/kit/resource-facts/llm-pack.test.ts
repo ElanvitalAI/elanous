@@ -34,8 +34,9 @@ test('views keep the values the consumers read before (moved unchanged)', () => 
   expect(acc.pack!.providers['openai-codex']!.order).toEqual(['team', 'third', 'default']);
   // OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): OpenRouter neon ⊕ GLM first · credits-by-balance before subscription while codex is out.
   // LLM-COST-DOWN (CEO 12-01 22:5x «OR 과소비 · neon 줄이고 glm»): zai GLM ⊕ grok first · OpenRouter only as fallback.
-  expect(acc.pack!.handModels!.tiers).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
-  expect(acc.pack!.handModels!.fallback).toEqual(['credits-by-balance', 'subscription-headroom']);
+  expect(acc.pack!.handModels!.tiers).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['glm-flash', 'glm', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
+  // LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x «glm 구독 먼저 그다음 openrouter»): subscription headroom before credits in both phases.
+  expect(acc.pack!.handModels!.fallback).toEqual(['subscription-headroom', 'credits-by-balance']);
   expect(acc.pack!.providers.openrouter!.accounts.default!.dailyCreditBudget).toBe(300);
   const review = loadReviewMixPolicy();
   expect(review.mix).toEqual({ terra: 0, 'claude-acp': 50, 'gemini-acp': 50 });
@@ -85,7 +86,7 @@ test('runtimes (CEO 12-01): hard ⊕ medium P0 → claude-hand · medium ⊕ eas
 test('chains: each use expanded in order (payer · credits)', () => {
   const p = shipped();
   const line = (u: Parameters<typeof useSteps>[1]) => useSteps(p, u).map(s => `${s.id}@${s.payer}${s.credits ? '$' : ''}`).join(' > ');
-  expect(line('implement')).toBe('hands@hands > credits-by-balance@hands$ > subscription-headroom@hands');
+  expect(line('implement')).toBe('hands@hands > subscription-headroom@hands > credits-by-balance@hands$');   // LLM-HYDROGEN-SUB-FIRST: subscriptions first
   expect(line('review')).toBe('claude-acp@claude > gemini-acp@agy:gemini > grok@grok');
   expect(line('author')).toBe('acp:claude/opus@claude > acp:agy/gemini-4-carbon-high@agy:gemini');
   expect(line('judge')).toBe('codex@openai-codex > codex-credits@openai-codex$ > openrouter@openrouter$');

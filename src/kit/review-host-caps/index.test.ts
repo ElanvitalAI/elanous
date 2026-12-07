@@ -29,8 +29,6 @@ describe('review-host-caps policy alignment (1-8)', () => {
 
     const clamped = parseReviewHostCapsPolicy({
       pool_caps_file: '/tmp/POOL-CAPS.json',
-      sync_tool: '/tmp/caps-sync.py',
-      sync_timeout_sec: 10,
       route_purpose: 'pregate',
       bounds: { min_cap: 1, max_cap: 16, cores_per_slot: 2, ram_gib_per_slot: 8 }, // 출처: #42191 legacy max_cap 16 fixture
       step: 1,
@@ -52,7 +50,7 @@ describe('review-host-caps policy alignment (1-8)', () => {
     expect(plan.stuck).toBe(true);
   });
 
-  test('liveSetReviewHostCap blocks raises above 8 even with an unclamped policy, while preserving 7->8 and revert on sync failure', () => {
+  test('liveSetReviewHostCap blocks raises above 8 even with an unclamped policy, while preserving 7->8', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rhc-live-'));
     dirs.push(dir);
     const poolFile = join(dir, 'POOL-CAPS.json');
@@ -60,29 +58,14 @@ describe('review-host-caps policy alignment (1-8)', () => {
 
     const policy = loadReviewHostCapsPolicy();
     const unclamped = { ...policy, maxCap: 16, poolCapsFile: poolFile }; // 출처: #42191 legacy unclamped policy fixture
-    let syncCalls = 0;
-    const blocked9 = liveSetReviewHostCap('mbp', 8, 9, unclamped, {
-      sync: () => {
-        syncCalls += 1;
-        return { rc: 0, line: 'unexpected' };
-      },
-    });
+    const blocked9 = liveSetReviewHostCap('mbp', 8, 9, unclamped); // 출처: #42191 official maximum fixture
     expect(blocked9.ok).toBe(false);
     expect(blocked9.line).toContain('outside official gate range 1..8');
-    expect(syncCalls).toBe(0);
     expect(JSON.parse(readFileSync(poolFile, 'utf8')).review_cap).toEqual({ mbp: 8 });
 
     writeFileSync(poolFile, JSON.stringify({ review_cap: { mbp: 7 } }));
-    const failedSync = liveSetReviewHostCap('mbp', 7, 8, { ...policy, poolCapsFile: poolFile }, {
-      sync: () => ({ rc: 1, line: 'sync error' }),
-    });
-    expect(failedSync.ok).toBe(false);
-    expect(JSON.parse(readFileSync(poolFile, 'utf8')).review_cap).toEqual({ mbp: 7 });
-
-    const okSync = liveSetReviewHostCap('mbp', 7, 8, { ...policy, poolCapsFile: poolFile }, {
-      sync: () => ({ rc: 0, line: 'mbp cap=8' }),
-    });
-    expect(okSync.ok).toBe(true);
+    const updated = liveSetReviewHostCap('mbp', 7, 8, unclamped); // 출처: #42191 official maximum fixture
+    expect(updated.ok).toBe(true);
     expect(JSON.parse(readFileSync(poolFile, 'utf8')).review_cap).toEqual({ mbp: 8 });
   });
 });

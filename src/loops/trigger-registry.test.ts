@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
 import type { Database } from 'bun:sqlite';
 import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
   tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
+import { exerciseMemoFires } from '../ux-sim/sim-world/ops/loop-memo-skip-condition-fires.js';
 import { idleProbe, wake } from './trigger-nodes.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -34,6 +36,16 @@ describe('registration', () => {
     const updated = registerTrigger(db, decl({ cron: '20 * * * *' }), { update: true });
     expect(updated.updated).toBe(true);
     expect(updated.row.cron).toBe('20 * * * *');
+  });
+
+  test('recording an existing trigger’s agent identity preserves its registration', () => {
+    const declaration = readTriggerDecl('graphs/triggers/guardian.yaml', REPO);
+    const { loopAgent, ...legacy } = declaration;
+    expect(loopAgent).toBe('guardian');
+    const initial = registerTrigger(db, legacy, { now: new Date('2026-11-27T00:00:00Z') }).row;
+    const refreshed = registerTrigger(db, declaration).row;
+    expect(refreshed).toMatchObject({ loopAgent: 'guardian', registeredAt: initial.registeredAt, stage: initial.stage });
+    expect(() => registerTrigger(db, { ...declaration, loopAgent: 'other-agent' })).toThrow('different declaration');
   });
 
   test('a legacy path starts in shadow, none starts live', () => {
@@ -86,6 +98,14 @@ nodes:
       .toThrow('backoff_sec');
     expect(parseTriggerRegistryPolicy('version: 1\ndefaults: { goal_deadline_min: 5, max_attempts: 1, backoff_sec: [9], cutover_after: 4, stale_after_min: 7 }\n'))
       .toEqual({ goalDeadlineMin: 5, maxAttempts: 1, backoffSec: [9], cutoverAfter: 4, staleAfterMin: 7 }); // 출처: 내부 문서 `LOOP-GRAPH-CORE` D30 — fixture echo
+  });
+
+  test('memo refuses malformed settings and clamps the backoff below watcher freshness', () => {
+    const pack = 'version: 1\ndefaults: { goal_deadline_min: 5, max_attempts: 1, backoff_sec: [9], cutover_after: 4, stale_after_min: 7 }\n';
+    expect(() => parseTriggerRegistryPolicy(pack + 'memo: { enabled: true, k: 1 }')).toThrow('invalid memo block');
+    const memo = parseTriggerRegistryPolicy(pack + 'memo: { enabled: true, k: 2, max_skip_min: 1000, ignore_fields: [], exempt: [] }').memo;
+    const watcherDeadMs = 10 * 60_000; // graphs/triggers/watchers-check-agent.yaml: two five-minute heartbeat cadences
+    expect(memo?.maxSkipMs).toBe(watcherDeadMs - 1);
   });
 
   test('cutover_after: 0 is a valid declaration; a declared N is kept', () => {
@@ -281,5 +301,53 @@ describe('independent trigger cadence', () => {
     const recovered = listFires(db, 'slow').find(f => f.window === '2026-11-25T09:10:00.000Z')!;
     expect(recovered.status).toBe('retry-wait');
     expect(recovered.error).toContain('never reported');
+  });
+});
+
+test('every trigger command recipe resolves to a command in recipes.yaml', () => {
+  const root = join(REPO, 'graphs/triggers');
+  const recipes = parse(readFileSync(join(root, 'recipes.yaml'), 'utf8')) as Record<string, { command?: string }>;
+  const missing: string[] = [];
+  for (const file of readdirSync(root).filter(file => file.endsWith('.yaml') && file !== 'recipes.yaml')) {
+    const graph = parse(readFileSync(join(root, file), 'utf8')) as { nodes?: { node_id: string; recipe?: string }[] };
+    for (const node of graph.nodes ?? []) {
+      if (!node.recipe?.startsWith('cmd:')) continue;
+      const name = node.recipe.slice('cmd:'.length);
+      if (!Object.hasOwn(recipes, name) || !recipes[name]?.command?.trim()) {
+        missing.push(`${file}:${node.node_id} (${node.recipe})`);
+      }
+    }
+  }
+  expect(missing).toEqual([]);
+});
+
+describe('launch memo by fire cause', () => {
+  test('a new state edge fires after three identical results', async () => {
+    const result = await exerciseMemoFires(join(dir, 'predicate'), 'predicate', 6);
+    expect(result.fired.map(({ cause }) => cause)).toEqual(['predicate', 'predicate', 'predicate', 'predicate']);
+    expect(result.skipped).toEqual([]);
+    expect(result.rows[0]).toMatchObject({ cause: 'predicate', status: 'dispatched' });
+  });
+
+  test('a max-wait fire on the same trigger is memo-skipped after three identical results', async () => {
+    const result = await exerciseMemoFires(join(dir, 'max-wait'), 'max-wait', 6);
+    expect(result.fired.map(({ cause }) => cause)).toEqual(['predicate', 'max-wait', 'max-wait']);
+    expect(result.skipped).toEqual([expect.objectContaining({ event: 'memo-skipped', cause: 'max-wait' })]);
+    expect(result.rows[0]).toMatchObject({ cause: 'max-wait', status: 'memo-skipped' });
+  });
+
+  test('cron fires are memo-skipped after three identical results', async () => {
+    const result = await exerciseMemoFires(join(dir, 'cron'), 'cron', 6);
+    expect(result.fired.map(({ cause }) => cause)).toEqual(['cron', 'cron', 'cron']);
+    expect(result.skipped).toEqual([expect.objectContaining({ event: 'memo-skipped', cause: 'cron' })]);
+    expect(result.rows[0]).toMatchObject({ cause: 'cron', status: 'memo-skipped' });
+  });
+
+  test('collection bypasses the memo alarm for predicate rows and treats old rows as max-wait', async () => {
+    const known = await exerciseMemoFires(join(dir, 'known'), 'predicate-failure', 4);
+    const legacy = await exerciseMemoFires(join(dir, 'legacy'), 'legacy-row', 4);
+    expect(known.alarms).toEqual([]);
+    expect(legacy.alarms).toEqual([expect.objectContaining({ event: 'outcome-alarm', cause: 'max-wait' })]);
+    expect(legacy.rows[0]?.cause).toBeUndefined();
   });
 });

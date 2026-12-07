@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-3": {
+      "expect": "green",
+      "reason": "Development lands on main during the release cut, the owner reuses the pinned cut, and a competing run cannot replace it.",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-3"
+    }
+  }
+}

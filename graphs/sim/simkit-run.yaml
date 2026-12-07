@@ -1,7 +1,7 @@
 # SimKit run pipeline — `eln sim run <pack>` (내부 문서 `SIMKIT` §2 · src/ux-sim/simkit/run.ts registers the handlers).
 # setup  (code)   resolve the pack ref · claim the run's isolation (state root · config dir · port block)
 # run    (code)   seeds × scenes through the sim-world kernel (network-zero sandbox) · publish PR-bound summaries for the judge
-# verify (judge)  expectations: every run ok · with --pr every scene ≥ judging.sim_evidence.min_seeds passing seeds
+# verify (judge)  expectations: green or all-xfail cell · with --pr every scene ≥ judging.sim_evidence.min_seeds passing seeds
 # release(code)   drop the port slot lock (also after a failed run)
 graph_id: simkit-run
 loop:
@@ -25,6 +25,6 @@ nodes:
 edges:
   - { from: setup, on: outcome, map: { ok: run, fail: failed } }
   - { from: run, on: outcome, map: { ok: verify, fail: release-after-fail } }
-  - { from: verify, on: outcome, map: { green: release, red: release-after-fail } }
+  - { from: verify, on: outcome, map: { green: release, expected-red: release, red: release-after-fail } }
   - { from: release, on: outcome, map: { ok: done, fail: failed } }
   - { from: release-after-fail, on: outcome, map: { ok: failed, fail: failed } }

@@ -17,16 +17,23 @@
 // 세 얼굴: 관측 = snapshot() (live by body/host · queued · leases · delivered · notifications per task · parent tokens · re-dispatch ·
 //          reclaimed · preempted · duplicates) · 판단 근거 = graphs/policies/fleet-pool.yaml ⊕ the body facts ⊕ the account gate ·
 //          수복과 인계 = re-dispatch from checkpoint · one failure notification after max_redispatch / timeout / unserved wait.
+import { bodyFitScore, loadBodyHandlerPolicy, mixBodyFallback } from '../graph-runner/body-handler.js';
 import policyDoc from '../../graphs/policies/fleet-pool.yaml';
 
 // ---------- policy ----------
 
-export type BodyKind = 'in-process' | 'child-harness' | 'pod' | 'hand-tab';
+export type BodyKind = 'in-process' | 'child-harness' | 'pod' | 'hand-tab' | 'gate' | 'hetero-cli';
 export type WorkShape = 'light' | 'artifact' | 'heavy' | 'stateful' | 'interactive';
-export const BODY_KINDS: readonly BodyKind[] = ['in-process', 'child-harness', 'pod', 'hand-tab'];
+export const BODY_KINDS: readonly BodyKind[] = ['in-process', 'child-harness', 'pod', 'hand-tab', 'gate', 'hetero-cli'];
 export const WORK_SHAPES: readonly WorkShape[] = ['light', 'artifact', 'heavy', 'stateful', 'interactive'];
 
+export const HETERO_CLIS = ['codex', 'claude', 'agy', 'grok'] as const;
+export type HeteroCli = typeof HETERO_CLIS[number];
+
 export interface FleetPoolPolicy {
+  readonly cliCommands: Readonly<Record<HeteroCli, readonly string[]>>;
+  readonly cliStartFailures: number;
+  readonly cliCoolOffS: number;
   readonly bodies: Readonly<Record<BodyKind, { readonly rssMb: number; readonly cpu: number }>>;
   readonly osReserveMb: number;
   readonly shapes: Readonly<Record<WorkShape, readonly BodyKind[]>>;
@@ -94,7 +101,19 @@ export function parseFleetPoolPolicy(raw: unknown): FleetPoolPolicy {
   const join = Array.isArray(joinRaw) ? joinRaw.map((r, i) => bodyFactFromYaml(r, `join[${i}]`, errors)) : [];
   const goingAwayDir = typeof preempt.going_away_dir === 'string' && preempt.going_away_dir ? preempt.going_away_dir : '';
   if (!goingAwayDir) errors.push('preempt.going_away_dir: a path is required');
+  const supervision = map(doc.cli_supervision, 'cli_supervision');
+  const commands = map(doc.cli_commands, 'cli_commands');
+  const cliCommands = {} as Record<HeteroCli, string[]>;
+  for (const cli of HETERO_CLIS) {
+    const args = commands[cli];
+    if (!Array.isArray(args) || args.length === 0 || args.some((arg) => typeof arg !== 'string' || !arg))
+      errors.push(`cli_commands.${cli}: an argument list is required`);
+    else cliCommands[cli] = args;
+  }
   const p: FleetPoolPolicy = {
+    cliCommands,
+    cliStartFailures: num(supervision.consecutive_start_failures, 'cli_supervision.consecutive_start_failures', 1),
+    cliCoolOffS: num(supervision.cool_off_s, 'cli_supervision.cool_off_s', 1),
     bodies,
     osReserveMb: num(map(doc.host, 'host').os_reserve_mb, 'host.os_reserve_mb', 0),
     shapes,
@@ -131,7 +150,11 @@ export function bodyFactFromYaml(raw: unknown, path: string, errors: string[]): 
   const opt = (k: string): number | undefined => (typeof r[k] === 'number' && Number.isFinite(r[k]) ? r[k] as number : undefined);
   const kind = str('kind') as BodyKind;
   if (kind && !BODY_KINDS.includes(kind)) errors.push(`${path}.kind: one of ${BODY_KINDS.join(' | ')} is required`);
+  const cli = kind === 'hetero-cli' ? str('cli') as HeteroCli : undefined;
+  const payer = kind === 'hetero-cli' ? str('payer') : undefined;
+  if (cli !== undefined && !HETERO_CLIS.includes(cli)) errors.push(`${path}.cli: unsupported CLI`);
   const fact: BodyFact = {
+    ...(cli !== undefined ? { cli, payer } : {}),
     id: str('id'), kind, host: str('host'), universe: typeof r.universe === 'string' ? r.universe : 'prod', online: r.online !== false,
     ...(opt('ram_total_mb') !== undefined ? { ramTotalMb: opt('ram_total_mb') } : {}),
     ...(opt('ram_free_mb') !== undefined ? { ramFreeMb: opt('ram_free_mb') } : {}),
@@ -152,6 +175,10 @@ export function loadFleetPoolPolicy(): FleetPoolPolicy {
 
 /** One body as the world ledger states it. Joining the pool = a row appears; leaving = it disappears or goes offline. */
 export interface BodyFact {
+  /** Required for hetero-cli rows. A negative probe is diagnostic and cannot be placed. */
+  readonly cli?: HeteroCli;
+  readonly payer?: string;
+  readonly cliProbe?: { readonly at: number; readonly reason?: string };
   readonly id: string;
   readonly kind: BodyKind;
   readonly host: string;
@@ -178,6 +205,8 @@ export interface Checkpoint { readonly step: string; readonly index: number; rea
 
 /** The ONE envelope every body receives. */
 export interface PoolEnvelope {
+  /** The work kind in copilot-goal.yaml's body fit table. */
+  readonly workKind?: string;
   readonly taskId: string;
   readonly description: string;
   readonly prompt: string;
@@ -200,7 +229,12 @@ export interface PoolEnvelope {
   readonly resume?: Checkpoint;
 }
 
-export interface TaskResult { readonly ok: boolean; readonly output: string }
+export interface TaskResult {
+  readonly ok: boolean;
+  readonly output: string;
+  /** Retained workspace on the execution host. */
+  readonly workspace?: string;
+}
 
 /** The ONE notification shape for every body — an aggregate ref line (never the raw transcript). */
 export interface PoolNotification {
@@ -209,6 +243,7 @@ export interface PoolNotification {
   readonly ok: boolean;
   readonly body: BodyKind | 'none';
   readonly ranOn: string;
+  readonly workspace?: string;
   /** Where the full output lives (the result store) — null when nothing ran (cancelled before start · unserved). */
   readonly ref: string | null;
   readonly summary: string;
@@ -230,7 +265,17 @@ export class BodyLostError extends Error {
   constructor(readonly host: string, why = 'offline') { super(`host ${host} ${why}`); this.name = 'BodyLostError'; }
 }
 
+export interface PoolEvent {
+  readonly kind: 'placed' | 'skip' | 'wait' | 'refused' | 'start-failed' | 'benched';
+  readonly taskId: string;
+  readonly bodyId?: string;
+  readonly reason: string;
+}
+
+export class CliStartError extends Error {}
+
 export interface FleetPoolPorts {
+  readonly event?: (event: PoolEvent) => void;
   /** The world's bodies now (re-read on every placement and tick). */
   readonly bodies: () => readonly BodyFact[];
   /** The account gate of a payer now. */
@@ -303,7 +348,7 @@ export function hostUsableRam(f: BodyFact, policy: FleetPoolPolicy): number | nu
 
 /** Pure: free room of one body for one more task of its kind — RAM slots left (Infinity when unbounded), 0 = full. */
 export function bodyRoom(f: BodyFact, load: HostLoad, policy: FleetPoolPolicy): number {
-  if (f.freeSlots !== undefined) return Math.max(0, f.freeSlots);
+  if (f.kind !== 'hetero-cli' && f.freeSlots !== undefined) return Math.max(0, f.freeSlots);
   const cost = policy.bodies[f.kind];
   const usable = hostUsableRam(f, policy);
   const ramLeft = usable === null ? Infinity : Math.floor((usable - load.ramMb) / cost.rssMb);
@@ -317,7 +362,14 @@ export type Placement =
   | { readonly kind: 'wait'; readonly reason: string };
 
 /** Pure: where one task runs now. Shape order → the first kind with a body that has room, serves the task's universe, is online,
- *  not going away and not avoided; among those the most RAM room first, then id. The payer's gate binds every body alike. */
+ *  not going away and not avoided; among those most room first, then id. CLI candidates also use the shared work fit and their payer's live gate. */
+let bodyPolicy: ReturnType<typeof loadBodyHandlerPolicy> | undefined;
+
+function accountWait(payer: string | null, live: number, gate: AccountGate): string | undefined {
+  const allowed = gate.factor <= 0 ? 0 : gate.concurrency === null ? Infinity : Math.floor(gate.concurrency * gate.factor);
+  return live >= allowed ? `account ${payer} paced (${live}/${allowed} live · factor ${gate.factor})` : undefined;
+}
+
 export function placeTask(input: {
   readonly env: PoolEnvelope;
   readonly bodies: readonly BodyFact[];
@@ -325,25 +377,84 @@ export function placeTask(input: {
   readonly avoid: ReadonlySet<string>;
   readonly payerLive: number;
   readonly gate: AccountGate | null;
+  readonly account?: (payer: string) => { readonly gate: AccountGate; readonly live: number };
+  readonly cliHold?: (body: BodyFact) => string | undefined;
+  readonly skip?: (body: BodyFact, reason: string) => void;
   readonly policy: FleetPoolPolicy;
 }): Placement {
   const { env, policy } = input;
-  if (input.gate) {
-    const allowed = input.gate.factor <= 0 ? 0 : input.gate.concurrency === null ? Infinity : Math.floor(input.gate.concurrency * input.gate.factor);
-    if (input.payerLive >= allowed) return { kind: 'wait', reason: `account ${env.payer} paced (${input.payerLive}/${allowed === Infinity ? '∞' : allowed} live · factor ${input.gate.factor})` };
-  }
+  const pinnedWait = input.gate && accountWait(env.payer, input.payerLive, input.gate);
   const order = shapeOrder(env, policy);
   const empty: HostLoad = { ramMb: 0, cpu: 0, byBody: {} };
   let sawUniverse = false;
+  let waitReason: string | undefined;
+  const accounts = new Map<string, { gate: AccountGate; live: number }>();
+  const account = (payer: string) => {
+    let a = accounts.get(payer);
+    if (!a) {
+      a = input.account?.(payer) ?? {
+        gate: (payer === env.payer ? input.gate : null) ?? { concurrency: policy.accountConcurrency[payer] ?? null, factor: 1 },
+        live: payer === env.payer ? input.payerLive : 0,
+      };
+      accounts.set(payer, a);
+    }
+    return a;
+  };
   for (const kind of order) {
-    const cands = input.bodies
-      .filter((b) => b.kind === kind && b.online && !b.goingAway && b.universe === env.universe)
-      .filter((b) => { sawUniverse = true; return !input.avoid.has(b.host) && !(env.avoidHosts ?? []).includes(b.host); })
-      .map((b) => ({ b, room: bodyRoom(b, input.loads.get(b.host) ?? empty, policy) }))
-      .filter((c) => c.room > 0)
-      .sort((x, y) => (y.room === x.room ? 0 : y.room > x.room ? 1 : -1) || x.b.id.localeCompare(y.b.id));
+    if (kind === 'hetero-cli') {
+      const candidates: { body: BodyFact; room: number; cli: HeteroCli; pace: number }[] = [];
+      for (const body of input.bodies) {
+        if (body.kind !== kind) continue;
+        const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy);
+        const reason = body.universe !== env.universe ? 'different universe'
+          : body.cliProbe?.reason ?? input.cliHold?.(body)
+          ?? (!body.online ? 'offline' : body.goingAway ? 'host going away'
+          : input.avoid.has(body.host) || env.avoidHosts?.includes(body.host) ? 'host avoided'
+          : !body.cli || !body.payer ? 'missing CLI or payer'
+          : env.payer && env.payer !== body.payer ? `requires payer ${env.payer}`
+          : accountWait(body.payer, account(body.payer).live, account(body.payer).gate)
+          ?? (room <= 0 ? 'no host room' : undefined));
+        if (reason) {
+          input.skip?.(body, reason);
+          if (body.universe === env.universe && (!env.payer || body.payer === env.payer)
+              && (!waitReason || reason.startsWith('account'))) waitReason = reason;
+          continue;
+        }
+        candidates.push({ body, room, cli: body.cli!, pace: account(body.payer!).gate.factor });
+      }
+      if (!candidates.length) continue;
+      const weights = mixBodyFallback({});
+      const fitPolicy = bodyPolicy ??= loadBodyHandlerPolicy();
+      const ranked = candidates.map((candidate) => ({
+        ...candidate,
+        fit: bodyFitScore(fitPolicy, env.workKind ?? '', candidate.cli, candidate.pace),
+        weight: (weights?.[candidate.cli] ?? 0) * candidate.pace,
+      })).sort((a, b) => (b.fit - a.fit) || (b.weight - a.weight)
+        || (HETERO_CLIS.indexOf(a.cli) - HETERO_CLIS.indexOf(b.cli))
+        || (b.room - a.room) || a.body.id.localeCompare(b.body.id));
+      return { kind: 'run', body: ranked[0]!.body };
+    }
+    if (pinnedWait) {
+      for (const body of input.bodies) if (body.kind === kind) input.skip?.(body, pinnedWait);
+      continue;
+    }
+    const cands = input.bodies.flatMap((b) => {
+      if (b.kind !== kind) return [];
+      const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy);
+      const unavailable = !b.online ? 'offline' : b.goingAway ? 'host going away'
+        : b.universe !== env.universe ? 'different universe' : undefined;
+      if (!unavailable) sawUniverse = true;
+      const reason = unavailable ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) ? 'host avoided'
+        : room <= 0 ? 'no host room' : undefined);
+      if (reason) {
+        input.skip?.(b, reason);
+        return [];
+      }
+      return [{ b, room }];
+    }).sort((x, y) => (y.room - x.room) || x.b.id.localeCompare(y.b.id));
     if (cands[0]) return { kind: 'run', body: cands[0].b };
   }
+  if (pinnedWait || waitReason) return { kind: 'wait', reason: pinnedWait || waitReason! };
   if (!sawUniverse) return { kind: 'wait', reason: `no ${order.join('/')} body serves universe ${env.universe}` };
   return { kind: 'wait', reason: `no ${order.join('/')} body has room` };
 }
@@ -439,6 +550,7 @@ class PoolImpl implements FleetPool {
   cancelledAll: string | null = null;
   peakLive = 0; launched = 0; delivered = 0; failed = 0; notifications = 0; redispatched = 0; reclaimed = 0; preempted = 0;
   duplicatesDropped = 0; cancelled = 0; resumed = 0;
+  private readonly cliFailures = new Map<string, { count: number; at: number; until: number; reason: string }>();
   private idleWaiters: (() => void)[] = [];
 
   constructor(readonly captain: string, readonly policy: FleetPoolPolicy, readonly ports: FleetPoolPorts) {}
@@ -448,13 +560,17 @@ class PoolImpl implements FleetPool {
   launch(env: PoolEnvelope, origin = this.captain): LaunchAnswer {
     const h = this.head();
     if (h !== this) return h.launch(env, origin);
-    if (this.cancelledAll !== null) return { accepted: false, taskId: env.taskId, reason: `cancelled: ${this.cancelledAll}` };
+    const refuse = (reason: string): LaunchAnswer => {
+      this.ports.event?.({ kind: 'refused', taskId: env.taskId, reason });
+      return { accepted: false, taskId: env.taskId, reason };
+    };
+    if (this.cancelledAll !== null) return refuse(`cancelled: ${this.cancelledAll}`);
     // the size decision: too big for one body → the caller hands it to the decomposer (FLEET-GOAL-AUTO-DECOMPOSE), then fans out
     const size = env.shape ? null : sizeDecision(env, this.policy);
-    if (size && size.verdict === 'decompose') return { accepted: false, taskId: env.taskId, reason: size.reason };
+    if (size && size.verdict === 'decompose') return refuse(size.reason);
     const known = this.rows.get(env.taskId);
     if (known) {
-      if (known.origins.has(origin)) return { accepted: false, taskId: env.taskId, reason: `task ${env.taskId} already launched` };
+      if (known.origins.has(origin)) return refuse(`task ${env.taskId} already launched`);
       // idempotent task id from another origin (a merged pool · two sessions asking the same thing) — one run, one note each
       known.origins.add(origin);
       if (known.delivered) this.notify(known, origin);
@@ -473,7 +589,7 @@ class PoolImpl implements FleetPool {
     const out = new Map<string, { ramMb: number; cpu: number; byBody: Record<string, number> }>();
     for (const a of this.attempts.values()) {
       const l = out.get(a.body.host) ?? { ramMb: 0, cpu: 0, byBody: {} };
-      if (a.body.freeSlots === undefined) { l.ramMb += this.policy.bodies[a.body.kind].rssMb; l.cpu += this.policy.bodies[a.body.kind].cpu; }
+      if (a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) { l.ramMb += this.policy.bodies[a.body.kind].rssMb; l.cpu += this.policy.bodies[a.body.kind].cpu; }
       l.byBody[a.body.id] = (l.byBody[a.body.id] ?? 0) + 1;
       out.set(a.body.host, l);
     }
@@ -483,24 +599,38 @@ class PoolImpl implements FleetPool {
   private payerLive(payer: string | null): number {
     if (payer === null) return 0;
     let n = 0;
-    for (const a of this.attempts.values()) if (a.row.env.payer === payer) n++;
+    for (const a of this.attempts.values()) if ((a.body.kind === 'hetero-cli' ? a.body.payer : a.row.env.payer) === payer) n++;
     return n;
   }
 
   private placementFor(row: Row, bodies = this.ports.bodies()): Placement {
     const avoid: ReadonlySet<string> = row.lostOn;
     const gate = row.env.payer === null ? null : this.ports.account(row.env.payer);
-    let p = placeTask({ env: row.env, bodies, loads: this.loads(), avoid, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy });
+    const taskId = row.env.taskId;
+    const placement = {
+      env: row.env, bodies, loads: this.loads(), avoid, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy,
+      account: (payer: string) => ({ gate: this.ports.account(payer), live: this.payerLive(payer) }),
+      cliHold: (body: BodyFact) => {
+        const failure = this.cliFailures.get(body.id);
+        if (!failure) return undefined;
+        if (failure.until > this.ports.now()) return `benched: ${failure.reason}`;
+        if ((body.cliProbe?.at ?? -Infinity) <= failure.at) return `awaiting a green probe: ${failure.reason}`;
+        return undefined;
+      },
+      skip: (body: BodyFact, reason: string) => this.ports.event?.({ kind: 'skip', taskId, bodyId: body.id, reason }),
+    };
+    let p = placeTask(placement);
     // a host that lost this task is usable again only after the task waited one tick and no other body has room (a host that
     // just dropped a child is never the first place its retry goes)
     if (p.kind === 'wait' && avoid.size > 0 && !p.reason.startsWith('account') && this.ports.now() - row.queuedAt >= this.policy.tickS * 1000)
-      p = placeTask({ env: row.env, bodies, loads: this.loads(), avoid: new Set(), payerLive: this.payerLive(row.env.payer), gate, policy: this.policy });
+      p = placeTask({ ...placement, avoid: new Set() });
     // liveness: a pool with nothing running always admits one task on an online in-process body (a loaded host never deadlocks)
     if (p.kind === 'wait' && this.attempts.size === 0 && !p.reason.startsWith('account')) {
       const order = shapeOrder(row.env, this.policy);
       const b = order.includes('in-process') ? bodies.find((x) => x.kind === 'in-process' && x.online && !x.goingAway && x.universe === row.env.universe) : undefined;
-      if (b) p = { kind: 'run', body: b };
+      if (b && !avoid.has(b.host) && !row.env.avoidHosts?.includes(b.host)) p = { kind: 'run', body: b };
     }
+    if (p.kind === 'wait') this.ports.event?.({ kind: 'wait', taskId, reason: p.reason });
     return p;
   }
 
@@ -521,6 +651,8 @@ class PoolImpl implements FleetPool {
       heartbeat: () => { attemptOwner.get(id)?.beat(id); },
       checkpoint: (step, state) => { attemptOwner.get(id)?.saveCheckpoint(id, step, state); },
     };
+    this.ports.event?.({ kind: 'placed', taskId: row.env.taskId, bodyId: body.id,
+      reason: body.kind === 'hetero-cli' ? `work fit and fallback pace; host room; payer ${body.payer}` : 'shape order and host room' });
     let p: Promise<TaskResult>;
     try { p = this.ports.run(row.env, body, ctx); } catch (e) { p = Promise.reject(e); }
     p.then(
@@ -554,9 +686,31 @@ class PoolImpl implements FleetPool {
     if (this.forward) { this.head().settleAttempt(id, result, err); return; }
     const a = this.attempts.get(id);
     if (!a) { attemptOwner.delete(id); this.duplicatesDropped++; this.pump(); return; }   // a lost / reclaimed / cancelled attempt answering late
+    attemptOwner.delete(id);
     const row = a.row;
     if (result === null && (err instanceof BodyLostError || a.preemptAt !== null)) { this.lose(a, err instanceof BodyLostError ? 'offline' : 'preempted'); this.pump(); return; }
     this.endAttempt(a);
+    if (a.body.kind === 'hetero-cli' && err instanceof CliStartError) {
+      const at = this.ports.now();
+      const previous = this.cliFailures.get(a.body.id);
+      const count = (previous && previous.until === 0 ? previous.count : 0) + 1;
+      const benched = count >= this.policy.cliStartFailures;
+      const until = benched ? at + this.policy.cliCoolOffS * 1000 : previous && previous.until > at ? previous.until : 0;
+      this.cliFailures.set(a.body.id, { count, at, until, reason: err.message });
+      this.ports.event?.({ kind: 'start-failed', taskId: row.env.taskId, bodyId: a.body.id, reason: err.message });
+      if (benched) this.ports.event?.({ kind: 'benched', taskId: row.env.taskId, bodyId: a.body.id, reason: `${err.message}; cool-off ${this.policy.cliCoolOffS}s` });
+      row.losses++;
+      if (row.losses <= this.policy.maxRedispatch) {
+        row.queuedAt = at;
+        this.redispatched++;
+        this.queue.push(row.env.taskId);
+        this.pump();
+        return;
+      }
+    } else if (a.body.kind === 'hetero-cli' && result !== null) {
+      const failure = this.cliFailures.get(a.body.id);
+      if (!failure || failure.at < a.startedAt) this.cliFailures.delete(a.body.id);
+    }
     const r: TaskResult = result ?? { ok: false, output: `task crashed on ${a.body.id}: ${err instanceof Error ? err.message : String(err)}` };
     this.finish(row, r, a.body.host, a.body.kind);
     this.pump();
@@ -599,6 +753,7 @@ class PoolImpl implements FleetPool {
     const used = this.parentTokens.get(origin) ?? 0;
     const base: PoolNotification = {
       taskId: row.env.taskId, origin, ok: d.result.ok, body: d.body, ranOn: d.ranOn, ref: d.ref, summary: '',
+      ...(d.result.workspace === undefined ? {} : { workspace: d.result.workspace }),
       attempts: row.attempts, resumedFrom: row.env.resume ? row.env.resume.step : null, at: this.ports.now(),
     };
     const cost = (n: PoolNotification): number => Math.ceil(JSON.stringify(n).length / this.policy.charsPerToken);
@@ -706,6 +861,10 @@ class PoolImpl implements FleetPool {
     }
     for (const [aid, a] of src.attempts) { h.attempts.set(aid, a); attemptOwner.set(aid, h); }
     for (const id of src.queue) if (!h.queue.includes(id) && h.rows.get(id) && !h.rows.get(id)!.live && !h.rows.get(id)!.delivered) h.queue.push(id);
+    for (const [id, failure] of src.cliFailures) {
+      const existing = h.cliFailures.get(id);
+      if (!existing || failure.at > existing.at) h.cliFailures.set(id, failure);
+    }
     for (const [k, v] of src.delivers) if (!h.delivers.has(k)) h.delivers.set(k, v);
     for (const [k, v] of src.parentTokens) h.parentTokens.set(k, (h.parentTokens.get(k) ?? 0) + v);
     for (const [k, v] of src.notesPerTask) h.notesPerTask.set(k, (h.notesPerTask.get(k) ?? 0) + v);
@@ -719,6 +878,7 @@ class PoolImpl implements FleetPool {
     const h = this.head();
     const out = new PoolImpl(origin, h.policy, h.ports);
     out.delivers.set(origin, deliver);
+    for (const [id, failure] of h.cliFailures) out.cliFailures.set(id, failure);
     for (const [id, row] of [...h.rows]) {
       if (row.origins.size !== 1 || !row.origins.has(origin)) continue;
       h.rows.delete(id);

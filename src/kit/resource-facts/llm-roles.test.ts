@@ -36,20 +36,26 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   // TC-SUPER-AGENT is TC's shadow — the same tier as TC (CEO 12-01 18:3x)
   for (const a of ['TC', 'UX', 'MK', 'TC-SUPER-AGENT']) {
     expect(aliases(p, { address: a }, 'subscription')).toEqual(['terra']);
-    expect(aliases(p, { address: a }, 'no-subscription')).toEqual(['or-hydrogen', '|', 'grok']);
+    expect(aliases(p, { address: a }, 'no-subscription')).toEqual(['gemini-acp', '|', 'grok', 'or-glm', 'or-hydrogen']);   // LLM-HYDROGEN-SUB-FIRST: agy Hydrogen first
   }
   // super / high / base loops come from the loop-voice grades (LLM-COST-DOWN CEO 12-01 23:1x «상을 grok 구독, 중을 glm 구독, 하를 luna 로»)
-  expect(aliases(p, { address: 'GUARDIAN' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
+  expect(aliases(p, { address: 'GUARDIAN' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
   expect(aliases(p, { address: 'GUARDIAN' }, 'subscription')![0]).toBe('route:grok');
-  expect(aliases(p, { address: 'TRAIN-MANAGER' }, 'no-subscription')).toEqual(['route:glm-plan', '|', 'route:grok', 'route:luna-openrouter']);
+  expect(aliases(p, { address: 'TRAIN-MANAGER' }, 'no-subscription')).toEqual(['route:glm-plan', '|', 'route:grok', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
   // RUN-DOCTOR is a super loop (CEO 12-01 18:5x — hand-stall diagnosis and approval judgement)
-  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'ADMIN' }, 'subscription')).toEqual(['route:luna-openrouter', '|', 'route:glm-plan']);
+  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
+  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
+  expect(aliases(p, { address: 'ADMIN' }, 'subscription')).toEqual(['route:luna-default', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
+  expect(aliases(p, { address: 'ADMIN' }, 'no-subscription')).toEqual(['route:glm-plan', '|', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
   // hands · review · author
-  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-hydrogen']);
-  expect(aliases(p, { use: 'hand-medium' }, 'no-subscription')).toEqual(['glm', 'glm-flash', '|', 'grok', 'or-glm']);
+  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen']);
+  expect(aliases(p, { use: 'hand-medium' }, 'no-subscription')).toEqual(['glm', 'glm-flash', '|', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen']);
   expect(modelForIn(p, { use: 'hand-medium' }, 'no-subscription')!.mix).toEqual({ glm: 50, 'glm-flash': 50 });
+  // LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x «GLM·glm-flash 리뷰·저작 금지 유지»): the OpenRouter GLM stage never reaches review / author
+  for (const u of ['review', 'author'] as const) for (const ph of ['subscription', 'no-subscription'] as const) {
+    const m = modelForIn(p, { use: u }, ph)!;
+    expect([...m.order, ...m.fallback].filter(x => /glm|zai|z-ai/iu.test(`${x.alias} ${x.provider} ${x.model}`)).map(x => x.alias)).toEqual([]);
+  }
   expect(modelForIn(p, { use: 'review' }, 'no-subscription')!.mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
   expect(modelForIn(p, { use: 'review' }, 'subscription')!.mix).toEqual({ terra: 50, 'claude-acp': 50 });
   // author (CEO 12-01 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널»)
@@ -104,8 +110,8 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   expect(said.length).toBe(1);
   // the views follow the phase
   const tiers = (ph: SubscriptionPhase) => (composeLlmAccounts(p, ph).hand_models as { tiers: Record<string, string[]> }).tiers;
-  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
-  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-hydrogen'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash'] });
+  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['glm-flash', 'glm', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
+  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
   expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
   expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 50, 'claude-acp': 50 });
   expect(aliases(p, { address: 'TC' }, now.phase)).toEqual(['terra']);
@@ -202,13 +208,13 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
   const subShow = llmPolicyShowLines(p, { dir: PACK, lint: [], nowMs: T0, phase: { phase: 'subscription', since: '2026-12-02T07:00:00.000Z', why: 'L0', changed: false, held: false, from: null } });
   expect(subShow.find(l => l.startsWith('implement '))).toContain('subscription-headroom → credits-by-balance');
 
-  // ② codex exhausted → implement fallback switches to credits-by-balance first (OR first)
-  expect(derivedImplementFallback(p, 'no-subscription')).toEqual(['credits-by-balance', 'subscription-headroom']);
-  expect(useSteps(p, 'implement', undefined, 'no-subscription').map(s => s.id)).toEqual(['hands', 'credits-by-balance', 'subscription-headroom']);
+  // ② codex exhausted → LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x): the other subscriptions (zai GLM · grok) still go before OpenRouter credits
+  expect(derivedImplementFallback(p, 'no-subscription')).toEqual(['subscription-headroom', 'credits-by-balance']);
+  expect(useSteps(p, 'implement', undefined, 'no-subscription').map(s => s.id)).toEqual(['hands', 'subscription-headroom', 'credits-by-balance']);
   const noSubAcc = lintPack(composeLlmAccounts(p, 'no-subscription'));
   expect(noSubAcc.errors).toEqual([]);
   const noSubHm = noSubAcc.pack!.handModels!;
-  expect(noSubHm.fallback).toEqual(['credits-by-balance', 'subscription-headroom']);
+  expect(noSubHm.fallback).toEqual(['subscription-headroom', 'credits-by-balance']);
   expect(noSubHm.tiers.hard[0]).toBe(aliases(p, { use: 'hand-hard' }, 'no-subscription')![0]);   // roles.yaml hand-hard no-subscription order
 
   const noSubPlan = toHandPlan(noSubHm);
@@ -216,13 +222,14 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
 
   for (const t of ['hard', 'medium', 'easy'] as const) {
     const got = pickHandModel(t, codexOut, { plan: noSubPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-    expect(got.via).toBe('credits-by-balance');
+    expect(got.via).toBe('subscription-headroom');
     expect(got.provider).not.toBe('openai-codex');
-    expect(got.model).toBe(expectedPick(noSubPlan, t, 'credits-by-balance'));
+    expect(got.provider).not.toBe('openrouter');   // a subscription with room (zai · grok) before OpenRouter credits
+    expect(got.model).toBe(expectedPick(noSubPlan, t, 'subscription-headroom'));
   }
 
   const noSubShow = llmPolicyShowLines(p, { dir: PACK, lint: [], nowMs: T0, phase: { phase: 'no-subscription', since: '2026-12-02T08:00:00.000Z', why: 'L3', changed: false, held: false, from: null } });
-  expect(noSubShow.find(l => l.startsWith('implement '))).toContain('credits-by-balance → subscription-headroom');
+  expect(noSubShow.find(l => l.startsWith('implement '))).toContain('subscription-headroom → credits-by-balance');
 
   // ③ live runPhase transition cycle (L3 → L0 return → L3 flap held → L3 exhausted) drives both tiers and implement fallback
   const pol = phasePolicyOf(p);
@@ -240,7 +247,7 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
 
   const s1 = runPhase(pol, ports);
   expect(s1.phase).toBe('no-subscription');
-  expect((composeLlmAccounts(p, s1.phase).hand_models as { fallback: string[] }).fallback[0]).toBe('credits-by-balance');
+  expect((composeLlmAccounts(p, s1.phase).hand_models as { fallback: string[] }).fallback[0]).toBe('subscription-headroom');
 
   now += min(31);
   curSample = sample(now, { 'openai-codex:acct-a': 'L0' });
@@ -256,13 +263,13 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
   expect(s3.phase).toBe('subscription');
   expect(s3.held).toBe(true);
 
-  // Sustained exhaustion past min_hold_min switches back to credits-by-balance
+  // Sustained exhaustion past min_hold_min switches back to the no-subscription column (still subscription-headroom first)
   now += min(30);
   curSample = sample(now, { 'openai-codex:acct-a': 'L3' });
   const s4 = runPhase(pol, ports);
   expect(s4.phase).toBe('no-subscription');
   expect(s4.changed).toBe(true);
-  expect((composeLlmAccounts(p, s4.phase).hand_models as { fallback: string[] }).fallback[0]).toBe('credits-by-balance');
+  expect((composeLlmAccounts(p, s4.phase).hand_models as { fallback: string[] }).fallback[0]).toBe('subscription-headroom');
   expect(notices).toEqual(['no-subscription->subscription', 'subscription->no-subscription']);
 });
 

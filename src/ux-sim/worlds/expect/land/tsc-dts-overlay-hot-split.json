@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-TSC-DTS-OVERLAY-7C434C": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic feature touches produce a measured seven-day overlap decrease from 2.49 to 0.83 after the split event."
+    }
+  }
+}

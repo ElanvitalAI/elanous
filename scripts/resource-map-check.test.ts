@@ -101,6 +101,7 @@ describe('resource-map-check', () => {
     const output = JSON.parse(result.output);
     const uncoveredNames = (output.uncovered as Array<{ envNames: string[] }>).flatMap(({ envNames }) => envNames);
     expect(output.unreadable).toEqual([]);
+    expect(output.meshErrors).toEqual([]);
     // ⛔⭐ 저장소의 «미등록 집합»을 — 전체든 «한 멤버든» — 고정하지 않는다.
     //    📏 이 시험은 2026-09 에 ***세 번*** 깨졌고 세 번 다 원인이 같다:
     //      ⑴ 집합 전체를 고정 → TYPESAFE_API_KEY 가 늘며 깨짐(09-21)
@@ -110,7 +111,7 @@ describe('resource-map-check', () => {
     //      그 작업이 자를 빨갛게 만들면, 자는 개선을 «벌»한다.
     //    ⇒ 남는 계약은 «성질» 둘이다: 등록된 이름을 고발하지 않는다 · 종료 코드가 자기 산출과 일치한다.
     for (const registeredName of registeredNames) expect(uncoveredNames).not.toContain(registeredName);
-    const shouldFail = output.uncovered.length > 0 || output.unreadable.length > 0;
+    const shouldFail = output.uncovered.length > 0 || output.unreadable.length > 0 || output.meshErrors.length > 0;
     expect(result.exitCode).toBe(shouldFail ? 1 : 0);
   }, 120_000);
 
@@ -318,4 +319,29 @@ describe('resource-map-check', () => {
       expect(JSON.parse(output[0]!)).toHaveProperty('emptyFreeFallbackIds');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+test('rejects literal mesh members and resource-door commands with caller-controlled arguments', () => {
+  const root = fixture('');
+  try {
+    const policies = join(root, 'graphs', 'policies');
+    mkdirSync(join(policies, 'doors'), { recursive: true });
+    writeFileSync(join(policies, 'guardian-spot-workers.yaml'), 'mesh_peers: {world_roles: [gate], hosts: [192.0.2.12]}\n');
+    writeFileSync(join(policies, 'doors', 'resource.yaml'), `door:
+  id: resource
+  owner: GUARDIAN
+  sla_min: 5
+  intents:
+    mesh-status:
+      ref: res:mesh-status
+      run:
+        - {label: Mesh status, argv: [eln, res, mesh-status, '{line}']}
+`);
+    const { output, exits } = runCli(root);
+    expect(JSON.parse(output[0]!).meshErrors).toEqual([
+      expect.stringContaining('mesh_peers'),
+      expect.stringContaining('mesh-status'),
+    ]);
+    expect(exits).toEqual([1]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

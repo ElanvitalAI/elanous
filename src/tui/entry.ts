@@ -74,6 +74,7 @@ import { paneApprovalCardHandler } from './approval-card-seam.js';
 import { createSeatStopDriver, setSeatStopHandler } from './seat-stop-port.js';
 import { createSeatModelDriver, setSeatModelHandler } from './seat-model-port.js';
 import { defaultMsgStorePath, openMsgStore, readUnreadSummary } from '../msg/msg-store.js';
+import { HQ_MAIL_REST, type HqMailRestRequest, type MailSweepResult, type QueueFacts, type ResetCounts } from '../kit/remote-hand/hq-mail-rest-contract.js';
 import { HAND_RAISE_TICK_MS, createHandRaiseReplyGate, handRaiseClosedOn, isHandRaiseMail } from './hand-raise-reply-gate.js';
 import { pullSeatAfterGoal, releaseBusyAfterSettle, settleSeatPullTurnEnd, type SeatPullAfterGoalDeps } from './seat-pull-after-goal.js';
 import { createSessionWakeupBinder, WAKEUP_DEFER_MAX_MS } from '../skills/tools/schedule-wakeup.js';
@@ -144,7 +145,7 @@ import { joinedSteerRows, liveSteerStatus } from './core/steer-status.js';
 import { hideLiveJoinedSteers, liveJoinedSteerIndexes, settledToolParts, steerJoinedFlowLines, type SteerJoinMark } from './core/steer-join-flow.js';
 // The common dispatch verdict lives in its own leaf so the entry chain can
 // use it even when the wire leaf import failed (#38443 r4).
-import { noticeOneDispatch } from './external-event-one-verdict.js';
+import { dispatchQueuedExternalEventOne, type QueuedExternalEventOne } from './queued-external-event-dispatch.js';
 import { createEntryTurnDoor, humanFirstDetail, internalWakeBuffer, nextDoorOpener, runDoorTurn, doorOutcomeOf, type DoorTurnKind, type EntryTurnDoor } from './turn-events/door-wire.js';
 import { createDraftKeyClock, isIdleDraft } from './input/draft-idle.js';
 import { createSeatMailAdapter, createSeatMailBusBridge, type SeatMailAdapter, type SeatMailBusBridge } from './turn-events/mail-adapter.js';
@@ -190,100 +191,7 @@ export function nextTuiShellEscDecision(
 
 export { shellApprovalCommandViewport };
 
-/** One queued notice as entry took it off the idle queue. */
-export interface QueuedExternalEventOne {
-  readonly id: string;
-  readonly text: string;
-  readonly source?: string;
-  /** When the event existed, if the producer knows. Absent is unknown. */
-  readonly occurredAt?: number;
-  /** The ledger message id a seat-mail notice carries — keeps the #38804 eventId chain through a held re-dispatch. */
-  readonly msgId?: number;
-  /** Queued items still behind this one (already off the queue). */
-  readonly remaining: number;
-}
-
-/**
- * The one chain entry runs when a notice leaves the idle queue: import the
- * wire leaf, open the row, and follow the dispatch verdict through the
- * leaf. One chain: the import failure alone is recovered (the refusal cell
- * of the common verdict), and an exception after the import rejects this
- * chain instead of being swallowed into a second queue wake.
- */
-export function dispatchQueuedExternalEventOne(input: {
-  readonly notice: QueuedExternalEventOne;
-  /** OP #129546 ① — bundle drain이면 묶음 전체: 각 항목이 plan link 에 각각 결속된다(머리만이 아니라). */
-  readonly bundled?: readonly QueuedExternalEventOne[];
-  /** Test seam for the import; production imports the real leaf. */
-  readonly wire?: Promise<typeof import('./external-event-one-wire.js')>;
-  /** The plan link learns which turn owns this notice (seat-mail only). */
-  readonly onSeatMail?: (id: string, text: string) => void;
-  readonly injectKey: () => void;
-  readonly keepOpen: (opened: import('./external-event-one-wire.js').ExternalEventOneOpened) => void;
-  readonly startChatTurn: (text: string, status: string) => void;
-  readonly log: (event: string, fields: Record<string, unknown>) => void;
-  /** CAPSULE-C2 (flag on): false once a person took the door during the import — the notice is kept, not opened. */
-  readonly held?: () => boolean;
-  readonly onSuperseded?: () => void;
-  /** CAPSULE-C2 (flag on): the chain is over (a turn started, or nothing to start) — the door frees an unstarted hold. */
-  readonly afterDispatch?: () => void;
-}): Promise<void> {
-  const { id, text, source, occurredAt, remaining } = input.notice;
-  const receivedAt = Date.now();
-  // OP #129546 ① — 묶음이면 묶음 전체가 plan link 에 각각 결속되고(제 머리 우편 포함), 한 통이면 제 한 통이:
-  // 나머지의 결속이 빠지면 plan 이 본문에 이미 실린 우편을 재배달(중복 턴)할 수 있다.
-  const seatMailOnes = input.bundled !== undefined
-    ? input.bundled.filter((one) => one.source === 'seat-mail')
-    : source === 'seat-mail' ? [input.notice] : [];
-  for (const one of seatMailOnes) input.onSeatMail?.(one.id, one.text);
-  const wire = input.wire ?? import('./external-event-one-wire.js');
-  return wire
-    // r4: the catch is for the import alone, on this chain. The leaf did not
-    // load, so this is the refusal cell of the common verdict: no turn, and
-    // a later queued item still wakes. #38501 fields stay on the new chain:
-    // the failed receipt is observed with the id and the error, not silent.
-    .catch((error) => {
-      input.log('queue-notice-open-failed', {
-        source, id, remaining, receipt: 'failed', error: String(error).slice(0, 200) });
-      input.afterDispatch?.();
-      if (noticeOneDispatch({ injected: false, remaining }).wakeQueue) input.injectKey();
-      return null;
-    })
-    .then((leaf) => {
-      if (!leaf) return;
-      if (input.held && !input.held()) {
-        // The ledger has not seen this id: keeping it is loss 0, and it opens after the person's turn.
-        input.log('queue-notice-superseded', { source, id, remaining });
-        input.onSuperseded?.();
-        return;
-      }
-      // CAPSULE-C2-FU: afterDispatch in finally — a throw in open/dispatch/startChatTurn still frees an unstarted
-      // hold (once), and the chain still rejects.
-      try {
-        const opened = leaf.openExternalEventOne({
-          id,
-          text,
-          ...(source === undefined ? {} : { source }),
-          ...(occurredAt === undefined ? {} : { occurredAt }),
-          receivedAt,
-        });
-        // A duplicate or a refusal is not a turn. The leaf already posted the
-        // failed receipt. The item is already off the queue, so the next queued
-        // notice must still wake. Entry follows the verdict through the leaf.
-        leaf.dispatchExternalEventOne({
-          opened,
-          dispatch: noticeOneDispatch({ injected: opened.injected, remaining }),
-          remaining,
-          injectKey: input.injectKey,
-          keepOpen: input.keepOpen,
-          startChatTurn: input.startChatTurn,
-          log: input.log,
-        });
-      } finally {
-        input.afterDispatch?.();
-      }
-    });
-}
+export { dispatchQueuedExternalEventOne, type QueuedExternalEventOne } from './queued-external-event-dispatch.js';
 
 /**
  * JUD hold #123230 (request 123207 · OP #123241 P0) — the notice's `startChatTurn` wrapper:
@@ -1283,7 +1191,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   });
   /** CAPSULE-C2: notices a person's Enter displaced before their ledger opened — they go first at the next offer. */
   // CAPSULE-C2-FU: FIFO, not one slot — a second displaced notice never overwrites the first.
-  const heldNotices: Parameters<typeof dispatchQueuedExternalEventOne>[0]['notice'][] = [];
+  const heldNotices: QueuedExternalEventOne[] = [];
   // A dequeued notice remains pending while its wire import is in flight.
   let noticesInFlight = 0;
   let doorHumanFirst: () => string | null = () => null;
@@ -1432,7 +1340,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           debug.log('remote-hand.mail', 'replay-trapped', { seat, planned: outcome.planned, replayed: outcome.replayed.length, refused: outcome.refused.length, stoppedAt: outcome.stoppedAt }, { level: 'info' });
         } catch (error) { debug.log('remote-hand.mail', 'replay-trapped-failed', { seat, error: String(error).slice(0, 200) }, { level: 'warn' }); }
       })();
-      return { seat, hqEln, client };
+      const { callHqTool } = require('../kit/remote-hand/hq-ledger.js') as typeof import('../kit/remote-hand/hq-ledger.js');
+      const { liveHqMailPolicy } = require('../kit/remote-hand/hq-mail-policy.js') as typeof import('../kit/remote-hand/hq-mail-policy.js');
+      const rest = (req: HqMailRestRequest) => callHqTool(hqEln, HQ_MAIL_REST, req, {
+        surface: 'tui', ...(req.op === 'sweep' ? {} : { signal: AbortSignal.timeout(liveHqMailPolicy().connectTimeoutMs) }),
+      });
+      return { seat, client, rest };
     } catch (error) {
       debug.log('remote-hand.mail', 'wire-failed', { error: String(error).slice(0, 200) }, { level: 'warn' });
       return null;
@@ -1495,9 +1408,28 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const store = openMsgStore(defaultMsgStorePath());
     try { return fn(store); } finally { store.close(); }
   };
+  let hqGateFacts: MailSweepResult | null = null;
+  let hqQueueFacts: QueueFacts | null = null;
+  let pendingReset: { at: string; counts: ResetCounts } | null = null;
+  let resetReportRunning = false;
+  const hqRestError = (error: unknown): void => { debug.log('remote-hand.mail-rest', 'request-failed', { error: String(error).slice(0, 200) }); };
+  const sendResetDone = async (): Promise<void> => {
+    const pending = pendingReset;
+    if (!pending || !remoteMail || resetReportRunning) return;
+    resetReportRunning = true;
+    try {
+      await remoteMail.rest({ op: 'reset-done', ...pending });
+      if (pendingReset === pending) pendingReset = null;
+    } catch (error) { hqRestError(error); }
+    finally { resetReportRunning = false; }
+  };
+  const queuedMailIds = () => queue.logicalItems.flatMap((item) =>
+    item.source === 'seat-mail' && item.msgId !== undefined ? [item.msgId] : []);
+  const handClosed = (q: Parameters<typeof handRaiseClosedOn>[1]): boolean =>
+    remoteMail ? hqGateFacts?.handsClosed.includes(q.msgId) === true : withLedger((store) => handRaiseClosedOn(store, q));
   const handRaiseGate = createHandRaiseReplyGate({
     now: () => Date.now(),
-    closed: (q) => withLedger((store) => handRaiseClosedOn(store, q)),
+    closed: handClosed,
     surface: (line) => {
       queue.enqueueNotice(line, 'seat-mail', { urgent: true, mailClass: 'P0', mailIntent: 'decision' });
       pushNotice(line);
@@ -1510,7 +1442,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // 10 min open → one P0 item at the top of the queue. Same machinery, its own line and `msg.question.*` log prefix.
   const questionGate = createHandRaiseReplyGate({
     now: () => Date.now(),
-    closed: (q) => withLedger((store) => (require('../msg/msg-wait-contract.js') as typeof import('../msg/msg-wait-contract.js')).questionAnsweredOn(store, q)),
+    closed: (q) => remoteMail ? hqGateFacts?.questionsClosed.includes(q.msgId) === true : withLedger((store) => (require('../msg/msg-wait-contract.js') as typeof import('../msg/msg-wait-contract.js')).questionAnsweredOn(store, q)),
     surface: (line) => {
       queue.enqueueNotice(line, 'seat-mail', { urgent: true, mailClass: 'P0', mailIntent: 'decision' });
       pushNotice(line);
@@ -1529,7 +1461,28 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     surfaceLine: (sender, waitedMs, msgId) => (require('../msg/msg-wait-contract.js') as typeof import('../msg/msg-wait-contract.js')).questionResurfaceLine(sender, waitedMs, msgId) });
   let lastBlockAnswerId = 0; // HAND-RAISE-SEMANTICS ② — the last ledger answer that resumed this seat (one answer resumes once)
   let handLadder: { at: number; ladder: import('../msg/hand-raise-ladder.js').FederationLadder; humanLead?: import('../msg/hand-raise-ladder.js').HumanLeadPort } | null = null;
+  const refreshHqGates = async (op: 'sweep' | 'check-gates'): Promise<boolean> => {
+    if (!remoteMail) return false;
+    const project = ({ msgId, sender, correlationId }: import('./hand-raise-reply-gate.js').HandRaiseQuery) => ({ msgId, sender, correlationId });
+    const hands = handRaiseGate.open().map(project);
+    const questions = questionGate.open().map(project);
+    if (op === 'check-gates' && hands.length === 0 && questions.length === 0) return false;
+    try {
+      hqGateFacts = await remoteMail.rest({ op, hands, questions }) as MailSweepResult;
+      return true;
+    } catch (error) { hqGateFacts = null; hqRestError(error); return false; }
+  };
+  let hqSweepRunning = false;
   const handRaiseTick = setInterval(() => {
+    if (remoteMail) {
+      if (hqSweepRunning) return;
+      hqSweepRunning = true;
+      void refreshHqGates('sweep').then((ok) => {
+        if (ok) { handRaiseGate.tick(); questionGate.tick(); }
+        return sendResetDone();
+      }).catch(hqRestError).finally(() => { hqSweepRunning = false; });
+      return;
+    }
     try { handRaiseGate.tick(); } catch { /* fail-open: the gate logs its own failures */ }
     try { questionGate.tick(); } catch { /* fail-open: the gate logs its own failures */ }
     // OP-DIGEST-FLUSH-TICK — the OP machine digest flushes on this minute tick too (it used to flush only inside a write
@@ -1610,7 +1563,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const busWake = wireBusWake({ seat: busSeat,
         steerP0: (item) => {
           if (!busy || !steerRequest.current) return false;
-          return steerRequest.current(`bus-p0:${item.id}`, `P0 버스 항목 ${item.id} (${item.from}): ${item.body}`, false);
+          return steerRequest.current(`bus-p0:${item.id}`, `P0 bus item ${item.id} (${item.from}): ${item.body}`, false);
         },
         // REMOTE-SEAT-MAIL-HQ — a remote seat's bus is HQ's: its items ride the HQ mail stream (`bus` frames).
         subscribe: (onItems) => {
@@ -1687,9 +1640,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     dedupe: noticeDedupe,
     senderAbove: senderAboveOf,
     delegation,
-    heartbeat: { getSessionId: () => id },
-    handRaise: { replied: (q) => withLedger((store) => handRaiseClosedOn(store, q)), noteUnanswered: (q) => handRaiseGate.noteUnanswered(q) },
+    heartbeat: { getSessionId: () => id, ...(remoteMail ? {
+      write: (beat: import('../kit/remote-hand/hq-mail-rest-contract.js').InboxBeat) => {
+        if (remoteMail.client.status().link === 'online') void remoteMail.rest({ op: 'inbox-beat', beat }).catch(hqRestError);
+      },
+    } : {}) },
+    handRaise: { replied: handClosed, noteUnanswered: (q) => handRaiseGate.noteUnanswered(q) },
     leaderHandCard: (seat) => {
+      if (remoteMail) return remoteMail.client.read(0).leaderHandCard ?? null;
       const ladderModule = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       const { seatMemoryDir } = require('../seat-memory/seat-memory.js') as typeof import('../seat-memory/seat-memory.js');
       const opens = withLedger((store) => ladderModule.openHands(store, { now: Date.now(), involving: seat }));
@@ -1757,9 +1715,20 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     })),
     turnLifeLog: emitTurnLife,
     // REMOTE-SEAT-MAIL-HQ — the HQ inbox (last stream frame · in memory) and HQ receipts; HQ's bell is the doorbell (a new frame
-    // rings it). No ackedIds/queueReset on a remote seat: both read local files — the cursor recheck still runs on HQ's read.
+    // rings it). The dispatch boundary fetches HQ per-id ACK and reset facts before it drains the queue.
     ...(remoteMail ? {
-      messages: { read: (_cwd: string, afterId: number) => remoteMail.client.read(afterId), receipts: remoteMail.client.receipts },
+      messages: { read: (_cwd: string, afterId: number) => remoteMail.client.read(afterId), receipts: remoteMail.client.receipts,
+        ackedIds: () => new Set(hqQueueFacts?.ackedIds),
+        queueReset: {
+          read: () => hqQueueFacts?.reset ?? null,
+          done: (_seat, counts) => {
+            const signal = hqQueueFacts?.reset;
+            if (!signal || pendingReset?.at === signal.at) return;
+            pendingReset = { at: signal.at, counts };
+            void sendResetDone();
+          },
+        },
+      },
       bell: { dir: joinPath(effectiveInstanceRoot(), 'remote-hand', 'hq-mail-bell'), seat: remoteMail.seat,
         watch: (_dir: string, onEvent: (file: string | null) => void, _onError: (error: unknown) => void, files: readonly string[]) => {
           const off = remoteMail.client.onInbox(() => onEvent(files[0] ?? null));
@@ -3835,7 +3804,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
 
   /** Sends the head of the queue through the ordinary idle submit path (slash commands included). */
-  const dispatchQueued = (): void => {
+  let checkingHqQueue = false;
+  const dispatchQueued = (hqChecked = false): void => {
     // ELN-QUEUE-PANEL-CTRLC-RACE (2026-11-23 r2): the one funnel every auto-drain knock reaches — the idle watchdog's
     // own doc (core/queue-idle-watchdog.ts): «the wake goes through the same key and the same dispatchQueued path as
     // every other knock» — so the settle's resubmit, the queue's turn-end knock (#38590) and the watchdog's stall wake
@@ -3857,6 +3827,22 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // The verdict is the leaf's (decideIdleQueue); here it is only followed. A person's line / P0 still starts now.
     // HUMAN-INPUT-FIRST (CEO 11-30) — a person's line at the head starts now: no continuation or held digest goes first.
     const personHead = queue.peekActionableKind() === 'user';
+    if (remoteMail && !hqChecked && !personHead) {
+      const ids = queuedMailIds();
+      if (ids.length > 0) {
+        if (checkingHqQueue) return;
+        checkingHqQueue = true;
+        void remoteMail.rest({ op: 'queue', ids }).then((facts) => {
+          if (busy) return;
+          hqQueueFacts = facts as QueueFacts;
+          try { seatMailWatcher.recheckQueue(); } finally { hqQueueFacts = null; }
+        }).catch(hqRestError).finally(() => {
+          checkingHqQueue = false;
+          if (!busy) dispatchQueued(true);
+        });
+        return;
+      }
+    }
     const finishVerdict = heldNotices.length === 0 && !personHead ? finishFirst.decide(queuedForFinishFirst()) : { kind: 'pass' as const };
     if (finishVerdict.kind === 'hold') { render(); return; }
     if (finishVerdict.kind === 'continue') { render(); runContinuationFirst(); return; }
@@ -4245,7 +4231,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               // net knocked a busy pane, and the sender read «not confirmed» and posted again).
               try {
                 const seat = detectSeat(process.cwd())?.seat;
-                if (seat) withLedger((store) => store.recordReceipt({ messageId: msgId, recipient: seat, state: 'seen', source: 'tui-queue', evidence: `steer:${steerId}` }));
+                if (seat && remoteMail) remoteMail.client.receipts.record({ messageId: msgId, recipient: seat, state: 'seen', queueItemId: steerId });
+                else if (seat) withLedger((store) => store.recordReceipt({ messageId: msgId, recipient: seat, state: 'seen', source: 'tui-queue', evidence: `steer:${steerId}` }));
               } catch (error) { debug.log('msg.receipt-writer', 'record-failed', { msgId, state: 'seen', via: 'steer', error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
             }
             if (applied + mailApplied === 0) return;
@@ -4614,8 +4601,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         wakeup?.noteTurnFinished(turnResponded);
         // B1-C seen only after an answered turn (seat-mail notices too) — a failed turn requeues once, never «seen».
         // C3: the adapter settles by the real outcome (cancelled/stopped = at once · failed = back-off) — D10.
-        if (seatMailAdapter) seatMailWatcher.noteTurnFinished(turnResponded, doorOutcomeOf(doorTurnKind));
-        else seatMailWatcher.noteTurnFinished(turnResponded);
+        if (remoteMail) {
+          const [facts] = await Promise.all([
+            remoteMail.rest({ op: 'queue', ids: queuedMailIds() }).catch(hqRestError),
+            turnResponded ? refreshHqGates('check-gates') : undefined,
+          ]);
+          hqQueueFacts = (facts as QueueFacts | undefined) ?? null;
+        }
+        try {
+          if (seatMailAdapter) seatMailWatcher.noteTurnFinished(turnResponded, doorOutcomeOf(doorTurnKind));
+          else seatMailWatcher.noteTurnFinished(turnResponded);
+        } finally { hqQueueFacts = null; }
         seatMailBusBridge?.turnEnded(doorOutcomeOf(doorTurnKind)); // INBOX-1E-A — failed → bus back-off · responded → done
         if (noticeTurn) {
           const finishNotice = noticeTurn.finish;
@@ -4849,10 +4845,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // OP-PULSE: the OP seat opens the pulse graph's brief (seat-state/OP/pulse/inbox.json) as one origin-'pulse' turn.
       const pulseDep = await (async () => {
         const { resolveSeatRetroSeat } = await import('../seat/seat-retro-seat.js');
-        if (resolveSeatRetroSeat(process.cwd()) !== 'OP') return {};
+        const seat = resolveSeatRetroSeat(process.cwd());
+        if (seat !== 'OP') return {};
         const [{ join: joinPath }, { homedir }] = await Promise.all([import('node:path'), import('node:os')]);
         const dir = joinPath(process.env.ELANOUS_SEAT_STATE ?? joinPath(homedir(), 'elanous-hq', 'seat-state'), 'OP', 'pulse');
-        return { pulse: { inboxPath: joinPath(dir, 'inbox.json'), consumedPath: joinPath(dir, 'inbox.consumed') } };
+        return { pulse: { inboxPath: joinPath(dir, 'inbox.json'), consumedPath: joinPath(dir, 'inbox.consumed'), retroSeat: seat } };
       })();
       // TURN-CAPSULE-EVENTS R1(C4) — the scheduler's bus adapter (schedule-wakeup.ts:219) gets its production
       // source: late wakes now publish TurnEvents. No switch — always on. CC-2 will wire the first consumer
@@ -4925,7 +4922,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           notify: (to, body) => { withLedger((store) => store.post({ from: feedSeat, to, kind: 'notice', body, needsAck: false, door: 'seat-surge' })); return true; },
           status: (line) => { if (lastSurgeStatus !== line) { lastSurgeStatus = line; status = line; render(); } },
         });
-        divertedFeedTick = setInterval(() => { try { divertedFeed?.tick(); } catch { /* fail-open */ } try { surge.tick(); } catch (error) { debug.log('seat.surge', 'tick-failed', { error: String(error).slice(0, 160) }); } }, DIVERTED_FEED_TICK_MS);
+        divertedFeedTick = setInterval(() => {
+          // Give a pending pulse first refusal so an hourly retro can ride the same turn.
+          try { wakeup?.pollPulse(); } catch (error) { debug.log('tui.pulse', 'poll-before-retro-failed', { error: String(error).slice(0, 160) }); }
+          try { divertedFeed?.tick(); } catch { /* fail-open */ }
+          try { surge.tick(); } catch (error) { debug.log('seat.surge', 'tick-failed', { error: String(error).slice(0, 160) }); }
+        }, DIVERTED_FEED_TICK_MS);
       }
       // ELN-SEAT-APPROVAL-POLICY: an unattended seat auto-approves its allowlist and asks OP by mail for the rest (keyboard stays up).
       const approvalSeat = (() => { try { return detectSeatTui(process.cwd())?.seat ?? null; } catch { return null; } })();

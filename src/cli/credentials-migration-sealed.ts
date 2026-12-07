@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import sodium from 'libsodium-wrappers';
-import { assertDistinctMigrationStaticIds, isExportableMigrationStaticId, migrationStaticSlots } from './credentials-migration-bundle.js';
+import { assertDistinctMigrationStaticIds, migrationStaticSlots } from './credentials-migration-bundle.js';
 
 const FORMAT = 'elanous-static-sealed-v1';
 const MAX_ENVELOPE_BYTES = 1024 * 1024;
@@ -82,14 +82,21 @@ function validateMetadata(value: SealedMetadata, now: number): void {
     || value.expiresAt - value.createdAt > MAX_LIFETIME_MS) reject();
 }
 
+const signingIds = new Set(['MAC_BUILD_KEYCHAIN_PW', 'MAC_NOTARY_CREDENTIALS']);
+
+export function sealedMoveSlots(id: string): readonly string[] | undefined {
+  if (signingIds.has(id)) return [id];
+  const slots = migrationStaticSlots(id);
+  return slots?.includes('telegram') ? undefined : slots;
+}
+
 function validateStaticSecrets(value: unknown): asserts value is Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) reject();
   const entries = Object.entries(value);
   if (entries.length === 0 || entries.length > 128
-    || entries.some(([id, secret]) => !isExportableMigrationStaticId(id)
-      || migrationStaticSlots(id)?.includes('telegram')
+    || entries.some(([id, secret]) => !sealedMoveSlots(id)
       || typeof secret !== 'string' || !secret || secret.includes('\0'))) reject();
-  try { assertDistinctMigrationStaticIds(entries.map(([id]) => id)); } catch { reject(); }
+  try { assertDistinctMigrationStaticIds(entries.map(([id]) => id), sealedMoveSlots); } catch { reject(); }
 }
 
 function decodeCiphertext(value: string): Uint8Array {

@@ -3,6 +3,7 @@
 //   rail run -- <command…>                         — the rail door for a wrapper script: request row (actor from env)
 //                                                  → the command (stdio inherited) → result row (rc) · exit = the command's rc
 import { spawnSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import {
@@ -15,18 +16,28 @@ import {
   readDesiredRecord,
   rollbackDesiredSha,
 } from '../kit/stage-ledger/rail-desired.js';
+import type { HostInstallCall, HostInstallOutcome } from '../kit/stage-ledger/rail-desired.js';
+import type { ResourceFacts } from '../kit/resource-facts/types.js';
 import type { RailEnv, RailSeams } from '../kit/stage-ledger/rail-live.js';
+import { hostsByTag } from '../kit/resource-facts/route.js';
+import { tryHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { checkIncidentFreeze } from '../ops/incident-mode.js';
 
 export interface RailLedgerCliDeps extends RailSeams {
+  readonly readWorldFacts?: () => ResourceFacts;
+  readonly installHost?: (call: HostInstallCall) => Promise<HostInstallOutcome>;
+  readonly railAllowed?: () => boolean;
   readonly out?: (line: string) => void;
   readonly err?: (line: string) => void;
   readonly env?: RailEnv;
   readonly spawn?: (argv: readonly string[], env: RailEnv) => number | null;
   readonly now?: () => Date;
+  /** World facts used to evaluate eligibility for a partial rail. */
+  readonly facts?: ResourceFacts;
 }
 
 export interface RailRunOpts {
+  readonly worldHosts?: boolean;
   readonly railDir?: string;
   readonly lock?: boolean;
   readonly pin?: string;
@@ -64,9 +75,12 @@ export async function railLedgerRun(
   opts: RailRunOpts = {},
 ): Promise<number> {
   const err = deps.err ?? ((l: string) => process.stderr.write(`${l}\n`));
-  if (!argv.length) { err('rail run: give the command after -- (rail run -- <command…>)'); return 2; }
+  if (opts.worldHosts ? argv.length > 0 : argv.length === 0) {
+    err(opts.worldHosts ? 'rail run: --world-hosts takes no command' : 'rail run: give the command after -- (rail run -- <command…>)');
+    return 2;
+  }
   const env = deps.env ?? process.env;
-  const { liveRailDoor, liveStateRoot } = await import('../kit/stage-ledger/rail-live.js');
+  const { liveHost, liveRailDoor, liveStateRoot } = await import('../kit/stage-ledger/rail-live.js');
   const stateRoot = deps.stateRoot ?? liveStateRoot();
   const emergencyRepairCell = opts.cell ?? env.ELANOUS_EMERGENCY_CELL;
   const freeze = checkIncidentFreeze(
@@ -78,10 +92,28 @@ export async function railLedgerRun(
     err(`rail run: refused — incident freeze (${freeze.incidentId ?? 'active'} · commander ${freeze.commander ?? 'OP'})`);
     return 78;
   }
+  let worldInstall: { hosts: string[]; install: NonNullable<RailLedgerCliDeps['installHost']> } | undefined;
+  if (opts.worldHosts) {
+    const { resourceFacts } = await import('../kit/resource-facts/facts.js');
+    const { createRailInstallDevice, worldRailTargets } = await import('../kit/stage-ledger/rail-world-install.js');
+    const { worldPhaseRailAllowed } = await import('../world-phase/index.js');
+    const localHost = deps.host ?? liveHost();
+    try {
+      if (!(deps.railAllowed ?? (() => worldPhaseRailAllowed({ root: stateRoot }) === true))()) {
+        err('rail run: current world phase does not allow rail installation');
+        return 78;
+      }
+      const hosts = worldRailTargets((deps.readWorldFacts ?? resourceFacts)(), localHost, opts.hosts ?? env.RAIL_HOSTS);
+      worldInstall = { hosts, install: deps.installHost ?? createRailInstallDevice(localHost, opts.pinRepo) };
+    } catch (error) {
+      err(`rail run: ${error instanceof Error ? error.message : String(error)}`);
+      return 2;
+    }
+  }
   const spawn = deps.spawn ?? ((a: readonly string[], e: RailEnv) => spawnSync(a[0]!, a.slice(1), { stdio: 'inherit', env: e as NodeJS.ProcessEnv }).status);
-  const { out: _o, err: _e, spawn: _s, now: _n, ...seams } = deps;
+  const { out: _o, err: _e, spawn: _s, now: _n, facts, ...seams } = deps;
   const withPinOrLock = Boolean(
-    opts.railDir || opts.lock || opts.pin !== undefined || opts.pinRepo !== undefined
+    opts.worldHosts || opts.railDir || opts.lock || opts.pin !== undefined || opts.pinRepo !== undefined
     || opts.useDesired || opts.expectedSha !== undefined || opts.rollbackOnFail,
   );
   if (!withPinOrLock) {
@@ -145,24 +177,34 @@ export async function railLedgerRun(
         err(`rail run: pinned SHA ${normalized} does not match expected ${expectedSha}`);
         return 2;
       }
-      const pinRes = pinDesiredSha({
-        railDir,
-        stateRoot,
-        sha: normalized,
-        by: actor,
-        hosts: opts.hosts ?? env.RAIL_HOSTS ?? 'all',
-        now,
-        lockHeld: true,
-        ...(emergencyRepairCell ? { emergencyRepairCell } : {}),
-      });
-      if (!pinRes.ok) {
-        err(`rail run: pin failed — ${pinRes.reason}`);
-        return 2;
+      const hosts = (opts.hosts ?? env.RAIL_HOSTS ?? '').trim() || 'all';
+      const schema = tryHostTagSchema();
+      const selector = schema?.topics['rail-global-pin']?.select;
+      const eligible = hosts !== 'all' && selector
+        ? hostsByTag(selector, { schema, ...(facts ? { facts } : {}) }) : [];
+      const [localHost] = hostname().split('.');
+      const pinGlobal = hosts === 'all' || hosts.split(/\s+/u).some(host =>
+        eligible.some(candidate => candidate === (host === 'local' ? localHost : host)));
+      if (pinGlobal) {
+        const pinRes = pinDesiredSha({
+          railDir,
+          stateRoot,
+          sha: normalized,
+          by: actor,
+          hosts,
+          now,
+          lockHeld: true,
+          ...(emergencyRepairCell ? { emergencyRepairCell } : {}),
+        });
+        if (!pinRes.ok) {
+          err(`rail run: pin failed — ${pinRes.reason}`);
+          return 2;
+        }
+        didPin = true;
       }
-      didPin = true;
-      childEnv.RAIL_SHA = pinRes.record.sha;
-      childEnv.RAIL_PINNED_SHA = pinRes.record.sha;
-      childEnv.RAIL_EXPECTED_SHA = pinRes.record.sha;
+      childEnv.RAIL_SHA = normalized;
+      childEnv.RAIL_PINNED_SHA = normalized;
+      childEnv.RAIL_EXPECTED_SHA = normalized;
     } else if (expectedSha) {
       const desired = readDesiredRecord(join(railDir, DESIRED_FILENAME));
       if (!desired || expectedSha !== desired.sha) {
@@ -175,13 +217,35 @@ export async function railLedgerRun(
     }
 
     const r = await liveRailDoor({ kind: 'rail', door: 'rail run', target: childEnv.ELANOUS_TARGET ?? null }, async (id) => {
+      if (worldInstall) {
+        const sha = childEnv.RAIL_PINNED_SHA;
+        if (!sha) return { value: 2, rc: 2, detail: 'world-host install requires a pinned or desired SHA' };
+        const installEnv = Object.fromEntries(Object.entries({
+          ...childEnv, ELANOUS_ACTOR: actor, ELANOUS_STAGE_REQUEST: id,
+        }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+        const results = await Promise.allSettled(worldInstall.hosts.map(async host =>
+          worldInstall.install({ host, sha, env: installEnv })));
+        const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
+        let failed = 0;
+        for (const [index, result] of results.entries()) {
+          const host = worldInstall.hosts[index]!;
+          if (result.status === 'fulfilled' && result.value.ok && result.value.installedSha === sha) {
+            out(`${host}: installed=${sha}`);
+          } else {
+            failed++;
+            err(`${host}: install failed (${result.status === 'fulfilled' ? result.value.detail ?? 'installed SHA mismatch' : 'device rejected the install'})`);
+          }
+        }
+        const rc = failed ? 1 : 0;
+        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}` };
+      }
       const rc = spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id });
       return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };
     }, { ...seams, env: childEnv });
 
     const exitCode = r.refused ? 78 : (r.value === null ? 1 : r.value);
     if (exitCode !== 0 && didPin && opts.rollbackOnFail) {
-      const rb = rollbackDesiredSha({ railDir, by: actor || 'rail-rollback', now, lockHeld: true });
+      const rb = rollbackDesiredSha({ railDir, by: actor, now, lockHeld: true });
       if (rb.ok) err(`rail run: rolled back DESIRED.json to ${rb.rolledBackTo} (from ${rb.rolledBackFrom ?? 'none'})`);
       else err(`rail run: rollback skipped — ${rb.reason}`);
     }
@@ -270,16 +334,17 @@ export function registerRailLedgerCommand(program: Command): void {
     .option('--limit <n>', 'entries shown', '20')
     .action((opts: { host?: string; json?: boolean; limit?: string }) => { process.exitCode = railLedgerView(opts); });
   cmd.command('run').description('the rail door for a wrapper: optional rail lock/DESIRED.json pin/rollback + request row (actor/why) → command → result row (rc)')
+    .option('--world-hosts', 'install the pinned SHA on eligible world-facts hosts')
     .option('--rail-dir <path>', 'rail directory containing DESIRED.json and .rail-now.lock')
     .option('--lock', 'hold .rail-now.lock across the wrapped command')
     .option('--pin <sha>', 'atomically back up DESIRED.prev.json and pin DESIRED.json to this 40-hex SHA under rail lock')
     .option('--pin-repo <repoDir>', 'resolve origin/main from <repoDir> and pin DESIRED.json under rail lock (unless RAIL_USE_DESIRED=1)')
-    .option('--hosts <hosts>', 'host list recorded in DESIRED.json when pinning')
+    .option('--hosts <hosts>', 'target host list (global pin requires all or an eligible Linux headquarters)')
     .option('--cell <id>', 'emergency repair cell id overriding an active incident rail freeze')
     .option('--use-desired', 'enforce existing DESIRED.json and pass exact RAIL_SHA/RAIL_EXPECTED_SHA into env')
     .option('--expected-sha <sha>', 'abort unless pinned/resolved SHA matches <sha>')
     .option('--rollback-on-fail', 'automatically roll back DESIRED.json to DESIRED.prev.json if a pinned run exits non-zero')
-    .argument('<command...>', 'the command after --')
+    .argument('[command...]', 'the command after -- for wrapper mode')
     .action(async (argv: string[], opts: RailRunOpts) => { process.exitCode = await railLedgerRun(argv, {}, opts); });
   cmd.command('desired').description('show pinned DESIRED.json and DESIRED.prev.json')
     .option('--dir <path>', 'rail directory containing DESIRED.json')

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Send, Paperclip, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { KoreanDictation } from './KoreanDictation';
 import { isMetaCommand, META_COMMANDS } from '@/lib/chat-runtime';
 import { SHARE_PREFILL_EVENT, takeSharePrefill } from '@/lib/share-prefill';
 import { cn } from '@/lib/utils';
@@ -192,7 +193,7 @@ export function ChatInput({
   prefill,
   responseActive,
 }: Props) {
-  const { client, config } = useDaemon();
+  const { client, config, sessionId } = useDaemon();
   const [seats, setSeats] = useState<SeatSummary[]>([]);
   const [seatReceipts, setSeatReceipts] = useState<SeatRequestReceipt[]>([]);
   const [seatAskMessages, setSeatAskMessages] = useState<Array<{ id: string; text: string }>>([]);
@@ -1010,6 +1011,10 @@ export function ChatInput({
             (backup tag archive/pwa-pre-minimal-20261117). */}
         <div className="flex shrink-0 items-center gap-0.5 pb-1" data-elanous-composer-tools>
           <FileAttachButton onAttached={onAttached} chatLimits onLocalFiles={onLocalFiles} />
+          <KoreanDictation key={sessionId} disabled={disabled || seatPending} onTranscript={(text) => {
+            userEditedRef.current = true;
+            setValue((draft) => draft.trim() ? `${draft.trimEnd()} ${text}` : text);
+          }} />
         </div>
         <textarea
           value={value}

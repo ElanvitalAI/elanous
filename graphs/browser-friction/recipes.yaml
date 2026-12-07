@@ -1,0 +1,8 @@
+partner-report:
+  prompt: |
+    Write a short English browser friction report for the browser providers' engineering teams.
+    Describe the observed gaps and ask for concrete follow-up. Use only the supplied counts and feature names.
+    Do not guess causes, site names, user identities, or browser versions. Do not include links or a salutation.
+    The grouped counts will be attached separately.
+
+    $group.output.result.facts

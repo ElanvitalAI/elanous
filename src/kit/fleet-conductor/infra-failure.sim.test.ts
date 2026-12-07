@@ -23,6 +23,8 @@ function deps(ledger: Partial<Ledger>, now: Date, launched: string[] = [], launc
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {}, ...ledger }));
   const ports = {
     hosts: () => ['minih', 'aws2'],
+    // CONDUCTOR-ROOM-FROM-SLOTS: 8 cores · load 7 → 1 batch slot per host (worker-fleet.yaml batch.cpu_per_capsule)
+    batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
     accountPin: () => ({ account: null, why: 'test' }),
     launch: (host: string) => { launched.push(host); return launch(host); },
   } as unknown as ConductorPorts;
@@ -88,6 +90,14 @@ describe('fleet infra failure — no attempt spent', () => {
     expect(nodePlace(d).outcome).toBe('placed');
     expect(launched).toEqual(['minih', 'aws2']);
     expect(Object.keys(readLedger(d).hostHolds ?? {})).toEqual(['minih']);
+  });
+
+  test('re-placement sizes each host batch by its own slots', () => {
+    const d = deps({ goals: { A: goal('A', {}), B: goal('B', {}), C: goal('C', {}) } }, T0);
+    const sizes: Array<[string, number]> = [];
+    const ports = { ...d.ports, launch: (host: string, _id: string, goals: readonly unknown[]) => { sizes.push([host, goals.length]); return { ok: true, detail: 'ok' }; } } as ConductorPorts;
+    expect(nodePlace({ ...d, ports }).outcome).toBe('placed');
+    expect(sizes).toEqual([['minih', 1], ['aws2', 1]]);
   });
 
   test('past requeue_max infra re-places → one card (infra-persistent)', () => {

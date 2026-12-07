@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GCP3-UPDATE-SEAT-HANG": {
+      "expect": "green",
+      "greenSince": "2026-12-07 GCP3-UPDATE-SEAT-HANG",
+      "reason": "A silent update-seat helper fails after the 60-second poll window and is closed. The resulting Run Doctor lesson routes the affected seat to a deadline card while a successful peer restart clears the lesson."
+    }
+  }
+}

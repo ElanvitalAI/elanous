@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/CLOUD-STATE-REGISTRY": {
+      "expect": "green",
+      "reason": "GUARDIAN-CLOUD-STATE-RECONCILE-3: untagged missing spot retires and leaves heartbeat gaps.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

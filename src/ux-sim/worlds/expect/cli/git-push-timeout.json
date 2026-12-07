@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/CHAIN-CUT-UX-SIM-WORLD-5": {
+      "expect": "green",
+      "greenSince": "0.4.7 CHAIN-CUT-UX-SIM-WORLD-5",
+      "reason": "The push-timeout fault device has no eager module dependency. Focused Git CLI coverage verifies partial outcomes against a local remote."
+    }
+  }
+}

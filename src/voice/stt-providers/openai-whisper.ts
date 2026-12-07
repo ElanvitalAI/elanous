@@ -71,8 +71,8 @@ export class OpenAIWhisperProvider implements STTProvider {
     // the WAV to /tmp so dogfood can play it back and confirm whether
     // the mic actually captured speech (vs Whisper-1 hallucinating
     // "시청해주셔서 감사합니다!" / "MBC 뉴스" YouTube/news outros on
-    // silent input). Disable by setting OPENAI_STT_DEBUG_DUMP=0.
-    const dumpEnabled = (process.env.OPENAI_STT_DEBUG_DUMP ?? '1') !== '0';
+    // silent input). Enable explicitly by setting OPENAI_STT_DEBUG_DUMP=1.
+    const dumpEnabled = process.env.OPENAI_STT_DEBUG_DUMP === '1';
     if (dumpEnabled) {
       try {
         const fs = await import('node:fs/promises');

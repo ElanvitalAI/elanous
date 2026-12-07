@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { isFirstScreenTypingExample } from '../tui-client/first-screen-guidance.js';
 import { lastPromptText, screenRulesFor } from './runtime-adapters/index.js';
 
 // STUCK-HAND-DETECTION ② + STUCK-HAND-REPROMPT: `blocked` = the agent stopped and waits on someone (a ✋ line · «a person is
@@ -24,7 +25,7 @@ export interface RepromptRules {
 export interface PaneStatus {
   readonly pane: string;
   readonly state: PaneActivity;
-  /** Why the state is what it is (the screen line that decided it, or why it is unknown). */
+  /** The deciding output line or a diagnostic. Shell command echoes are never blocked reasons. */
   readonly reason: string;
   /** The prompt line is empty (true) · has text (false) · no prompt line recognised (unknown). */
   readonly inputEmpty: boolean | 'unknown';
@@ -32,7 +33,7 @@ export interface PaneStatus {
   readonly lastOutputAgoSec: number | null;
   /** The tool the working row names, and the elapsed time that row shows; null = no tool row. */
   readonly tool: { readonly name: string; readonly elapsed: string } | null;
-  /** blocked only: what it waits for — a ✋ / person line · an approval menu (never type into it) · a reprompt request · a question. */
+  /** blocked only: what it waits for — a ✋ / person line · an approval menu (never type into it) · a reprompt request · a question from a CLI turn or a shell program awaiting input. */
   readonly waitsFor?: 'hand' | 'approval' | 'reprompt' | 'question';
 }
 
@@ -79,11 +80,14 @@ export function paneStatus(input: PaneStatusInput): PaneStatus {
   if (input.screen === undefined) return { ...base, state: 'unknown', reason: 'the screen could not be rendered', inputEmpty: 'unknown', tool: null };
   const lines = input.screen.split('\n');
   const rules = screenRulesFor(input.kind);
-  const prompt = rules.prompt ? lastPromptText(lines, rules.prompt) : undefined;
+  const lastLine = lastTextLine(lines);
+  const shellPrompt = lastLine?.match(SHELL_PROMPT);
+  const prompt = shellPrompt ? shellPrompt[1] ?? '' : rules.prompt ? lastPromptText(lines, rules.prompt) : undefined;
   const inputEmpty = prompt === undefined ? 'unknown' as const : prompt.length === 0;
-  const toolMatch = rules.tool ? lines.map((line) => rules.tool!.exec(line)).find((match) => match !== null) : undefined;
+  const output = lines.filter((line) => !SHELL_PROMPT.test(line) && !rules.prompt?.test(line));
+  const toolMatch = rules.tool ? output.map((line) => rules.tool!.exec(line)).find((match) => match !== null) : undefined;
   const tool = toolMatch ? { name: toolMatch[1]!, elapsed: toolMatch[2]!.trim() } : null;
-  const busyLine = lines.find((line) => rules.busy.some((one) => one.test(line)));
+  const busyLine = output.find((line) => rules.busy.some((one) => one.test(line)));
   if (busyLine !== undefined) return { ...base, state: 'working', reason: `screen: ${busyLine.trim().slice(0, 120)}`, inputEmpty, tool };
   const repromptRules = input.repromptRules ?? readRepromptRules();
   const blocked = blockedScreenLine(lines, rules.prompt, repromptRules);
@@ -98,36 +102,43 @@ export function paneStatus(input: PaneStatusInput): PaneStatus {
 const HAND_WORDS: readonly RegExp[] = [/✋/u, /\ba person is needed\b/iu];
 const APPROVAL_SCREENS: readonly RegExp[] = [/\bDo you want to (?:proceed|make this edit|create|allow|run)\b/u,
   /\bWould you like to (?:run|make|apply) the following\b/u, /\bAllow (?:this )?command\?/iu, /\bwaiting for (?:your )?approval\b/iu];
+// Common shell prompts: a bare marker, Bash user@host:path, zsh user@host path, or a themed path/bracket prefix.
+const SHELL_PROMPT = /^\s*(?:(?:[\w.-]+@[\w.-]+(?::\S+|[ \t]+\S+)?|[~/.]\S*|\[[^\]\n]+\])\s*[$#%❯]|[$%]|#(?=\s*$))(?:[ \t]+(.*)|$)/u;
+const lastTextLine = (lines: readonly string[]): string | undefined => [...lines].reverse().find((line) => line.trim().length > 0);
 // DESKTOP-STATUS-VOCAB (대표 12-06 12:5x): a first-run menu waits for the person too — Claude Code's folder trust / security
 // menu ends with «Enter to confirm · Esc to cancel» (a menu: never typed into by a machine → approval). Only while that footer
 // is the screen's LAST text line: answered, the menu is gone or other output follows it.
 const MENU_FOOTERS: readonly RegExp[] = [/\bEnter to confirm\b.{0,40}\bEsc to cancel\b/u];
-const menuFooterLine = (lines: readonly string[]): string | undefined => {
-  const last = [...lines].reverse().find((line) => line.trim().length > 0);
-  return last !== undefined && MENU_FOOTERS.some((re) => re.test(last)) ? last : undefined;
+const menuFooterLine = (lines: readonly string[], prompt?: RegExp): string | undefined => {
+  const last = lastTextLine(lines);
+  return last !== undefined && !SHELL_PROMPT.test(last) && !prompt?.test(last) && MENU_FOOTERS.some((re) => re.test(last)) ? last : undefined;
 };
 /** First-run setup questions answered with a typed choice (Elanous «Choose setup: … Choice [2]:») → question — only while
  *  the question is the screen's LAST text line (answered and back at a prompt = not waiting any more). */
 const SETUP_QUESTIONS: readonly RegExp[] = [/^\s*Choice \[[^\]]*\]:\s*$/u];
 const BLOCKED_ANYWHERE: readonly RegExp[] = [...HAND_WORDS, ...APPROVAL_SCREENS];
 const setupQuestionLine = (lines: readonly string[]): string | undefined => {
-  const last = [...lines].reverse().find((line) => line.trim().length > 0);
+  const last = lastTextLine(lines);
   return last !== undefined && SETUP_QUESTIONS.some((re) => re.test(last)) ? last : undefined;
 };
 
 /** What a blocked screen waits for (an approval menu must never get typed text or Enter from a machine). */
 export function blockedKind(lines: readonly string[], prompt?: RegExp, repromptRules: RepromptRules = readRepromptRules()): 'hand' | 'approval' | 'reprompt' | 'question' | undefined {
-  const tail = lines.filter((line) => line.trim().length > 0).slice(-BLOCKED_TAIL_LINES).slice(-HAND_TAIL_LINES);
-  if (tail.some((line) => APPROVAL_SCREENS.some((re) => re.test(line))) || menuFooterLine(lines) !== undefined) return 'approval';
+  const tail = blockedOutputTail(lines, prompt);
+  if (tail.some((line) => APPROVAL_SCREENS.some((re) => re.test(line))) || menuFooterLine(lines, prompt) !== undefined) return 'approval';
   if (tail.some((line) => HAND_WORDS.some((re) => re.test(line)))) return 'hand';
   if (setupQuestionLine(lines) !== undefined) return 'question';
   if (turnRepromptLine(lines, prompt, repromptRules) !== undefined) return 'reprompt';
-  return turnQuestionLine(lines, prompt) !== undefined ? 'question' : undefined;
+  return screenQuestionLine(lines, prompt) !== undefined ? 'question' : undefined;
 }
 /** The screen's last text lines the blocked rules read (older rows are history — a ✋ that was answered scrolls away). */
 const BLOCKED_TAIL_LINES = 15;
 /** The bottom rows the ✋ / approval words are read in. */
 const HAND_TAIL_LINES = 6;
+function blockedOutputTail(lines: readonly string[], prompt?: RegExp): string[] {
+  return lines.filter((line) => line.trim() !== '').slice(-HAND_TAIL_LINES)
+    .filter((line) => !SHELL_PROMPT.test(line) && !prompt?.test(line));
+}
 /** Recent lines of the final turn inspected for scheduled-wakeup exclusions (so an armed timer never triggers reprompt). */
 const REPROMPT_CONTEXT_LINES = 4; // 출처: STUCK-HAND-REPROMPT (0.4.2 P1)
 
@@ -137,15 +148,15 @@ export function blockedScreenLine(lines: readonly string[], prompt?: RegExp, rep
   const tail = lines.filter((line) => line.trim().length > 0).slice(-BLOCKED_TAIL_LINES);
   // the hand-raise words count only near the bottom (the block above the prompt) — a mail list or a quoted ✋ higher up is not
   // this hand stopping; the approval screens are menus at the bottom anyway
-  const hit = tail.slice(-HAND_TAIL_LINES).find((line) => BLOCKED_ANYWHERE.some((re) => re.test(line)));
+  const hit = blockedOutputTail(tail, prompt).find((line) => BLOCKED_ANYWHERE.some((re) => re.test(line)));
   if (hit !== undefined) return hit;
-  const footer = menuFooterLine(lines);
+  const footer = menuFooterLine(lines, prompt);
   if (footer !== undefined) return footer;
   const setup = setupQuestionLine(lines);
   if (setup !== undefined) return setup;
   const reprompt = turnRepromptLine(tail, prompt, repromptRules);
   if (reprompt !== undefined) return reprompt;
-  return turnQuestionLine(tail, prompt);
+  return screenQuestionLine(tail, prompt);
 }
 
 function lastTurnTextLines(lines: readonly string[], prompt?: RegExp): string[] {
@@ -153,10 +164,12 @@ function lastTurnTextLines(lines: readonly string[], prompt?: RegExp): string[] 
   const tail = lines.filter((line) => line.trim().length > 0).slice(-BLOCKED_TAIL_LINES);
   let at = -1;
   for (let i = tail.length - 1; i >= 0; i -= 1) if (prompt.test(tail[i]!)) { at = i; break; }
-  if (at <= 0) return [];
-  return tail.slice(0, at)
+  if (at <= 0 || tail.slice(at + 1).some((line) => SHELL_PROMPT.test(line))) return [];
+  const turn = tail.slice(0, at);
+  const previousPrompt = turn.map((line) => SHELL_PROMPT.test(line) || prompt.test(line)).lastIndexOf(true);
+  return turn.slice(previousPrompt + 1)
     .map((line) => line.replace(/[│┃|╭╮╰╯─━\s]+$/u, '').replace(/^[│┃|╭╮╰╯\s]+/u, '').trim())
-    .filter((line) => line.length > 0 && !/^[─━═╭╮╰╯\s]+$/u.test(line));
+    .filter((line) => line.length > 0 && !/^[─━═╭╮╰╯\s]+$/u.test(line) && !isFirstScreenTypingExample(line));
 }
 
 /** Strip inline quoted spans so rule citations («"Re-prompt me" 금지») do not false-positive as a stuck reprompt. */
@@ -191,9 +204,16 @@ export function turnRepromptLine(lines: readonly string[], prompt?: RegExp, repr
  *  with «?» or carries an asking phrase (할까요 · 원하시 · 알려주시면 · Would you like · Should I · Do you want me to). */
 const ASKING = /(?:할까요|원하시|알려주시면|선택해\s?주|Would you like|Should I\b|Do you want me to|Shall I\b)/u;
 export function turnQuestionLine(lines: readonly string[], prompt?: RegExp): string | undefined {
-  const text = lastTurnTextLines(lines, prompt);
-  const last = text[text.length - 1];
+  const last = lastTurnTextLines(lines, prompt).at(-1);
   return last !== undefined && last.length >= 8 && (/[?？]$/u.test(last) || ASKING.test(last)) ? last : undefined;
+}
+
+function screenQuestionLine(lines: readonly string[], prompt?: RegExp): string | undefined {
+  const bottom = lastTextLine(lines)?.trimEnd();
+  if (!bottom || SHELL_PROMPT.test(bottom)) return undefined;
+  // A shell program can wait on stdin with just its question on the last row.
+  if (!prompt?.test(bottom) && /[?？]$/u.test(bottom)) return bottom;
+  return turnQuestionLine(lines, prompt);
 }
 
 /** One line for a person: `ws/pane working · Bash 1m 05s · input empty · last output 3s ago`. */

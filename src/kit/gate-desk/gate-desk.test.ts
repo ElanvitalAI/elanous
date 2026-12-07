@@ -1,23 +1,29 @@
 // GATE-DESK kit — the shipped kinds parse, a malformed pack throws, the launchKey depends only on the dedupe params, and the
-// e4 room is narrowed to the nexus host registry (the evidence door's test hosts).
+// e4 room is narrowed to the world host registry (the evidence door's test hosts).
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
-import { runPregateLightJob } from './live.js';
+import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
+import { recordTestStageSignal, runPregateLightJob, runPrFactsJob } from './live.js';
+import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import { findSameHeadPregateReceipt, readPregateReceipt } from '../receipt/index.js';
 import { planTick, runTick, type ButlerPorts, type ButlerView, type DeskPort } from '../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
+import { makeInputFp, prFactsJobParams } from '../pr-facts/envelope.js';
+import { PR_FACTS_BEGIN, PR_FACTS_END } from '../pr-facts/worker.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 
-test('shipped kinds: pregate-light, e4-evidence, sim-scene, phase-dryrun, land-run, risk-dryrun with their dedupe fields', () => {
-  expect([...kinds.kinds.keys()]).toEqual(['pregate-light', 'e4-evidence', 'sim-scene', 'phase-dryrun', 'land-run', 'risk-dryrun']);
-  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pregate-light:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'phase-dryrun:false:lane', 'land-run:true:requester', 'risk-dryrun:true:requester']);
+test('shipped kinds: pregate-light, pr-facts, e4-evidence, sim-scene, phase-dryrun, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
+  expect([...kinds.kinds.keys()]).toEqual(['pregate-light', 'pr-facts', 'e4-evidence', 'sim-scene', 'phase-dryrun', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
+  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pregate-light:true:lane', 'pr-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'phase-dryrun:false:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+  expect(kinds.kinds.get('offload-run')!.dedupe).toEqual(['snapshot', 'cmd', 'cwd', 'nonce']);
+  expect(kinds.kinds.get('offload-run')!.lane).toBe('test-run');
+  expect(kinds.kinds.get('land-finisher')!.dedupe).toEqual(['batch']);
   expect(kinds.kinds.get('land-run')!.dedupe).toEqual(['pr', 'head', 'n', 'retry']);
   expect(kinds.kinds.get('pregate-light')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('pregate-light')!.lane).toBe('pregate');
@@ -70,7 +76,7 @@ test('GATE-DESK-LAUNCH-ZERO: an empty host registry with room 9 launches nothing
   expect(r.stalled!.pregate!.queued).toBe(1);
   // room hosts the registry does not know → registry-miss (host names listed)
   const miss = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set(['msb1', 'minim5']) });
-  expect(miss.stalled!['test-run']!.why).toBe('registry-miss: lane test-run — room hosts aws2,mbp are not in the nexus host registry');
+  expect(miss.stalled!['test-run']!.why).toBe('registry-miss: lane test-run — room hosts aws2,mbp have no eligible entry in the world host registry');
   // a known host → it launches and no stall is reported
   const ok = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set(['aws2']) });
   expect(ok.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@aws2', 'pregate-light@aws2']);
@@ -471,4 +477,131 @@ test('STAGE-SLOTS-BY-PRESSURE (test stage): laneCap bounds pregate launches, lan
   expect(sigs2.length).toBe(2);
   expect(sigs2[1]?.cap).toBe(2);
   expect(sigs2[1]?.refused).toEqual({ 'host-overload': 1 });
+});
+
+// GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST): pregate-wait 15 PRs · median 135 min — jobs that failed «infra push-failed» on a
+// spot host without a mirror (and runners that died) sat failed / lost until a hand re-submitted them, and a second dead runner
+// left #43640 lost at max_attempts for good.
+test('GATE-DESK-INFRA-REQUEUE: the desk puts an infra outcome back in the queue on another host · bounded · never burns an attempt', () => {
+  expect(kinds.desk.infraRequeueMax).toBe(2);
+  expect(isInfraOutcome({ status: 'failed', result: { rc: null, why: 'infra push-failed rc=128: access rights @push' } })).toBe(true);
+  expect(isInfraOutcome({ status: 'lost', result: { rc: null, why: 'runner pid 68829 gone' } })).toBe(true);
+  expect(isInfraOutcome({ status: 'lost', result: { rc: null, why: 'past timeout 15m + grace' } })).toBe(false);
+  expect(isInfraOutcome({ status: 'done', result: { rc: 1, why: 'infra x' } })).toBe(false);
+  expect(isInfraOutcome({ status: 'failed', result: { rc: null, why: 'launch failed: runner gave no pid' } })).toBe(false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-infra-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const sub = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '43640', head: 'a'.repeat(40) } }, 0);
+  let t = 1_000;
+  const hosts = [{ host: 'spot1', free: 4 }, { host: 'minim5', free: 2 }];
+  const deps = (launch: () => number) => ({ nowMs: t, runnerHost: 'hq0', alive: () => true, kill: () => {}, launch, room: (lane: string) => (lane === 'pregate' ? hosts : []), registryHosts: () => new Set(['spot1', 'minim5']) });
+  dispatchOnce(store, kinds, deps(() => 11));
+  expect(store.read(sub.job.key)!.host).toBe('spot1');
+  finish(store, sub.job.key, 1, { rc: null, why: 'infra push-failed rc=128: Please make sure you have the correct access rights @push', failed: true }, t += 1_000);
+  // next pass: back to the queue · spot1 avoided · attempt + 1 (the requester collects the new run) → minim5
+  const r = dispatchOnce(store, kinds, deps(() => 12));
+  expect(r.infraRequeued).toEqual([{ key: sub.job.key, avoid: 'spot1' }]);
+  const j2 = store.read(sub.job.key)!;
+  expect(j2.status).toBe('running');
+  expect(j2.host).toBe('minim5');
+  expect(j2.attempt).toBe(2);
+  expect(j2.infraAttempts).toBe(1);
+  expect(j2.params.avoid_hosts).toBe('spot1');
+  // the runner on minim5 dies (lost · runner gone) → requeued again (2/2) · both hosts avoided → the lane still launches somewhere
+  t += 1_000;
+  const r3 = dispatchOnce(store, kinds, { ...deps(() => 13), alive: () => false });
+  expect(r3.reaped.map((x) => x.why)).toEqual(['runner pid 12 gone']);
+  expect(r3.infraRequeued?.[0]?.avoid).toBe('spot1,minim5');
+  const j3 = store.read(sub.job.key)!;
+  expect(j3.attempt).toBe(3);
+  expect(j3.infraAttempts).toBe(2);
+  expect(j3.status).toBe('running');
+  // past infra_requeue_max: the desk leaves it · a requester's submit still requeues it (an infra outcome never burns an attempt)
+  finish(store, sub.job.key, 3, { rc: null, why: 'infra invalid-commit', failed: true }, t += 1_000);
+  const r4 = dispatchOnce(store, kinds, deps(() => 14));
+  expect(r4.infraRequeued).toBeUndefined();
+  expect(store.read(sub.job.key)!.status).toBe('failed');
+  const again = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '43640', head: 'a'.repeat(40) } }, t += 1_000);
+  expect(again.requeued).toBe(true);
+  expect(again.job.infraAttempts).toBe(3);
+  expect(again.job.params.avoid_hosts).toBe('spot1,minim5'); // a re-submit keeps the hosts that failed
+});
+
+test('GATE-DESK-INFRA-REQUEUE: land-run (no infra_requeue) and an old infra outcome stay as they are', () => {
+  expect(kinds.kinds.get('pregate-light')!.infraRequeue).toBe(true);
+  expect(kinds.kinds.get('land-run')!.infraRequeue).toBe(false);
+  expect(kinds.kinds.get('land-finisher')!.infraRequeue).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-infra-scope-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const deps = { nowMs: 1_000, runnerHost: 'hq0', alive: () => true, kill: () => {}, launch: () => 31, room: () => [], registryHosts: () => new Set<string>() };
+  const land = submit(store, kinds, { kind: 'land-run', by: 'land-graph', params: { pr: '9', head: 'd'.repeat(40), n: '1', retry: '0' } }, 0);
+  store.write({ ...store.read(land.job.key)!, status: 'lost', result: { rc: null, why: 'runner pid 5 gone' }, endedAt: new Date(500).toISOString() });
+  expect(dispatchOnce(store, kinds, deps).infraRequeued).toBeUndefined();
+  expect(store.read(land.job.key)!.status).toBe('lost');
+  expect(submit(store, kinds, { kind: 'land-run', by: 'land-graph', params: { pr: '9', head: 'd'.repeat(40), n: '1', retry: '0' } }, 2_000).requeued).toBe(false); // max_attempts 1 binds
+  const old = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '8', head: 'e'.repeat(40) } }, 0);
+  store.write({ ...store.read(old.job.key)!, status: 'failed', result: { rc: null, why: 'infra push-failed rc=1' }, endedAt: new Date(0).toISOString() });
+  expect(dispatchOnce(store, kinds, { ...deps, nowMs: 61 * 60_000 + 1 }).infraRequeued).toBeUndefined(); // past infra_requeue_window_min 60
+  expect(store.read(old.job.key)!.status).toBe('failed');
+});
+
+test('GATE-DESK-INFRA-REQUEUE: the test-stage signal does not read an infra outcome as host-overload / pregate-timeout', () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'gate-desk-infra-sig-')); dirs.push(stateRoot);
+  const store = fileDeskStore(join(stateRoot, 'gate-desk'), () => 0);
+  const nowMs = Date.parse('2026-12-07T03:00:00Z');
+  const ended = new Date(nowMs - 60_000).toISOString();
+  const mk = (pr: string, status: 'failed' | 'lost', why: string) => {
+    const j = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr, head: pr.padEnd(40, 'f') } }, nowMs - 120_000).job;
+    store.write({ ...j, status, result: { rc: null, why }, endedAt: ended });
+  };
+  mk('101', 'failed', 'infra push-failed rc=128: Please make sure you have the correct access rights @push');
+  mk('102', 'lost', 'runner pid 68829 gone');
+  mk('103', 'failed', 'remote host overload (load 30)');
+  mk('104', 'lost', 'past timeout 15m + grace');
+  expect(recordTestStageSignal(store, { at: new Date(nowMs).toISOString(), reaped: [], launched: [], queued: {}, running: 0, room: { pregate: 2 }, removed: 0 }, stateRoot, nowMs, 2)).toBe(true);
+  const rows = readStageSignals(stageSignalsPath(stateRoot)) as Array<{ refused?: Record<string, number> }>;
+  expect(rows.at(-1)?.refused).toEqual({ 'host-overload': 1, 'pregate-timeout': 1 });
+});
+
+test('GATE-DESK-INFRA-REQUEUE: a real red or a timeout stays the requester\'s case (no desk requeue · max_attempts still binds)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-infra-red-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const sub = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '1', head: 'b'.repeat(40) } }, 0);
+  const deps = { nowMs: 1_000, runnerHost: 'hq0', alive: () => true, kill: () => {}, launch: () => 21, room: (lane: string) => (lane === 'pregate' ? [{ host: 'm1', free: 2 }] : []), registryHosts: () => new Set(['m1']) };
+  dispatchOnce(store, kinds, deps);
+  finish(store, sub.job.key, 1, { rc: 1, outTail: 'PREGATE-RED' }, 2_000);
+  expect(dispatchOnce(store, kinds, { ...deps, nowMs: 3_000 }).infraRequeued).toBeUndefined();
+  expect(store.read(sub.job.key)!.status).toBe('done');
+  // a timeout-lost job at max_attempts is not re-opened by submit
+  const sub2 = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '2', head: 'c'.repeat(40) } }, 0);
+  store.write({ ...store.read(sub2.job.key)!, status: 'lost', attempt: 2, result: { rc: null, why: 'past timeout 15m + grace' } });
+  expect(submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '2', head: 'c'.repeat(40) } }, 5_000).requeued).toBe(false);
+  expect(dispatchOnce(store, kinds, { ...deps, nowMs: 6_000 }).infraRequeued).toBeUndefined();
+});
+
+test('pr-facts accepts a measured remote block, requeues infra and fences stale publication', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-pr-facts-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const i = { pr: 42, head: 'a'.repeat(40), old: null, policyHash: 'd'.repeat(64), build: 'b'.repeat(40), main: 'c'.repeat(40) };
+  const { job } = submit(store, kinds, { kind: 'pr-facts', by: 'OP', params: prFactsJobParams(i) }, 0);
+  const host = 'worker';
+  const active = { ...job, host, status: 'running' as const, attempt: 2 };
+  store.write(active);
+  const remote = { kind: 'ran' as const, rc: 0, stderr: Buffer.alloc(0), stdout: Buffer.alloc(0), commit: i.build, host, ms: 1 };
+  const missing = runPrFactsJob(active, () => ({ ...remote, rc: 1, stderr: Buffer.from('Commit unavailable for PR #42') }));
+  expect(missing).toEqual({ rc: 1, failed: true, why: 'infra PR facts worker: Commit unavailable for PR #42' });
+  expect(isInfraOutcome({ status: 'failed', result: { rc: 1, why: 'infra PR facts worker: Commit unavailable for PR #42' } })).toBe(true);
+  const payload = { inputFp: makeInputFp(i), result: { ownChangeOk: true, ownScenes: [], diffScenes: [] }, reasons: ['Measured'] };
+  expect(runPrFactsJob(active, (build, argv) => {
+    expect(build).toBe(i.build);
+    expect(argv).toEqual(['bun', 'src/kit/pr-facts/worker.ts', JSON.stringify(active.params)]);
+    return { ...remote, stdout: Buffer.from(`setup\n${PR_FACTS_BEGIN}\n${JSON.stringify(payload)}\n${PR_FACTS_END}\n`) };
+  })).toMatchObject({ envelope: { ...i, ...payload, host, jobKey: job.key, attempt: 2 } });
+  let published = 0;
+  const publish = () => { published++; return 'receipt'; };
+  finish(store, job.key, 1, { rc: 0 }, 1, publish);
+  expect(published).toBe(0);
+  expect(finish(store, job.key, 2, { rc: 0 }, 1, publish)?.result?.receiptPath).toBe('receipt');
+  expect(published).toBe(1);
 });

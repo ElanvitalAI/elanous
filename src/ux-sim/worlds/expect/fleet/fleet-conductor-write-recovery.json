@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CONDUCTOR-WRITE-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The existing fleet graph reports after a stalled authoring turn falls back to the template, then writes the deferred goal and publishes a fresh last.json on the next tick."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+version: 1
+preserveFirstN: 1
+preserveLastN: 4
+triggerRatio: 0.85

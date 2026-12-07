@@ -25,21 +25,37 @@ const LINE_GLYPH: Record<HunkLine['kind'], string> = {
   ctx: ' ',
 };
 
-function hunkSummary(block: Block): { adds: number; dels: number } {
+// The desktop review card shows the first three changed lines in patch order.
+const PREVIEW_LINES = 3;
+
+function diffSummary(block: Block) {
   let adds = 0;
   let dels = 0;
-  for (const h of block.hunks) {
-    for (const l of h.lines) {
-      if (l.kind === 'add') adds += 1;
-      else if (l.kind === 'del') dels += 1;
+  const lines: HunkLine[] = [];
+  for (const hunk of block.hunks) {
+    for (const line of hunk.lines) {
+      if (line.kind === 'ctx') continue;
+      if (line.kind === 'add') adds += 1;
+      else dels += 1;
+      if (lines.length < PREVIEW_LINES) lines.push(line);
     }
   }
-  return { adds, dels };
+  return { adds, dels, lines };
 }
 
-export function DiffBlock({ block }: { block: Block }) {
+function DiffLine({ line, truncate = false }: { line: HunkLine; truncate?: boolean }) {
+  return (
+    <div data-elanous-line-kind={line.kind}
+      className={cn('flex items-baseline px-2 py-px', LINE_TONE[line.kind])}>
+      <span aria-hidden="true" className="w-3 shrink-0 select-none">{LINE_GLYPH[line.kind]}</span>
+      <span className={cn('flex-1', truncate && 'truncate whitespace-pre')}>{line.text}</span>
+    </div>
+  );
+}
+
+export function DiffBlock({ block, preview = false }: { block: Block; preview?: boolean }) {
   const [open, setOpen] = useState(false);
-  const { adds, dels } = hunkSummary(block);
+  const { adds, dels, lines } = diffSummary(block);
   const hunkCount = block.hunks.length;
   return (
     <div
@@ -50,7 +66,7 @@ export function DiffBlock({ block }: { block: Block }) {
     >
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         className="flex w-full items-center gap-2 text-left"
       >
@@ -76,6 +92,11 @@ export function DiffBlock({ block }: { block: Block }) {
           </span>
         </span>
       </button>
+      {!open && preview && lines.length > 0 && (
+        <div data-elanous-diff-preview="" className="mt-1 overflow-hidden rounded bg-background/40 text-[11px]">
+          {lines.map((line, index) => <DiffLine key={index} line={line} truncate />)}
+        </div>
+      )}
       {open && (
         <div className="mt-1 overflow-x-auto rounded bg-background/40">
           {block.hunks.map((hunk, hi) => (
@@ -89,21 +110,7 @@ export function DiffBlock({ block }: { block: Block }) {
                 {hunk.newLines} @@
               </div>
               <pre className="m-0 whitespace-pre p-0 text-[11px] leading-tight">
-                {hunk.lines.map((line, li) => (
-                  <div
-                    key={li}
-                    data-elanous-line-kind={line.kind}
-                    className={cn(
-                      'flex items-baseline px-2 py-px',
-                      LINE_TONE[line.kind],
-                    )}
-                  >
-                    <span aria-hidden="true" className="w-3 shrink-0 select-none">
-                      {LINE_GLYPH[line.kind]}
-                    </span>
-                    <span className="flex-1">{line.text}</span>
-                  </div>
-                ))}
+                {hunk.lines.map((line, index) => <DiffLine key={index} line={line} />)}
               </pre>
             </div>
           ))}

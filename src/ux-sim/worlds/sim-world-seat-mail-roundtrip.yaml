@@ -31,3 +31,5 @@ scenarios:
     module: src/ux-sim/sim-world/seat-mail-roundtrip/bulletin.ts
   - id: R-BULLETIN-REMIND
     module: src/ux-sim/sim-world/seat-mail-roundtrip/bulletin.ts
+  - id: MSG-WAKE-TRY-TYPING-FALSE-BLOCK
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/typing-guidance.ts

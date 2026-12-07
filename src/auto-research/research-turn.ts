@@ -40,8 +40,7 @@ import {
   renderResearchEntityStatusTable,
   renderResearchEntityStatusTableMarkdown,
   type ResearchEntityStatusTableRenderer,
-  type ResearchEntityStatusClaim,
-  type ResearchSupplyChainClaim,
+  type ResearchEntityStatusTableInput,
 } from '../research/entity-status-table.js';
 import {
   MARKET_DATA_SOURCE_KIND_PREFIX, formatMarketAttemptSummary, formatMarketDataSection, marketEvidence,
@@ -109,11 +108,7 @@ export interface ResearchQuestionLadderRunOptions {
   /** Observation/test seam: fires with 'fanout-started' / 'axes-settled' in the order they happen. */
   onFanoutTrace?: (event: 'fanout-started' | 'axes-settled') => void;
   /** Optional structured claims from the caller; this path never invents company status from prose. */
-  researchEntityStatusTable?: {
-    title: string;
-    statusClaims: readonly ResearchEntityStatusClaim[];
-    supplyChainClaims: readonly ResearchSupplyChainClaim[];
-  };
+  researchEntityStatusTable?: Omit<ResearchEntityStatusTableInput, 'runId'>;
   /** Renderer seam for the UX table renderer; Markdown remains the standalone fallback. */
   renderEntityStatusTable?: ResearchEntityStatusTableRenderer;
   routeOutput?: typeof routeResearchOutput;

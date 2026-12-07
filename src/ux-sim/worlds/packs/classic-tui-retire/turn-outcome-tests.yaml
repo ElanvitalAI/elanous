@@ -1,0 +1,5 @@
+schema: 1
+world: classic-tui-retire
+scenarios:
+  - id: TURN-OUTCOME-TESTS
+    module: src/ux-sim/sim-world/classic-tui-retire/turn-outcome-tests.ts

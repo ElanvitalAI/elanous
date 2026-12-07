@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPEND-METER-APPEND-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Three distinct spend calls replay with their original usage, prior bytes survive each append, and retry and replay leave the log intact."
+    }
+  }
+}

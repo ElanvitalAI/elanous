@@ -10,6 +10,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/rail-canary-agent.yaml
 # is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen rail-canary).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: rail-canary
   version: 1.0.0
@@ -123,7 +124,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: done } }
-authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the rollback is executed, not proposed (OP gets the card after it)
+execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the rollback is executed, not proposed (OP gets the card after it)
   executes: [restart, rollback]
   undo: { rollback: restore-build, restart: observe-only }   # a restart re-runs the same build — nothing to reverse
   limits: [rollbacks_per_sha_max, watch_window_min, confirm_reads, verify_min, max_per_tick, cooldown_min, restart_settle_min]

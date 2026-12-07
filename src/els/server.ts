@@ -8,6 +8,8 @@
 //   - the path is taken and a connect is refused (a dead server's socket) → unlink → bind once more;
 //   - two `serve` started at the same moment after a crash, both cleaning the dead socket, is NOT supported.
 
+import { loopViewAgentOf } from './update-all.js';
+import { createLoopViewVisibility, LOOP_VIEW_VISIBILITY_DIR } from './loop-view-visibility.js';
 import { createClientLayouts } from './client-layout-server.js';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
@@ -69,7 +71,8 @@ import { attachToast, serveElnAttach, sshFetch, type ElnAttachDeps, type ElnAtta
 import { classifySideShellLine, serveSideShell, SIDE_SHELL_WS, sideShellPair, sideShellTitle, staleSideShells, type SideShellCaller, type SideShellPorts, type SideShellRequest, type SideShellRow, type SideShellStates } from './side-shell.js';
 import { forwardElnInput, type ElnInputPorts, type ElnInputRequest } from './eln-input.js';
 import { loadSideShellPolicy, type SideShellPolicy } from './side-shell-policy.js';
-import { castFrames, loginShellWhich, missionSummary, type MissionSummary, type SideLineVerdict } from './side-mission.js';
+import type { MissionWorkbenchListing } from './mission-workbench.js';
+import { castFrames, loginShellWhich, missionSummary, type SideLineVerdict } from './side-mission.js';
 import { cardHitlAsk, heldLineTitle } from './card-hitl.js';
 import { approvalCardDir, FileApprovalCardStore } from '../hitl/store.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
@@ -88,11 +91,20 @@ import { peerUid } from './peer-uid.js';
 import { auditOperator, localOperatorAllowed, LOCAL_OPERATOR_OPS, operatorFallbackRefusal } from './local-operator.js';
 import { claudeOpMasterPeer, proxyPeerAuthority, proxyPeerVerified, readProxyGrant, recordProxyAction, proxyStateRoot } from '../proxy/proxy-identity.js';
 import { CLAUDE_OP_MASTER_PANE_PREFIX, claudeOpControlAllowProof, claudeOpMasterSeat, type MasterPeerSeat } from './claude-op-master.js';
+import { resolveBatonIdentity } from './baton-identity.js';
 import { loadAllowList } from './control.js';
 /** ELS-CLAUDE-OP-MASTER: the kernel peer (pid ⊕ pre-lookup start) → verified Claude OP session, or undefined. Injectable for test worlds. */
 export type MasterPeerVerifier = (pid: number | undefined, expectStart: string | undefined) => { readonly grantId: string; readonly live: () => boolean } | undefined;
 import { runtimeProcessIdentity, SeatRuntimeRegistry, type RuntimeProcess, type RuntimeClaim } from './seat-runtime.js';
 import { peerPid, processIdentity, processStartStamp, baselineBeforePidLookup, resolvePeerSeatWithAnchor, resolveElsPeerSeat, resolveAncestorPane, inspectReadAncestry, verifyPanePeer, verifyPanePeerTtyless, type ProcessIdentity } from './peer-seat.js';
+import { verifyLinuxFreshPeerBaseline } from './linux-peer-cred.js';
+
+export interface ElsPeerCredDeps {
+  readonly peerPid?: (socket: Socket) => number | undefined;
+  readonly peerPidfdPid?: (socket: Socket) => number | undefined;
+  readonly processIdentity?: (pid: number | undefined) => ProcessIdentity | undefined;
+  readonly processStartStamp?: (pid: number | undefined) => string | undefined;
+}
 type PeerSeat = { pane: string; seat: string; anchor?: ProcessIdentity; runtimeLive?: () => boolean };
 type SeatLookup = (pid: number | undefined, baseline?: ProcessIdentity) => Promise<PeerSeat | undefined> | PeerSeat | undefined;
 const sameSeatGeneration = (a: PeerSeat, b: PeerSeat): boolean => {
@@ -220,9 +232,20 @@ function openSideAsks(core: ElsCore, stateRoot: string): Array<{ readonly id: st
   return map.size ? [...map].map(([id, card]) => ({ id, title: card.title, ...(card.tab ? { tab: card.tab } : {}), shell: card.shell })) : undefined;
 }
 /** PR2: the side shells' running missions for `els ls` (sideMissions · keyed by the shell pane), or undefined when none. */
-function sideMissionSummaries(core: ElsCore): Record<string, MissionSummary> | undefined {
-  const out: Record<string, MissionSummary> = {};
-  for (const [pane, state] of sideShellStates.get(core) ?? []) if (state.mission) out[pane] = missionSummary(state.mission);
+function sideMissionSummaries(core: ElsCore, finished = false): MissionWorkbenchListing['sideMissions'] {
+  const out: NonNullable<MissionWorkbenchListing['sideMissions']> = Object.fromEntries(
+    [...(sideShellStates.get(core) ?? [])].flatMap(([pane, state]) => {
+      const completed = finished && !state.mission ? state.completed : undefined;
+      const mission = finished ? completed?.mission : state.mission;
+      return mission ? [[pane, {
+        ...missionSummary(mission), startedAt: mission.startedAt, steps: mission.steps,
+        recording: state.recording ? 'recording' : mission.recording ? 'saved' : 'idle',
+        recordingStartedAt: mission.recordingStartedAt, recordingEndedAt: mission.recordingEndedAt,
+        ...(completed ? { endedAt: completed.endedAt, artifacts: completed.files.map(path => basename(path)) }
+          : mission.recording ? { artifacts: [basename(mission.recording), ...(mission.video ? [basename(mission.video)] : [])] } : {}),
+      }]] : [];
+    }),
+  );
   return Object.keys(out).length ? out : undefined;
 }
 /** The els owner view's y/n on a side-shell card: only a card this server's side-shell door opened, answered through the card
@@ -858,14 +881,16 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // PR2: the side shells' missions (the panel head line) and their open approval cards (the els y/n) ride the listing the
       // attach view already refreshes — no new poll.
       const missions = sideMissionSummaries(core);
+      const completed = sideMissionSummaries(core, true);
       const asks = openSideAsks(core, stateRoot);
       const capsuleRows = capsulesOf.get(core)?.sidebarRows() ?? [];
       // ELS-STALE-CLIENT: the server's own build rides every listing, so a client started before an update can see it is older.
-      if (side.kind === 'absent' && !missions && !asks && capsuleRows.length === 0) return { ...listed, message: withServerBuild(listed.message) };
+      if (side.kind === 'absent' && !missions && !completed && !asks && capsuleRows.length === 0) return { ...listed, message: withServerBuild(listed.message) };
       const payload = JSON.parse(withServerBuild(listed.message)) as Record<string, unknown>;
       if (side.kind !== 'absent') payload.ceoSide = side.kind === 'ok' ? { pendingRed: side.pendingRed } : { error: 'unavailable' };
       if (capsuleRows.length > 0) payload.capsules = capsuleRows;
       if (missions) payload.sideMissions = missions;
+      if (completed) payload.completedSideMissions = completed;
       if (asks) payload.sideAsks = asks;
       return { ...listed, message: JSON.stringify(payload) };
     }
@@ -1193,6 +1218,7 @@ interface AttachState {
   readonly focusViews?: Map<string, Set<Socket>>;
   readonly focusPending?: Map<string, { socket: Socket; resolve: (accepted: boolean) => void }>;
   readonly ptyBytes?: PtyByteStore;
+  readonly loopViews?: ReturnType<typeof createLoopViewVisibility>;
   stopping: boolean;
 }
 
@@ -1213,6 +1239,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     if (sized.exitCode !== 0 && sized.exitCode !== 1) { socket.end(`${JSON.stringify({ type: 'end', exitCode: sized.exitCode, message: sized.message })}\n`); return; }
   }
   attachState.sockets.add(socket);
+  const detachLoopView = attachState.loopViews?.attach(paneId);
   // Only the full, authenticated human view represents selection; one-pane
   // attaches and machine clients must not replace the remembered location.
   if (request.focusEvents && humanApprovalKeys) core.rememberFocus(paneId);
@@ -1529,6 +1556,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     byteSub?.dispose();
     discontSub?.dispose();
     attachState.sockets.delete(socket);
+    detachLoopView?.();
     // ELS-OP-INPUT-FLICKER: the owner left — the latest active remaining view's size applies.
     core.releasePopupInput?.(paneId, desktopController);
     const promoted = dropLocalViewer(core, paneId, socket);
@@ -1691,16 +1719,27 @@ function tabOwnedBySeat(journal: ReturnType<typeof loadJournal>, tabId: string, 
   return panes.length > 0 && panes.every(pane => pane.ownerSeat === seat);
 }
 
-export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Socket, stateRoot: string, externalLookup: SeatLookup, guardRef: { current: RequestGuard | undefined }, sendAuditDir: string = dirname(elsSocketPath(stateRoot)), attachState: AttachState = { sockets: new Set<Socket>(), stopping: false }, toolDoor = false, runtimeRegistry?: SeatRuntimeRegistry, injectedSeatLookup = false, actorBindings?: ActorBindings, adoptNonce?: () => string | undefined, adoptSecret?: (pane: string) => string | undefined, serverIdentity?: { readonly pid: number; readonly start: string }, masterPeer: MasterPeerVerifier = (peerPid, expectStart) => claudeOpMasterPeer({ pid: peerPid, expectStart, stateRoot })): void {
+export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Socket, stateRoot: string, externalLookup: SeatLookup, guardRef: { current: RequestGuard | undefined }, sendAuditDir: string = dirname(elsSocketPath(stateRoot)), attachState: AttachState = { sockets: new Set<Socket>(), stopping: false }, toolDoor = false, runtimeRegistry?: SeatRuntimeRegistry, injectedSeatLookup = false, actorBindings?: ActorBindings, adoptNonce?: () => string | undefined, adoptSecret?: (pane: string) => string | undefined, serverIdentity?: { readonly pid: number; readonly start: string }, masterPeer: MasterPeerVerifier = (peerPid, expectStart) => claudeOpMasterPeer({ pid: peerPid, expectStart, stateRoot }), peerCredDeps?: ElsPeerCredDeps): void {
   // Capture before any credential syscall; sampling afterward permits a newly reused PID.
+  const readPeerPid = peerCredDeps?.peerPid ?? peerPid;
+  const readProcessIdentity = peerCredDeps?.processIdentity ?? processIdentity;
   const beforePidLookup = Date.now();
   const uid = peerUid(socket);
-  const pid = peerPid(socket);
-  const baseline = baselineBeforePidLookup(processIdentity(pid), pid, beforePidLookup);
+  const pid = readPeerPid(socket);
+  const rawPeerIdentity = readProcessIdentity(pid);
+  const baseline = baselineBeforePidLookup(rawPeerIdentity, pid, beforePidLookup)
+    ?? verifyLinuxFreshPeerBaseline(socket, pid, rawPeerIdentity, readProcessIdentity, peerCredDeps?.peerPidfdPid);
   const observedRuntimePeer = pid === undefined ? undefined : runtimeProcessIdentity(pid);
-  const birth = observedRuntimePeer?.start.split(':').map(Number);
-  const runtimeBaseline = birth && birth.length === 2 && birth.every(Number.isSafeInteger)
-    && birth[0]! * 1000 + Math.floor(birth[1]! / 1000) < beforePidLookup ? observedRuntimePeer : undefined;
+  const runtimeBaseline = (() => {
+    if (!observedRuntimePeer) return undefined;
+    if (typeof observedRuntimePeer.startedMs === 'number') {
+      if (observedRuntimePeer.startedMs < beforePidLookup) return observedRuntimePeer;
+      return verifyLinuxFreshPeerBaseline(socket, pid, observedRuntimePeer, p => p === undefined ? undefined : runtimeProcessIdentity(p), peerCredDeps?.peerPidfdPid);
+    }
+    const birth = observedRuntimePeer.start.split(':').map(Number);
+    return birth.length === 2 && birth.every(Number.isSafeInteger)
+      && birth[0]! * 1000 + Math.floor(birth[1]! / 1000) < beforePidLookup ? observedRuntimePeer : undefined;
+  })();
   let runtimeToken: string | undefined;
   let localOperatorJudged = false;
   const seatLookup: SeatLookup = async (lookupPid, lookupBaseline) => {
@@ -1745,7 +1784,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
   };
   /** The els pane this caller runs under (undefined = none) and that pane's seat (null = no seat or unreadable). */
   const ancestorPaneSeat = async (core: ElsCore): Promise<{ underPane: boolean; ancestorPaneSeat?: string | null }> => {
-    const ancestor = await resolveAncestorPane(pid, baseline, core.shellPids());
+    const ancestor = await resolveAncestorPane(pid, baseline, core.shellPids(), { identity: readProcessIdentity });
     if (!ancestor) return { underPane: false };
     try {
       const listed = JSON.parse(core.list().message) as { panes?: Array<{ pane: string; seat?: string | null }> };
@@ -1808,7 +1847,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // fallback (auth-fallback:unprovable-pane-credential ×150-200/h) — an agent wearing the person-only
     // operator role. The same descent is provable ttyless (start-time birth, exact claimed pane, stable chain),
     // which keeps the seat's own pane role instead. See verifyPanePeerTtyless for the discipline.
-    return verifyPanePeer(pid, baseline, pane, binding, shells) || verifyPanePeerTtyless(pid, uid, pane, binding, shells, runtimeBaseline);
+    return verifyPanePeer(pid, baseline, pane, binding, shells, readProcessIdentity) || verifyPanePeerTtyless(pid, uid, pane, binding, shells, runtimeBaseline);
   };
   /** JUD #39484 — capture the exact issuance once, then re-verify that same capture per message. */
   function verifiedActor(lookupPid: number | undefined, lookupBaseline: ProcessIdentity | undefined):
@@ -2048,7 +2087,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // holder start string binds the asker to the live holder generation (pid reuse fails closed).
     if (request.op === 'adopt-verify') {
       handled = true;
-      const identity = processIdentity(pid);
+      const identity = readProcessIdentity(pid);
       const pidOk = typeof request.holderPid === 'number' && request.holderPid === pid;
       const startOk = request.holderStart === undefined || (identity !== undefined && identity.pid === pid && identity.start === request.holderStart);
       const nonce = typeof request.nonce === 'string' ? request.nonce : '';
@@ -2153,9 +2192,9 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       && localOperatorAllowed(uid, process.getuid?.())) {
       handled = true;
       void ready.then(async core => {
-        const ancestry = core ? inspectReadAncestry(pid, baseline, core.shellPids()) : undefined;
+        const ancestry = core ? inspectReadAncestry(pid, baseline, core.shellPids(), { identity: readProcessIdentity }) : undefined;
         // An els pane process keeps the existing rule: it presents its own pane token (not added hardening).
-        const paneProcess = core ? await resolveAncestorPane(pid, baseline, core.shellPids()) : undefined;
+        const paneProcess = core ? await resolveAncestorPane(pid, baseline, core.shellPids(), { identity: readProcessIdentity }) : undefined;
         // TRUST-RELAX: the operator fallback (a pane token it could not prove) reads like the local operator, pane ancestry or not.
         if (!core || (!operatorFallback && (ancestry?.kind !== 'unknown' || paneProcess)) || runtimeRegistry?.isDescendant(pid, uid, runtimeBaseline) === true || verifiedActor(pid, baseline)) {
           localOperatorJudged = true; handled = false;
@@ -2189,7 +2228,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       if (request.op === 'attach') attachLine = bufferEarly;
       void ready.then(async core => {
         if (!core) { answer({ exitCode: 1, message: 'els: server not ready' }); return; }
-        const ancestry = inspectReadAncestry(pid, baseline, core.shellPids());
+        const ancestry = inspectReadAncestry(pid, baseline, core.shellPids(), { identity: readProcessIdentity });
         if (ancestry.kind === 'pane' && !operatorFallback) {
           guard?.audit(request, role, 'pane process without pane credential', pid, claimedPid);
           answer({ exitCode: 1, message: `els: ${request.op} denied — pane credential required` });
@@ -2216,22 +2255,26 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         const strictOperator = !peer && (role.kind === 'outsider' || isServerOwnerRole(role)) && !toolDoor
           && localOperatorAllowed(uid, process.getuid?.())
           && runtimeRegistry?.isDescendant(pid, uid, runtimeBaseline) !== true
-          && !(await resolveAncestorPane(pid, baseline, core.shellPids()));
+          && !(await resolveAncestorPane(pid, baseline, core.shellPids(), { identity: readProcessIdentity }));
         // TRUST-RELAX (대표 12-01 11:0x): take / return give the authority back to OP — any same-uid local caller may do them
         // (eln OP's own runtime and Claude OP inside an els pane included). Handing the baton out (`hand`) keeps the strict door.
         const operator = strictOperator || ((request.action === 'take' || request.action === 'return')
           && localOperatorAllowed(uid, process.getuid?.()) && !(peer && peer.seat !== 'OP' && request.action === 'take'));
+        const master = await masterMemo;
         if (!paneRoleValid()) return { exitCode: 1, message: 'els baton: stale pane' };
         const issued = verifiedActor(pid, baseline);
         if (issued && !issued.current()) return { exitCode: 1, message: 'els baton: stale actor' };
-        let seat: string | undefined;
-        if (!isServerOwnerRole(role) && role.kind === 'op') seat = 'OP';
-        else if (role.kind === 'hand') seat = role.seat;
-        else if (peer && uid !== undefined) seat = peer.seat;
-        if (peer && seat && peer.seat !== seat) return { exitCode: 1, message: 'els baton: ambiguous identity' };
+        if (peer?.runtimeLive?.() === false) return { exitCode: 1, message: 'els baton: stale actor' };
+        const automatic = request.action === 'auto-hand' || request.action === 'auto-return' || request.action === 'auto-skip';
+        const credential = !isServerOwnerRole(role) && (role.kind === 'op' || role.kind === 'hand')
+          ? { pane: role.pane, seat: role.kind === 'op' ? 'OP' : role.seat }
+          : undefined;
+        const identity = resolveBatonIdentity({ automatic, credential, peer, master });
+        if (identity.kind === 'ambiguous') return { exitCode: 1, message: 'els baton: ambiguous identity' };
+        const { seat } = identity;
         const actor: BatonActor = seat === 'OP' ? { kind: 'op' } : seat ? { kind: 'seat', seat } : operator ? { kind: 'operator' } : { kind: 'other' };
         if (operator) auditOperator(sendAuditDir, { op: `baton-${request.action}`, uid, pid, result: 'allowed' });
-        if (request.action === 'auto-hand' || request.action === 'auto-return' || request.action === 'auto-skip') {
+        if (automatic) {
           // The restart runtime (update-all run by OP / RES-INFRA, or the local operator) drives the automatic baton.
           if (actor.kind !== 'op' && actor.kind !== 'operator' && !(actor.kind === 'seat' && actor.seat === 'RES-INFRA'))
             return { exitCode: 1, message: 'els baton: restart runtime (OP, RES-INFRA or local operator) required' };
@@ -2351,7 +2394,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
             // JUD #39096 must ⓒ (OP #106966·#107197): 무토큰 연결의 프로세스 조상에 els pane 셸이 있으면
             // 그것은 사람이 아니라 pane 프로세스(손)다 — 사람 전용 outsider 허용에서 제외하고 거부한다.
             // TRUST-RELAX: the operator fallback already presented its token (it could not be proven) — not asked again.
-            const ancestor = core && role.kind === 'outsider' && !operatorFallback && pid !== undefined ? await resolveAncestorPane(pid, baseline, core.shellPids()) : undefined;
+            const ancestor = core && role.kind === 'outsider' && !operatorFallback && pid !== undefined ? await resolveAncestorPane(pid, baseline, core.shellPids(), { identity: readProcessIdentity }) : undefined;
             if (ancestor) {
               guard.audit(request, role, `els pane process (pane ${ancestor.pane}) without pane token`, pid, claimedPid);
               answer({ exitCode: 1, message: `els: ${request.op} denied — caller is an els pane process (pane ${ancestor.pane}); present the pane token` });
@@ -2571,6 +2614,8 @@ export interface ElsServerOptions {
   readonly ceoClock?: CeoClock;
   /** Dependency seam for isolated tests, never supplied by wire requests. */
   readonly seatLookup?: SeatLookup;
+  /** Isolated peer credential and process lookup seams; never supplied by socket requests. */
+  readonly peerCredDeps?: ElsPeerCredDeps;
   /** ELS-CLAUDE-OP-MASTER test seam: who is the verified Claude OP session (default: the live proof · none when seatLookup is injected or under bun test). */
   readonly claudeOpMasterPeer?: MasterPeerVerifier;
   readonly spawn?: (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>) => ElsPty;
@@ -2664,7 +2709,9 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     dir: ptyBytesDir(stateRoot),
     ...(options.ptyBytesMaxBytes !== undefined ? { maxBytes: options.ptyBytesMaxBytes } : {}),
   });
-  const attachState: AttachState = { clientLayouts: createClientLayouts(), sockets: new Set<Socket>(), focusViews: new Map(), focusPending: new Map(), ptyBytes, stopping: false };
+  const loopViews = createLoopViewVisibility(join(stateRoot, 'els', 'loop-view-visibility'),
+    error => process.stderr.write(`els: loop view visibility: ${String(error)}\n`));
+  const attachState: AttachState = { loopViews, clientLayouts: createClientLayouts(), sockets: new Set<Socket>(), focusViews: new Map(), focusPending: new Map(), ptyBytes, stopping: false };
   const lookup: SeatLookup = options.seatLookup ?? (async (pid, baseline) => {
     const core = await ready;
     if (!core) return undefined;
@@ -2684,16 +2731,16 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   // 경로 — PANE_TOKEN 을 실어 나르는 그 환경)과 재결속 핸드셰이크(adopt-renew, JUD #128534 신뢰 경로)
   // 로만 홀더에게 나간다 — 디스크·els.sock 경로로는 절대 못 나간다.
   const adoptionSecrets = new Map<string, string>();
-  const serverStartStamp = processStartStamp(process.pid);
+  const serverStartStamp = (options.peerCredDeps?.processStartStamp ?? processStartStamp)(process.pid);
   const serverIdentity = serverStartStamp !== undefined ? { pid: process.pid, start: serverStartStamp } : undefined;
   // ELS-CLAUDE-OP-MASTER: an in-process test world (explicit seatLookup) gets no live Claude OP probe unless it passes one.
   // `bun test` (NODE_ENV=test) is a test world too: an in-process server never takes the test runner's own ancestry (a runner
   // started from a Claude OP session would otherwise be the master OP and pass every door it is testing).
   const masterPeer: MasterPeerVerifier | undefined = options.claudeOpMasterPeer
     ?? (options.seatLookup !== undefined || process.env.NODE_ENV === 'test' ? () => undefined : undefined);
-  const server = createServer((socket) => serveConnection(ready, socket, stateRoot, lookup, guardRef, dirname(socketPath), attachState, false, runtimeRegistry, false, actorBindings, () => generationNonce, (pane) => adoptionSecrets.get(pane), serverIdentity, masterPeer));
+  const server = createServer((socket) => serveConnection(ready, socket, stateRoot, lookup, guardRef, dirname(socketPath), attachState, false, runtimeRegistry, false, actorBindings, () => generationNonce, (pane) => adoptionSecrets.get(pane), serverIdentity, masterPeer, options.peerCredDeps));
   // Explicit seatLookup is an in-process test dependency, never provided by a socket request.
-  const toolServer = createServer((socket) => serveConnection(ready, socket, stateRoot, lookup, guardRef, dirname(socketPath), attachState, true, runtimeRegistry, options.seatLookup !== undefined, actorBindings, () => generationNonce, (pane) => adoptionSecrets.get(pane), serverIdentity));
+  const toolServer = createServer((socket) => serveConnection(ready, socket, stateRoot, lookup, guardRef, dirname(socketPath), attachState, true, runtimeRegistry, options.seatLookup !== undefined, actorBindings, () => generationNonce, (pane) => adoptionSecrets.get(pane), serverIdentity, undefined, options.peerCredDeps));
   // ELS-SERVE-EXIT-NOW (JUD-B #127564 ② · OP #127681): every open connection is remembered so a loss can
   // cut the ones that would otherwise hold `close()` forever — an idle client must not delay the end.
   const liveSockets = new Set<Socket>();
@@ -2769,8 +2816,11 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       const opTab = parent?.kind === 'op' &&
         (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js'))
           .detectSeatTui(cwd, process.env.HOME ? { home: process.env.HOME } : {})?.seat === 'OP';
+      const pane = env.ELANOUS_ELS_PANE;
+      const visibilityDir = pane && loopViewAgentOf(command) ? loopViews.register(pane) : undefined;
       const spawnEnv = paneRegistry.registerSpawn({ ...env, ELANOUS_ELS_SOCKET: socketPath, ELANOUS_STATE_DIR: stateRoot,
         ELANOUS_EVENT_SOCKET: socketPath, ELANOUS_EVENT_WS: env.ELANOUS_ELS_WS ?? '', ELANOUS_EVENT_PANE: env.ELANOUS_ELS_PANE ?? '',
+        ...(visibilityDir ? { [LOOP_VIEW_VISIBILITY_DIR]: visibilityDir } : {}),
         ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(stateRoot,
           { ...process.env, ...env, NODE_ENV: process.env.NODE_ENV ?? 'production' }),
         ...(opTab ? ceoWiring?.envFor('OP') : {}) }, cwd, parent);
@@ -2793,7 +2843,10 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         return adoptionPane ? ptyBytes.wrapPty(adoptionPane, pty) : pty;
       } catch (error) {
         paneRegistry.forget(spawnEnv[AUTH_PANE_TOKEN_ENV]);
-        if (adoptionPane !== undefined && adoptionSecret !== undefined) adoptionSecrets.delete(adoptionPane);
+        if (adoptionPane !== undefined) {
+          adoptionSecrets.delete(adoptionPane);
+          loopViews.remove(adoptionPane);
+        }
         throw error;
       }
     },
@@ -2804,6 +2857,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       if (renewAdoptionSecret !== undefined) adoptionSecrets.set(pane.id, renewAdoptionSecret);
       const adopted = reattachHolder(stateRoot, pane.id, renewAdoptionSecret);
       if (!adopted) return undefined;
+      if (loopViewAgentOf(pane.command)) loopViews.register(pane.id);
       // OP #128343(승인 #128469) P0 — 재기동 입양: 살아남은 홀더가 증명한 pane 토큰을 원장에 재등록한다.
       // 토큰은 홀더의 credential 답만(registerAdopted 가 회수·충돌 거부), 자리·workspace 는 저널
       // ownerSeat·tabId 로 복원한다. 비동기 — 입양은 즉시, 재등록은 홀더 응답 착지 때(시험은 until 로 기다린다).
@@ -2824,7 +2878,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     // LOOP-VIEW-NO-GARBAGE (대표 12-04 09:53): a close drops the journal row even when the holder never got the kill (its
     // connection was already lost → pty.kill() is a no-op), so the holder and its child lived on for a day with no row —
     // 22 loop views where 12 were wanted. Every close now schedules the orphan sweep the boot already runs (debounced).
-    onPaneClosed: (paneId) => { hidePopup(core, paneId); paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); scheduleOrphanSweep(); },
+    onPaneClosed: (paneId) => { hidePopup(core, paneId); paneRegistry.forgetPane(paneId); adoptionSecrets.delete(paneId); ptyBytes.remove(paneId); loopViews.remove(paneId); scheduleOrphanSweep(); },
     // D1b: a reboot-ended pane shows its saved screen instead of clearing to idle.
     restoreScreen: (paneId) => restoreScreenFromSnapshot(stateRoot, paneId),
     consumeScreenSnapshot: (paneId) => consumeScreenSnapshot(stateRoot, paneId),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-MEMO-SKIP-CONDITION-FIRES": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "State changes launch immediately under the shipped policy. Timeout and legacy cases remain memo-eligible."
+    }
+  }
+}

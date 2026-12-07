@@ -24,7 +24,7 @@ function panelInstructionsFor(projectId: string): string | undefined {
 }
 
 /** The session's own project wins; a validated request project (see {@link requestedProjectId}) fills in when it has none. */
-function sessionProjectId(sessionId: string | undefined, requestedProjectId: string | undefined): string | undefined {
+export function sessionProjectId(sessionId: string | undefined, requestedProjectId: string | undefined): string | undefined {
   const own = sessionId ? loadSession(sessionId)?.meta.projectId : undefined;
   return own || requestedProjectId || undefined;
 }

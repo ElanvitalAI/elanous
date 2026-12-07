@@ -38,6 +38,8 @@ fail_blocks_security_only: true
 
 # LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46 «스마트 영수증 바로»): every land receipt keys on the PR-own diff, not the head sha.
 # Reader: src/kit/receipt-identity (one kit · land graph decide · train intake/review · pregate GREEN reuse · `eln self review`).
+# RECEIPT-IDENTITY-OWN-DIFF (#43802 · SMART-RECEIPT §4.1): the train's verifyReceipt (a same-identity new head = car-follow · a changed one
+# = reboard, the queue line kept) and the review readback (`reviewSettledOn` · REVIEW-LOOP settled) read this same identity too.
 # identity of a head = diff(merge-base(main_ref, head), head) → git patch-id. A receipt of an old head stands for the new head
 # iff the identities are equal; only a real own-diff change invalidates. Unreadable (head missing · patch-id failing) = changed
 # (fail closed · logged review.identity-unmeasured). A carry is logged `receipt.carried {from_head, to_head, patch_id, kind}`.
@@ -54,6 +56,9 @@ identity:
   # with ONE fetch (only when the repo is shallow and the head is inside the window); still unreadable → the receipt's recorded
   # patch-id (pregate `patchId`, --stable) decides.
   shallow_deepen_days: 30
+  # LAND-DECIDE-IDENTITY-DISK-CACHE (12-07): measured identities (head ⊕ merge-base ⊕ whitespace — immutable) survive the tick process
+  # in land-graph/receipt-identity-cache.jsonl · this many newest rows kept (≈ open PRs × heads × merge-bases · 12-07: ~400 open).
+  disk_cache_max: 20000
   # Which receipts carry to a head of equal identity. FAIL carries symmetrically with PASS (a main merge never clears a FAIL).
   carry:
     review_clear: true

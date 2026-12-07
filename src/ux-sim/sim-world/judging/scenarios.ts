@@ -314,6 +314,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const [firstEntry, secondEntry] = reviewEntries;
       const firstAcc = `${firstEntry!.def.provider}:${firstEntry!.def.accounts[0]!}` as `${string}:${string}`;
       const secondAcc = `${secondEntry!.def.provider}:${secondEntry!.def.accounts[0]!}` as `${string}:${string}`;
+      // Exercise the Grok fallback/waiver contract with alternate Gemini routes unavailable.
+      const policy = { ...DEFAULT_ROUTE_POLICY, uses: { ...DEFAULT_ROUTE_POLICY.uses, review: {
+        ...DEFAULT_ROUTE_POLICY.uses.review!,
+        order: DEFAULT_ROUTE_POLICY.uses.review!.order.filter(id => !id.startsWith('gemini-')),
+      } } };
       const make = (grok: number) => fakeWorld(ctx.seed, {
         'codex:default': 96,
         [firstAcc]: 40,
@@ -322,7 +327,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         'grok:default': grok,
         'zai:plan-5h': 0,
         'zai:plan-week': 0,
-      });
+      }, policy);
       const ref = '124@aaaaaaaaaaaa';
       const cold = make(20);
       const first = decideRoute(cold.ports, 'review', { ref });

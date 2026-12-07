@@ -49,3 +49,21 @@ describe('serve queue · needs-merge → smart-merge → unpark', () => {
     expect(w.runs.length).toBe(1);
   });
 });
+
+test('freshness diversion already handed to the repair lane bypasses the queue breaker and repair hook', async () => {
+  const w = world('merged');
+  const strikes: string[] = [];
+  w.deps.breaker = {
+    blockedUntil: () => 0,
+    clear: () => {},
+    strike: (subject: string) => { strikes.push(subject); throw new Error('diverted heads must not strike'); },
+  } as unknown as NonNullable<ServeDeps['breaker']>;
+  w.deps.runTrain = async () => result({
+    status: 'failed',
+    staleDiverts: [{ pr: 7, head: OLD, behind: 200, ageH: 7, why: 'behind', detail: 'fixture' }],
+  });
+  w.deps.stop = () => true;
+  const sum = await serveQueue(w.deps, policy);
+  expect(w.deps.queue.read()).toEqual([]);
+  expect([sum.requeued, sum.parked, w.repairs, strikes]).toEqual([[], [], [], []]);
+});

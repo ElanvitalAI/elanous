@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-LAND-GRAPH-CLI-C0C3B2": {
+      "expect": "green",
+      "reason": "Synthetic focused-receipt work moves off the CLI and a seven-day measurement drops from 15.35 to 0.40",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

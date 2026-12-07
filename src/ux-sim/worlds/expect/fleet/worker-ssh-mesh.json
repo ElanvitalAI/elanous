@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WORKER-HOST-SSH-MESH-2": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Ledger peers acquire trusted keys, pass pairwise BatchMode checks, and converge with zero writes on retry."
+    }
+  }
+}

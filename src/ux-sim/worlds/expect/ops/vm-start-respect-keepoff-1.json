@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VM-START-RESPECT-KEEPOFF-1": {
+      "expect": "green",
+      "reason": "Literal VM start decisions enforce keep-off and retired precedence while preserving existing ineligibility.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

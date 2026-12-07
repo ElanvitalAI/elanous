@@ -7,11 +7,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { readFacts, recordFact } from '../../fed-state/ledger.js';
+import { readFacts, recordFact, type Fact } from '../../fed-state/ledger.js';
 import { handUsageEvents } from '../../fed-state/work-event.js';
 import { implSignalOf, stageSignals } from '../stage-slots/index.js';
 import { liveImplSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../stage-slots/live.js';
-import { carryOpenHands, HAND_POOL_SOURCE, parseHandPoolScalePolicy, poolKpiLine, tickFrom, usageSessions, type HandPoolScalePolicy, type PoolHand, type PoolTick } from './index.js';
+import { carryOpenHands, HAND_POOL_SOURCE, parseHandPoolScalePolicy, poolKpiLine, tickFrom, usageSessions, type HandPoolScalePolicy, type ImplOpenLimit, type PoolHand, type PoolTick } from './index.js';
 import type { HandPoolDoors } from './apply.js';
 import { factsWithCarryover } from './carryover.js';
 
@@ -31,7 +31,7 @@ export async function liveHandCostPerHour(path = rhythmPath()): Promise<number> 
 }
 
 /** Measure (read only): usage ⊕ KPIs ⊕ anomalies ⊕ the scale plan. */
-export async function measureHandPool(opts: { now?: number; windowMin?: number; pool?: readonly PoolHand[]; ledger?: string; implCap?: number | null; stateRoot?: string } = {}): Promise<PoolTick> {
+export async function measureHandPool(opts: ImplOpenLimit & { now?: number; windowMin?: number; pool?: readonly PoolHand[]; ledger?: string; stateRoot?: string } = {}): Promise<PoolTick> {
   const now = opts.now ?? Date.now();
   const policy = liveHandPoolScalePolicy();
   // The ledger window = what the rules look back at: today (the day budget) · quarantine_h · the usage window.
@@ -93,8 +93,8 @@ export function writeHandPoolSnapshot(tick: PoolTick, extra: { stage: string; ac
 }
 
 /** DSP's demand signal row (signal only — the guardian's scale decides). Fail-open. */
-export function recordDemandSignal(s: { ready: number; idle: number; hands: number }, path?: string): boolean {
-  return recordFact({ type: 'hand', state: 'demand', ready: s.ready, idle: s.idle, hands: s.hands, source: 'dsp' }, path);
+export function recordDemandSignal(s: { ready: number; idle: number; hands: number; waitMinutes?: readonly number[] }, path?: string): boolean {
+  return recordFact({ type: 'hand', state: 'demand', ready: s.ready, idle: s.idle, hands: s.hands, waitMinutes: s.waitMinutes, source: 'dsp' }, path);
 }
 
 /** STAGE-SLOTS-BY-PRESSURE (`impl` stage): emit one `impl` signal row per live hand-pool tick (fail-open). */
@@ -105,13 +105,7 @@ export function recordImplStageSignal(tick: PoolTick, actions: readonly string[]
     const prevRows = stageSignals(readStageSignals(sigPath), 'impl');
     const sinceMs = prevRows.at(-1)?.at ?? now - 5 * 60_000;
     const waiting = tick.usage.waiting.ready ?? 0;
-    const implCeiling = (() => {
-      try {
-        const { liveStageSlotsPolicy } = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
-        return liveStageSlotsPolicy().stages.impl?.ceiling ?? tick.policy.maxHands;
-      } catch { return tick.policy.maxHands; }
-    })();
-    const cap = typeof tick.implCap === 'number' ? tick.implCap : Math.min(tick.policy.maxHands, implCeiling);
+    const cap = tick.implCap ?? tick.policy.step;
     const openedOk = actions.filter((a) => /^늘림 \S+ \(/u.test(a)).length;
     const endedOk = usageSessions(handUsageEvents(tick.facts), tick.facts)
       .filter((s) => s.end !== undefined && s.end > sinceMs && s.end <= now && (s.result === 'green' || s.result === 'pr' || s.result === 'done' || s.result === 'released')).length;
@@ -119,11 +113,14 @@ export function recordImplStageSignal(tick: PoolTick, actions: readonly string[]
     const actionFails = actions.filter((a) => /^격리 /u.test(a)).length;
     const firstTurnFail = Math.max(factFails, actionFails);
     const factStalls = tick.facts.filter((f) => f.type === 'hand' && f.state === 'incident' && f.kind === 'working-without-cell' && Date.parse(f.ts) > sinceMs && Date.parse(f.ts) <= now).length;
-    const actionStalls = actions.filter((a) => /^사건 #\S+ → .*: working-without-cell\b/u.test(a)).length;
+    const actionStalls = actions.filter((a) => /^Stall reported:/u.test(a)).length;
     const stall = Math.max(factStalls, actionStalls) + (tick.plan.up > 0 && openedOk === 0 ? 1 : 0);
     const refused: Record<string, number> = {};
     if (firstTurnFail > 0) refused['first-turn-fail'] = firstTurnFail;
     if (stall > 0) refused.stall = stall;
-    return recordStageSignal(implSignalOf({ waiting, cap, done: endedOk + openedOk, refused }, new Date(now)), { path: sigPath });
+    const latestDemand = tick.facts.filter(f => f.type === 'hand' && f.state === 'demand' && Date.parse(f.ts) <= now)
+      .reduce<Fact | undefined>((last, f) => !last || Date.parse(f.ts) > Date.parse(last.ts) ? f : last, undefined);
+    const waitMinutes = latestDemand && Date.parse(latestDemand.ts) > sinceMs ? latestDemand.waitMinutes : undefined;
+    return recordStageSignal(implSignalOf({ waiting, cap, done: endedOk + openedOk, refused, waitMinutes }, new Date(now)), { path: sigPath });
   } catch { return false; }
 }

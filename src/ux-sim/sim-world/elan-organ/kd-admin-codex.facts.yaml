@@ -1,0 +1,9 @@
+host: simulated-workstation
+graphId: kd-event-prep
+requirements:
+  goals: [Prepare a booth budget]
+  budgetKrw: 1000000
+budgetPlan:
+  items: []
+  milestones: []
+  contingencyPct: 5

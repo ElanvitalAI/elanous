@@ -80,6 +80,7 @@ export const NEXT_FLUENT_DISPATCH_PATH = '/v1/next-fluent/dispatch';
 /** `GET /v1/els/agents` — DESKTOP-AGENTS-ROUTE: the desktop Agents list (agentsListView over the federated els ls). */
 export const ELS_POPUP_TERMINAL_PATH = '/v1/els/popup-terminals';
 
+export const DESKTOP_ELAN_CARDS_PATH = '/v1/desktop/elan-cards';
 export const ELS_AGENTS_PATH = '/v1/els/agents';
 
 /** `POST /v1/els/agents/stop` — {pane|seat, mode}: one stop through the ElsControl door (control-audit.jsonl). Operator only. */
@@ -93,3 +94,5 @@ export const SPACE_GOALS_PATH = '/v1/space/goals';
 
 export const COMPANY_SPACE_JOIN_PATH = '/v1/space/company-code';
 export const MEMBER_ORG_CODE_PATH = '/v1/members/org-code';
+
+export const MISSION_WORKBENCH_PATH = '/v1/els/mission-workbench';

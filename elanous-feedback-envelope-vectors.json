@@ -13,6 +13,7 @@
     "agent.chat-stream",
     "media.image",
     "media.video",
+    "organ.run",
     "media.job"
   ],
   "vectors": [

@@ -30,7 +30,7 @@ test('pack yaml ⊕ expect fragment list the scene green', () => {
 
 test('policies: impl stage on · hand gated by proof ⊕ openrouter lease · the preemptible brain env names', () => {
   const sp = loadSpotPolicy();
-  expect([sp.onboard.registerRoles, sp.onboard.hand, sp.demand.stages.find(s => s.stage === 'impl')?.on]).toEqual([['gate', 'test', 'hand'], { role: 'hand', proofDir: 'hand-proof', secretLeases: ['openrouter'] }, true]);
+  expect([sp.onboard.registerRoles, sp.onboard.hand, sp.demand.stages.find(s => s.stage === 'impl')?.on]).toEqual([['gate', 'test', 'hand'], { role: 'hand', proofDir: 'hand-proof', secretLeases: ['openrouter'], relayLeases: ['brain-relay'] }, true]);
   expect(loadFleetConductorPolicy().placement.account).toMatchObject({ env: 'ELANOUS_CODEX_ACCOUNT', use: 'implement', provider: 'openai-codex',
     // HQ-ACP-RELAY (WORKER-UNIFY §20): the spot brain is a session HQ holds · OpenRouter is the fallback (and the brain when no relay serves)
     preemptible: { provider: 'acp-hq-relay', fallbackProvider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' } });

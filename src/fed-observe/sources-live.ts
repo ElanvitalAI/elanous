@@ -11,6 +11,8 @@
 //   judge queue                     green triage (as the pulse measures it)
 //   loops                           graph trigger registry fires (read-only open)
 //   release cells · KPIs · hands    checklist · fed-state KPI · hand pool
+import { landedLastHour } from './kpi-definitions.js';
+import { observeIdleKpi } from '../fed-state/idle-kpi-live.js';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -226,13 +228,7 @@ export function installedBuildSha(
   } catch { return null; }
 }
 
-/**
- * FED-SNAPSHOT-SINGLE-FLIGHT (대표 12-02 10:5x «가벼운 부분 무거운 부분 나눠주세요») — `advanced: false` (default) = the light
- * snapshot: local ledgers · the els listing · the log store · the msg store only — no git, no board walk. The git-derived
- * fields (judge queue · landed/h · idle-with-work · the pool's landed PRs) come from the last advanced run while it is younger
- * than fed-observe.yaml advancedMaxAgeSeconds, else they are unmeasured. `advanced: true` computes them (and returns them
- * for the caller to save as the next light runs' values).
- */
+/** Collect the current KPIs in both modes. Advanced mode also refreshes judge and pool enrichment. */
 export async function collectFedSources(now: Date = new Date(), opts: { windowMin?: number; advanced?: boolean } = {}): Promise<{ sources: FedSources; panes: LivePane[]; advanced?: import('./run-control.js').AdvancedValues; advancedAgeMs?: number | null }> {
   const unmeasured: string[] = [];
   const nowMs = now.getTime();
@@ -416,7 +412,12 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
         const retired = tr.retiredTriggerIds(db); // a retired (absorbed) trigger's old fires are history, not a failing loop
         const fires = tr.listFires(db, undefined, 2_000).filter(f => { const t = Date.parse(f.dispatchedAt ?? f.window); return Number.isFinite(t) && t >= sinceMs && !retired.has(f.graphId); });
         const n = (s: string) => fires.filter(f => f.status === s).length;
-        loops = { windowMin, ok: n('done'), goalNotMet: n('retry-wait'), failed: n('exception'), stale: n('stale-skipped'), running: n('running') + n('dispatched'),
+        const { memoSkipCounts } = req<typeof import('../loops/trigger-ledger-read.js')>('../loops/trigger-ledger-read.js');
+        let memoSkipped = 0;
+        for (const [graphId, skipped] of memoSkipCounts(db, new Date(sinceMs).toISOString())) {
+          if (!retired.has(graphId)) memoSkipped += skipped;
+        }
+        loops = { windowMin, ok: n('done'), memoSkipped, goalNotMet: n('retry-wait'), failed: n('exception'), stale: n('stale-skipped'), running: n('running') + n('dispatched'),
           failing: [...new Set(fires.filter(f => f.status === 'exception' || f.status === 'retry-wait').map(f => f.graphId))] };
       } finally { db.close(); }
     } else unmeasured.push('loops(no registry)');
@@ -438,22 +439,16 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
 
   // KPIs · hand pool
   let kpi: FedSources['kpi'] = null;
-  // WORK-NEXT-CURRENT-BOARD-FIRST — idleWithWork = the same judgment as `eln work next` (board walk · peek · kpi.ts liveHasWork).
-  let advLanded: number | null = null; let advIdle: string[] | null = null;
+  const advLanded = landedLastHour(now);
+  const idle = await observeIdleKpi(now);
+  const advIdle = idle?.idleWithWork.map(hand => hand.seat) ?? null;
   try {
     const kp = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js');
-    if (heavy) {
-      const k = kp.fedKpi({ window: '1h', now, hasWork: kp.liveHasWork(now) });
-      advLanded = k.landedPerHour; advIdle = k.idleWithWorkSeats;
-      kpi = { landedPerHour: k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: k.idleWithWorkSeats };
-    } else {
-      // light: mail ⊕ fact ledger only (no git log · no board walk); landed/h ⊕ idle-with-work from the last advanced run.
-      const k = kp.fedKpi({ window: '1h', now, gitLands: false });
-      if (!adv) unmeasured.push('kpi.landed·idle(--advanced)');
-      kpi = { landedPerHour: adv?.landedPerHour ?? k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: [...(adv?.idleWithWork ?? k.idleWithWorkSeats)] };
-    }
-  }
-  catch (e) { unmeasured.push(`kpi(${short(e)})`); }
+    const k = kp.fedKpi({ window: '1h', now, gitLands: false });
+    if (advLanded === null) unmeasured.push('kpi.landed(git first-parent)');
+    if (advIdle === null) unmeasured.push('kpi.idle(panes and board)');
+    kpi = { landedPerHour: advLanded, opInboundPerHour: k.opInboundPerHour, idleWithWork: advIdle };
+  } catch (e) { unmeasured.push(`kpi(${short(e)})`); }
   let pool: PoolIn[] | null = null;
   let advLandedPrs: number[] | null = null;
   try {

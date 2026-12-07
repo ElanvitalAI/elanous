@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-GRAPH-PREGATEHOST-FALLBACK
+    module: src/ux-sim/sim-world/release/release-graph-pregatehost-fallback.ts

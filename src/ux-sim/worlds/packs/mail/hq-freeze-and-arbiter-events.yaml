@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: HQ-FREEZE-AND-ARBITER-EVENTS
+    module: src/ux-sim/sim-world/mail/hq-mail-fence.ts

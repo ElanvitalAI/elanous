@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { parse as parseYaml } from 'yaml';
+import { parseDoor } from '../src/kit/mail-act-door/index.js';
+import { parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from '../src/res-graphs/worker-mesh.js';
 
 export type ResourceMapCredential = { id: string; envNames: string[] };
 export type ResourceMapExcluded = { envName: string; reason: string };
@@ -14,6 +16,7 @@ export type ResourceMapCheckResult = {
   unreadable: ResourceMapUnreadable[];
   unknown: string[];
   emptyFreeFallbackIds: string[];
+  meshErrors: string[];
 };
 export type CheckResourceMapOptions = {
   root?: string;
@@ -244,6 +247,43 @@ function resourceMapEnvironmentNames(path: string, readFile: (path: string) => s
   }
 }
 
+function checkWorkerMesh(root: string, read: (path: string) => string, exists: (path: string) => boolean): string[] {
+  const policyPath = resolve(root, WORKER_MESH_POLICY_PATH);
+  const doorPath = 'graphs/policies/doors/resource.yaml';
+  const doorFile = resolve(root, doorPath);
+  const guardianFile = resolve(root, 'graphs/loop-agents/guardian/agent.yaml');
+  if (!exists(policyPath) && !exists(doorFile) && !exists(guardianFile)) return [];
+
+  const errors: string[] = [];
+  try {
+    parseWorkerMeshPolicy(parseYaml(read(policyPath))?.mesh_peers);
+  } catch (error) {
+    errors.push(`mesh_peers: ${String(error)}`);
+  }
+  try {
+    const { door, errors: doorErrors } = parseDoor(parseYaml(read(doorFile)));
+    if (!door) throw new Error(doorErrors.join('; '));
+    const ref = 'res:mesh-status';
+    const matching = door.intents.filter(intent =>
+      intent.ref === ref || (intent.ref.endsWith(':') && ref.startsWith(intent.ref)));
+    const intent = matching[0];
+    const command = ['eln', 'res', 'mesh-status'];
+    const argv = intent?.run[0]?.argv;
+    if (door.id !== 'resource' || door.owner !== 'GUARDIAN' || matching.length !== 1 ||
+        intent?.id !== 'mesh-status' || intent.ref !== ref || intent.arg !== null || intent.budget ||
+        intent.run.length !== 1 || argv?.length !== command.length || command.some((part, i) => argv[i] !== part)) {
+      throw new Error('Expected one GUARDIAN resource intent with an exact ref and a fixed, read-only command');
+    }
+    const guardian = parseYaml(read(guardianFile));
+    if (!Array.isArray(guardian?.doors) || !guardian.doors.includes(doorPath)) {
+      throw new Error('GUARDIAN must declare the resource door');
+    }
+  } catch (error) {
+    errors.push(`mesh-status: ${String(error)}`);
+  }
+  return errors;
+}
+
 export function checkResourceMap(options: CheckResourceMapOptions = {}): ResourceMapCheckResult {
   const root = resolve(options.root ?? process.cwd());
   const read = options.readFile ?? ((path: string) => readFileSync(path, 'utf8'));
@@ -291,13 +331,14 @@ export function checkResourceMap(options: CheckResourceMapOptions = {}): Resourc
     unreadable: resourceMap.unreadable,
     unknown: [...unknown].sort(),
     emptyFreeFallbackIds,
+    meshErrors: checkWorkerMesh(root, read, exists),
   };
 }
 
 export function runResourceMapCheckCli(options: ResourceMapCliOptions = {}): ResourceMapCheckResult {
   const result = checkResourceMap(options);
   (options.write ?? ((text: string) => console.log(text)))(JSON.stringify(result, null, 2));
-  (options.setExitCode ?? ((code: number) => { process.exitCode = code; }))(result.uncovered.length > 0 || result.unreadable.length > 0 ? 1 : 0);
+  (options.setExitCode ?? ((code: number) => { process.exitCode = code; }))(result.uncovered.length > 0 || result.unreadable.length > 0 || result.meshErrors.length > 0 ? 1 : 0);
   return result;
 }
 

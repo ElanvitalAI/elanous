@@ -1,5 +1,6 @@
 import { projectHostReadiness } from './host-readiness.js';
-import { activeResourceLeases, resourceMatrix, RESOURCE_LANES, type ResourceLane, type ResourceLedgerEvent } from './resource-ledger.js';
+import { activeResourceLeases, RESOURCE_LANES, type ResourceLane, type ResourceLedgerEvent } from './resource-ledger.js';
+import { resourceMatrix } from './resource-lease-measurement.js';
 
 export interface ResourceUtilizationHost {
   host: string;

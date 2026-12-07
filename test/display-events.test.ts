@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
 import { createDisplayEventBus } from '../src/display/events.js';
-import { describeTerminalPosture, interactiveTerminalExposure } from '../src/dashboard/terminal-exposure.js';
+import { interactiveTerminalExposure } from '../src/terminal/posture.js';
+import { describeTerminalPosture } from '../src/terminal/tui-policy.js';
 
 describe('display event bus', () => {
   test('terminal:mouse-intent events publish to subscribers', () => {

@@ -187,22 +187,22 @@ test('a later baseline rename failure restores an earlier baseline', async () =>
 });
 
 test('receipt projection removes run ID, wall time, and temporary paths while retaining simulated duration', () => {
-  const first = receiptFromWorld({ pass: true, devices: [], observations: [{ event: 'payment',
+  const first = receiptFromWorld({ pass: true, observations: [{ event: 'payment',
     verdict: 'ok runId=run-a at 2026-11-09T10:00:00Z /tmp/world-a/result' }],
-    recovery: { observations: [{ kind: 'monkey', faultAtMs: 0, faultVerdict: 'killed', recoveredAtMs: 50,
-      recoveryVerdict: 'recovered', recoveryMs: 50, metrics: { hitlCount: 0, lostLedgerRows: 0, schedulableCpuMillicores: 0 } }],
-      timeline: [{ atMs: 0, kind: 'fault-start', target: 'app' }], injections: [] } });
-  const second = receiptFromWorld({ pass: true, devices: [], observations: [{ event: 'payment',
+    recovery: { observations: [{ kind: 'monkey', recoveredAtMs: 50,
+      recoveryVerdict: 'recovered', recoveryMs: 50 }],
+      timeline: [{ kind: 'fault-start' }] } });
+  const second = receiptFromWorld({ pass: true, observations: [{ event: 'payment',
     verdict: 'ok runId=run-b at 2026-11-09T11:00:00Z /tmp/world-b/result' }],
-    recovery: { observations: [{ kind: 'monkey', faultAtMs: 0, faultVerdict: 'killed', recoveredAtMs: 50,
-      recoveryVerdict: 'recovered', recoveryMs: 50, metrics: { hitlCount: 0, lostLedgerRows: 0, schedulableCpuMillicores: 0 } }],
-      timeline: [{ atMs: 0, kind: 'fault-start', target: 'app' }], injections: [] } });
+    recovery: { observations: [{ kind: 'monkey', recoveredAtMs: 50,
+      recoveryVerdict: 'recovered', recoveryMs: 50 }],
+      timeline: [{ kind: 'fault-start' }] } });
   expect(first).toEqual(second);
   expect(first.steps[1]?.durationMs).toBe(50);
 });
 
 test('world receipt uses each observed invariant and simulated duration instead of the aggregate verdict', () => {
-  const projected = receiptFromWorld({ pass: false, devices: [], observations: [
+  const projected = receiptFromWorld({ pass: false, observations: [
     { event: 'paid', verdict: 'ok', invariant: 'pass', durationMs: 30 },
     { event: 'refund', verdict: 'error', invariant: 'fail', durationMs: 70 },
   ] });

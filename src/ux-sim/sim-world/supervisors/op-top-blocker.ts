@@ -35,6 +35,7 @@ function sources(now: Date, w: World, blocks: boolean): FedSources {
   const ago = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
   const hands = Array.from({ length: w.idle }, (_, i) => `HAND-${String(i + 1).padStart(2, '0')}`);
   const panes: PaneIn[] = [{ seat: 'OP', coordinator: true, status: { state: 'WORKING' }, build: { sha: 'cafe', desired: 'cafe' }, unreadMail: { count: w.mail, oldestCreatedAt: ago(90) } }];
+  for (const seat of hands) panes.push({ seat, status: { state: 'IDLE' } });
   return {
     now, installedSha: 'cafe', panes, pool: hands.map(seat => ({ seat, home: 'HND', state: 'idle' as const })), turns: [], errors: [], queues: [], mail: [], hands: [], blocks: [],
     landingFreeze: null, landHolds: [], commitments: { seat: 'OP', open: 2, overdue: 0, action: 0 },
@@ -80,16 +81,16 @@ async function oneSeed(base: string, seed: number, policyText: string): Promise<
   // mail (20+) · idle (10+) · judge queue (18+) are all candidates; mail never leads
   if (a.top.candidates !== 4) return fail('judge-candidates', `seed ${seed}: ${a.top.candidates} candidates (want mail-backlog · idle-with-work · judge-queue · green-judge)`);
 
-  // ② the hour binds on ready-drought (OP lever) → OP · FIRST action
+  // ② the hour binds on ready-drought → the supply owner
   const b = await run(join(root, 'b'), at(0), w, { blocks: false, clock: false, tp: { verdict: 'ready-drought', actor: 'op', sent: 0, inflight: 0 }, policyText });
-  if (b.top?.kind !== 'ready-drought' || b.top.route !== 'op' || !b.head.includes('make this the FIRST action of this turn (before mail)')) return fail('drought-op', b.head);
-  if (!b.head.includes('no prescription in policy')) return fail('drought-why', b.head);
+  if (b.top?.kind !== 'ready-drought' || b.top.route !== 'owner' || b.head.includes('FIRST action')) return fail('drought-route', b.head);
+  if (!b.head.includes('no prescription → BRD')) return fail('drought-why', b.head);
   // 대표 11-30: the ready supply (L-SUPPLY) is BRD's (판·피처 서브 조율자) — the line names it
   if (b.top.owner !== 'BRD' || !b.head.includes('· owner BRD ·')) return fail('drought-owner', b.head);
 
   // ③ shadow: the machine lever «would» send — nothing sent → never AUTO
   const c = await run(join(root, 'c'), at(0), w, { blocks: false, clock: false, tp: { verdict: 'green-judge', actor: 'machine', sent: 0, inflight: 0 }, policyText });
-  if (c.top?.kind !== 'green-judge' || c.top.route !== 'op' || !c.head.includes('produced no result')) return fail('shadow-not-auto', c.head);
+  if (c.top?.kind !== 'green-judge' || c.top.route !== 'owner' || c.top.owner !== 'JUD' || !c.head.includes('produced no result')) return fail('shadow-not-auto', c.head);
 
   // ④ open blocks: clock live → AUTO with the sweep counts · no clock result → OP
   const d = await run(join(root, 'd'), at(0), w, { blocks: true, clock: true, tp: greenSent, policyText });

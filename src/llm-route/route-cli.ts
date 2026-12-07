@@ -115,15 +115,17 @@ export function registerReviewCommand(program: Command): void {
         if (!d.route || !d.def) { console.error(`[review route] no route — ${d.via === 'wait' ? 'waiver path' : 'no candidate'} (#${n} ${head.slice(0, 12)})`); process.exitCode = 3; return; }
         console.error(`[review route] #${n} ${head.slice(0, 12)} → ${d.route} (${d.def.provider}/${d.def.model}) via ${d.via}`);
         const args = [process.argv[1]!, 'self', 'review', n, ...selfReviewArgsFor(d.def), '--json', ...withoutSave(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
-        const r = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...(d.def.env ?? {}), ...(d.def.engine === 'claude-acp' ? mix.env : {}) }, maxBuffer: 32 * 1024 * 1024 });
+        const r = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...(d.def.env ?? {}), ...(d.def.engine === 'claude-acp' ? { ...mix.env, ELANOUS_REVIEW_TERRA_ALLOWED: mix.blocked.terra ? '0' : '1' } : {}) }, maxBuffer: 32 * 1024 * 1024 });
         const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
         const result = lastJson(r.stdout ?? '');
         const end = judgeReviewEnd({ headAtStart: head, headNow: prHead(n), result: result as never, text });
-        if (end.action === 'record' && result) persistVerifiedReview(d.route, d.def.engine, n, head, result, d.skipped.map(x => `${x.route}: ${x.reason}`).join(' · '), mix.fingerprint);
-        if (end.action === 'record') { reportResult(ports, d.route, { ok: true }); process.stdout.write(r.stdout ?? ''); console.error(`[review route] ${end.why}`); process.exitCode = r.status ?? 0; return; }
+        const placedFallback = result?.reviewer === 'terra' && typeof result.fallback === 'string' && d.def.engine === 'claude-acp';
+        if (end.action === 'record' && result && !placedFallback) persistVerifiedReview(d.route, d.def.engine, n, head, result, d.skipped.map(x => `${x.route}: ${x.reason}`).join(' · '), mix.fingerprint);
+        if (end.action === 'record') { if (!placedFallback) reportResult(ports, d.route, { ok: true }); process.stdout.write(r.stdout ?? ''); console.error(`[review route] ${end.why}`); process.exitCode = r.status ?? 0; return; }
         if (end.action === 'requeue') { console.error(`[review route] ${end.why}`); process.exitCode = 75; return; }
         if (end.action === 'stop') { process.stdout.write(r.stdout ?? ''); console.error(`[review route] ${end.why}`); process.exitCode = r.status || 3; return; }
         if (end.action === 'retry-full' && !fullTried) { fullTried = true; console.error(`[review route] ${end.why}`); attempt--; continue; }
+        if (placedFallback) { tried.push(d.route); continue; }
         const f = reportResult(ports, d.route, { ok: false, error: text.slice(-2000), ref });
         console.error(`[review route] ${d.route} failed (${f.class}): ${end.why}${f.repair ? ` · repair ${f.repair.steps.join('→')} = ${f.repair.result}` : ''}${f.cardSent ? ' · card sent' : ''}`);
         tried.push(d.route);

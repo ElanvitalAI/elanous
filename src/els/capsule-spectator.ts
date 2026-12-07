@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { classifyElsGhost, elsGhostPolicy, liveParentPane, PARENT_GONE, parentPaneId, workerParentAliases, type ElsGhost } from '../nexus/worker-registry/subagent-ux.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { WorkerKind, WorkerRow, WorkerWatchEvent } from '../nexus/worker-registry/types.js';
 import type { CapsuleStatus } from '../turn-capsule/contract.js';
@@ -138,6 +139,7 @@ export interface CapsuleSidebarRow {
   readonly kind: string;
   readonly title: string;
   readonly state: WorkerState;
+  readonly ghost?: ElsGhost | null;
   readonly tier?: string;
   readonly elapsedMs: number;
   readonly elapsedLabel: string;
@@ -290,14 +292,26 @@ function resolveParentPaneRef(
   return { parentPane: `${CAPSULE_PANE_PREFIX}${rawParent}`, parentWorkerId: rawParent };
 }
 
+interface ListedCapsulePane {
+  pane: string;
+  kind?: string;
+  state?: string;
+  pid?: number;
+  seat?: string | null;
+  address?: string;
+  workspace?: string;
+  cwd?: string;
+  capsuleWorkerId?: string;
+}
+
 function parseListedPanes(core: CapsuleCorePort): {
   readonly workspaces: readonly { id: string; name: string }[];
-  readonly panes: readonly { pane: string; kind?: string; seat?: string | null; address?: string; workspace?: string; cwd?: string; capsuleWorkerId?: string }[];
+  readonly panes: readonly ListedCapsulePane[];
 } {
   try {
     const raw = JSON.parse(core.list().message) as {
       workspaces?: { id: string; name: string }[];
-      panes?: { pane: string; kind?: string; seat?: string | null; address?: string; workspace?: string; cwd?: string; capsuleWorkerId?: string }[];
+      panes?: ListedCapsulePane[];
     };
     return {
       workspaces: Array.isArray(raw.workspaces) ? raw.workspaces : [],
@@ -308,12 +322,12 @@ function parseListedPanes(core: CapsuleCorePort): {
   }
 }
 
-export function buildSpectatorText(entry: Readonly<InternalCapsuleState>, nowMs: number): string {
+export function buildSpectatorText(entry: Readonly<InternalCapsuleState>, nowMs: number, ghost?: ElsGhost | null): string {
   const elapsed = formatElapsedLabel((entry.completion?.endedAt ?? nowMs) - entry.startedAt);
   const lines: string[] = [
     `[SPECTATOR · 읽기 전용 · 프로세스 유지] ${entry.label} (${entry.workerId})`,
-    `state: ${entry.state} · tier: ${entry.tier ?? 'standard'} · elapsed: ${elapsed} · kind: ${entry.kind}${entry.parentPane ? ` · parent: ${entry.parentPane}` : ''}${entry.promotedPane ? ` · promoted: ${entry.promotedPane}` : ''}`,
-    `stage: ${entry.stage} · cwd: ${entry.worktreePath ?? entry.cwd}`,
+    `state: ${ghost ? PARENT_GONE : entry.state} · tier: ${entry.tier ?? 'standard'} · elapsed: ${elapsed} · kind: ${entry.kind}${entry.parentPane ? ` · parent: ${entry.parentPane}` : ''}${entry.promotedPane ? ` · promoted: ${entry.promotedPane}` : ''}`,
+    `stage: ${ghost && (entry.stage === 'unknown' || entry.stage === 'running') ? 'stalled' : entry.stage} · cwd: ${entry.worktreePath ?? entry.cwd}`,
     '',
     '--- 이벤트 스트림 (eln agent --json · tools · steer) ---',
   ];
@@ -376,6 +390,8 @@ export function projectCapsuleSidebarRows(input: {
   readonly loopAgentBodies?: LoopAgentBodies;
 }): CapsuleSidebarRow[] {
   const ptyPanes = new Set(input.listed.panes.filter((p) => p.kind !== 'harness-child').map((p) => p.pane));
+  const livePanes = new Set(input.listed.panes.filter(liveParentPane).map((p) => p.pane));
+  const parents = workerParentAliases(input.storeRows ?? []);
   const spectatorByWorker = new Map<string, string>();
   for (const p of input.listed.panes) {
     if (p.capsuleWorkerId) spectatorByWorker.set(p.capsuleWorkerId, p.pane);
@@ -390,7 +406,7 @@ export function projectCapsuleSidebarRows(input: {
   const seen = new Set<string>();
   const rawList: {
     workerId: string; kind: string; title: string; state: WorkerState; tier?: string;
-    startedAt: number; endedAt?: number; rawParent?: string | null; owner?: string | null; ws?: string | null; cwd?: string | null;
+    startedAt: number; lastActivityMs: number; endedAt?: number; rawParent?: string | null; owner?: string | null; ws?: string | null; cwd?: string | null;
     promotedPane?: string | null; hasResult: boolean; kindLabel: string; finishedAt?: number; fanout?: string | null;
   }[] = [];
 
@@ -406,6 +422,7 @@ export function projectCapsuleSidebarRows(input: {
       state: live?.state ?? row.actualState,
       tier: live?.tier ?? extractWorkerTier(row),
       startedAt: live?.startedAt ?? (Date.parse(row.createdAt) || input.nowMs),
+      lastActivityMs: Math.max(Date.parse(row.updatedAt), live?.events.at(-1)?.at ?? -Infinity),
       endedAt: live?.completion?.endedAt,
       rawParent: live?.parentPane ?? live?.parentWorkerId ?? row.parent,
       owner: live?.owner ?? row.owner,
@@ -429,6 +446,7 @@ export function projectCapsuleSidebarRows(input: {
         state: c.state,
         ...(c.tier ? { tier: c.tier } : {}),
         startedAt: c.startedAt,
+        lastActivityMs: c.events.at(-1)?.at ?? c.startedAt,
         endedAt: c.completion?.endedAt,
         rawParent: c.parentPane ?? c.parentWorkerId,
         owner: c.owner,
@@ -454,11 +472,23 @@ export function projectCapsuleSidebarRows(input: {
       ?? (ownerRow?.address ? input.listed.workspaces.find((w) => w.id === ownerRow.address!.split('/')[0]) : undefined)
       ?? input.listed.workspaces[0];
     const elapsedMs = Math.max(0, (item.endedAt ?? input.nowMs) - item.startedAt);
+    const parent = item.rawParent ? parents.get(item.rawParent) ?? parents.get(`worker-${item.rawParent}`) : undefined;
+    const ghost = item.rawParent || item.kind === 'inline-agent' || item.kind === 'pane-agent' || item.kind === 'elan'
+      ? classifyElsGhost({
+          state: item.state,
+          lastActivityMs: item.lastActivityMs,
+          nowMs: input.nowMs,
+          parent,
+          parentHasLivePane: !!item.rawParent && livePanes.has(parent?.paneId ?? parentPaneId(item.rawParent)),
+          policy: elsGhostPolicy(),
+        })
+      : undefined;
     return {
       workerId: item.workerId,
       kind: item.kind,
       title: item.title,
-      state: item.state,
+      state: ghost ? 'stalled' : item.state,
+      ghost: ghost ?? null,
       ...(item.tier ? { tier: item.tier } : {}),
       elapsedMs,
       elapsedLabel: formatElapsedLabel(elapsedMs),
@@ -525,7 +555,7 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
       cwd: process.cwd(),
       worktreePath: null,
       tier: row ? extractWorkerTier(row) ?? null : null,
-      stage: row?.actualState === 'done' || row?.actualState === 'failed' ? row.actualState : 'running',
+      stage: row && row.actualState !== 'working' ? row.actualState : 'unknown',
       startedAt: row ? (Date.parse(row.createdAt) || now()) : now(),
       state: row?.actualState ?? 'working',
       events: [],
@@ -542,13 +572,13 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
   const tabTitle = (entry: InternalCapsuleState): string =>
     `👁 ${entry.label}${entry.tier ? ` [${entry.tier}]` : ''}`;
 
-  const syncOpenTab = (entry: InternalCapsuleState): void => {
+  const syncOpenTab = (entry: InternalCapsuleState, ghost?: ElsGhost | null): void => {
     if (!entry.spectatorPane) return;
-    const text = buildSpectatorText(entry, now());
+    const text = buildSpectatorText(entry, now(), ghost);
     const res = opts.core.patchVirtual(entry.spectatorPane, {
       text,
       title: tabTitle(entry),
-      state: toVirtualPaneState(entry.state),
+      state: toVirtualPaneState(ghost ? 'stalled' : entry.state),
     });
     if (res.exitCode !== 0) entry.spectatorPane = null;
   };
@@ -602,7 +632,7 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
         cwd: input.cwd ?? input.worktreePath ?? existing?.cwd ?? process.cwd(),
         worktreePath: input.worktreePath !== undefined ? input.worktreePath : (existing?.worktreePath ?? null),
         tier: input.tier !== undefined ? input.tier : (existing?.tier ?? null),
-        stage: input.stage ?? existing?.stage ?? 'running',
+        stage: input.stage ?? existing?.stage ?? 'unknown',
         startedAt,
         state: input.state ?? existing?.state ?? 'working',
         events: existing?.events ?? [],
@@ -725,23 +755,22 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
       if (!workerId) return { exitCode: 1, message: `els capsule: unknown worker ${workerIdOrPane}` };
       const entry = ensureEntry(workerId);
       const listed = parseListedPanes(opts.core);
+      const projected = projectCapsuleSidebarRows({
+        storeRows: opts.store?.listWorkers(),
+        capsules,
+        listed,
+        nowMs: now(),
+      }).find((r) => r.workerId === workerId);
       const already = listed.panes.find((p) => p.capsuleWorkerId === workerId || p.pane === entry.spectatorPane);
       if (already) {
         entry.spectatorPane = already.pane;
-        syncOpenTab(entry);
+        syncOpenTab(entry, projected?.ghost);
         return { exitCode: 0, message: JSON.stringify({ pane: already.pane, workerId, alreadyOpen: true }) };
       }
       if (entry.worktreePath && entry.worktreeDiff === null) {
         const diff = safeGitDiff(entry.worktreePath, policy.maxDiffChars);
         if (diff !== null) entry.worktreeDiff = diff;
       }
-      const rows = projectCapsuleSidebarRows({
-        storeRows: opts.store?.listWorkers(),
-        capsules,
-        listed,
-        nowMs: now(),
-      });
-      const projected = rows.find((r) => r.workerId === workerId);
       const ws = openOpts?.ws ?? entry.ws ?? projected?.workspace ?? 'CAPSULES';
       const parentPane = projected?.parentPane && !projected.parentPane.startsWith(CAPSULE_PANE_PREFIX)
         ? projected.parentPane
@@ -750,7 +779,7 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
         ws,
         cwd: entry.worktreePath ?? entry.cwd,
         title: tabTitle(entry),
-        text: buildSpectatorText(entry, now()),
+        text: buildSpectatorText(entry, now(), projected?.ghost),
         ...(parentPane ? { parentPane } : {}),
         ...(entry.owner ? { ownerSeat: entry.owner } : {}),
         capsuleWorkerId: workerId,
@@ -758,8 +787,8 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
       if (opened.exitCode !== 0) return opened;
       const parsed = JSON.parse(opened.message) as { pane: string; address: string };
       entry.spectatorPane = parsed.pane;
-      syncOpenTab(entry);
-      return { exitCode: 0, message: JSON.stringify({ ...parsed, workerId, state: entry.state }) };
+      syncOpenTab(entry, projected?.ghost);
+      return { exitCode: 0, message: JSON.stringify({ ...parsed, workerId, state: projected?.state ?? entry.state }) };
     },
 
     closeTab(workerIdOrPane) {
@@ -848,7 +877,15 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
 
     renderView(workerId) {
       if (!capsules.has(workerId) && !opts.store?.getWorker(workerId)) return null;
-      return buildSpectatorText(ensureEntry(workerId), now());
+      const entry = ensureEntry(workerId);
+      const nowMs = now();
+      const ghost = projectCapsuleSidebarRows({
+        storeRows: opts.store?.listWorkers(),
+        capsules,
+        listed: parseListedPanes(opts.core),
+        nowMs,
+      }).find((row) => row.workerId === workerId)?.ghost;
+      return buildSpectatorText(entry, nowMs, ghost);
     },
 
     isSpectatorPane(paneId) {

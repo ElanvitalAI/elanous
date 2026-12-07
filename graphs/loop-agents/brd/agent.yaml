@@ -11,6 +11,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/brd-agent.yaml is only
 # the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen brd).
 apiVersion: elanous/loop-agent@3
+authority: coordinator
 manifest:
   name: brd
   version: 1.0.0
@@ -44,6 +45,7 @@ rights_turn:
     - [release, checklist, status, --json]
 # v2 card fields that live only here — graphs/loop-agents/brd/goal.yaml is GENERATED from this file
 card:
+  control_kpi: ready_cells
   name: BRD (판·피처 서브 조율자)
   role: &purpose 연방 판·피처 흐름의 주인 — 판 장부(칸 등록·완료조건 합성 E4·근거·우선순위·이월·당김·닫기)를 다듬고, 지금 판의 준비 칸이 착지 목표보다 모자라지 않게 직접 공급한다 · 배정은 DSP · 기술 판단은 TC · 판 범위와 돈·비가역은 OP
   temperament: &voice 짧다. 칸 id · 판 · 주인 · 우선순위 · 완료조건 한 줄로 말한다. 모르면 모른다고 쓰고 재는 명령을 붙인다
@@ -73,7 +75,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   heartbeat_every_min: 30
   subject_lost_ticks: 3     # situation / rights table unreadable this many ticks → reattach proposal to the L0
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
-  ready_to_claim_per_hour_min: 20   # Source: throughput-targets lands_per_hour 20 — 착지 하나 = claim 하나
+  ready_to_claim_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml — 착지 하나 = claim 하나 (LAND-TARGET-50)
   oldest_p0_age_max_min: 240   # Source: 레일 2주기(2h × 2) — P0 는 두 레일을 넘기지 않는다
   cells_without_evidence_cmd_ratio_max: 0   # Source: 증거 명령 없는 칸은 판정이 못 잰다
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — 공급 준비셀 하한(KPI 목표 $policies.ready_cells_min 도 따라감 · v3 supervisor phaseCard)
@@ -84,10 +86,9 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
     room: { file: '{stateRoot}/fed-state/snapshots/situation.json', path: [readyCells] }   # 여유=연방 상황판 준비셀(kit/liaison SITUATION_FILE · snapshotDir)
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
+  - { name: ready_to_claim_per_hour, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
   - { name: ready_cells, tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
-  - { name: ready_to_claim_per_hour, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: pending, note: "준비 칸 → claim 시간당 · 원천 = release-checklist claim 이벤트 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
   - { name: oldest_p0_age_min, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
   - { name: cells_without_evidence_cmd_ratio, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
 done_when:
@@ -135,7 +136,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: risk-respond } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
-authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the turn runs the table itself (each row's undo = the table's opposite row)
+execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the turn runs the table itself (each row's undo = the table's opposite row)
   executes: [rights-turn]
   undo: { rights-turn: observe-only }
   limits: [turn_every_min, turn_commands_max, max_per_tick]
@@ -145,7 +146,6 @@ voice:   # «BRD, 이 칸 등록해줘» — one LLM turn when spoken to (role r
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 12
-  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
 memory:
   knowhow: knowhow.md
 budget:

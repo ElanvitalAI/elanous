@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KPI-COUNT-DEFINITIONS-S2": {
+      "expect": "green",
+      "reason": "Real Git history and steward status agree across manual lands, duplicate PRs, midnight, and Git read failure.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

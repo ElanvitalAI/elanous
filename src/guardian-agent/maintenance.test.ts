@@ -91,7 +91,9 @@ describe('routing + world row', () => {
       return { id: e.actor.id, kind: 'host', host, declaredState: 'live', state: 'live', reason: null, meta: e.actor.meta ?? {} };
     };
     const facts = resolveFacts({ actors: [row('msb1', 'draining'), row('minim5', 'pool'), row('mbp', 'maintenance')], policy: null });
-    expect(hostsFor('pregate', { facts })).toEqual(['minim5', 'minih']);
+    expect(hostsFor('pregate', { facts, capacity: null,
+      probe: host => ({ host, reachable: true, load1: 0, ncpu: 1, diskFreeMb: Number.MAX_SAFE_INTEGER }),
+    })).toEqual(['minim5', 'minih']);
     expect(row('minim5', 'pool').meta.health).toBeUndefined();
     expect(inMaintenance({ maintenance: { phase: 'pool' } })).toBe(false);
     expect(maintStateOf({ maintenance: 'junk' })).toEqual(POOL);

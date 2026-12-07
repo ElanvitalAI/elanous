@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TA-LAND-LAND-REVIEW-MUST-FIX": {
+      "expect": "green",
+      "reason": "Eight synthetic functional refusals clear through shared review admission, while security findings and unknown finding counts still block.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

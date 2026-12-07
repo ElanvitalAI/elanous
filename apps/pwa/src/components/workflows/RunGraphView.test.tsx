@@ -90,7 +90,7 @@ test('RunGraphView renders a core list and non-interactive outcome-labelled canv
   expect(text).toContain('research-loop');
   expect(renderer.root.findAllByType('button').find((button) => button.props['aria-current'] === 'true')).toBeDefined();
   expect(text).toContain('읽기 전용');
-  expect(text).toContain('복제해서 고치기');
+  expect(text).toContain('Edit a copy');
   expect(text).not.toContain('저장');
   expect(text).not.toContain('Save');
   expect(text).not.toContain('Delete');
@@ -371,4 +371,36 @@ test('valid mine graph saves after validation and keeps ignored-key warning visi
   expect(renderer.root.findAllByProps({ role: 'status' }).some((item) => item.children.join('') === '무시되는 키: unused')).toBe(true);
   await act(async () => renderer.unmount());
   queries.clear();
+});
+
+test('desktop graph library previews the selected template YAML before cloning it', async () => {
+  const { queries, client } = fixture();
+  const templateYaml = 'graph_id: research-loop\n# original template\n';
+  const effects: string[] = [];
+  client.getRunGraphYaml = async (id) => {
+    effects.push(`preview:${id}`);
+    return { id, source: 'core', editable: false, yaml: templateYaml };
+  };
+  client.cloneRunGraph = async (id, newId) => {
+    effects.push(`clone:${id}`);
+    return { id: newId, source: 'mine', editable: true, clonedFrom: id };
+  };
+  let renderer!: ReturnType<typeof create>;
+  try {
+    await act(async () => {
+      renderer = create(<NexusProvider client={client} queryClient={queries}><RunGraphView /></NexusProvider>);
+    });
+    await waitUntil(() => renderer.root.findAllByProps({ 'aria-label': 'Preview template YAML' }).length > 0);
+    expect(effects).toEqual([]);
+    const preview = renderer.root.findByProps({ 'aria-label': 'Preview template YAML' });
+    await act(async () => { preview.props.onClick(); });
+    await waitUntil(() => renderer.root.findAllByType('pre').some((node) => node.children.includes(templateYaml)));
+    expect(effects).toEqual(['preview:research-loop']);
+    const clone = renderer.root.findAllByType('button').find((button) => button.children.includes('Edit a copy'))!;
+    await act(async () => { clone.props.onClick(); });
+    expect(effects).toEqual(['preview:research-loop', 'clone:research-loop']);
+  } finally {
+    await act(async () => renderer?.unmount());
+    queries.clear();
+  }
 });

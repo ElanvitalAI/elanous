@@ -20,7 +20,12 @@ const c3Shell: SimWorldScenario = {
   async run(ctx) {
     const root = ctx.universeRoot;
     const capture = join(root, 'requests.jsonl');
-    writeFileSync(join(root, 'config.json'), JSON.stringify({ onboarding: { completed: true }, errorReports: { enabled: false } }));
+    writeFileSync(join(root, 'config.json'), JSON.stringify({
+      onboarding: { completed: true },
+      errorReports: { enabled: false },
+      // C3 exercises a 10s detach, independently of the production default shell budget.
+      turn: { shellSyncCapMs: 10_000 },
+    }));
     const delivered = () => existsSync(capture) ? readFileSync(capture, 'utf8').split('\n').filter(Boolean)
       .map(line => JSON.parse(line)).filter(row => /<task id=\\?"shell-/.test(JSON.stringify(row.messages))) : [];
     const command = `sleep ${SHELL_SECONDS}; echo C3_SHELL_DONE`;
@@ -37,7 +42,10 @@ const c3Shell: SimWorldScenario = {
           ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'c3-parent', name: 'Bash', args: { command, timeout: 120_000 } }) },
         ready: { label: 'boot', until: 'Ctrl+Q quit' },
         steps: [
-          { label: 'parent settled', text: 'c3-parent', until: screen => /Turn done|○ done/.test(screen), timeoutMs: SETTLE_LIMIT_MS },
+          // Warm the chat child before timing the shell turn. The outer PTY can accept input while the child is still loading.
+          { label: 'warm chat child', text: 'c3-warmup', until: screen => screen.includes('C3_REPLY') && /Turn done|○ done/.test(screen) },
+          { label: 'parent started', text: 'c3-parent', until: screen => screen.includes('Working on c3-parent') },
+          { label: 'parent settled', until: screen => /Turn done|○ done/.test(screen), timeoutMs: SETTLE_LIMIT_MS },
           { label: 'completion triggers next turn', until: () => { settled = true; return delivered().length > 0; }, timeoutMs: (SHELL_SECONDS + 20) * 1000 + PASSIVE_RESULT_IDLE_WAKE_MS }, // 완료 알림은 idle 120s passive ripen 뒤 깨움(#39609·#39666) — #39881 C1 줄포리, C3는 이전 예산 50s가 ripen 전 만료되어 N03 타임아웃.
           // A duplicate notice would arrive as a second request shortly after the first; watch a bounded window for it.
           { label: 'no duplicate delivery', until: () => { firstDeliveryAt ||= Date.now(); return Date.now() - firstDeliveryAt >= DUPLICATE_WINDOW_MS; },

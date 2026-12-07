@@ -3,6 +3,7 @@
 // as `deps`, so the same logic runs under a real terminal and under tests. The app is a client: closing it (ctrl+b q)
 // leaves the server and every pane as they were.
 
+import { buildAttachLayoutReport } from './attach-layout-report.js';
 import type { ClientLayout, LayoutWatch } from './client-layout.js';
 import { createSizeReassert } from './local-viewer-size.js';
 import { buttonsLayout, hitButton } from './attach-buttons.js';
@@ -30,7 +31,7 @@ import { clampCell, copyText, highlightSelection, selectionText, type PaneSelect
 import { withNewDefaults } from './cli-args.js';
 import type { ElsResult } from './core.js';
 import type { ElsRequest } from './protocol.js';
-import { closeLayer, emptyStack, focusLayer, focusTop, paintOrder, updateLayer, visibleLayers, type OverlayLayer, type OverlayStack } from './overlay-stack.js';
+import { closeLayer, emptyStack, focusLayer, focusTop, updateLayer, visibleLayers, type OverlayLayer, type OverlayStack } from './overlay-stack.js';
 import { composeLayers, createLayerPainter, overlayMouse, type LayerRenderer } from './overlay-compose.js';
 import type { KeyAnswer, OpenAnswer } from './elements/element.js';
 import { openCommand, type FilesOpen } from './elements/files-view.js';
@@ -154,7 +155,7 @@ export interface AttachAppDeps {
   /** ELS-ZAXIS S2: the els server's overlay stack, pushed on change (never polled). The client draws it and routes input through
    *  it but never edits its copy: a click or Esc goes back to the server as an act. Absent = no overlays (an older server, tests). */
   readonly overlays?: OverlayDeps;
-  /** REMOTE-HAND-HND-POOL: seat-roles.yaml `display` names («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») and the hands' home space for a
+  /** REMOTE-HAND-HND-POOL: seat-roles.yaml `display` names («HAND-07» · «🛰️ HAND-21 · minim5») and the hands' home space for a
    *  remote hand whose host names none. Absent = plain ids, remote hands homed by their own space name only (tests). */
   readonly seatDisplay?: { readonly name: (seat: string, host?: string) => string | undefined; readonly hands?: { readonly isHand: (seat: string) => boolean; readonly home: string } };
   readonly remote?: { readonly list: () => Promise<ElsResult>; readonly read: (address: string) => Promise<ElsResult>;
@@ -1651,30 +1652,30 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const reportLayout = (cols: number, rows: number, tiles: ClientLayout['tiles'] = null): void => {
     if (!overlayWatch?.report) return;
     const right = rightLayout(cols);
-    const shown = !tiles && rightShown > 0;
     const view = rightViews.currentId() ?? null;
-    const top = !baseFocus ? focusTop(overlay, overlayWs()) : undefined;
-    const rightFocused = shown && rightFocus && top?.kind !== 'layer' && !paneMenu && !newTab.isOpen() && !confirm && !movePicker;
-    overlayWatch.report({
+    const tab = current();
+    overlayWatch.report(buildAttachLayoutReport({
       size: { cols, rows },
       left: {
-        shown: !tiles && mouseLayout.sidebarWidth > 0,
+        shown: mouseLayout.sidebarWidth > 0,
         folded: !sidebarOpen,
-        selected: current()?.wsId ?? selectedEmpty ?? null,
-        groups: tiles ? [] : listMarks.heads.map(({ ws, folded }) => ({ ws, folded })),
+        selected: tab?.wsId ?? selectedEmpty ?? null,
+        groups: listMarks.heads,
       },
-      selectedTab: current()?.tabId ?? null,
+      selectedTab: tab?.tabId ?? null,
       selectedPane: selected ?? null,
-      focusedPane: !tiles && !rightFocused && top?.kind !== 'layer' && !paneMenu && !newTab.isOpen() && !confirm && !movePicker ? splitFocus ?? selected ?? null : null,
+      splitFocus,
       splits: !tiles && selected && splitGeo() ? splits.get(selected) ?? null : null,
-      right: { shown, hiddenBySize: !tiles && right.forced, view, width: shown ? rightShown : 0, focus: rightFocused,
-        shellPane: shown && view === 'shell' ? rightViews.peek('shell')?.pane?.() ?? null : null },
-      overlays: paintOrder(overlay, { cols, rows: rows - 1 }, overlayWs()).map(({ layer, box }) => ({
-        id: layer.id, kind: layer.kind, box, focused: top?.kind === 'layer' && top.layer.id === layer.id,
-      })),
-      dialog: !tiles ? (newTab.isOpen() ? 'new-tab' : movePicker ? 'move-tab' : paneMenu ? 'pane-menu' : dropdown ? 'tab-list' : confirm ? 'confirmation' : null) : null,
+      right: { hiddenBySize: right.forced, view, width: rightShown,
+        shellPane: !tiles && rightShown > 0 && view === 'shell' ? rightViews.peek('shell')?.pane?.() ?? null : null },
+      rightFocus,
+      overlay,
+      workspace: overlayWs(),
+      baseFocus,
+      dialog: newTab.isOpen() ? 'new-tab' : movePicker ? 'move-tab' : paneMenu ? 'pane-menu' : dropdown ? 'tab-list' : confirm ? 'confirmation' : null,
+      dialogCapturesFocus: !!(paneMenu || newTab.isOpen() || confirm || movePicker),
       tiles,
-    });
+    }));
   };
   const side: LayoutWatch['side'] = (command) => {
     if (finished || !rightPolicy) return { exitCode: 1, message: 'Side panel is unavailable' };

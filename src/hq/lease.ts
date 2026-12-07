@@ -99,7 +99,7 @@ export function decideArbiterCheck(record: LeaseRecord, input: { arbiter: string
 /** What this host remembers between runs: its last confirmed generation and when quorum last confirmed it. */
 export interface LocalHqState { holder?: string; generation?: number; confirmedAt?: number; ttlSeconds?: number }
 
-export type FenceReason = 'holder' | 'quorum-standby' | 'within-ttl' | 'not-holder' | 'stale-generation' | 'no-quorum-expired' | 'no-lease' | 'no-lease-after-seen' | 'fail-open';
+export type FenceReason = 'write-freeze' | 'holder' | 'quorum-standby' | 'within-ttl' | 'not-holder' | 'stale-generation' | 'no-quorum-expired' | 'no-lease' | 'no-lease-after-seen' | 'fail-open';
 /**
  * Fence (rules ① · ③). Arbiter reachable → run only as the current holder at the current generation.
  * Arbiter unreachable → the holder keeps running while it reaches the standby or its own confirmation is within TTL;

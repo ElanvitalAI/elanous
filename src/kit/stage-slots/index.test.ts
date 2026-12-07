@@ -13,9 +13,9 @@ const M = 60_000; // one minute in ms (test clock unit)
 const T = Date.UTC(2026, 10, 29, 12, 0);
 
 describe('policy (graphs/policies/stage-slots.yaml)', () => {
-  test('the live file: all five stages (land · test · impl · review · release) are wired with YAML numbers', () => {
+  test('the live file: all six stages are wired with YAML numbers', () => {
     const p = parseStageSlotsPolicy(doc());
-    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test']);
+    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author']);
     expect([p.stages.release, p.stages.impl, p.stages.test].every((s) => s !== null)).toBe(true);
     const t = p.stages.test!;
     expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([4, 1, 12, 2, 2, 'pregate']);
@@ -255,7 +255,7 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     const stRel = r.snapshot.stages.release as StageSlotsSnapshotStage;
     expect([stTest.cap, stImpl.cap, stRel.cap]).toEqual([6, 6, 2]);
     expect([testSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, implSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, releaseSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap]).toEqual([6, 6, 2]);
-    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3 });
+    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3, author: null });
 
     // Failure surge steps down test/impl/release
     const failRows = [0, 5, 10].flatMap((m) => [
@@ -412,4 +412,16 @@ describe('ALLOC-SIGNAL-GAP-CARRY · >12m gap carry & 30-min long land tick susta
     expect(info).not.toBeNull();
     expect(Math.trunc((info!.startedAt ?? 0) / 1000)).toBe(Math.trunc(lockAt.getTime() / 1000));
   });
+});
+
+test('STAGE-SLOTS-WAIT-P50-AUTHOR publishes minute medians and grows the author cap under pressure', () => {
+  const at = (m: number) => new Date(T + m * M).toISOString();
+  const signalRows = [0, 5, 10].map(m => ({
+    at: at(m), stage: 'author', waiting: 12, cap: 2, done: 0, refused: {}, waitMinutes: [1, 3, 9], // Source: R-TST36 synthetic pressure at author.start in graphs/policies/stage-slots.yaml.
+  }));
+  const { snapshot } = stageSlotsTick({ now: T + 10 * M, policy: parseStageSlotsPolicy(doc()),
+    signalRows, prev: null, hosts: [], ghShareLeft: null });
+  expect(snapshot.stages).toHaveProperty('author');
+  expect(snapshot.stages).toMatchObject({ author: { wired: true, cap: 3, waitP50Min: 3 } }); // Source: R-TST36 author.start + step_up in graphs/policies/stage-slots.yaml and the middle fixture sample.
+  for (const stage of Object.values(snapshot.stages)) expect(stage).toHaveProperty('waitP50Min');
 });

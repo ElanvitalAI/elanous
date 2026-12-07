@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PROMOTE-TO-ORGAN": {
+      "expect": "green",
+      "reason": "Synthetic Overview clicks confirm one stored organ and its three original panes; real store write and read faults show no successful promotion.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

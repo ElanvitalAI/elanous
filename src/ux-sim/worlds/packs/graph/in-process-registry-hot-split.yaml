@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: HOT-FILE-SPLIT-IN-PROCESS-REGISTRY-39ADA3
+    module: src/ux-sim/sim-world/graph/in-process-registry-hot-split.ts

@@ -163,5 +163,10 @@ describe('scene 5 · usage anomalies (coordinator note 12:1x)', () => {
     const lines = poolUsageLines(usage);
     expect(lines.some((l) => l.startsWith('⚠ cell-multi-writer → TC: GRAPH-EDGE 에 손 3(HAND-05,HAND-06,HAND-07)'))).toBe(true);
     expect(lines.find((l) => l.startsWith('KPI:'))).toBe('KPI: 손 가동률 12% · 준비 칸/쉬는 손 3 (준비 3 · 쉬는 손 0) · 첫 턴 실패율 ? (0/0) · 이상 5');
+    await w.apply(w.plan(), new Set());
+    const incidents = w.facts.filter(f => f.type === 'hand' && f.state === 'incident');
+    expect(incidents.filter(f => f.kind === 'working-without-cell').map(f => f.seat))
+      .toEqual(['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04']);
+    expect(w.log.filter(line => line.includes('working-without-cell'))).toEqual([]);
   });
 });

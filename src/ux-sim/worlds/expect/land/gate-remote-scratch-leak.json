@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GATE-REMOTE-SCRATCH-LEAK": {
+      "expect": "green",
+      "reason": "The gate shell removes its own scratch directory after tool exits 0 and 3 and preserves the neighboring run in both cases.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WIN-LOWSPEC-TEST
+    module: src/ux-sim/sim-world/desktop/windows-lowspec-test.ts

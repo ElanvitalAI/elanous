@@ -243,6 +243,13 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
   }
   const res = isLocal ? { status: 0, stdout: 'local lease: no stop', stderr: '' } : actuate(deps, 'stop', run.host, run.leaseId);
   revokePermit(r, run.host); unregisterBurstHost(r, run.host);
+  if (res.status === 2 && /표에 없음|not in (?:the )?(?:VM )?map/i.test(res.stderr)) {
+    const note = 'host not in VM map — nothing to stop';
+    updateLease(r, run.leaseId, { state: 'stopped', stoppedAt: now.toISOString(), note });
+    receipt(r, { kind: 'lease-stop-host-gone', lease: run.leaseId, host: run.host, exit: res.status, why: note }, now);
+    writeBoard(r, now);
+    return true;
+  }
   // RES-LEASE-STOP-POLICY-REFUSAL (12-06: gcp3 keep-on lease re-fired 74×/29h): exit 3 = cloud-vm.sh refused by policy
   // (keep-on label · PROTECT · always-on hand host). A retry never changes that → end the lease like `held`, host left running.
   const refused = policyRefusal(res);

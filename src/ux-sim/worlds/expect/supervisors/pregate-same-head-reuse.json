@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-SAME-HEAD-REUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Completed GREEN and RED receipts prevent a second dispatch on the same PR head"
+    }
+  }
+}

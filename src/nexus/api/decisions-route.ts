@@ -6,6 +6,7 @@ import { debug } from '../../debug/log.js';
 import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type HumanProof } from '../../decisions/decision-ledger.js';
 import { isIrreversible } from '../../decisions/decision-cards.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from '../../decisions/approval-signer.js';
+import { RELAY_DRIVE_CARD_AGENT } from '../../browser-companion/relay-drive.js';
 import { jsonResponse } from './json-response.js';
 import { decisionSurfaces, decisionTier } from '../../work-canvas/hitl.js';
 
@@ -86,8 +87,10 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
       debug.log('decisions.api', 'rejected', { reason: 'invalid-status' });
       return jsonResponse({ error: 'bad_request' }, 400);
     }
-    const decided = ledger.list({ status: 'decided' });
-    const decisions = ledger.list({ status: 'open' }).map(entry => {
+    const owner = deps.ownerProof?.(req) === true;
+    const visible = (entry: DecisionEntry) => owner || entry.raisedBy.agent !== RELAY_DRIVE_CARD_AGENT;
+    const decided = ledger.list({ status: 'decided' }).filter(visible);
+    const decisions = ledger.list({ status: 'open' }).filter(visible).map(entry => {
       const precedent = decided
         .filter(other => other.id !== entry.id && other.category === entry.category && other.choice)
         .sort((a, b) => (b.decidedAt ?? '').localeCompare(a.decidedAt ?? ''))[0];
@@ -151,6 +154,9 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
   const { choice, note, confirmToken } = body as { choice: string; note?: string; confirmToken?: string };
   const now = deps.now?.() ?? Date.now();
   const open = ledger.list({ status: 'open' }).find(entry => entry.id === id);
+  if (open?.raisedBy.agent === RELAY_DRIVE_CARD_AGENT && !deps.ownerProof?.(req)) {
+    return jsonResponse({ error: 'forbidden' }, 403);
+  }
   let confirmed = false;
   if (open && isIrreversible(open) && open.options.some(option => option.key === choice)) {
     if (!confirmToken) {

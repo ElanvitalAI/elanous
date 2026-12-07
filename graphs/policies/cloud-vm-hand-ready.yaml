@@ -24,6 +24,14 @@ checks:
     - node_pty_native
     - els_systemd_user
     - tailscale_online
+    - source_tree_fresh
+
+source_tree:
+  checkout: source/elanous-agent
+  origin: https://github.com/joosung80/elanous-agent.git
+  max_behind_minutes: 60
+  lock_file: bun.lock
+  install_stamp: node_modules/.elanous-bun-lock.sha256
 
 golden_image:
   apt_packages:

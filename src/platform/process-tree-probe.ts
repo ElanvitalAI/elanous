@@ -19,3 +19,19 @@ export function runTaskkill(pid: number, force: boolean): { ok: boolean; missing
   // 128 = «process not found» — already gone is success.
   return run.status === 0 || run.status === 128 ? { ok: true } : { ok: false, error: `taskkill exit ${run.status}` };
 }
+
+/** Sum RSS for a root and all descendants from one host ps snapshot; missing root is unmeasured. */
+export function processTreeRssBytes(root: number, snapshot: string): number | null {
+  const rows = snapshot.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line))
+    .filter((row): row is RegExpExecArray => row !== null)
+    .map((row) => ({ pid: Number(row[1]), parent: Number(row[2]), rss: Number(row[3]) }));
+  if (!rows.some((row) => row.pid === root)) return null;
+  const included = new Set([root]);
+  let previous = 0;
+  while (included.size !== previous) {
+    previous = included.size;
+    for (const row of rows) if (included.has(row.parent)) included.add(row.pid);
+  }
+  const kb = rows.reduce((sum, row) => sum + (included.has(row.pid) ? row.rss : 0), 0);
+  return kb > 0 ? kb * 1024 : null;
+}

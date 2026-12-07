@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: TIMEOUT-IS-ALLOCATION-SIGNAL
+    module: src/ux-sim/sim-world/guardian/timeout-is-allocation-signal.ts

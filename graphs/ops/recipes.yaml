@@ -46,7 +46,7 @@ resource-heartbeat-collect:
 res-patrol:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" res patrol --json'
   timeout_ms: 240000 # Five-minute cadence; cloud inventory and the 30-minute credential read are the slow parts.
-# OPS-SCRIPTS-TO-GRAPHS — the ONE generic step node of every ops graph (graphs/ops/{rail,direct-land,codex-mirror}.yaml): the node's
+# OPS-SCRIPTS-TO-GRAPHS — the ONE generic step node of every ops graph (graphs/ops/{rail,direct-land,codex-mirror-ops}.yaml): the node's
 # input is the step (run · builtin) · src/kit/ops-work/step.ts enforces its own per-step timeout_ms; this is the outer bound.
 ops-step:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/step.ts"'

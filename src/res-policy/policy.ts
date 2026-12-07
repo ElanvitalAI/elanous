@@ -244,10 +244,10 @@ export function decideResAction(policy: ResPolicy, action: ResAction): ResDecisi
       : { verdict: 'deny', rule: 'vm-not-idle', detail: `${host} idle ${action.idleMinutes}m < ${policy.vm.stopAfterIdleMinutes}m` };
   }
   if (!action.pressure) return { verdict: 'deny', rule: 'vm-no-pressure', detail: `${host}: local hosts have room` };
-  const projected = action.spentTodayUsd + vmHourlyUsd(policy, host) * policy.vm.startBudgetHours;
-  if (projected > policy.vm.dailyBudgetUsd)
-    return { verdict: 'ask', rule: 'vm-budget-cap', detail: `${host}: $${projected.toFixed(2)} projected > $${policy.vm.dailyBudgetUsd} daily cap` };
-  return { verdict: 'allow', rule: 'vm-start-within-budget', detail: `${host}: $${projected.toFixed(2)} projected ≤ $${policy.vm.dailyBudgetUsd} daily cap` };
+  // A configured default and a running-VM estimate are not budget approval or complete
+  // billing. The live patrol also has no atomic cross-process start reservation. Until
+  // all three are wired to authoritative sources, never authorize an automatic start.
+  return { verdict: 'ask', rule: 'vm-start-safety-evidence-missing', detail: `${host}: explicit budget approval, complete daily spend including stopped VMs, and atomic start reservation required; hand off to RES` };
 }
 
 /** One observable line per decision: `res.policy allowed {rule}` (and denied / ask). */

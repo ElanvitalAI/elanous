@@ -22,6 +22,9 @@ describe('CLI-SPAWN-LIGHT · routing', () => {
     expect(selectLightCliRoute(['loop', 'agent', 'dsp', 'tick', '--json'])).toBe('loop-agent');
     expect(selectLightCliRoute(['loop', 'agent', 'list', '--json'])).toBe('loop-agent');
     expect(selectLightCliRoute(['loop', 'body', 'watchers-check-agent', 'tick', '--json'])).toBe('loop-agent');
+    expect(selectLightCliRoute(['loop', 'trigger', 'tick', '--state-root', '/x'])).toBe('loop-trigger-tick');
+    expect(selectLightCliRoute(['--config-dir', '/x', 'loop', 'trigger', 'tick'])).toBe('loop-trigger-tick');
+    expect(selectLightCliRoute(['loop', 'trigger', 'tick', '--help-all'])).toBeUndefined();
     expect(selectLightCliRoute(['hq', 'fence', '--role', 'cron', '--', 'eln', 'loop', 'trigger', 'tick', '--state-root', '/x'])).toBe('hq-fence');
     expect(selectLightCliRoute(['fed', 'kpi', '--json'])).toBe('fed');
     expect(selectLightCliRoute(['fed', 'record', 'land', '--cell', 'X'])).toBe('fed');
@@ -35,7 +38,6 @@ describe('CLI-SPAWN-LIGHT · routing', () => {
 
   test('everything else keeps the full tree', () => {
     // other loop / hq / fed verbs live in registrars the light lane does not mount
-    expect(selectLightCliRoute(['loop', 'trigger', 'tick', '--state-root', '/x'])).toBeUndefined();
     expect(selectLightCliRoute(['loop', 'status', '--all'])).toBeUndefined();
     expect(selectLightCliRoute(['loop', 'guardian', 'pulse', '--json'])).toBeUndefined();
     expect(selectLightCliRoute(['hq', 'heartbeat'])).toBeUndefined();

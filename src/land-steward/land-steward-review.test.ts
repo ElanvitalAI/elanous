@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { retryHost } from '../cli/land-graph-cli.js';
-import { readLedger, type LandDeps, type PrInfo, type TickResult } from '../land-graph/land-graph.js';
+import { appendLedger, readLedger, type LandDeps, type PrInfo, type TickResult } from '../land-graph/land-graph.js';
 import { answer as answerWith } from '../land-graph/voice.js';
 import { landMetrics as measure } from '../land-graph/metrics.js';
 import { lanes } from '../land-graph/lane-order.js';
@@ -99,7 +99,7 @@ describe('voice never answers from a failed plan', () => {
 });
 
 describe('measurement time = after the body tick', () => {
-  test('a land recorded during a long tick counts in lands/h', async () => {
+  test('Git counts four lands at tick completion and keeps two ledger lands for a failed read', async () => {
     const s = mkdtempSync(join(tmpdir(), 'lr-t-'));
     let t = Date.parse('2026-11-27T01:00:00Z');
     const p = mk(7); let merged = false;
@@ -109,11 +109,32 @@ describe('measurement time = after the body tick', () => {
       focused: () => ({ pass: 3, fail: 0 }),
       land: async () => { t += 20 * 60_000; merged = true; return { rc: 0, text: '' }; }, // a 20-minute land
     });
-    const r = await stewardTick(d, { memory: fileMemory(s), channel: () => {} }, loadCards());
+    appendLedger(s, { at: '2026-11-27T00:59:00Z', pr: 8, head: hx(8), mode: 'live', event: 'landed' });
+    const ports = { memory: fileMemory(s), channel: () => {} };
+    const cards = loadCards();
+    const r = await stewardTick(d, {
+      ...ports,
+      runLandGit: () => ({
+        status: 0,
+        stdout: [
+          '2026-11-27T01:19:59Z\tTick land (#7)',
+          '2026-11-27T00:59:00Z\tPrevious land (#8)',
+          '2026-11-27T00:50:00Z\tManual land (#9)',
+          '2026-11-27T00:40:00Z\tManual land (#10)',
+          '2026-11-27T00:15:00Z\tOutside hour (#11)',
+        ].join('\n'),
+      }),
+    }, cards);
     expect(r.landed).toEqual([7]);
     expect(r.at).toBe('2026-11-27T01:20:00.000Z');
-    expect(r.kpi!.landsLastHour).toBe(1);
-    expect(readLedger(s).find(x => x.event === 'landed')?.doneAt).toBe('2026-11-27T01:20:00.000Z'); // real merge time, not the tick start
+    expect(r.kpi?.landsLastHour).toBe(4);
+    expect(r.kpi?.ledgerLandsLastHour).toBe(2);
+    const failed = await stewardTick(d, { ...ports, runLandGit: () => ({ status: 128, stdout: '' }) }, cards);
+    expect(failed.kpi?.landsLastHour).toBeNull();
+    expect(failed.kpi?.landsToday).toBeNull();
+    expect(failed.kpi?.ledgerLandsLastHour).toBe(2);
+    expect(failed.slots).toBeNull();
+    expect(readLedger(s).find(x => x.event === 'landed' && x.pr === 7)?.doneAt).toBe('2026-11-27T01:20:00.000Z'); // real merge time, not the tick start
   });
 });
 

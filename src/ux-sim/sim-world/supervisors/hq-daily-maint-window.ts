@@ -68,6 +68,7 @@ async function sceneDailyMaintWindow(ctx: SimWorldScenarioContext): Promise<SimW
       },
       promoteServices: () => ({ ok: true, measurement: `services=${to}` }),
       verify: () => (parseLease(store.read().raw)?.holder === to ? { ok: true, measurement: `ok=${to}` } : { ok: false, measurement: 'verify-fail' }),
+      reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
       rollback: () => ({ ok: true, measurement: 'noop' }),
     });
 

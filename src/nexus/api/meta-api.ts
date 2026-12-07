@@ -1,3 +1,5 @@
+import { withProjectRelations } from '../../project/project-relations-tool.js';
+import { conveneTurn } from '../../boot/daemon-tools/convene-organ.js';
 import { reportPdfSurface } from './report-pdf.js';
 // NEXUS N-1.5 PR d — voice / push / attachments meta-API native handlers.
 //
@@ -97,7 +99,7 @@ import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
 import { registerActiveChatTurn } from './chat-turn-lifecycle.js';
-import { bindSessionProject, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge } from '../../project/session-context.js';
+import { bindSessionProject, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -639,9 +641,10 @@ export async function handlePromptPost(
         });
       },
       runDaemonPrompt: async () => {
-        const effectiveSurface = resolvePerRequestToolSurface(parsed.value.tools, opts.toolSurface);
+        const effectiveSurface = withProjectRelations(resolvePerRequestToolSurface(parsed.value.tools, opts.toolSurface),
+          sessionProjectId(parsed.value.sessionId, requestedProject));
         const surfaceResolution = resolveSurfaceKindFromInputSource(parsed.value.source);
-        return runDaemonPromptTurn({
+        return conveneTurn.run({ project: requestedProject, member: !!relayHostChannelRequest(req) }, async () => runDaemonPromptTurn({
           history: opts.history!,
           request: parsed.value,
         surface: surfaceResolution.surface,
@@ -658,7 +661,7 @@ export async function handlePromptPost(
         ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
         ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),
         dispatchToolErrorMessage: 'NEXUS prompt runtime has no tool surface (start nexus with `--tools readonly|webterm`)',
-        });
+        }));
       },
     });
     // P-1 — tag the session with its inbound origin (tg / dc / pwa / cli)
@@ -1044,9 +1047,10 @@ export async function handlePromptStreamPost(
                   parsed.value.userText,
                 )
                 : undefined;
-              const effectiveSurface = pdfSurface ?? baseSurface;
+              const effectiveSurface = withProjectRelations(pdfSurface ?? baseSurface,
+                webChatMember === undefined ? sessionProjectId(parsed.value.sessionId, requestedProject) : undefined);
               const surfaceResolution = resolveSurfaceKindFromInputSource(parsed.value.source);
-              return await runDaemonPromptTurn({
+              return await conveneTurn.run({ project: requestedProject, member: !!relay }, async () => runDaemonPromptTurn({
                 history: opts.history!,
                 request: parsed.value,
                 surface: surfaceResolution.surface,
@@ -1079,7 +1083,7 @@ export async function handlePromptStreamPost(
                 onFeedback: dualEmitFeedback,
                 dispatchToolErrorMessage:
                   'NEXUS prompt runtime has no tool surface (start nexus with `--tools readonly|webterm`)',
-              });
+              }));
             } finally {
               // M2 — emit final `agent.thinking` phase=end envelope
               // regardless of how the turn unwinds (success · abort ·

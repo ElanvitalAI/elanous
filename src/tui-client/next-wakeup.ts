@@ -20,6 +20,7 @@ import type { NextTuiSelfHealthSnapshot } from '../tui/chat/self-health-status.j
 
 import { createInternalTurnGate, formatInternalTurnBanner, isInternalTurnEnabledByEnv, type InternalTurnGate, type InternalTurnRequest } from '../tui/input/internal-turn.js';
 import { createNextMailWake, type NextMailWakeDeps } from './next-mail-wake.js';
+import { RETRO_TURN_STALE_DROP_MS } from '../tui/self-wake-coach-feed.js';
 import { createPulseInboxWatcher } from '../seat/seat-pulse-inbox.js';
 import { createSeatRetroScheduler, type SeatRetroScheduler, type SeatRetroStateStore } from '../seat/seat-retro.js';
 
@@ -227,7 +228,7 @@ export interface NextTuiWakeupDeps {
   /** Built-in self-retro (SEAT-ROLE-CARD device 2): opens an origin-'retro' turn on this same door every `intervalMin` minutes. 0 = off. */
   retro?: { readonly seat: string; readonly intervalMin: number; readonly store: SeatRetroStateStore; readonly metrics?: () => readonly string[] };
   /** OP-PULSE: the pulse inbox this seat (OP) opens as origin-'pulse' turns on this same door. Absent = off. */
-  pulse?: { readonly inboxPath: string; readonly consumedPath: string };
+  pulse?: { readonly inboxPath: string; readonly consumedPath: string; readonly retroSeat?: string };
   /** OP-INBOX-PULSE-BATCH: a pulse turn opened (the held OP mail batch is due). */
   onPulseOpened?: () => void;
   /**
@@ -242,6 +243,7 @@ export interface NextTuiWakeup {
   readonly scheduler: WakeupScheduler;
   /** The retro scheduler when one was requested for this seat (state is readable for supervision). */
   readonly retro: SeatRetroScheduler | null;
+  pollPulse(): boolean;
   /** REPL 자식이 부를 도구(부모 handler) — 하니스 자식이면 null. */
   readonly tool: LLMToolDef | null;
   /** Read-only header projection; no scheduler or health observation is changed. */
@@ -343,6 +345,7 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
   retro?.start();
   const pulse = deps.pulse && !env.ELANOUS_HARNESS_ROLE?.trim()
     ? createPulseInboxWatcher({ inboxPath: deps.pulse.inboxPath, consumedPath: deps.pulse.consumedPath,
+      ...(deps.pulse.retroSeat ? { hourlyRetro: { seat: deps.pulse.retroSeat, staleAfterMs: RETRO_TURN_STALE_DROP_MS } } : {}),
       startTurnIfIdle: (text, opts) => { const r = gate.startTurnIfIdle(text, opts); if (r.opened) deps.onPulseOpened?.(); return r; },
       setTimer: (fn, ms) => (deps.setTimer ?? ((f: () => void, m: number): WakeupTimerHandle => { const t = setTimeout(f, m); (t as { unref?: () => void }).unref?.(); return t; }))(fn, ms),
       clearTimer: (handle) => (deps.clearTimer ?? ((h: WakeupTimerHandle): void => clearTimeout(h as ReturnType<typeof setTimeout>)))(handle as WakeupTimerHandle),
@@ -356,6 +359,7 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
     gate,
     scheduler,
     retro,
+    pollPulse: () => pulse?.poll() ?? false,
     tool,
     headline(health) {
       const healthText = health === null ? 'health pending'

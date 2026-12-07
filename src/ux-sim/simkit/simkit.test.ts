@@ -158,13 +158,29 @@ describe('simkit-receipt@1', () => {
     const slower = receiptOf([{ ...row('S', 1, 'pass', { calls: 2 }), wallMs: 999 }, row('S', 2, 'pass', { calls: 3 })], { cell: 'SIMKIT-AB-COMPARE' });
     expect(slower.digest).toBe(r.digest);
   });
+  test('all registered xfails on a cell produce an expected-red E4 receipt', () => {
+    const cell = 'SIMKIT-EXPECTED-RED-EXIT';
+    const r = receiptOf([row('S', 1, 'xfail'), row('S', 2, 'xfail')], { cell });
+    expect(r.verdict).toBe('expected-red');
+    expect(r.totals).toMatchObject({ pass: 0, xfail: 2, failures: 0 });
+    expect(r.e4).toContain('expected-red 2 · unexpected 0');
+    expect(simEvidenceLine({ id: cell, evidence: r.e4! } as never)).toBe(r.e4);
+  });
   test('a failing run is red with its diff · all-xfail is red · --pr needs min seeds', () => {
-    expect(receiptOf([row('S', 1, 'pass'), row('S', 2, 'fail')]).why).toEqual(['S seed 2: boom']);
+    const cell = 'SIMKIT-EXPECTED-RED-EXIT';
+    const unexpected = receiptOf([row('S', 1, 'xfail'), row('S', 2, 'fail')], { cell });
+    expect(unexpected.verdict).toBe('red');
+    expect(unexpected.why).toContain('S seed 2: boom');
+    expect(unexpected.e4).toBeNull();
+    const incomplete = receiptOf([row('S', 1, 'xfail')], { cell, seeds: [1, 2] });
+    expect(incomplete.verdict).toBe('red');
+    expect(incomplete.e4).toBeNull();
     expect(receiptOf([row('S', 1, 'xfail')]).why).toEqual(['no passing run (1 xfail — a registered red scene is not a pass)']);
     const pr = receiptOf([row('S', 1, 'pass'), row('S', 2, 'pass')], { pr: 7, minSeeds: 5 });
     expect(pr.verdict).toBe('red');
     expect(pr.why).toEqual(['S: 2 passing seed(s) < 5 the judge needs']);
     expect(pr.e4).toBeNull();
+    expect(receiptOf([row('S', 1, 'xfail')], { cell, pr: 7, minSeeds: 5 }).verdict).toBe('red');
   });
 });
 

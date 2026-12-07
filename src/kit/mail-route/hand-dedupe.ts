@@ -5,7 +5,7 @@
 // 세 얼굴: 관측 = debug `msg.hand-ask.by-reference` (store) ⊕ the reference line the sender reads · 판단 근거 = the first
 // row's thread (reply_to) — structured, never body text · 수복과 인계 = an unanswered first row keeps climbing on the hand
 // ladder (10-min sweep) exactly as before; the repeat adds nothing to it.
-import type { Message, MsgStore } from '../../msg/msg-store.js';
+import { canonicalMessageAddress, type Message, type MsgStore } from '../../msg/msg-store.js';
 
 export interface HandAskReference {
   readonly firstId: number;
@@ -17,16 +17,35 @@ export interface HandAskReference {
 
 const oneLine = (s: string, n: number): string => { const t = s.replace(/\s+/gu, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
-/** The answer to ✋ #firstId for `seat`: the first reply in its thread written by someone else. Never throws. */
-export function handAskAnswer(store: Pick<MsgStore, 'listReplies'>, firstId: number, seat: string): Message | null {
+type HandAskThread = Pick<MsgStore, 'getMessage' | 'listReplies'>;
+type HandAskAddress = Pick<Message, 'id' | 'to' | 'from'>;
+
+function ownerReply(store: Pick<MsgStore, 'listReplies'>, first: HandAskAddress): Message | null {
+  const owner = canonicalMessageAddress(first.to);
+  const asker = canonicalMessageAddress(first.from);
+  if (owner === asker) return null;
+  let afterId = first.id;
+  const pageSize = 100;
+  for (;;) {
+    const page = store.listReplies(first.id, pageSize, afterId);
+    const answer = page.find((reply) =>
+      canonicalMessageAddress(reply.from) === owner && canonicalMessageAddress(reply.to) === asker);
+    if (answer || page.length < pageSize) return answer ?? null;
+    afterId = page[page.length - 1]!.id;
+  }
+}
+
+/** The original recipient's reply to the original asker. Never throws. */
+export function handAskAnswer(store: HandAskThread, firstId: number, seat: string): Message | null {
   try {
-    const me = seat.trim().toUpperCase();
-    return store.listReplies(firstId).find((r) => r.from.trim().toUpperCase() !== me) ?? null;
-  } catch { return null; }
+    const first = store.getMessage(firstId);
+    if (first && canonicalMessageAddress(first.from) === canonicalMessageAddress(seat)) return ownerReply(store, first);
+  } catch { /* Fail open: the hand is still waiting. */ }
+  return null;
 }
 
 /** The line a repeated ✋ gets instead of a new row. Pure over the store read. */
-export function handAskReference(store: Pick<MsgStore, 'listReplies'>, first: Pick<Message, 'id' | 'to' | 'from'>): HandAskReference {
+export function handAskReference(store: HandAskThread, first: HandAskAddress): HandAskReference {
   const answer = handAskAnswer(store, first.id, first.from);
   const line = answer
     ? `✋ answered by reference: same ask as #${first.id} — ${answer.from} answered #${answer.id}: ${oneLine(answer.body, 240)}`

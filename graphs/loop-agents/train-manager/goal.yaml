@@ -59,6 +59,7 @@ policies:
   churn_window_min: 60
   pin_ttl_min: 120
   pins_active_max: 4
+  stall_min: 20
   act_grace_min: 0
   lesson_repeat_min: 3
   reflect_window_min: 60
@@ -76,10 +77,11 @@ policies:
   desk_fail_incident_after: 3
   desk_stale_min: 10
   receipt_rehome_per_tick_max: 4
+  receipt_security_event_repeat_min: 60
   land_merge_race_retries: 3
   land_merge_race_gap_sec: 10
   land_merge_lock_wait_sec: 600
-  lands_per_hour_min: 20
+  lands_per_hour_min: 50
   landing_heal_stall_max_min: 60
   land_refusal_top1_cleared_1h_min: 1
   land_regate_same_identity_max: 0

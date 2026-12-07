@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { createDisplayEventBus } from '../../src/display/events.js';
 import { createTerminalHostFacade } from '../../src/shell-runner/terminal-host-facade.js';
-import type { TerminalMouseIntentSpec } from '../../src/dashboard/terminal-surface-intent.js';
+import type { TerminalMouseIntentSpec } from '../../src/surface/terminal-surface-intent.js';
 import { interactiveTerminalExposure } from '../../src/terminal/posture.js';
 
 function spec(mouseType: 'click' | 'double-click' = 'click'): TerminalMouseIntentSpec {

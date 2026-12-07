@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: HETERO-M2-BODY-ADAPTER-7
+    module: src/ux-sim/sim-world/graph/hetero-live-plain-folder.ts

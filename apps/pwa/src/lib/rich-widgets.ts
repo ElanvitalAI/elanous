@@ -33,6 +33,86 @@ export interface Sheet {
 
 export type SheetSource = 'csv' | 'tsv';
 
+export interface InlineDecision {
+  id?: string;
+  title: string;
+  background: string[];
+  options: Array<{ id: string; label: string; consequence?: string }>;
+  recommendation: { option: string; why: string };
+  deadline: string;
+  source?: string;
+}
+
+export function parseInlineDecision(value: unknown): InlineDecision | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const background = typeof v.background === 'string' ? v.background.split('\n') : v.background;
+  const options = v.options;
+  const recommendation = v.recommendation as Record<string, unknown> | undefined;
+  if (typeof v.title !== 'string' || !v.title.trim() || !Array.isArray(background) || background.length > 3
+    || !background.every(line => typeof line === 'string') || !Array.isArray(options) || options.length === 0
+    || !options.every(o => o && typeof o.id === 'string' && o.id && typeof o.label === 'string' && o.label
+      && (o.consequence === undefined || typeof o.consequence === 'string'))
+    || !recommendation || typeof recommendation.option !== 'string' || typeof recommendation.why !== 'string'
+    || !options.some(o => o.id === recommendation.option) || typeof v.deadline !== 'string'
+    || !Number.isFinite(Date.parse(v.deadline)) || (v.id !== undefined && typeof v.id !== 'string')
+    || (v.source !== undefined && typeof v.source !== 'string')) return null;
+  return { ...v, title: v.title, background, options, recommendation, deadline: v.deadline } as InlineDecision;
+}
+
+export function parseDecisionJson(text: string): InlineDecision | null {
+  try { return parseInlineDecision(JSON.parse(text)); } catch { return null; }
+}
+
+/** A tool's explicit .decisions.json artifact; malformed entries stay out of the transcript widget. */
+export function mcpResultDecisions(raw: unknown): InlineDecision[] {
+  const found: InlineDecision[] = [];
+  const visit = (node: unknown, depth: number): void => {
+    if (depth > 5 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(item => visit(item, depth + 1)); return; }
+    const rec = node as Record<string, unknown>;
+    const uri = typeof rec.uri === 'string' ? rec.uri : typeof rec.path === 'string' ? rec.path : '';
+    if (/\.decisions\.json$/i.test(uri)) {
+      try {
+        const data = typeof rec.text === 'string' ? JSON.parse(rec.text) : rec.decisions;
+        if (Array.isArray(data)) data.forEach(item => { const card = parseInlineDecision(item); if (card) found.push(card); });
+      } catch { /* malformed artifact falls back to tool output */ }
+      return;
+    }
+    Object.values(rec).forEach(item => visit(item, depth + 1));
+  };
+  visit(raw, 0);
+  return found;
+}
+
+export function pdfHref(value: string): string | null {
+  const trimmed = value.trim();
+  if (/^https?:\/\//i.test(trimmed) || /^file:\/\//i.test(trimmed)) {
+    try { return /\.pdf$/i.test(new URL(trimmed).pathname) ? trimmed : null; } catch { return null; }
+  }
+  // A bare path only: no whitespace (a sentence that ends in «report.pdf» is prose, not a document) — `/`, `./`, `../`,
+  // `~/` or a plain file name.
+  return /^(?:\.{0,2}\/|~\/)?[^\s:<>]+\.pdf$/i.test(trimmed) ? trimmed : null;
+}
+
+export function mcpResultPdfs(raw: unknown): Array<{ href: string; pages?: number }> {
+  const found: Array<{ href: string; pages?: number }> = [];
+  const visit = (node: unknown, depth: number): void => {
+    if (typeof node === 'string') { const href = pdfHref(node); if (href) found.push({ href }); return; }
+    if (depth > 5 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(item => visit(item, depth + 1)); return; }
+    const rec = node as Record<string, unknown>;
+    const href = [rec.uri, rec.url, rec.path].find(v => typeof v === 'string' && pdfHref(v));
+    if (typeof href === 'string') {
+      found.push({ href, ...(Number.isInteger(rec.pageCount) && (rec.pageCount as number) > 0 ? { pages: rec.pageCount as number } : {}) });
+      return;
+    }
+    Object.values(rec).forEach(item => visit(item, depth + 1));
+  };
+  visit(raw, 0);
+  return found;
+}
+
 /** RFC 4180-style reader: quoted cells, doubled quotes, newlines inside quotes, CRLF. */
 export function parseDelimited(text: string, sep: string): string[][] {
   const rows: string[][] = [];
@@ -280,6 +360,38 @@ export function mcpResultSheets(rawOutput: unknown): Array<{ name: string; sourc
   };
   visit(rawOutput, 0);
   return out;
+}
+
+/** Only the structured proposal from propose_schedule selects the card. */
+export function scheduleProposalFromOutput(raw: unknown): import('../../../../src/domains/chat-schedule').ScheduleProposal | null {
+  const visit = (value: unknown, depth: number): import('../../../../src/domains/chat-schedule').ScheduleProposal | null => {
+    if (depth > 5) return null;
+    if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
+    if (!value || typeof value !== 'object') return null;
+    if (Array.isArray(value)) { for (const item of value) { const found = visit(item, depth + 1); if (found) return found; } return null; }
+    const rec = value as Record<string, unknown>;
+    if (rec.proposal && typeof rec.proposal === 'object') {
+      const p = rec.proposal as Record<string, unknown>;
+      if (typeof p.id === 'string' && typeof p.title === 'string' && typeof p.rule === 'string' && typeof p.timezone === 'string' && typeof p.humanRule === 'string' && Array.isArray(p.nextRuns) && p.nextRuns.every(s => typeof s === 'string') && p.action && typeof p.action === 'object') return p as unknown as import('../../../../src/domains/chat-schedule').ScheduleProposal;
+    }
+    for (const item of Object.values(rec)) { const found = visit(item, depth + 1); if (found) return found; }
+    return null;
+  };
+  return visit(raw, 0);
+}
+
+export function scheduleErrorFromOutput(raw: unknown): string | null {
+  const visit = (value: unknown, depth: number): string | null => {
+    if (depth > 5) return null;
+    if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
+    if (!value || typeof value !== 'object') return null;
+    if (Array.isArray(value)) { for (const item of value) { const reason = visit(item, depth + 1); if (reason) return reason; } return null; }
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.error === 'string') return rec.error;
+    for (const item of Object.values(rec)) { const reason = visit(item, depth + 1); if (reason) return reason; }
+    return null;
+  };
+  return visit(raw, 0);
 }
 
 /** The image viewer's «Open in browser»: the desktop opens it in its built-in browser (elanous://open-in-browser),

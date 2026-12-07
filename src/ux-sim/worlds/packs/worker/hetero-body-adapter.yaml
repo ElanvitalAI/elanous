@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: HETERO-M2-BODY-ADAPTER-4
+    module: src/ux-sim/sim-world/worker/hetero-body-adapter.ts

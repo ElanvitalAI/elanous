@@ -20,6 +20,9 @@ function recurringLedger(dir: string, recurrenceCount: number): LessonLedger {
   for (let i = 2; i <= recurrenceCount; i += 1) {
     ledger.recur('same-failure', { source: `failure-${i}`, by: 'fixture' });
   }
+  for (const rung of ['structure', 'ratchet-or-lint', 'test'] as const) {
+    ledger.ruleOutPromotionCheck('same-failure', { rung, reason: 'Synthetic fallback fixture', by: 'fixture' });
+  }
   return ledger;
 }
 
@@ -51,7 +54,7 @@ describe('MEM-LESSON-TO-KNOWHOW-PROMOTION — 같은 꼴 실패 3회 → 조항 
       // 교훈 원장 행 — promoted · history 가 조항 id 를 가리킨다(팩 조항 id 결정 원장)
       const row = ledger.get('same-failure');
       expect(row.status).toBe('promoted');
-      expect(row.history.map((h) => h.event)).toEqual(['add', 'recur', 'recur', 'promote']);
+      expect(row.history.map((h) => h.event)).toEqual(['add', 'recur', 'recur', 'rule-out-check', 'rule-out-check', 'rule-out-check', 'promote']);
       expect(row.history.at(-1)).toMatchObject({ event: 'promote', detail: `knowhow:${clauseId}` });
 
       // 재스윕 — 이미 승격돼 후보가 아니므로 새 조항 0 · 중복 0

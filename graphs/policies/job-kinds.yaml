@@ -19,6 +19,19 @@ kinds:
     retry_after_min: 60
     max_attempts: 2
     host_registry: true        # dispatches via gate-remote to registered remote hosts
+    install_pwa: true          # PREGATE-INSTALL-PWA (12-07 #43693): changed-tsc widens into apps/pwa — its deps on the remote checkout
+    infra_requeue: true        # GATE-DESK-INFRA-REQUEUE: a measuring run — nothing measured (infra · dead runner) = run it again elsewhere
+  pr-facts:
+    dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
+    lane: test-run
+    slots: 1
+    timeout_min: 10
+    priority: 2.5
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 2
+    host_registry: true
+    infra_requeue: true
   e4-evidence:                 # the cell's «완료 경계 증거 명령» — `release checklist evidence run <cell> --host <h>` (gate-remote checkout · isolated test universe)
     dedupe: [cell, build]      # same cell on the same build = the same job (a new build opens a new one)
     lane: test-run             # guardian route purpose (kit/resource-facts ROUTE_PURPOSES) — heavy: never the HQ host
@@ -28,9 +41,11 @@ kinds:
     min_share: 1               # with jobs queued, at least one slot per dispatch (room allowing)
     retry_after_min: 60        # a finished rc ≠ 0 job of the same key runs again only after this window
     max_attempts: 2            # lost / timeout → the requester re-submits once
+    infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
     host_registry: true        # the evidence door dispatches only to nexus host registry hosts — the room is narrowed to them
   sim-scene:                   # one named sim scene (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) on a remote checkout of the build
     dedupe: [world, scene, pr, head]
+    install_pwa: true          # DESK-SCENE-INSTALL-PWA (12-06): desktop-world scenes import apps/pwa — without its deps every one read infra-error «Cannot find package 'react'»
     lane: test-run
     slots: 1
     timeout_min: 20
@@ -38,6 +53,7 @@ kinds:
     min_share: 1
     retry_after_min: 60
     max_attempts: 2
+    infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
   phase-dryrun:                # COS (op-phase calibration · 대표 12-01 21:4x «COS 도 v4 대상»): one plan variant through the seeded pipeline
                                # world (op-phase.yaml calibrate.dryrun · engine sim-world/fed-org · seeds 1–5) on a remote isolated checkout.
                                # Params and the receipt rows keep the op-phase@1 ledger shape (plan · structure · seeds · hours · build).
@@ -64,6 +80,17 @@ kinds:
     max_attempts: 1            # lost → the tick reads the PR state (merged = landed · else land-error · re-decided next tick)
     stagger_sec: 10            # land starts at least this far apart (one `git fetch origin main` in the shared checkout ≈ 5–10 s)
     workspace: scratch         # WORKSPACE-BY-NEED: one temp folder per run (<hands>/_jobs/<key>-XXXXXX · TMPDIR) removed at the end
+  land-finisher:               # The land tick reserves one batch and harvests its book delta on a later tick.
+    dedupe: [batch]
+    lane: land
+    room: requester            # The tick allows one outstanding batch.
+    slots: 1
+    timeout_min: 45            # Same worker ceiling as land-run, outside the train manager's 600-second tick.
+    priority: 2
+    min_share: 1
+    retry_after_min: 0
+    max_attempts: 1            # Lost work stays pending for the tick to revalidate and offer again.
+    workspace: scratch
   risk-dryrun:                 # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «위험 국면엔 현재 셋팅대로 드라이런»): COS requests once per risk phase ·
                                # the land · judge · review decision commands (graphs/policies/risk-phase.yaml dryrun.stages) run once with the
                                # settings in force inside the observe-only guard (git push · gh merge refused and counted) — receipt = the stage table.
@@ -76,12 +103,31 @@ kinds:
     min_share: 1
     retry_after_min: 60
     max_attempts: 1            # lost → the diagnosis goes ahead without it (risk-phase.yaml dryrun.wait_max_min)
+  offload-run:                 # HEAVY-OFFLOAD (대표 12-07 «부하 있는 행위를 외부로 의뢰 · 결과만 리턴» · heavy-offload.yaml · GATE-INTAKE §11):
+                               # one command at a worktree snapshot (commit ⊕ uncommitted diff as a detached commit) on a remote
+                               # checkout — rc · stdout · stderr come back. The requester (`eln offload run` · the PATH shims) runs it
+                               # in its own process after the desk pass gives it a host in the lane room (HQ never).
+    dedupe: [snapshot, cmd, cwd, nonce]   # nonce = one per invocation (a re-run of a test is a new run · never a cached rc)
+    lane: test-run             # heavy: the guardian's test lane (kit/resource-facts ROUTE_PURPOSES · HQ never)
+    slots: 1
+    timeout_min: 30            # the ceiling · a class's own timeout_min (heavy-offload.yaml) is at most this
+    priority: 2                # an interactive caller waits on it — with pregate-light, ahead of evidence and scenes
+    min_share: 1
+    retry_after_min: 0
+    max_attempts: 1            # the caller sees the rc · it re-runs by itself if it wants
 desk:
   lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
                                # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
+  infra_requeue_max: 2         # GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST · pregate-wait 15 PRs · median 135 min): a failed «infra …» / lost
+                               # «runner pid … gone» job (nothing measured) goes back to the queue by the desk, another host first
+                               # (params.avoid_hosts), this many times per job — it never counts against max_attempts. Source: 2 =
+                               # the two hosts a lane usually has besides the one that failed (minim5 · aws2 · msb1).
+                               # Only kinds with infra_requeue: true (measuring runs) — land-run / land-finisher re-decide from the PR.
+  infra_requeue_window_min: 60 # only infra outcomes that ended this recently (an old head's dead job is not revived on deploy).
+                               # Source: 60 = 4 × the pregate-light timeout_min 15.
 # VM-ROLES 12-02 (대표 «VM 은 평소 잘 안 켬 · 로컬 서버 내에서 소화»): default rooms are local (gate = minim5·msb1 · evidence/sim =
 # minih·mbp — resource-facts policy roles); a cloud VM joins a lane only as overflow through this scale contract.
 # GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6 · src/kit/gate-desk/capacity.ts) — the desk ⇄ guardian scale contract. The desk
@@ -91,14 +137,18 @@ desk:
 capacity:
   target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ queued × est × slots / target) − room − running)
     pregate-light: 10
+    pr-facts: 10
     e4-evidence: 15
     sim-scene: 20
     phase-dryrun: 20
+    offload-run: 5
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
     pregate-light: 5
+    pr-facts: 1
     e4-evidence: 5
     sim-scene: 10
     phase-dryrun: 10
+    offload-run: 3
   est_window: 20
   scale_up_after_min: 3        # need > 0 must last this long before a scale-up request
   scale_down_idle_min: 30      # no queued and no running this long → scale-down of the leases … (대표 12-02 10:2x: cloud VMs = overflow only · 30 min idle → detach and stop)

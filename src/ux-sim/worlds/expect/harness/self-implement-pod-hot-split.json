@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HOT-FILE-SPLIT-SELF-IMPLEMENT-POD-2EE7D5": {
+      "expect": "green",
+      "reason": "Synthetic overlap events produce a seven-day receipt measuring a decrease from 7.01 to 0.81 after the pod stage split.",
+      "greenSince": "2026-12-07 HOT-FILE-SPLIT-SELF-IMPLEMENT-POD-2EE7D5"
+    }
+  }
+}

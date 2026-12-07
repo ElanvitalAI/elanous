@@ -95,10 +95,16 @@ export function createOrganAggregateHandler(current?: () => { parts: readonly Or
     if (!got) {
       const env = isObj(ctx.input) ? ctx.input : {};
       const c = isObj(env.context) ? env.context : {};
-      if (!Array.isArray(c.parts) || !Array.isArray(c.units) || !isObj(c.aggregate)) {
+      const receipt = isObj(c.body_receipt) ? c.body_receipt : null;
+      const parts = receipt && receipt.ok === true && typeof receipt.part === 'string' && typeof receipt.handoff === 'string' &&
+        Array.isArray(receipt.artifacts) && receipt.artifacts.every((file) => typeof file === 'string')
+        ? [{ part: receipt.part, units: [], outcome: 'done', files: receipt.artifacts,
+          base: null, evidence: [receipt.handoff] }]
+        : c.parts;
+      if (!Array.isArray(parts) || !Array.isArray(c.units) || !isObj(c.aggregate)) {
         return { ok: true, outcome: 'needs-human', result: { reason: 'aggregate needs context.parts · context.units · context.aggregate' }, evidence: { handler: 'organ-aggregate' } };
       }
-      got = { parts: c.parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec };
+      got = { parts: parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec };
     }
     const r = aggregateParts(got.parts, got.units, got.spec);
     return { ok: true, outcome: r.outcome, result: r, evidence: { handler: 'organ-aggregate', checks: r.checks.map(c => `${c.check}:${c.ok ? 'ok' : 'fail'}`) } };

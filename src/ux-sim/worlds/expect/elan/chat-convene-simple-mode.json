@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/chat-convene-simple-mode": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Check that a direct lookup leaves the stage closed and a weekly report opens its own run card."
+    }
+  }
+}

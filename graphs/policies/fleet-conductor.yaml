@@ -19,7 +19,7 @@ board:
   # Never a literal version in this file (test/release-line-literal-guard.test.ts) — a bump moves the boards by itself.
   # Every board is read each tick; candidates merge priority first across boards (all P0 before any P1), then board order.
   lookahead: 3
-  # how many goals one tick writes = min(room, deficit): room = free hand hosts × placement.batch_goals_max − goals still waiting;
+  # how many goals one tick writes = min(room, deficit): room = sum of free hosts’ batch slots − goals still waiting;
   # deficit = throughput-targets.yaml lands_per_hour − lands in the last hour (the throughput controller's row). At or over target
   # (or unmeasured) the conductor still writes one batch's worth — never idle while there are cells.
   goals_per_tick_max: 24
@@ -135,7 +135,7 @@ mix:
 # ── place (one node · today the fleet batch path · later runFleetPool) ──────────────────────────────────────────────
 placement:
   purpose: ta-launch                        # resource-facts route purpose (role hand) — no host names here
-  batch_goals_max: 6
+  batch_goals_unmeasured: 6
   retry_max: 3                              # a batch refused (no slots) is placed again, on the next host, up to this many times
   # the llm-accounts route picks the pin (FLEET-CAPSULE-MIX: `provider` = the codex pin when the mix draws codex or nothing else fits). SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도»): on a host whose resource fact
   # says `preemptible` (the guardian's spot row — never a host name) no codex login is pinned or copied; the same route is asked for
@@ -202,6 +202,9 @@ ship:
   goal_rewrite:
     - match: '; push `git push -u origin [^`]+`; `gh pr create [^`]+`'
       replace: ' — commit only: this host has no GitHub access, so never `git push` and never run `gh`; the HQ conductor pushes your commit and opens the draft PR'
+    - { match: 'make the real change and the real push', replace: 'make the real change and commit it locally for HQ shipping' }
+    - { match: 'Before every push \(a repair capsule: before your last commit\)', replace: 'Before your last commit' }
+    - { match: 'note it and push', replace: 'note it and commit' }
     - { match: 'commit\+push what is verified', replace: 'commit what is verified (HQ ships it)' }
   cwd: '{seatState}/../seats/OP'            # the HQ checkout the branch is fetched into (a ref under fetch_ref_prefix · its work tree untouched)
   git_ssh: 'ssh -o ConnectTimeout=15 -o BatchMode=yes'
@@ -267,6 +270,7 @@ autopsy:
     - { class: graph-error, match: 'stage error is not a terminal of the graph|last reply: graph error', action: retry }
     - { class: parked, match: 'terminal parked \(failed\)', action: retry }
     - { class: salvage-push-failed, match: 'salvage push failed', action: retry }
+    - { class: hq-shipment-uncertain, match: 'HQ shipment outcome is unknown for mission', action: human }
     - { class: hq-unknown, match: '본부는 unknown gen unknown', action: retry }
     - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
     - { class: gate-failed, match: 'terminal gate-failed \(failed\)', action: human }
@@ -305,6 +309,8 @@ infra_failure:
     - '(?i)ssh: could not resolve hostname'
     - '본부는 unknown gen unknown'          # FLEET-DECOMPOSE-FLEET-FAILURES: the HQ write guard could not read the HQ generation — a host fact (12 cards «hq-unknown · retries spent»)
   host_cooldown_min: 60
+  no_hold_patterns:
+    - '^prelaunch(?:\r?\n|$)'
   requeue_max: 6
 
 # ── pregate (light · on gate hosts by route purpose) ────────────────────────────────────────────────────────────────
@@ -312,7 +318,6 @@ pregate:
   purpose: pregate
   script: '{seatState}/RES/tools/pregate.py'
   cwd: '{seatState}/../seats/OP'            # a checkout the PR head can be fetched into
-  per_host: 1                               # light pregates running at once on one gate host
   timeout_sec: 2400
   timeout_exit: 124
   requeue_exits: [2, 3]                     # window closed · in-flight duplicate → the next gate host
@@ -347,9 +352,14 @@ yield:
   no_reply_min: 40
   max_silent_missions: 2
   mission_deadline_min: 90
-  spot_mission_relay: false # Enable only with a deployed MISSION-ACP-RELAY-BRAIN capability on the worker.
+  mission_relay: true # Allow HQ relay hand missions on workers that pass the capability probe.
+  relay_missions_max: 6 # Maximum concurrent HQ relay hand missions across the fleet.
   home: dsp
   file: fleet-yield.json
+
+mission_door:
+  probe_timeout_sec: 8 # Timeout for the single SSH capability probe.
+  lease_argv: [eln, secret, lease, brain-relay, --to, "{host}", --renew] # Renew the worker's relay token before dispatch.
 
 # ── goal templates ({{…}} = cell fields · the write node fills {{brief}}) ──────────────────────────────────────────
 templates:

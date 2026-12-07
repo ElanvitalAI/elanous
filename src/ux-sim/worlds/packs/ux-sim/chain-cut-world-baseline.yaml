@@ -1,0 +1,5 @@
+schema: 1
+world: ux-sim
+scenarios:
+  - id: CHAIN-CUT-WORLD-BASELINE
+    module: src/ux-sim/sim-world/ux-sim/chain-cut-world-baseline.ts

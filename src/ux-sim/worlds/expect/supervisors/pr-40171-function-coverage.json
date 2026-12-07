@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-40171-FUNCTION-COVERAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 PR-40171-FUNCTION-COVERAGE",
+      "reason": "Remote commands reach HQ once, and the production ledger audits each rejected hand push without changing ownership."
+    }
+  }
+}

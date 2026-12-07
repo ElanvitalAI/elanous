@@ -83,6 +83,20 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     expect(r3.spawned.map(s => s.split('(')[0]).sort()).toEqual(['lease', 'macrophage', 'neuron', 'pulse']);
   });
 
+  test('live pulse stores the HQ census and resets the load window when anywhere work appears', () => {
+    const h = harness();
+    const pulse = (elapsed: number, processTable: string) => {
+      const at = T0.getTime() + elapsed;
+      runResidentPulse({
+        ...h.deps(new Date(at)),
+        hqLoadSample: () => ({ host: 'synthetic-authority', at, load1: 4, ncpu: 4, processTable }),
+      });
+      return readPulseSnapshot(h.root)?.hqLoad;
+    };
+    expect(pulse(0, 'eln hq arbiter')).toMatchObject({ ratio: 1, anywhereProcesses: 0, healthySince: T0.getTime(), done: false });
+    expect(pulse(60_000, 'eln loop view guardian')).toMatchObject({ anywhereProcesses: 1, workloads: ['loop-view'], healthySince: null, done: false });
+  });
+
   test('a spawn line left open past its TTL is reaped by the parent', () => {
     const h = harness();
     const ledger = memorySpawnLedger(h.memory);

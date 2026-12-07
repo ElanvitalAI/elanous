@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "config/CFG-DEFAULT-AUTOCOMPACT-R2-1": {
+      "expect": "green",
+      "greenSince": "0.4.7 CFG-DEFAULT-AUTOCOMPACT-R2-1",
+      "reason": "The version 1 pack and runtime defaults agree, the real writer preserves explicit preferences, and synthetic token usage exercises the live compaction decision."
+    }
+  }
+}

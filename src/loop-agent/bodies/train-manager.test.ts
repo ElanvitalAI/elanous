@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LedgerRow, PrInfo } from '../../land-graph/land-graph.js';
@@ -7,8 +7,10 @@ import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
 import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, type AgentPorts } from '../runtime.js';
+import { withPolicies } from '../policy-context.js';
 import type { LandPolicy } from '../../land-graph/lane-order.js';
 import { createBody, type TrainManagerDeps } from './train-manager.js';
+import { liveTrainStall, requestTrainRestart, trainStallPaths } from '../../kit/train-stall/live.js';
 
 // The body delegates to the land-steward train manager (decision 11-27): lanes come from land-steward `lanes()`, the order
 // from `trainOrder`, the pins from its policy pack. The card's one action proposes a pin to TC by mail — it writes nothing.
@@ -77,6 +79,34 @@ describe('train-manager DETECT-TO-ACTION: a pin already proposed for this order 
     expect(t2.deferred).toBeUndefined();
     expect(t2.refused).toEqual([]);
     expect(w.mails.length).toBe(1);
+  });
+});
+
+describe('HOMEOSTASIS-MEASURE-TO-ACTION-1: a 20-minute stall is checked, then restarted with no mail', () => {
+  test('real tick over the live edges (temp files only): queue-lock → serve-event → restart facts in order · one request row · no mail', async () => {
+    const w = world();
+    const root = mkdtempSync(join(tmpdir(), 'tm-stall-'));
+    mkdirSync(join(root, 'land-graph', 'train'), { recursive: true });
+    const paths = trainStallPaths(root, {} as NodeJS.ProcessEnv);
+    writeFileSync(paths.ledger, JSON.stringify({ at: new Date(T0.getTime() - 20 * 60_000).toISOString(), pr: 1, head: 'a', mode: 'live', event: 'landing' }) + '\n');
+    writeFileSync(paths.queue, '40501|a\n40502|b\n');
+    writeFileSync(paths.trainLedger, JSON.stringify({ at: new Date(T0.getTime() - 21 * 60_000).toISOString(), event: 'train.serve-done' }) + '\n');
+    // only the outer boundary is swapped: the live readers/door, pointed at the temp state root (no process is touched)
+    w.deps.trainStall = () => liveTrainStall(root, paths);
+    w.deps.restartTrain = () => requestTrainRestart(root, T0, paths);
+    const h = harness(w);
+    // first: the body's own observe under the card policies (stall_min from agent.yaml) — the three facts in order
+    const obs = await withPolicies(h.card.policies, async () => h.body.observe({ now: T0, card: h.card } as Parameters<typeof h.body.observe>[0]));
+    const facts = obs.facts ?? [];
+    const order = ['queue-lock ', 'serve-event ', 'restart '].map(p => facts.findIndex(f => f.startsWith(p)));
+    expect(order.every(i => i >= 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    const reqRows = (): number => readFileSync(paths.trainLedger, 'utf8').trim().split('\n').filter(l => l.includes('"train.stall-restart-request"')).length;
+    expect(reqRows()).toBe(1);
+    // then a full tick: its own request row is the newest serve event (inside the window) → held · no second request · no mail
+    await tickAgent(h.card, h.body, h.ports, T0);
+    expect(reqRows()).toBe(1);
+    expect(w.mails.every(m => !m.body.includes('restart'))).toBe(true);
   });
 });
 

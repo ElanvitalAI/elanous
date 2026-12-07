@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: HOT-FILE-SPLIT-USER-CONFIG-84EDB7
+    module: src/ux-sim/sim-world/release/user-config-hot-split.ts

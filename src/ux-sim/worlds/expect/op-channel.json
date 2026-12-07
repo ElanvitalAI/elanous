@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "op-channel/OP-BRAIN-ACP-CLAUDE": {
+      "expect": "green",
+      "greenSince": "OP-BRAIN-ACP-CLAUDE",
+      "reason": "Synthetic account and approval preflight, warm fixture ACP pool, finished OP response with prior context, and Terra rollback in one session"
+    },
     "op-channel/OP-FIRST-PRINCIPLE": {
       "expect": "green",
       "greenSince": "this change (verification pending)",
@@ -25,6 +30,11 @@
       "expect": "green",
       "greenSince": "2026-11-27 SEAT-MODEL-SURVIVES-MIGRATION (this PR)",
       "reason": "seat /model choice restored after a migration (5 seeds × seats OP·TC·UX·OPT) · an existing session choice kept · corrupt file restores nothing · unwritable store keeps the session choice"
+    },
+    "op-channel/OP-SEAT-MODEL-MIGRATION-E4": {
+      "expect": "green",
+      "greenSince": "SEAT-MODEL-SURVIVES-MIGRATION-E4",
+      "reason": "A synthetic model command persists the tier and a replacement OP session restores the literal expected choice."
     },
     "op-channel/OP-SEAT-MODEL-DESIRED": {
       "expect": "green",

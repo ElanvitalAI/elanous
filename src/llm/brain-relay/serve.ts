@@ -9,6 +9,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
+import { makeMissionShipper } from './mission-shipping.js';
 import { RelayAdmission } from './admission.js';
 import { liveRelayPolicy, liveRelayRef, type RelayPolicy } from './policy.js';
 import { makeBrainRelayHandler, tailnetAddress, type RelayAuditRow } from './server.js';
@@ -89,6 +90,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     provider: (ref, routeProvider) => relayProvider(ref, routeProvider),
     endSession: (sid, reason) => endAcpParkedForSession(sid, reason),
     record: (row) => appendRelayAudit(row),
+    shipMission: makeMissionShipper(),
   });
   const port = o.port ?? policy().listenPort;
   // Bind to this host's tailnet interface address only (never 0.0.0.0): a packet that reaches the socket came over the tailnet,

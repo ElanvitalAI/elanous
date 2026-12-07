@@ -10,7 +10,8 @@
 // 세 얼굴: 관측 = `catalogSummary()` (one line per model) · 판단 근거 = catalog.yaml · 수복과 인계 = an invalid catalog throws
 //          CatalogError naming the file and the key at first read (never a silent default) · old names stay as deprecated aliases.
 import { readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 
 export const CATALOG_STATUSES = ['active', 'reserve', 'retired'] as const;
@@ -71,7 +72,7 @@ export class CatalogError extends Error {
   }
 }
 
-const REPO = resolve(import.meta.dir, '../../..');
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'); // Node-safe (the desktop bundle loads this under Electron)
 /** The catalog file. Env LLM_CATALOG_FILE overrides it (tests and sims point it at a scratch copy). */
 export const llmCatalogFile = (): string => process.env.LLM_CATALOG_FILE?.trim() || join(REPO, 'graphs', 'policies', 'llm', 'catalog.yaml');
 

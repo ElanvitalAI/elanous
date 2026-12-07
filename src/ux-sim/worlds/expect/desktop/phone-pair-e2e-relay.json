@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/phone-pair-e2e-relay": {
+      "expect": "green",
+      "reason": "The Paseo protected channel exchanges authenticated messages through a synthetic relay and rejects a desktop key that differs from the scanned key.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

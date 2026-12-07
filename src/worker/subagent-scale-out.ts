@@ -92,7 +92,8 @@ export function loadSubagentScaleOutPolicy(): SubagentScaleOutPolicy {
 // ---------- local ceiling ----------
 
 export interface ScaleOutHost {
-  readonly totalRamMb: number;
+  /** Total RAM in MiB; null when only available RAM is known (then the OS reserve comes off the available RAM — as batchSlots). */
+  readonly totalRamMb: number | null;
   /** RAM the OS says is available now (MiB). */
   readonly freeRamMb: number;
   readonly cpus: number;
@@ -111,7 +112,7 @@ export interface LocalCeiling {
  *  host's RAM and CPU (graphs/policies/fleet-pool.yaml). No count: never below 1 (liveness), no upper cap. */
 export function localSubagentCeiling(host: ScaleOutHost, pool: FleetPoolPolicy = loadFleetPoolPolicy()): LocalCeiling {
   const body = pool.bodies['in-process'];
-  const usable = Math.max(0, Math.min(host.totalRamMb - pool.osReserveMb, host.freeRamMb));
+  const usable = Math.max(0, host.totalRamMb === null ? host.freeRamMb - pool.osReserveMb : Math.min(host.totalRamMb - pool.osReserveMb, host.freeRamMb));
   const ramSlots = Math.floor(usable / body.rssMb);
   const cpuSlots = Math.floor(Math.max(0, host.cpus - Math.max(0, host.load1 ?? 0)) / body.cpu + 1e-9);
   let limitedBy: LocalCeiling['limitedBy'] = ramSlots <= cpuSlots ? 'ram' : 'cpu';
@@ -149,6 +150,8 @@ export interface SubagentEnvelope {
   readonly avoidHosts?: readonly string[];
   /** A command child instead of an agent child (map-reduce shards that run a program, e.g. a small tsc) — argv run as is. */
   readonly argv?: readonly string[];
+  /** A fleet capsule receives cancellation over the SSH stdin channel. */
+  readonly fleetCapsule?: boolean;
   /** The parent's universe (REMOTE-CHILD-TEST-UNIVERSE · src/worker/remote-universe.ts) — a test/sim parent's remote child runs
    *  the parent's tree in an isolated state root on the worker · absent = the live port stamps this process's universe. */
   readonly universe?: import('./remote-universe.js').UniverseStamp;

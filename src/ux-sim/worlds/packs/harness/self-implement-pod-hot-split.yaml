@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: HOT-FILE-SPLIT-SELF-IMPLEMENT-POD-2EE7D5
+    module: src/ux-sim/sim-world/harness/self-implement-pod-hot-split.ts

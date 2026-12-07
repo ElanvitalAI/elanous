@@ -848,7 +848,14 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
     for (const branch of new Set(Object.values(edge.branches).flat())) {
       if (fanOutDestinations.has(branch) && fanOutDestinations.get(branch) !== edge.from) errors.push({ path: `${label}/edges/${edge.from}/branches`, message: `branch '${branch}' 는 하나의 fan-out source 에서만 실행할 수 있다` });
       fanOutDestinations.set(branch, edge.from);
-      if (edges.some(candidate => candidate.from === branch)) errors.push({ path: `${label}/edges/${edge.from}/branches`, message: `branch '${branch}' 는 단일 노드만 지원하며 후속 간선은 허용되지 않는다` });
+      const branchNode = nodes.find(node => node.nodeId === branch);
+      const branchEdges = edges.filter(candidate => candidate.from === branch);
+      const unitExit = branchEdges[0];
+      const terminalUnitBranch = branchNode?.kind === 'subgraph' && branchNode.call !== undefined
+        && branchEdges.length === 1 && unitExit?.on === 'outcome' && unitExit.map
+        && !unitExit.branches && !unitExit.fallback && !unitExit.when
+        && Object.values(unitExit.map).every(destination => terminalNodes.includes(destination));
+      if (branchEdges.length && !terminalUnitBranch) errors.push({ path: `${label}/edges/${edge.from}/branches`, message: `branch '${branch}' 는 단일 노드만 지원하며 후속 간선은 허용되지 않는다` });
     }
     const joinEdge = edges.find((candidate) => candidate.from === edge.join && candidate.on === 'outcome');
     if (!joinEdge?.map || !Object.hasOwn(joinEdge.map, 'ok') || !Object.hasOwn(joinEdge.map, 'fail'))

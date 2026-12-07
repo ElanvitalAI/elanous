@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { CEO_QUESTION_ENDINGS, classifyCeoIntent } from './ceo-intent.js';
+import { CEO_QUESTION_ENDINGS, classifyCeoIntent, classifyCeoIntentJudged } from './ceo-intent.js';
+import { readJevSites } from '../kit/jev-decide/sites.js';
 
 const examples = [
   ['오늘 행사 준비 어디까지야?', 'question'],
@@ -36,4 +37,25 @@ test('question-ending table has a one-to-one example for every row', () => {
   for (const [index, ending] of CEO_QUESTION_ENDINGS.entries()) {
     expect(ending.test(questionExamples[index]![0])).toBe(true);
   }
+});
+
+test('an ending decides without calling Jev', async () => {
+  let calls = 0;
+  expect(await classifyCeoIntentJudged('착지 상황', { transport: async () => { calls++; throw Error('unexpected Jev call'); } }))
+    .toEqual({ intent: 'question', judgedBy: 'rule' });
+  expect(calls).toBe(0);
+});
+
+test('grey-band question uses Jev only at the site threshold, with fallback on uncertainty and timeout', async () => {
+  const response = (p: number) => ({ model: 'fake', answers: { wantsAnswer: { type: 'noul' as const, noul: p } } });
+  expect(await classifyCeoIntentJudged('이거 왜 멈췄지', { transport: async () => response(0.92) }))
+    .toEqual({ intent: 'question', judgedBy: 'jev' });
+  expect(await classifyCeoIntentJudged('이거 왜 멈췄지', { transport: async () => response(0.4) }))
+    .toEqual({ intent: 'task', judgedBy: 'fallback' });
+  const table = readJevSites();
+  const site = table.sites['seat-dispatch.ceo-intent']!;
+  expect(await classifyCeoIntentJudged('이거 왜 멈췄지', {
+    table: { ...table, sites: { ...table.sites, [site.id]: { ...site, timeoutMs: 1 } } },
+    transport: async () => new Promise<never>(() => {}),
+  })).toEqual({ intent: 'task', judgedBy: 'fallback' });
 });

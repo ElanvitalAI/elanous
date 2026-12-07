@@ -1,4 +1,9 @@
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createMemberStore } from '../nexus/members/member-store.js';
 import { debug } from '../debug/log.js';
 import type { ResearchEvidenceEnvelope } from '../auto-research/question-ladder-contract.js';
 import {
@@ -7,6 +12,7 @@ import {
   renderResearchEntityStatusTableMarkdown,
   type ResearchEntityStatusClaim,
   type ResearchSupplyChainClaim,
+  type ResearchOrganizationAccess,
 } from './entity-status-table.js';
 
 function evidence(input: Partial<ResearchEvidenceEnvelope> = {}): ResearchEvidenceEnvelope {
@@ -287,4 +293,51 @@ test('keeps the exact supporting excerpt and escapes an invalid locator pipe onc
   expect(markdown).toContain('not-a\\|url');
   expect(markdown).toContain(`발췌 “${escapedQuote}”`);
   expect(row?.match(/(?<!\\)\|/g)).toHaveLength(7);
+});
+
+test('looks up organizations and sees status updates through the migrated member ledger', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'research-org-ledger-'));
+  const path = join(dir, 'members.sqlite');
+  try {
+    using legacy = new Database(path);
+    legacy.exec(`
+      CREATE TABLE research_entities (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+      INSERT INTO research_entities VALUES ('fixture-org', 'sampling');
+    `);
+    const members = createMemberStore({ path });
+    try {
+      const organizations: ResearchOrganizationAccess = members;
+      const org = members.createOrg({ slug: 'fixture-org', displayName: 'Fixture Organization', createdBy: 'fixture' });
+      const claim = statusClaim('Source company name', 'Component', 'sampling', '2026-10-31', 'https://example.test/source');
+      const build = () => buildResearchEntityStatusTable({
+        title: 'Organization status',
+        organizations,
+        statusClaims: [
+          { ...claim, organizationIdOrSlug: ' FIXTURE-ORG ' },
+          { ...claim, id: 'by-id', organizationIdOrSlug: org.id },
+          { ...claim, id: 'missing', organizationIdOrSlug: 'missing-org' },
+          { ...claim, id: 'unlinked' },
+        ],
+        supplyChainClaims: [],
+      });
+      const expected = { id: org.id, slug: org.slug, displayName: org.displayName, status: 'active' as const };
+      expect(build().rows.map(row => row.organization)).toEqual([expected, expected, null, undefined]);
+      expect(organizations.updateOrgStatus('missing-org', 'suspended')).toBeNull();
+      expect(organizations.updateOrgStatus(org.id, 'suspended')?.status).toBe('suspended');
+      expect(members.getOrg(org.slug)?.status).toBe('suspended');
+      expect(build().rows[0]).toMatchObject({
+        entity: claim.entity,
+        milestone: 'sampling',
+        disposition: 'supported',
+        organization: { ...expected, status: 'suspended' },
+      });
+      expect(legacy.query('SELECT * FROM research_entities').all()).toEqual([
+        { id: 'fixture-org', status: 'sampling' },
+      ]);
+    } finally {
+      members.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

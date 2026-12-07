@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { AcpAgent, type AcpAgentOpts, type AcpPermissionApprovalRequest } from '../../acp/client.js';
 import { v1InitializeResult } from '../../acp/acp-v2-shapes.js';
+import { processTreeRssBytes } from '../../platform/process-tree-probe.js';
 import { debug } from '../../debug/log.js';
 import type { AcpLlmBackendProfile } from './backends.js';
 import type { AcpMcpServerEntry, BridgeRoute } from './mcp-bridge.js';
@@ -26,7 +27,7 @@ export interface AcpPoolPolicy {
   maxWorkers: number;
   /** Stop a worker idle this long (ms). */
   idleMs: number;
-  /** Recycle a worker whose process RSS exceeds this (MB) when released. */
+  /** Recycle a worker whose process-tree RSS exceeds this (MB) when released. */
   memoryCapMb: number;
   /** Recycle a worker after this many calls. */
   maxCallsPerWorker: number;
@@ -130,8 +131,10 @@ export interface Conversation {
 export interface PoolDeps {
   policy?: AcpPoolPolicy;
   createAgent?: (opts: AcpAgentOpts) => PoolAgent;
-  /** Process RSS in MB (null = unknown). Default: `ps -o rss=`. */
+  /** Override process-tree RSS in MiB (null = unknown). */
   readRssMb?: (pid: number) => Promise<number | null>;
+  /** One process-table snapshot with PID, parent PID and RSS in KiB; null when unavailable. */
+  readRssSnapshot?: () => Promise<string | null>;
   now?: () => number;
   /** Session cwd — an empty private directory so no project instructions load. */
   cwd?: string;
@@ -163,11 +166,10 @@ function installExitReap(): void {
   });
 }
 
-function psRssMb(pid: number): Promise<number | null> {
+function psRssSnapshot(): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile('ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 2_000 }, (error, stdout) => {
-      const kb = Number(String(stdout ?? '').trim());
-      resolve(error || !Number.isFinite(kb) || kb <= 0 ? null : Math.round(kb / 1024));
+    execFile('ps', ['-axo', 'pid=,ppid=,rss='], { timeout: 2_000 }, (error, stdout) => {
+      resolve(error ? null : stdout);
     });
   });
 }
@@ -406,18 +408,35 @@ export class AcpLlmPool {
     }
     if (!outcome.healthy || !worker.agent.alive) { this.drop(worker, outcome.healthy ? 'dead' : 'failed-call'); this.wakeOne(); return; }
     if (worker.calls >= this.policy.maxCallsPerWorker) { this.drop(worker, 'call-budget'); this.wakeOne(); return; }
-    worker.busy = false;
-    if (outcome.nextMeta && outcome.nextKey && !this.waiters.length) this.prewarm(worker, outcome.nextMeta, outcome.nextKey);
-    worker.idleTimer = setTimeout(() => { if (!worker.busy) this.drop(worker, 'idle'); }, this.policy.idleMs);
-    (worker.idleTimer as { unref?: () => void }).unref?.();
+    // Keep the slot reserved until the probe settles so a queued call cannot reuse an oversized worker.
+    void this.checkReleasedWorker(worker, outcome);
+  }
+
+  private async checkReleasedWorker(worker: Worker, outcome: ReleaseOutcome): Promise<void> {
     const pid = worker.agent.pid;
+    let mb: number | null = null;
     if (pid !== null) {
-      void (this.deps.readRssMb ?? psRssMb)(pid).then((mb) => {
-        if (mb !== null && mb > this.policy.memoryCapMb && !worker.busy) {
-          debug.log('llm.acp', 'memory-cap', { backend: this.profile.id, worker: worker.n, rssMb: mb, capMb: this.policy.memoryCapMb }, { level: 'warn' });
-          this.drop(worker, 'memory-cap');
+      try {
+        if (this.deps.readRssMb) {
+          mb = await this.deps.readRssMb(pid);
+        } else {
+          const snapshot = await (this.deps.readRssSnapshot ?? psRssSnapshot)();
+          const bytes = snapshot === null ? null : processTreeRssBytes(pid, snapshot);
+          mb = bytes === null ? null : bytes / (1024 ** 2);
         }
-      }).catch(() => { /* RSS unknown — keep the worker */ });
+      } catch { /* RSS unknown — keep a healthy worker */ }
+    }
+    if (!this.workers.includes(worker)) return;
+    if (!worker.agent.alive) {
+      this.drop(worker, 'dead');
+    } else if (mb !== null && mb > this.policy.memoryCapMb) {
+      debug.log('llm.acp', 'memory-cap', { backend: this.profile.id, worker: worker.n, rssMb: mb, capMb: this.policy.memoryCapMb }, { level: 'warn' });
+      this.drop(worker, 'memory-cap');
+    } else {
+      worker.busy = false;
+      if (outcome.nextMeta && outcome.nextKey && !this.waiters.length) this.prewarm(worker, outcome.nextMeta, outcome.nextKey);
+      worker.idleTimer = setTimeout(() => { if (!worker.busy) this.drop(worker, 'idle'); }, this.policy.idleMs);
+      (worker.idleTimer as { unref?: () => void }).unref?.();
     }
     this.wakeOne();
   }

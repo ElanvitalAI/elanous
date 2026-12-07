@@ -1,0 +1,5 @@
+# The host ID comes from docs/ops/machines.yaml. Supply the three observed
+# Hyper-V VM IDs separately using the site inventory YAML (vmIds: [...]).
+hostId: elanainuc
+closesAt: "2026-12-12T23:59:59.999+09:00"
+version: "0.4.7"

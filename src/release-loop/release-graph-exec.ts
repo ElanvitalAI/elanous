@@ -42,6 +42,8 @@ export type StepStatus = 'pending' | 'would-run' | 'running' | 'done' | 'failed'
 export interface Check {
   id: string;
   predicate: Predicate;
+  /** Whether an unmet predicate can stop the normal profile. Explicit NO-GO always stops. */
+  onMiss: 'advisory' | 'strict';
   /** What the manual quick-pass did when this did not hold (the waiver line in the ledger). */
   waive: string;
 }
@@ -56,6 +58,8 @@ export interface StepDef {
   /** Phase clock: minutes after the step became runnable by which it should be done (late → advisory card). */
   maxWaitMin: number;
   host: GoldenHost;
+  /** Configured pregate host replaced by this step’s admitted host. */
+  pregateFallbackFrom?: string;
   /** Non-zero exit stops the run (build/publish mechanics). Soft steps record a warning and continue. */
   hard: boolean;
   /** Cleanup that runs even after a stop (traffic-restore). */
@@ -106,6 +110,8 @@ export interface StepState {
 }
 
 export interface RunState {
+  /** A live fallback card has been posted for this run. */
+  pregateFallbackCarded?: boolean;
   rolloverAtCutDone?: boolean;
   /** Deterministic cut event id recorded when cut rollover ran (prevents duplicate rollover on re-injection). */
   cutRolloverEventId?: string;
@@ -170,7 +176,7 @@ export function releaseCutVersionBumpCommand(version: string, files: readonly st
  */
 export interface PlanOptions {
   cli?: string; seatState?: string; uid?: number; publicRepo?: string; cadence?: ReleaseCadencePolicy;
-  /** Optional preferred host; it must be in the world fact hosts.pregate. */
+  /** Optional preferred host; falls back to the first admitted host if unavailable. */
   pregateHost?: string;
   /** Inject the world fact for isolated plans/tests; live plans resolve it through resource facts. */
   pregateHosts?: readonly string[];
@@ -208,9 +214,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
   const pregateHosts = opts.pregateHosts ?? hostsFor('pregate');
-  const pregateHost = opts.pregateHost ?? pregateHosts[0];
+  const preferredPregateHost = opts.pregateHost;
+  const pregateHost = preferredPregateHost && pregateHosts.includes(preferredPregateHost)
+    ? preferredPregateHost : pregateHosts[0];
   if (!pregateHost) throw new Error('release graph pregate: hosts.pregate has no available hosts');
-  if (!pregateHosts.includes(pregateHost)) throw new Error(`release graph pregate: host ${pregateHost} is absent from world fact hosts.pregate (unavailable or not admitted)`);
   const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
   const railHosts = opts.railHosts ?? RELEASE_TAIL_DEFAULTS.railHosts;
   // docs: deploy-pages refuses a HEAD that is not on origin/main (the cut commit never is) — build from origin/main itself.
@@ -234,12 +241,13 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       clock: clock.hardRehearsalAt ? at('hard-rehearsal') : at('publish', -cadence.hardRehearsal.beforePublishMin),
       maxWaitMin: cadence.hardRehearsal.maxWaitMin, host: 'msb1', expectMin: cadence.hardRehearsal.expectMin, cmd: `${opts.cli ?? 'elanous'} release rehearsal tick --apply --json` }),
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
-      checks: [{ id: 'rehearsal-receipt', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
+      checks: [{ id: 'rehearsal-receipt', onMiss: 'advisory', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
       cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost, expectMin: 20,
+      ...(preferredPregateHost && preferredPregateHost !== pregateHost ? { pregateFallbackFrom: preferredPregateHost } : {}),
       cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
@@ -248,7 +256,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'rehearsal', phase: 'L-4', label: 'rehearsal: the same dry-run (publish · npm dry-run) — partial is a warning', needs: ['prepare'], host: 'mshq', expectMin: 1,
       cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'go', phase: 'L-3', label: 'OP GO bound to cut — only an explicit NO-GO stops; missing proof is a card', needs: ['prepare', 'roster'], clock: at('publish', -cadence.primary.goBeforePublishMin), expectMin: 0, cmd: null,
-      checks: [{ id: 'op-go', predicate: { kind: 'poll-go', ledger: pollLedger, poll: `${v}:L-3`, voters: ['OP'], sha: { path: join(home, 'cut.json'), field: 'sha' } },
+      checks: [{ id: 'op-go', onMiss: 'strict', predicate: { kind: 'poll-go', ledger: pollLedger, poll: `${v}:L-3`, voters: ['OP'], sha: { path: join(home, 'cut.json'), field: 'sha' } },
         waive: 'approval none / human proof unverified → card; the per-version live config is the OP delegation (0.3.35 06:02)' }] }),
     s({ id: 'notes-public', phase: 'L-4', label: 'public notes (no PR refs)', needs: ['notes'], expectMin: 0.5,
       cmd: `sed -E 's/ \\(#[0-9]+\\)//g' ${N} > ${NP}` }),
@@ -523,18 +531,21 @@ export function hasWouldRunSteps(state: RunState): boolean {
   return Object.values(state.steps).some(st => st.status === 'would-run');
 }
 
-function hasRunnablePending(state: RunState, nowMs: number, opts?: PlanOptions): boolean {
-  const steps = stepsFor(state, opts);
-  return steps.some((step) => {
+/** Earliest observed eligibility of an external step that can take a slot now. */
+export function releaseRunnableSince(state: RunState, nowMs: number, opts?: PlanOptions): number | null {
+  const created = Date.parse(state.createdAt);
+  let since = Infinity;
+  for (const step of stepsFor(state, opts)) {
     const st = state.steps[step.id];
-    if (!st || (st.status !== 'pending' && st.status !== 'would-run') || step.inProcess) return false;
-    if (!step.needs.every((n) => {
-      const ns = state.steps[n];
-      return !!ns && (ns.status === 'done' || ns.status === 'skipped');
-    })) return false;
+    if (!st || (st.status !== 'pending' && st.status !== 'would-run') || step.inProcess) continue;
+    const needs = step.needs.map(n => state.steps[n]);
+    if (!needs.every(ns => ns && (ns.status === 'done' || ns.status === 'skipped'))) continue;
     const earliest = earliestStart(step, state.clock);
-    return earliest === null || nowMs >= earliest;
-  });
+    if (earliest !== null && nowMs < earliest) continue;
+    const times = [created, earliest ?? created, ...needs.map(ns => Date.parse(ns?.endedAt ?? ''))].filter(Number.isFinite);
+    since = Math.min(since, times.length ? Math.max(...times) : nowMs);
+  }
+  return Number.isFinite(since) ? since : null;
 }
 
 /**
@@ -556,7 +567,7 @@ export function partitionReleaseRuns(
     if ((state.done && !hasWouldRunSteps(state)) || state.hardStop) { alwaysTick.push(version); continue; }
     const active = Object.values(state.steps).some((st) => st.status === 'running') || state.steps.cut?.status === 'done';
     if (active) { inFlight.push({ version, createdAt: state.createdAt }); continue; }
-    if (hasRunnablePending(state, nowMs, opts)) pending.push({ version, createdAt: state.createdAt });
+    if (releaseRunnableSince(state, nowMs, opts) !== null) pending.push({ version, createdAt: state.createdAt });
     else alwaysTick.push(version);
   }
   const byAge = (a: { version: string; createdAt: string }, b: { version: string; createdAt: string }) =>
@@ -673,6 +684,9 @@ function clearStopIfSurgered(stateRoot: string, state: RunState, ids: string[], 
   ledger(stateRoot, state.version, { kind: 'stop-cleared', step: hs.step, by, ref, was: hs.reason }, now);
 }
 
+/** Steps a resume re-runs instead of marking done, and a skip needs a PR for: the main dev bump (idempotent · RELEASE-DEV-BUMP-AFTER-TAG). */
+export const REENTRANT_STEPS: ReadonlySet<string> = new Set(['dev-bump']);
+
 /** Skip a step with a reason (surgery): it counts as satisfied for its dependents and never runs. */
 export function skipStep(stateRoot: string, version: string, target: string, by: string, reason: string, now: Date, opts?: PlanOptions): RunState {
   const state = loadRun(stateRoot, version);
@@ -682,6 +696,8 @@ export function skipStep(stateRoot: string, version: string, target: string, by:
   for (const id of ids) {
     const st = state.steps[id] ?? { status: 'pending' as const };
     if (st.status === 'running') throw new Error(`release graph skip: ${id} is running — wait or mark it`);
+    // RELEASE-DEV-BUMP-AFTER-TAG (0.4.7 was skipped by hand with no PR): skipping the dev bump must name the PR that carries it.
+    if (REENTRANT_STEPS.has(id) && !/#\d+/.test(reason)) throw new Error(`release graph skip: ${id} needs the PR that carries the bump in --reason (#N) — or resume it (the step is idempotent)`);
     state.steps[id] = { ...st, status: 'skipped', by, ref: `skip: ${reason}`, endedAt: now.toISOString(), warnings: [...(st.warnings ?? []), `skipped by ${by}: ${reason}`] };
     ledger(stateRoot, version, { kind: 'skipped', step: id, by, reason }, now);
   }
@@ -700,16 +716,20 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
   let grew = true;
   while (grew) { grew = false; for (const s of steps) if (!descendants.has(s.id) && s.needs.some(n => descendants.has(n))) { descendants.add(s.id); grew = true; } }
   const kept: string[] = [];
+  const reran: string[] = [];
   for (const s of steps) {
     const st = state.steps[s.id] ?? { status: 'pending' as const };
     if (descendants.has(s.id)) state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) };
+    // RELEASE-DEV-BUMP-AFTER-TAG: a resume never marks the dev bump done without its PR (0.4.5 lost its bump this way) — it is
+    // idempotent (main already on the target = no PR), so a not-yet-done dev-bump re-runs instead.
+    else if (st.status !== 'done' && st.status !== 'skipped' && REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { status: 'pending' }; reran.push(s.id); }
     else if (st.status !== 'done' && st.status !== 'skipped') { state.steps[s.id] = { ...st, status: 'done', by: `${by}(resume)`, ref: `resume ${target}`, endedAt: now.toISOString() }; kept.push(s.id); }
   }
   state.hardStop = null; state.done = false;
   rmSync(security4Path(stateRoot, version), { force: true });
   state.lastProgressAt = now.toISOString();
   saveRun(stateRoot, state);
-  ledger(stateRoot, version, { kind: 'resumed', target, by, markedDone: kept, reopened: [...descendants] }, now);
+  ledger(stateRoot, version, { kind: 'resumed', target, by, markedDone: kept, reopened: [...descendants, ...reran] }, now);
   return state;
 }
 
@@ -794,7 +814,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   };
   const card = (step: string, key: string, body: string) => {
     if (mode !== 'live') { log({ kind: 'would-card', step, key, body }); return; }
-    try { log({ kind: 'card', step, key, id: deps.post('OP', 'request', body), body }); } catch (e) { log({ kind: 'card-failed', step, key, error: String(e) }); }
+    try {
+      log({ kind: 'card', step, key, id: deps.post('OP', 'request', body), body });
+      return true;
+    } catch (e) { log({ kind: 'card-failed', step, key, error: String(e) }); }
   };
   const stop = (step: string, by: string, reason: string, noncritical = false) => {
     if (state.hardStop) return;
@@ -856,6 +879,15 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       state.done = false;
       progress();
       log({ kind: 'shadow-requeued', step: step.id, wouldRunAt: st.wouldRunAt ?? null });
+    }
+    const pregate = byId.get('pregate');
+    if (!state.done && !state.pregateFallbackCarded && pregate?.pregateFallbackFrom) {
+      const requested = pregate.pregateFallbackFrom;
+      const key = 'pregate-host-fallback';
+      log({ kind: key, step: pregate.id, requested, host: pregate.host });
+      if (card(pregate.id, key, `[release graph · ${version}] Configured pregate host ${requested} is unavailable. Using ${pregate.host} for pregate.`)) {
+        state.pregateFallbackCarded = true;
+      }
     }
   }
 
@@ -989,24 +1021,32 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           continue;
         }
       }
-      const warnings: string[] = [];
+      const misses: { check: Check; detail: string }[] = [];
       for (const check of state.hardStop ? [] : step.checks) {
         try {
           const r = await evaluatePredicate(check.predicate, deps.probes, { expand: x => x, sinceIso: state.createdAt });
           if (r.blocked) { stop(step.id, 'poll', `explicit NO-GO: ${r.blocked}`); break; }
-          if (!r.met) warnings.push(`${check.id}: ${r.evidence} → waived: ${check.waive}`);
-        } catch (e) { warnings.push(`${check.id}: could not measure (${String(e)}) → waived: ${check.waive}`); }
+          if (!r.met) misses.push({ check, detail: r.evidence });
+        } catch (e) { misses.push({ check, detail: `could not measure (${String(e)})` }); }
       }
       // RELEASE-PRESIGNED-AUTO — no OP GO vote, but a CEO pre-signature whose signed conditions hold on this cut: that is the GO.
-      const goMiss = warnings.findIndex(w => w.startsWith('op-go:'));
+      const goMiss = misses.findIndex(({ check }) => check.id === 'op-go');
+      let preauthFailure: string | undefined;
       if (!state.hardStop && goMiss >= 0 && deps.preAuthGo) {
         let pa: Awaited<ReturnType<NonNullable<ExecDeps['preAuthGo']>>>;
         try { pa = await deps.preAuthGo(version, state.profile ?? 'quick-surgery', { record: mode === 'live' }); }
         catch (e) { pa = { ok: false, reason: `preauth gate failed: ${String(e).slice(0, 200)}` }; }
-        if (pa.ok) { warnings.splice(goMiss, 1); log({ kind: 'preauth-go', step: step.id, id: pa.id, preauthMode: pa.mode, line: pa.line }); }
-        else if (pa.reason) warnings.push(`preauth: ${pa.reason}`);
+        if (pa.ok) { misses.splice(goMiss, 1); log({ kind: 'preauth-go', step: step.id, id: pa.id, preauthMode: pa.mode, line: pa.line }); }
+        else if (pa.reason) preauthFailure = `preauth: ${pa.reason}`;
       }
-      if (!state.hardStop && strict && warnings.length) { stop(step.id, 'guard', `refused: ${warnings.join(' | ')}`, true); continue; }
+      if (!state.hardStop && strict) {
+        const refusals = misses.filter(({ check }) => check.onMiss === 'strict')
+          .map(({ check, detail }) => `${check.id}: ${detail}`);
+        if (preauthFailure) refusals.push(preauthFailure);
+        if (refusals.length) { stop(step.id, 'guard', `refused: ${refusals.join(' | ')}`, true); continue; }
+      }
+      const warnings = misses.map(({ check, detail }) => `${check.id}: ${detail} → waived: ${check.waive}`);
+      if (preauthFailure) warnings.push(preauthFailure);
       if (state.hardStop && !step.always) { continue; }
       if (step.id === 'cut' && state.kind !== 'rehearsal') {
         // DECISION-FENCE-AT-CUT: memory barrier before cut — every required seat must confirm decision epoch N.
@@ -1080,8 +1120,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
   }
   const anyRunning = steps.some(s => state.steps[s.id]!.status === 'running');
+  // A failed dev-bump still needs repair after traffic cleanup; keep the release open.
   const finished = state.hardStop
-    ? !state.hardStop.noncritical && !anyRunning && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
+    ? state.hardStop.step !== 'dev-bump' && !state.hardStop.noncritical && !anyRunning
+      && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
     : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
   if (finished && !state.done) {
     state.done = true; log({ kind: 'finished', hardStop: state.hardStop?.reason ?? null });

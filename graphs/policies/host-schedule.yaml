@@ -36,7 +36,7 @@ candidate_graph:
     - { node_id: run, kind: agent, recipe: 'cmd:host-schedule-run', max_visits: 1 }
     - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
     - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
-  edges: [{ from: run, on: outcome, map: { ok: done, fail: done, error: failed } }]   # fail = ran, exited non-zero (cron never paged either) · error = did not finish
+  edges: [{ from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }]
 # HOST-SCHEDULE-RUN-RECIPE: every moved line's run node (cmd:host-schedule-run · src/loops/host-schedule-run.ts).
 run:
   # The node stops the command's process group past this (cron had no limit; an hour bounds a hung job).

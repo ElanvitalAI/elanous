@@ -8,6 +8,7 @@
 # 계약 메모: `homeostasis:` = 공용 의무·SLA 계약(CORE-ELAN-DUTY-SLA-RECOVERY · src/kit/homeostasis · `eln loop homeostasis gate`) — 이 엘란도
 # 그 꼴로 자기 의무(30분 진단)를 선언한다. 진단 표 지시자(table · role · restorer · emits)는 따로 `diagnosis:` 에 둔다(뜻이 다른 두 키를 섞지 않음).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 mode: resident
 manifest:
   name: fed-auditor

@@ -62,7 +62,7 @@ export async function organFromPlugin(): Promise<{ ok: boolean; reason?: string;
       now: () => new Date(clock += 30_000),
       sleep: (ms) => new Promise(r => setTimeout(r, Math.min(ms, 5))),
       aggregate: (i) => runAggregate({ ...i, root: join(dir, 'agg') }),
-      human: { ask: (q) => { asked.push(q.node); return { id: 'D-1' }; }, answer: () => ({ choice: 'approve', by: 'sim-owner' }) },
+      human: { ask: (q) => { asked.push(q.node); return { id: 'D-1', options: q.choices }; }, answer: () => ({ choice: 'approve', by: 'sim-owner' }) },
     };
     const units = [{ id: 'notes', role: 'research', goal: 'research notes' }, { id: 'brief', role: 'writer', goal: 'one-page brief' }];
     const r = await driveLiveOrgan({ spec: sp, units, maxTicks: 40, tickEveryMs: 5 }, deps);

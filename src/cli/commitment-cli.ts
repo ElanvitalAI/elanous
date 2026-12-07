@@ -62,7 +62,9 @@ export function registerCommitmentCommands(program: Command, deps: CommitmentCli
           const facts = h.liveProtectFacts();
           let r: ReturnType<typeof h.sweepHygiene>;
           try { r = h.sweepHygiene(seat, { ledger, policy, nowMs, facts, ...h.liveHygienePorts() }); } finally { facts.close(); }
-          if (opts.json) out.log(JSON.stringify(r)); else out.log(`hygiene ${seat}: owner moved ${r.reowned} · nudged ${r.nudged} · closed ${r.closed} (ownerless ${r.ownerless}) · incidents ${r.incidents.length}${r.incidents.length ? ` — ${r.incidents.join(' · ')}` : ''}`);
+          if (opts.json) out.log(JSON.stringify(r));
+          else if (r.heldBy) out.log(`Commitment hygiene paused by HOLD ${r.heldBy}`);
+          else out.log(`hygiene ${seat}: owner moved ${r.reowned} · nudged ${r.nudged} · closed ${r.closed} (ownerless ${r.ownerless}) · incidents ${r.incidents.length}${r.incidents.length ? ` — ${r.incidents.join(' · ')}` : ''}`);
           return;
         }
         const live = ledger.list(seat, { status: ['open', 'blocked'] });

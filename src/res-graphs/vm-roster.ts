@@ -62,6 +62,11 @@ export interface VmRow {
   host: string; provider: string; name: string; status: string; type: string;
   inMap: boolean; protect: boolean; hourlyUsd: number; busy?: boolean | null; signal?: string;
 }
+/** A provider lookup failed; mapped hosts have unknown cloud state for this run. */
+interface RosterProbeFailure {
+  provider: string | null;
+  affectedHosts: string[];
+}
 export interface Decision { host: string; act: 'stop' | 'warn' | 'wait' | 'none'; kind: string; why: string }
 type HostState = { unownedSince?: string; idleSince?: string };
 
@@ -144,7 +149,7 @@ export interface RosterDeps {
   stepdownHold?: (resRoot: string, host: string) => string | null;
   now: Date; live: boolean; root: string; seatState: string; leases: () => Lease[];
   actuate: (step: string, host: string, tag: string) => ActResult;
-  incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string } | null;
+  incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string; resolve?(key: string, why: string, now: Date): string } | null;
   policy: VmRosterPolicy; shadow: (would: Record<string, unknown>) => Record<string, unknown> & { outcome: string };
 }
 type Out = Record<string, unknown> & { outcome: string };
@@ -164,24 +169,55 @@ function rateOf(seat: string, type: string, os: string): number {
 export function rosterCollect(d: RosterDeps): Out {
   const map = d.actuate('map', '-', 'vm-roster');
   if (map.status !== 0) return { outcome: 'fail', why: `host table unreadable (exit ${map.status})` };
-  const table = new Map<string, { host: string; os: string; protect: boolean }>();
+  const table = new Map<string, { provider: string; host: string; os: string; protect: boolean }>();
   for (const l of map.stdout.split('\n')) {
     if (!l.trim() || l.startsWith('#')) continue;
-    const f = l.split('\t'); table.set(`${f[1]}\t${f[2]}`, { host: f[0], os: f[5] ?? 'linux', protect: f[6] === 'PROTECT' });
+    const f = l.split('\t'); table.set(`${f[1]}\t${f[2]}`, { provider: f[1], host: f[0], os: f[5] ?? 'linux', protect: f[6] === 'PROTECT' });
   }
   const r = d.actuate('roster', '-', 'vm-roster');
-  const failed: string[] = []; const vms: VmRow[] = [];
+  const failed = new Set<string>();
+  const vms: VmRow[] = [];
   for (const l of r.stdout.split('\n')) {
     if (!l.trim()) continue;
     const f = l.split('\t');
-    if (f[0] === '#probe-failed') { failed.push(f[1] ?? '?'); continue; }
+    if (f[0] === '#probe-failed') { failed.add(f[1] || '?'); continue; }
     const [provider, name, status, type] = f;
     const t = table.get(`${provider}\t${name}`);
     vms.push({ host: t?.host ?? name, provider, name, status, type, inMap: Boolean(t), protect: Boolean(t?.protect),
       hourlyUsd: rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')) });
   }
-  if (r.status !== 0 && !vms.length) return { outcome: 'fail', why: `all cloud probes failed (exit ${r.status})`, probeFailed: failed };
-  for (const v of vms) {
+  const probeFailed = [...failed];
+  const mapped = [...table.values()];
+  const failures: RosterProbeFailure[] = probeFailed.map(provider => ({
+    provider,
+    affectedHosts: mapped.filter(row => row.provider === provider).map(row => row.host).sort(),
+  }));
+  // On an interrupted command, the stream can end before the actuator emits all failure markers.
+  if (r.status === null || (r.status !== 0 && failed.size === 0)) {
+    failures.push({ provider: null, affectedHosts: mapped.map(row => row.host).sort() });
+  }
+  const probeKey = (provider: string | null) => provider === null ? 'vm-roster-probe' : `vm-roster-probe:${provider}`;
+  const probeIncidents = failures.map(failure => ({
+    ...failure,
+    outcome: d.live ? d.incident?.raise({
+      key: probeKey(failure.provider), ...d.policy.incident, by: 'graph:vm-roster',
+      detail: `Cloud VM lookup failed for ${failure.provider ?? 'the roster'} (actuator exit ${r.status ?? 'unavailable'}). `
+        + `Mapped hosts with unknown state (${failure.affectedHosts.length}): ${failure.affectedHosts.join(', ') || 'none'}. `
+        + 'Check provider access and the next roster sample.',
+      refs: ['graphs/policies/vm-roster.yaml'],
+    }, d.now) ?? 'no-incident-door' : 'not-live',
+  }));
+  if (r.status !== 0) return { outcome: 'fail', why: `Cloud roster lookup failed (exit ${r.status})`, probeFailed, probeIncidents };
+
+  if (d.live && d.incident?.resolve) {
+    for (const provider of new Set([...mapped, ...vms].map(row => row.provider))) {
+      if (!failed.has(provider)) d.incident.resolve(probeKey(provider), 'Cloud VM lookup succeeded', d.now);
+    }
+    d.incident.resolve(probeKey(null), 'Cloud roster actuator completed', d.now);
+  }
+  // A failed provider can have emitted partial rows before its failure marker.
+  const confirmed = vms.filter(vm => !failed.has(vm.provider));
+  for (const v of confirmed) {
     const prot = v.protect || d.policy.protect.includes(v.host) || d.policy.protect.includes(v.name);
     if (isLive(v.status) && !prot && v.inMap && v.provider !== 'azure') {
       const s = d.actuate('signal', v.host, 'vm-roster');
@@ -190,8 +226,8 @@ export function rosterCollect(d: RosterDeps): Out {
     }
     if ((isLive(v.status) || v.status === 'stopped(billing)') && !prot) line(join(dir(d), 'samples.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: v.host, type: v.type, hourlyUsd: v.hourlyUsd }));
   }
-  wj(join(dir(d), 'snapshot.json'), { ts: d.now.toISOString(), vms, probeFailed: failed });
-  return { outcome: 'ok', running: vms.filter(v => isLive(v.status)).length, probeFailed: failed };
+  wj(join(dir(d), 'snapshot.json'), { ts: d.now.toISOString(), vms: confirmed, probeFailed, probeIncidents });
+  return { outcome: 'ok', running: confirmed.filter(v => isLive(v.status)).length, probeFailed, probeIncidents };
 }
 
 export function rosterJudge(d: RosterDeps): Out {

@@ -3,7 +3,7 @@
 // read window (`serve --http`), read-only. attach·wait·close·send to remote hosts come later.
 
 import { sideCommand, type ClientLayout } from '../els/client-layout.js';
-import { blockedSeatsLine, blockedSeatsSummary, boardSpaceOf, filterPanesBySeatState, parsePaneSeatStatus, parseStateFilter, statusBoardLines, viewerSpaces, type HandsSpace } from '../els/seat-status.js';
+import { blockedSeatsLine, blockedSeatsSummary, boardSpaceOf, filterPanesBySeatState, parsePaneSeatStatus, parseStateFilter, statusBoardLines, viewerSpaces, liveHandsSpace } from '../els/seat-status.js';
 import { isWaiting, seatMarks } from '../els/seat-marks.js';
 import { wordOfSeatState } from '../els/status-vocab.js';
 import { SEAT_STATES } from '../agent-events/protocol.js';
@@ -49,6 +49,7 @@ import { requestEls } from '../els/client.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { AUTO_ACTING_FALLBACKS, AUTO_ACTING_SEAT } from '../els/baton.js';
 import { readPipedStdin } from './piped-stdin.js';
+import { registerPopupTerminalCommands } from './els-popup-terminal-cli.js';
 import { grepScreens, type GrepHit, type GrepScreen } from '../els/pane-grep.js';
 import type { ElsResult } from '../els/core.js';
 import { tabBadge } from '../els/tab-badge.js';
@@ -1015,7 +1016,8 @@ export function registerElsCommands(program: Command): void {
     .option('--ws <workspace>', 'only this space (HND = every host\'s hands)')
     .option('--host <host>', 'only panes running on this host')
     .option('--json', 'the filtered panes as JSON')
-    .action(async (opts: { ws?: string; host?: string; json?: boolean }) => {
+    .option('--vm-pressure-simulation <path>', 'show a read-only simulated VM-pressure database')
+    .action(async (opts: { ws?: string; host?: string; json?: boolean; vmPressureSimulation?: string }) => {
       const answer = await federation().list();
       if (answer.exitCode !== 0) { emit(answer); return; }
       const listed = JSON.parse(answer.message) as { panes: { workspace?: unknown; ws?: unknown; status?: unknown }[]; hqCoordinatorSeat?: unknown;
@@ -1114,8 +1116,11 @@ export function registerElsCommands(program: Command): void {
         judgeWeekly = null;
         judgeWeeklyLines = ['⚖ 판정국 주간 효과(M7) [미확보] — 비교값 미산출 (판정 기록 조회 실패)'];
       }
-      const boardTail = [blocked, ...(stalledHands ? [stalledHands.summaryLine, ...stalledHands.lines] : ['⚠ 멈춤 상태 미관측 (상태판 읽기 실패)']), ...(stuckHands ? [stuckHands] : []), ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...judgeWeeklyLines];
-      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(stalledHands ? { stalledHands } : { stalledHandsUnavailable: true }), ...(stuckHands ? { stuckHands } : {}), ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now(), { ...(handsSpace ? { hands: handsSpace } : {}) }), ...boardTail].join('\n')}\n`);
+      // Simulation is strictly opt-in and read-only; it never replaces live guardian data.
+      const vmPressureSimulation = opts.vmPressureSimulation === undefined ? null
+        : (await import('../res-policy/vm-pressure-board.js')).simulatedPressureBoard(opts.vmPressureSimulation);
+      const boardTail = [blocked, ...(stalledHands ? [stalledHands.summaryLine, ...stalledHands.lines] : ['⚠ 멈춤 상태 미관측 (상태판 읽기 실패)']), ...(stuckHands ? [stuckHands] : []), ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...(vmPressureSimulation ? [vmPressureSimulation] : []), ...judgeWeeklyLines];
+      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(stalledHands ? { stalledHands } : { stalledHandsUnavailable: true }), ...(stuckHands ? { stuckHands } : {}), ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), ...(vmPressureSimulation ? { vmPressureSimulation } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now(), { ...(handsSpace ? { hands: handsSpace } : {}) }), ...boardTail].join('\n')}\n`);
     });
   // SEAT-INPLACE-UPDATE (대표 11-25): rail chains move one seat to the current install in its own pane — no `els pane close`
   // / `els new`. The seat-control migrate door waits for the turn boundary, then the TUI execs itself (same pid · same
@@ -1328,55 +1333,7 @@ export function registerElsCommands(program: Command): void {
       ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.ttl ? { ttlMs: Number(opts.ttl) } : {}),
       props: element === 'toast' ? { text: text.join(' '), ...(opts.level ? { level: opts.level } : {}) }
         : element === 'files' ? { dir: resolvePath(text[0] ?? process.cwd()) } : {} }));
-  const openTerminal = async (command: string[], opts: { host?: string; cwd?: string }) => {
-    const { POPUP_WS } = await import('../els/popup-workspace.js');
-    const fed = federation();
-    const target = opts.host && opts.host !== elsHostName() ? fed.newTarget(opts.host) : undefined;
-    if (opts.host && opts.host !== elsHostName() && (!target || target.ws)) {
-      emit({ exitCode: 2, message: `Unknown popup terminal host: ${opts.host}` });
-      return;
-    }
-    const input = withNewDefaults({ command, ws: POPUP_WS, cwd: opts.cwd, title: 'Popup terminal' }, process.env, process.cwd());
-    const made = await fed.new(target, { ...input, ...(target ? { cwd: opts.cwd ?? '', command } : {}), showPopup: true },
-      process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown');
-    if (made.exitCode !== 0) { emit(made); return; }
-    const { address } = JSON.parse(made.message) as { address: string };
-    emit({ exitCode: 0, message: target ? address : `${elsHostName()}:${address}` });
-  };
-  const term = side.command('term').description('Open, type into, read, or close a popup terminal')
-    .argument('[command...]', 'Open a popup with this command')
-    .action((command: string[]) => openTerminal(command, {}));
-  term.command('open [command...]').description('Open a popup terminal and print its pane address')
-    .option('--host <host>', 'Open on a registered host')
-    .option('--cwd <folder>', 'Working directory')
-    .action(openTerminal);
-  term.command('send <id> <text>').description('Type into a popup terminal')
-    .option('--no-enter', 'Prepare text without pressing Enter')
-    .action(async (pane: string, text: string, opts: { enter: boolean }) => {
-      const open = { op: 'popup-terminal', action: 'send', pane, text, enter: opts.enter } as const;
-      const { loadSideShellPolicy } = await import('../els/side-shell-policy.js');
-      const timeout = opts.enter ? loadSideShellPolicy().cardTtlMs + HITL_TIMEOUT_MS : undefined;
-      emit(await federation().popup(open, request => requestEls(elsSocketPath(), request, timeout)));
-    });
-  term.command('keys <id> <keys...>').description('Send editing keys to a popup terminal')
-    .action(async (pane: string, keys: string[]) =>
-      emit(await federation().popup({ op: 'popup-terminal', action: 'keys', pane, keys })));
-  term.command('read <id>').description('Read popup terminal output')
-    .option('--lines <count>', 'Return the last lines of the screen')
-    .action(async (pane: string, opts: { lines?: string }) =>
-      emit(await federation().popup({ op: 'popup-terminal', action: 'read', pane, ...(opts.lines === undefined ? {} : { lines: Number(opts.lines) }) })));
-  term.command('close <id>').description('Close a popup terminal')
-    .action(async (pane: string) => emit(await federation().popup({ op: 'popup-terminal', action: 'close', pane })));
-  // One request over the registered, host-key-pinned SSH connection from the owner surface.
-  term.command('owner-stdio', { hidden: true }).action(async () => {
-    const { isPopupOwnerSshSession, popupBrowserInput, popupOwnerRequest } = await import('../els/popup-owner-client.js');
-    if (!isPopupOwnerSshSession()) { emit({ exitCode: 1, message: 'Terminal owner access is required.' }); return; }
-    let value: unknown;
-    try { value = JSON.parse((await readPipedStdin({ isPiped: !process.stdin.isTTY })).trim()); } catch { /* invalid input */ }
-    const request = popupBrowserInput(value);
-    const result = request ? await popupOwnerRequest(elsSocketPath(), request) : { exitCode: 2, message: 'Invalid popup terminal input.' };
-    process.stdout.write(JSON.stringify(result) + '\n');
-  });
+  registerPopupTerminalCommands(side, { emit, hitlTimeoutMs: HITL_TIMEOUT_MS });
 
   overlayCmd.command('close <target>').description('Close the top layer of an element kind (obsidian · toast) or a layer id (ov…)')
     .action((target: string) => ask({ op: 'overlay', action: 'close', ...(/^ov\d+$/.test(target) ? { id: target } : { kind: target }) }));
@@ -2029,17 +1986,6 @@ export function orchestrationStageWatch(workspaces: readonly string[]): { key: s
 }
 
 /** The terminal side of bare `els`: raw keys → the app, window size → the app, the app's drawing → stdout. */
-/** HND-ONE-SPACE — the hand pool's space rule from seat-roles.yaml (pool hands · hands.home_workspace) · unreadable = none. */
-function liveHandsSpace(): HandsSpace | undefined {
-  try {
-    const { liveSeatRoles } = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
-    const { isPoolHand } = require('../kit/seat-area/display.js') as typeof import('../kit/seat-area/display.js');
-    const { policy, source } = liveSeatRoles();
-    const home = policy.hands?.homeWorkspace;
-    return source === 'yaml' && home ? { isHand: (seat: string) => isPoolHand(seat, policy), home } : undefined;
-  } catch { return undefined; }
-}
-
 /** REMOTE-HAND-HND-POOL — the live `seatDisplay` dep of the els screen: seat-roles.yaml read once; any failure = none (plain ids). */
 function liveSeatDisplay(): Pick<AttachAppDeps, 'seatDisplay'> {
   try {

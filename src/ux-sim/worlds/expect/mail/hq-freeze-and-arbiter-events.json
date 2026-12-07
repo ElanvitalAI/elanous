@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/HQ-FREEZE-AND-ARBITER-EVENTS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Six local mail writes and the HQ trigger pause while frozen. Promotion and handback leave one event per generation which control status reads."
+    }
+  }
+}

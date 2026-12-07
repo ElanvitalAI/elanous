@@ -51,7 +51,7 @@ describe('SIM WORK-STIMULUS-PULL — 20 hands · 300 cells · 0 OP replies', () 
     const areas = ['UX', 'MK', 'TC', 'WORK', 'LAND'] as const;
     const priorities = ['P0', 'P1', 'P2'] as const;
 
-    // 300 cells split across current board (9.9.1: 150) and next scheduled board (9.9.2: 150).
+    // 300 pool cells split across current board (9.9.1: 150) and next scheduled board (9.9.2: 150).
     const boardsMap = new Map<string, BoardCell[]>([['9.9.1', []], ['9.9.2', []]]);
     for (let i = 0; i < 300; i++) {
       const ver = i < 150 ? '9.9.1' : '9.9.2';
@@ -62,7 +62,6 @@ describe('SIM WORK-STIMULUS-PULL — 20 hands · 300 cells · 0 OP replies', () 
         id,
         title: `${area} synthetic task ${i + 1}`,
         status: 'yellow',
-        owner: i % 3 === 0 ? 'OP' : i % 3 === 1 ? 'TC' : undefined,
         priority,
         doneCriterion: 'synthetic stimulus acceptance',
         updatedAt: new Date(T0 - (10 + (i % 45)) * ONE_MINUTE).toISOString(),

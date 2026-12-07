@@ -1,6 +1,6 @@
 // COPILOT-GOAL-CONDUCTOR slice 2 — the live ports of graphs/work/copilot-goal.yaml (no shadow: every port acts).
 //   brain      src/loop-agent/role-llm.ts roleLlm(clarify.llm_role) — the Elanous brain layer (usage rows · spend gate · fallback)
-//   elanous    `eln agent --json [--session <id>] <brief>` in the folder — the Elanous body; a retry continues its session (steer)
+//   elanous    `eln agent --json --stream-events [--session <id>] <brief>` in the folder — the Elanous body; a retry continues its session (steer)
 //   external   `eln mission run --agent codex|claude|agy --prompt-file … --out …` in the folder — the mission door drives each CLI
 //              over its structured adapter (codex exec --json · claude -p stream-json · agy ACP); its worker-event ledger
 //              (`agent-missions/<id>.worker-events.jsonl` · agy `<id>.hand-events.jsonl`) streams into pane messages as it grows
@@ -8,35 +8,38 @@
 //   card       `eln decisions raise` (category scope · options answer / wait) → `eln decisions show <id> --json` until decided
 //   folder     src/copilot/folder.ts (snapshot diff · checks · previews · no git)
 // The eln argv is THIS process's own entry, so a tree universe never calls the installed eln.
+import { createInterface } from 'node:readline';
 import { execFile } from 'node:child_process';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { elanousInvocation } from '../instance/spawn-elanous.js';
 import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
+import type { AgentCliEventRow } from '../worker/agent-cli-events.js';
 import type { WorkerEvent } from '../worker/contract.js';
 import { COPILOT_BODIES, type CopilotBodyId } from './events.js';
 import { folderPreview, folderReadText, folderRunCommand, folderSnapshot, folderWorld } from './folder.js';
 import { expandHome, type CopilotPolicy, type OutcomeRow } from './goal.js';
 import type { CopilotPorts, HumanCard, PartRunRequest, PartRunResult } from './graph.js';
 
-export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number, signal?: AbortSignal, extraEnv?: Readonly<Record<string, string>>): Promise<{ ok: boolean; code: number; out: string }> {
+export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number, signal?: AbortSignal, extraEnv?: Readonly<Record<string, string>>, onStdoutLine?: (line: string) => void): Promise<{ ok: boolean; code: number; out: string }> {
   return new Promise((resolve) => {
     // the child stays in THIS universe (ELANOUS_STATE_DIR stamp · config follows it): a daemon or CLI on a test universe never
     // drives its bodies, cards and usage reads in the operational one (12-04 mbp: `eln agent` in a plain folder fell to prod)
-    execFile(argv[0]!, argv.slice(1), { cwd, env: { ...elanousInvocation([], { cwd }).env, ...(extraEnv ?? {}) }, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
+    const child = execFile(argv[0]!, argv.slice(1), { cwd, env: { ...elanousInvocation([], { cwd }).env, ...(extraEnv ?? {}) }, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : (err as { killed?: boolean }).killed ? 124 : 1) : 0;
       resolve({ ok: !err, code, out: `${String(stdout)}${stderr ? `\n${String(stderr)}` : ''}`.trim() });
     });
+    if (onStdoutLine && child.stdout) createInterface({ input: child.stdout }).on('line', onStdoutLine);
   });
 }
 
-const lastJson = (out: string): Record<string, unknown> | null => {
+const lastJson = (out: string, accept: (row: Record<string, unknown>) => boolean = () => true): Record<string, unknown> | null => {
   for (const line of out.split('\n').reverse()) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
-    try { const j = JSON.parse(t) as unknown; if (j && typeof j === 'object' && !Array.isArray(j)) return j as Record<string, unknown>; } catch { /* next */ }
+    try { const j = JSON.parse(t) as unknown; if (j && typeof j === 'object' && !Array.isArray(j) && accept(j as Record<string, unknown>)) return j as Record<string, unknown>; } catch { /* next */ }
   }
-  try { const j = JSON.parse(out.slice(out.indexOf('{'))) as unknown; return j && typeof j === 'object' ? j as Record<string, unknown> : null; } catch { return null; }
+  try { const j = JSON.parse(out.slice(out.indexOf('{'))) as unknown; return isRec(j) && accept(j) ? j : null; } catch { return null; }
 };
 
 /** `eln usage --json` rows → % left per body (max over a provider's accounts with an available subscription window). */
@@ -114,10 +117,16 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
   const run = (args: readonly string[], cwd: string, timeoutMs = 0, env?: Readonly<Record<string, string>>) => runArgv([...eln, ...args], cwd, timeoutMs, o.signal, env);
 
   const runElanous = async (req: PartRunRequest, onEvent: (e: WorkerEvent) => void): Promise<PartRunResult> => {
-    const args = ['agent', '--json', ...(req.session ? ['--session', req.session] : []), req.brief];
-    const r = await run(args, req.workdir, req.timeoutMs, req.env);
-    const j = lastJson(r.out);
-    const reply = typeof j?.reply === 'string' ? j.reply : r.out.slice(-2000);
+    const args = ['agent', '--json', '--stream-events', ...(req.session ? ['--session', req.session] : []), req.brief];
+    const signal = o.signal && req.signal ? AbortSignal.any([o.signal, req.signal]) : o.signal ?? req.signal;
+    const r = await runArgv([...eln, ...args], req.workdir, req.timeoutMs, signal, req.env, (line) => {
+      const event = lastJson(line)?.workerEvent as AgentCliEventRow['workerEvent'] | undefined;
+      if (event?.kind === 'tool' && typeof event.name === 'string' && (event.phase === 'start' || event.phase === 'end')) onEvent(event);
+      if (event?.kind === 'output' && event.stream === 'stdout' && typeof event.text === 'string') onEvent(event);
+    });
+    const j = lastJson(r.out, (row) => !('workerEvent' in row));
+    const reply = typeof j?.reply === 'string' ? j.reply
+      : r.out.split('\n').filter((line) => !line.startsWith('{"workerEvent":')).join('\n').slice(-2000);
     return { ended: r.code === 124 ? 'timeout' : r.ok && j ? 'ok' : 'error', via: 'native', text: reply, turns: 1, asks: [],
       session: typeof j?.sessionId === 'string' ? j.sessionId : req.session };
   };

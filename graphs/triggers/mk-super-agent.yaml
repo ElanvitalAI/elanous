@@ -1,0 +1,16 @@
+# The agent package owns wake, failure, and scope. This shim runs one coordinator tick.
+graph_id: mk-super-agent
+version: 1
+loop:
+  from_agent: mk-super-agent
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:mk-super-agent-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

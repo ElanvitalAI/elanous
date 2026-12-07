@@ -31,7 +31,7 @@ describe('UNIFIED-FLEET-POOL sim pack', () => {
     expect([...MATRIX_FAILURES]).toEqual(['crash', 'host-offline', 'timeout', 'duplicate-result', 'parent-turn-ended', 'cancel-mid-run', 'account-throttled', 'test-universe-on-prod']);
   });
 
-  for (const kind of ['in-process', 'child-harness', 'pod', 'hand-tab'] as const) {
+  for (const kind of ['in-process', 'child-harness', 'pod', 'hand-tab', 'hetero-cli'] as const) {
     test(`contract · ${kind}: crash → one failure note naming the body · 0 leases`, async () => {
       const r = await matrixCase(kind, 'crash');
       expect(r.got.slice(0, 4)).toEqual(r.want.slice(0, 4));

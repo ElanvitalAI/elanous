@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-SPACE-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-06 ENT-SPACE-HOME",
+      "reason": "Space home renders at /space on both desktop and PWA via the same route, and inside the desktop AppShell with a PNG screenshot capture (5 seeds · legacy+graph)."
+    }
+  }
+}

@@ -33,6 +33,8 @@ import { recordKingdomsAuditTick } from '../../kit/fleet-audit/kingdoms-stabilit
 /** The seat-state root (the SUP page dir is under it) — the one resolver the wake doors use. */
 const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js')).resolveSeatStateRoot();
 
+import { answerAuditOwnerInbox } from './audit-owner-inbox.js';
+
 export const FLEET_AUDIT_KIND = 'fleet-audit.observe';
 
 export interface FleetAuditDeps {
@@ -50,6 +52,8 @@ export interface FleetAuditDeps {
   /** KPI-OWNERS (대표 11-29 16:2x): the accountability line — unowned KPIs · detectors nobody owns · detect→act ratio
    *  (kit/supervisor-index/owners) over `windowH` · absent = not wired (sims that do not exercise it). */
   owners?(now: Date, windowH: number): string;
+  /** Answer audit requests from this tick's readings on the existing report action. */
+  answerInbox?(now: Date, verdicts: readonly FleetVerdict[]): number;
   /** OUTCOME-CHECK-ONE: walk the result contracts doors registered (checker = this auditor · kit/outcome-check) — met → closed ·
    *  deadline → retry → incident owned by the issuer (2nd → coordinator) · unreadable → «미측정» — and return the fact line.
    *  Absent = not wired (sims that do not exercise it). */
@@ -208,8 +212,13 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
         let sup = '';
         if (deps.sup) { try { sup = ` · ${supTick(ctx.now, prevAuditAt)}`; } catch (e) { sup = ` · SUP 한 장 실패 — ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`; } }
         try { recordKingdomsAuditTick(env.stateRoot, ctx.now, verdicts); } catch { /* fail-soft: 4-kingdom audit ledger never breaks report */ }
+        let inbox = '';
+        if (deps.answerInbox) {
+          try { inbox = ` · audit replies ${deps.answerInbox(ctx.now, verdicts)}`; }
+          catch { inbox = ' · audit inbox failed (retry next tick)'; }
+        }
         mem.lastAuditAt = at; writeAuditMemory(home, mem);
-        return { ok: true, line: `원장 ${ledger} · 버스 ${bus} · 요약 ${mailed}${outcomes}${sup}`, ref: `file:${ledger}` };
+        return { ok: true, line: `원장 ${ledger} · 버스 ${bus} · 요약 ${mailed}${outcomes}${sup}${inbox}`, ref: `file:${ledger}` };
       },
     },
     'notify-red': {
@@ -294,6 +303,12 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
         const r = registry((reg, db) => reg.requestFire(db, trigger, now, reason));
         return r ? { ok: true, line: `레지스트리에 ${trigger} 실행 요청 (창 ${r.window.slice(11, 16)}Z · 다음 레지스트리 틱)` } : { ok: false, line: `${trigger}: 레지스트리가 받지 않음(없음 · retired · 이 분 창에 이미 있음)` };
       } catch (e) { return { ok: false, line: `${trigger}: 레지스트리 열기 실패 — ${e instanceof Error ? e.message.slice(0, 120) : String(e)}` }; }
+    },
+    answerInbox(now, verdicts) {
+      const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { now: () => now });
+      try { return answerAuditOwnerInbox({ store, address: env.card.address, now, verdicts }); }
+      finally { store.close(); }
     },
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(stateRoot, env.card, env.card.id)(key, to, body, kind),
     bus(key, body, now) {

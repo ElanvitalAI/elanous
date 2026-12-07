@@ -6,8 +6,69 @@
 //
 // Single source of truth: all 4 surfaces read ONLY this projection — zero separate state stores, zero duplicate formatters,
 // all product copy in English.
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 import type { WorkerRegistryStore } from './store.js';
 import type { WorkerRegistrySnapshot, WorkerRow, WorkerState, WorkerWatchEvent } from './types.js';
+
+export type ElsGhost = 'stalled' | 'hidden';
+
+export interface ElsGhostPolicy {
+  readonly ghost_after_min: number;
+  readonly hide_after_hours: number;
+}
+
+let cachedGhostPolicy: ElsGhostPolicy | undefined;
+export function elsGhostPolicy(): ElsGhostPolicy {
+  if (cachedGhostPolicy) return cachedGhostPolicy;
+  const raw = parseYaml(readFileSync(new URL('../../../graphs/policies/els-capsule-spectator.yaml', import.meta.url), 'utf8')) as ElsGhostPolicy;
+  if (!Number.isFinite(raw?.ghost_after_min) || raw.ghost_after_min <= 0
+    || !Number.isFinite(raw.hide_after_hours) || raw.hide_after_hours * 60 <= raw.ghost_after_min) {
+    throw new Error('Invalid ELS ghost policy: ghost_after_min / hide_after_hours');
+  }
+  return cachedGhostPolicy = raw;
+}
+
+export const PARENT_GONE = 'stalled · parent gone';
+
+export function liveParentPane(pane: { pid?: unknown; state?: unknown; kind?: unknown }): boolean {
+  return typeof pane.pid === 'number' && pane.pid > 0 && pane.state !== 'exited' && pane.kind !== 'shell' && pane.kind !== 'harness-child';
+}
+
+/** The registry records worker heartbeats in updatedAt. A listed live PTY is process evidence. */
+export function classifyElsGhost(input: {
+  readonly state: WorkerState;
+  readonly lastActivityMs: number;
+  readonly nowMs: number;
+  readonly parent?: Pick<WorkerRow, 'actualState' | 'updatedAt'>;
+  readonly parentHasLivePane?: boolean;
+  readonly policy: ElsGhostPolicy;
+}): ElsGhost | undefined {
+  const { state, lastActivityMs, nowMs, parent, parentHasLivePane, policy } = input;
+  if (state !== 'working' && state !== 'stalled') return undefined;
+  const age = nowMs - lastActivityMs;
+  const ghostMs = policy.ghost_after_min * 60_000;
+  if (!Number.isFinite(age) || age <= ghostMs) return undefined;
+  if (parentHasLivePane) return undefined;
+  if (parent && parent.actualState !== 'done' && parent.actualState !== 'failed' && parent.actualState !== 'stalled') {
+    const heartbeatAge = nowMs - Date.parse(parent.updatedAt);
+    if (heartbeatAge >= 0 && heartbeatAge <= ghostMs) return undefined;
+  }
+  return age > policy.hide_after_hours * 3_600_000 ? 'hidden' : 'stalled';
+}
+
+export function workerParentAliases(rows: readonly WorkerRow[]): ReadonlyMap<string, WorkerRow> {
+  const aliases = new Map<string, WorkerRow>();
+  for (const row of rows) {
+    aliases.set(row.id, row);
+    if (row.paneId) aliases.set(row.paneId, row);
+  }
+  return aliases;
+}
+
+export function parentPaneId(parent: string): string {
+  return parent.startsWith('worker-') ? parent.slice(7) : parent;
+}
 
 export type SubagentStatusColor = 'green' | 'red' | 'yellow' | 'dim';
 
@@ -56,6 +117,7 @@ export interface SubagentUxProjection {
   readonly at: string;
   readonly groupsByParent: ReadonlyMap<string, ParentSubagentGroup>;
   readonly allGroups: readonly ParentSubagentGroup[];
+  elsGhosts?(livePanes: ReadonlySet<string>): ReadonlyMap<string, ElsGhost>;
   parentGroup(parentOrPaneId: string): ParentSubagentGroup | undefined;
   elsLeftRows(parentOrPaneId: string): readonly {
     readonly workerId: string;
@@ -331,6 +393,30 @@ export function projectSubagentUx(input: {
     at: input.snapshot.at,
     groupsByParent,
     allGroups,
+    elsGhosts: (livePanes) => {
+      const ghosts = new Map<string, ElsGhost>();
+      const parents = workerParentAliases(input.snapshot.workers);
+      const policy = elsGhostPolicy();
+      const lastEvent = new Map<string, number>();
+      for (const event of input.events ?? []) {
+        const at = Date.parse(event.at);
+        if (Number.isFinite(at)) lastEvent.set(event.workerId, Math.max(at, lastEvent.get(event.workerId) ?? -Infinity));
+      }
+      for (const row of input.snapshot.workers) {
+        if (!isSubagentKind(row.kind)) continue;
+        const parent = row.parent ? parents.get(row.parent) ?? parents.get(`worker-${row.parent}`) : undefined;
+        const ghost = classifyElsGhost({
+          state: row.actualState,
+          lastActivityMs: Math.max(Date.parse(row.updatedAt), lastEvent.get(row.id) ?? -Infinity),
+          nowMs,
+          parent,
+          parentHasLivePane: !!row.parent && livePanes.has(parent?.paneId ?? parentPaneId(row.parent)),
+          policy,
+        });
+        if (ghost) ghosts.set(row.id, ghost);
+      }
+      return ghosts;
+    },
     parentGroup: lookup,
     elsLeftRows: (parentOrPaneId) => {
       const g = lookup(parentOrPaneId);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-8": {
+      "expect": "green",
+      "reason": "Live release recipes allow landings, graphs contain zero landing-freeze routes or controls, and independent 0.4.5 records confirm the release stayed pinned during a main landing.",
+      "greenSince": "RELEASE-NO-FREEZE-GUARD-8"
+    }
+  }
+}

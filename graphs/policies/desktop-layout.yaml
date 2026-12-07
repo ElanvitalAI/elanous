@@ -62,3 +62,11 @@ grid:
 # Who keeps a mini preview (and a grid slot) first when there is no room for every cell: the focus cell is always kept,
 # then these, in order. Folded cells stay in the strip as one line; a folded chat keeps a one-line input.
 collapse_priority: [attention, terminal, chat, app, browser, files]
+
+modes:
+  default: chat
+  storage_key: elanous.desktop.space.v1
+  toggle_key: 'Ctrl+`'
+  transition_ms: 200
+  chat_height_ratio: 0.45
+  right_width_ratio: 0.36

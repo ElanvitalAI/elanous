@@ -4,6 +4,9 @@ import type { ModelTierUserConfig } from '../model-tier/types.js';
 import { parseUiGraphViewSetting } from '../graph-view/surface.js';
 import { CHAT_DEFAULTS } from './chat.js';
 
+/** The persisted auto-compact settings allowed in newly serialized configs. */
+type StoredAutoCompactConfig = Pick<UserConfig['chat']['autoCompact'], 'workingBudgetTokens'>;
+
 export interface UserConfigSerializerDependencies {
   parseProjectRubricAxes(id: string, axes: unknown): Array<{ key: string; weight: number }>;
   stripUndef<T extends Record<string, unknown>>(obj: T): Partial<T>;
@@ -81,6 +84,7 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
   const rawHarness = rawRest.harness && typeof rawRest.harness === 'object' && !Array.isArray(rawRest.harness)
     ? { ...rawRest.harness as Record<string, unknown> } : {};
   delete rawHarness.difficultyPlacement;
+  delete rawHarness.revertGuard;
   delete rawRest.harness;
   const rawIntake = rawRest.intake && typeof rawRest.intake === 'object' && !Array.isArray(rawRest.intake)
     ? { ...rawRest.intake as Record<string, unknown> } : {};
@@ -105,7 +109,6 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
       pod: cfg.harness?.pod ?? rawHarness.pod,
       budgetGate: cfg.harness?.budgetGate ?? rawHarness.budgetGate,
       exposeGate: cfg.harness?.exposeGate ?? rawHarness.exposeGate,
-      revertGuard: cfg.harness?.revertGuard ?? rawHarness.revertGuard,
       difficultyRouter: cfg.harness?.difficultyRouter === 'on' ? 'on' : undefined,
       failureOracle: cfg.harness?.failureOracle === 'on' ? 'on' : undefined,
       windowAccounts: cfg.harness?.windowAccounts === 'on' ? 'on' : undefined,
@@ -341,15 +344,8 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
         previewLines: cfg.chat.toolOutput.previewLines,
       }),
       autoCompact: stripUndef({
-        enabled: cfg.chat.autoCompact.enabled,
-        triggerRatio: cfg.chat.autoCompact.triggerRatio,
-        preserveLastN: cfg.chat.autoCompact.preserveLastN,
-        preserveFirstN: cfg.chat.autoCompact.preserveFirstN,
-        partial: cfg.chat.autoCompact.partial,
-        // ★ 2026-11-19 ELN-CONFIG-SET-DROPS(잠복): workingBudgetTokens 이 타입(chat.ts)·파서(positiveIntOr)에는
-        //   있으나 이 whitelist 에 없어, `config set` 이 다른 칸을 고칠 때마다 드롭됐다.
         workingBudgetTokens: cfg.chat.autoCompact.workingBudgetTokens,
-      }),
+      } satisfies StoredAutoCompactConfig),
       systemPrompt: stripUndef({
         overridePath: cfg.chat.systemPrompt.overridePath,
         taskVariant: cfg.chat.systemPrompt.taskVariant,

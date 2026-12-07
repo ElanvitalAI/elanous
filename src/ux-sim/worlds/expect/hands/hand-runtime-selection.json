@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HETERO-M1-VERB-ON-HAND-TAB-2": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic assignments for four YAML runtime rows complete through the shared hand-mission capability"
+    }
+  }
+}

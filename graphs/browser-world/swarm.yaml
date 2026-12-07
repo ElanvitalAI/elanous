@@ -1,0 +1,43 @@
+# Observe member runs and merged evidence in the graph ledger. Verify the
+# price, source evidence, and requested vendor coverage before issuing a card,
+# or hand off the failure.
+graph_id: browser-swarm
+version: 1
+entry_node: captain
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: captain
+    kind: agent
+    recipe: 'handler:browser-swarm-captain'
+    max_visits: 1
+    input: { member_count: 3 }
+  - node_id: members
+    kind: agent
+    recipe: 'handler:browser-swarm-members'
+    max_visits: 1
+    input: { member_graph: swarm-member.yaml }
+  - node_id: aggregate
+    kind: subgraph
+    call: aggregate@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input:
+      context:
+        parts: '$members.result.parts'
+        units: '$captain.result.units'
+        aggregate:
+          merge: [units, evidence]
+          checks:
+            - { check: all-parts-done, onFail: needs-human }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: verify, kind: gate, recipe: 'handler:browser-swarm-verify', max_visits: 1 }
+  - { node_id: decision, kind: decision, recipe: 'handler:browser-swarm-decision', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: hitl, recipe: none, max_visits: 1 }
+edges:
+  - { from: captain, on: outcome, map: { done: members, failed: failed, fail: failed } }
+  - { from: members, on: outcome, map: { done: aggregate, failed: failed, fail: failed } }
+  - { from: aggregate, on: outcome, map: { done: verify, conflict: failed, needs-human: failed } }
+  - { from: verify, on: outcome, map: { done: decision, failed: failed, fail: failed } }
+  - { from: decision, on: outcome, map: { done: done, failed: failed, fail: failed } }

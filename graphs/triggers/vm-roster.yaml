@@ -14,6 +14,8 @@ loop:
     actuator (cloud-vm.sh --apply · meter ledger · PROTECT refused) and raises one guardian incident (kit/incident).
     No lease but work = warn only. A VM outside the host table = warn only. Exceptions only as a lease
     (eln res lease adopt <host> --ends-at … --reason "keep: …"). Every number lives in graphs/policies/vm-roster.yaml.
+    A failed provider lookup opens a Guardian incident with the affected mapped hosts. Only confirmed rows can reach the
+    stop decision, and a later successful lookup resolves the incident.
     Report = «클라우드 오늘 $N (VM별)» from 10-minute samples · over the daily cap = one incident a day.
   owner: OP
   trigger:

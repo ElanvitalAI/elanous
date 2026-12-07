@@ -78,7 +78,7 @@ export function pwaReachableSrcFiles(cwd: string, { readFile = (path) => readFil
   return reached;
 }
 
-export type AffectedRoots = { roots: Set<string>; failure?: undefined } | { roots?: undefined; failure: string };
+export type AffectedRoots = { roots: Set<string>; typeImporters?: Set<string>; failure?: undefined } | { roots?: undefined; failure: string };
 
 function astImportSpecifiers(source: TS.SourceFile): { imports: string[]; ignoredDynamic: number; failure?: string } {
   const parseError = (source as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics?.[0];
@@ -212,7 +212,7 @@ function saveScanCache(cache: Map<string, FileScan>): void {
   } catch { /* a cache write failure only costs the next run a cold scan */ }
 }
 
-export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<string>, files: GraphFiles = {}): AffectedRoots {
+export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<string>, files: GraphFiles = {}, typeChanges?: ReadonlySet<string>): AffectedRoots {
   const { readFile = (path: string) => readFileSync(path, 'utf8'), listFiles = gateTypeScriptSources } = files;
   const cacheEnabled = !files.readFile && !files.listFiles && process.env.ELANOUS_IMPORT_SCAN_CACHE !== '0';
   const root = resolve(cwd);
@@ -241,8 +241,9 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     const base = relative(root, resolve(root, dirname(file), specifier)).split(sep).join('/');
     // The gate's tsconfig includes these roots. A relative import outside them
     // cannot lead back to a changed gate source; asset imports are not TS
-    // source edges either.
-    if (!/^(?:src|scripts|test)\//.test(base) || /\.(?:css|json|svg|png|jpg|jpeg|webp|wasm)$/.test(base)) return { ignored: true };
+    // source edges either. Treat non-code assets as leaves before trying
+    // candidates, even if a similarly named TypeScript file exists.
+    if (!/^(?:src|scripts|test)\//.test(base) || /\.(?:css|json|ya?ml|svg|png|jpg|jpeg|webp|wasm|md|txt|html|jsonl|tsv|csv)$/.test(base)) return { ignored: true };
     const target = importCandidates(base).find((candidate) => available.has(candidate));
     return target ? { target } : { unresolved: true };
   };
@@ -302,20 +303,24 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   // A changed augmentation changes the augmented module's shape for its importers: seed the augmented module too.
   const seeds = new Set(targets);
   for (const file of targets) for (const augmented of augmentedBy.get(file) ?? []) seeds.add(augmented);
-  const exported = new Set(seeds);
-  const queue = [...seeds];
-  while (queue.length) {
-    const target = queue.pop()!;
-    for (const barrel of barrelsByTarget.get(target) ?? []) {
-      if (exported.has(barrel)) continue;
-      exported.add(barrel);
-      queue.push(barrel);
+  const importersOf = (initial: ReadonlySet<string>): Set<string> => {
+    const exported = new Set(initial);
+    const queue = [...initial];
+    while (queue.length) {
+      const target = queue.pop()!;
+      for (const barrel of barrelsByTarget.get(target) ?? []) {
+        if (exported.has(barrel)) continue;
+        exported.add(barrel);
+        queue.push(barrel);
+      }
     }
-  }
-  const roots = new Set([...exported, ...ambientRoots]);
-  for (const [file, imports] of importsByFile) {
-    if ([...imports].some((target) => exported.has(target))) roots.add(file);
-  }
+    const importers = new Set(exported);
+    for (const [file, imports] of importsByFile) {
+      if ([...imports].some((target) => exported.has(target))) importers.add(file);
+    }
+    return importers;
+  };
+  const roots = new Set([...importersOf(seeds), ...ambientRoots]);
   // A relative augmentation enters the program only when the program loads the module it augments (forward closure of the roots ⊕
   // the augmenters added so far, to a fixed point) — otherwise the program would see the module without its augmented members.
   if (augmentersByTarget.size) {
@@ -329,5 +334,5 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
       for (const augmenter of augmentersByTarget.get(file) ?? []) if (!reached.has(augmenter)) { roots.add(augmenter); walk.push(augmenter); }
     }
   }
-  return { roots };
+  return typeChanges?.size ? { roots, typeImporters: importersOf(typeChanges) } : { roots };
 }

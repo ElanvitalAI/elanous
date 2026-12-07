@@ -80,6 +80,11 @@
       "expect": "green",
       "greenSince": "2026-11-28 DEV-REVIEW-COMMON",
       "reason": "TA journey unchanged: existing author/decompose/gate/review exits route as before · cell-review@1 / pre-impl@1 / post-impl@1 resolve from implement-loop with every exit mapped (5 seeded variants · both engines)"
+    },
+    "ta/TA-FINISH-RATE-CWD": {
+      "expect": "green",
+      "greenSince": "2026-12-02 FINISH-RATE-GH-CWD-E4 (this PR)",
+      "reason": "installed-build cwd defect: the harness queue tick runs from the installed package folder (not a git repo) so measureFinish's gh calls could not read PRs · the fix resolves the development repo (ELANOUS_REPO → config repo.path → code root → repo mirror fallback) and runs gh from that repo · normal: metrics measured (landed ≥1, no reasons.landed) · edge: repo not found → 0 gh calls, landed null, one reason line (5 seeded variants)"
     }
   }
 }

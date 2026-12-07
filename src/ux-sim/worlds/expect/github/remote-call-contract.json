@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "github/CHAIN-CUT-UX-SIM-WORLD-3": {
+      "expect": "green",
+      "reason": "The GitHub remote-call import graph has no simulation-world edge, and the wrapper preserves both synthetic outcomes.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

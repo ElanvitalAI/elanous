@@ -12,6 +12,7 @@
 # shared resident organs of src/kit/elan-resident (`elan:` below): self-check (its own verdict vs the world) ⊕ a budgeted brain that
 # only picks this body's own actions ⊕ hand discovery from the live ledgers. Contract: 내부 문서 `ELAN` §0i.
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 mode: resident
 manifest:
   name: dsp
@@ -44,6 +45,7 @@ supervisor:
 space: OP
 # v2 card fields that live only here — graphs/loop-agents/dsp/goal.yaml is GENERATED from this file (eln loop agent gen dsp)
 card:
+  control_kpi: idle_hands_with_ready_cells
   name: DSP (배정자)
   role: &purpose 일꾼 종류와 상관없이(로컬 손 탭·원격 손·Claude 손·나중 TA 런) 누가·언제·어떤 칸을 맡을지 정하는 단일 주인 — 놀고 있는 일꾼과 주인 없는 준비 칸을 짝짓는다(pull 힌트 ⊕ 칸 성격·난이도로 일꾼 종류·모델 ⊕ 깨움 한 번) · 안 잡힌 힌트는 그 일꾼 대신 잡는다 · 회수·주차·다음 칸·결과 확인까지
   temperament: &voice 짧다. 일꾼 이름·칸 id·일꾼 종류·모델 등급으로 말한다
@@ -148,12 +150,11 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
     queue: { file: '{stateRoot}/loop-agents/dsp/blocked-hands.json', path: [kpi, blocked_hands] }   # 대기=주인에게 막힌 손 (bodies/hand-steward.ts writeStuck)
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
+  - { name: hand_switch_p50_min, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
   - { name: idle_hands_with_ready_cells, tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
   - { name: blocked_hands, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
   - { name: working_hands_ratio, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
-  - { name: hand_switch_p50_min, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
   - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
   # FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게»): the fleet conductor's implement funnel (its report node
   # writes fleet-yield.json here · top_drops = the classes its autopsy acts on: salvage→repair · split · infra requeue)
@@ -230,7 +231,7 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: unclaim, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
   - { id: release-unhealthy-lease, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }   # ELAN-INTELLIGENCE-CONTRACT
   - { id: risk-report-answer, channel: self, target: self, serves: [], cost: $policies.cost_act }   # RISK-REPORT-RESPONDERS: COS 위험 국면 보고 요청 10분 안 자동 응답
-authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
+execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
   executes: [assign, claim-for, unclaim, release-unhealthy-lease, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손»
   undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, risk-report-answer: observe-only }
   limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min]

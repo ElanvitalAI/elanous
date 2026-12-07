@@ -18,6 +18,9 @@ right:
   width_ratio: 0.42
   # The app (chat) never gets narrower than this; the right panel never narrower than min_width_px.
   min_app_width_px: 420
+  # DESKTOP-SHELL-REDESIGN §6 (대표 17:3x): the side panel stays — Browser · Files · Memo · Work. true = the browser and the
+  # files leave it for cells once the page draws cells (DESKTOP-BROWSER-AS-CELL cell mode); false = they stay here.
+  replaced_by_cells: false
   min_width_px: 360
   # The strip above the right panel: tabs (Browser · Files · Work) · Split/Tabs toggle · close.
   strip_height_px: 34

@@ -65,7 +65,7 @@ export function readGitHead(located: LocatedGit): GitHeadInfo | null {
  *  the loose ref file first (`.git/refs/heads/<branch>`), then the
  *  packed-refs file. Returns null when neither source has the ref
  *  (legitimate for a branch that has no commits yet). */
-function resolveRefSha(located: LocatedGit, refPath: string): string | null {
+export function resolveRefSha(located: Pick<LocatedGit, 'commonGitDir'>, refPath: string): string | null {
   const loose = join(located.commonGitDir, refPath);
   if (existsSync(loose)) {
     try {

@@ -3,6 +3,7 @@
 // DESKTOP-AGENTS-ROUTE · the Agents screen. Asks once on open and on «Refresh» or after a stop — no poller.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { ElanCards } from './elan-cards';
 import { answerAgent, fetchAgents, stopAgent } from './agents-api';
 import { STOP_FAILED, STOP_SENT, agentsViewItems, answerNotice, type AgentsRowItem, type AgentsViewItems } from './agents-list-view-items';
 
@@ -16,6 +17,7 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [elanRefresh, setElanRefresh] = useState(0);
   const loadSeqRef = useRef(0);
   const inFlightRef = useRef(false);
 
@@ -73,7 +75,7 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
       <div className="flex items-center gap-3">
         <h1 className="text-lg font-semibold">Agents</h1>
         <span className="text-sm text-muted-foreground" data-testid="agents-summary">{items?.summary ?? ''}</span>
-        <button type="button" className="ml-auto rounded border px-2 py-1 text-sm" onClick={() => void load(true)}>Refresh</button>
+        <button type="button" className="ml-auto rounded border px-2 py-1 text-sm" onClick={() => { void load(true); setElanRefresh((value) => value + 1); }}>Refresh</button>
       </div>
       {error ? <p className="text-sm text-red-600" role="alert">{error}</p> : null}
       {notice ? <p className="text-sm text-muted-foreground" role="status">{notice}</p> : null}
@@ -145,6 +147,7 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
           </li>
         ))}
       </ul>
+      <ElanCards refresh={elanRefresh} />
     </div>
   );
 }

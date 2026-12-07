@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { isProxySeat } from '../../msg/proxy-lane.js';
+import { roleOf } from '../qa-ledger/ledger.js';
 import type { JevQuestion } from '../../decide/jev.js';
 import { jevDecide, jevSite, jevTopChoice, readJevSites, type JevDecideDeps } from '../jev-decide/index.js';
 
@@ -38,7 +39,14 @@ export interface QuestionPolicyRule {
   readonly refsAny: readonly string[];
 }
 
+export interface PeerQuestionPolicy {
+  /** The QA ledger role family eligible for structured peer self-service. */
+  readonly role: string;
+  readonly rules: readonly QuestionPolicyRule[];
+}
+
 export interface QuestionPolicy {
+  readonly peerQuestions?: PeerQuestionPolicy;
   readonly targets: ReadonlySet<string>;
   readonly passSenders: ReadonlySet<string>;
   /** Rule owners that mean «the asker runs the door itself» (YAML `asker_owners`). */
@@ -91,6 +99,9 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   const targets = list(o.targets).map(up).filter(Boolean);
   const rules = list(o.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   if (!targets.length || !rules.length) return null;
+  const peer = obj(o.peer_questions);
+  const peerRole = up(peer.role);
+  const peerRules = list(peer.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   const gapO = obj(o.policy_gap);
   const kpiO = obj(o.kpi);
   const byO = obj(o.bypass);
@@ -101,6 +112,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   if (!SEAT.test(batchTo) || !/^[a-z][a-z0-9-]{0,40}$/u.test(batchTier)) return null;
   return {
     targets: new Set(targets),
+    ...(SEAT.test(peerRole) && peerRules.length ? { peerQuestions: { role: peerRole, rules: peerRules } } : {}),
     passSenders: new Set(list(o.pass_senders).map(up).filter(Boolean)),
     askerOwners: new Set(list(o.asker_owners).map(up).filter(Boolean)),
     questionKinds: new Set(words(o.question_kinds)),
@@ -236,16 +248,25 @@ export function isPolicyQuestion(p: QuestionPolicy, m: QuestionProbe): boolean {
   if (!p.targets.has(up(m.to))) return false;
   if (questionBypassReason(p, m) !== null) return false;
   if (isHandRaise(p, m)) return true; // an explicit ✋ is always evaluated, even as a reply
-  if (typeof m.replyTo === 'number') return false; // an answer to the recipient's own ask is not a question
+  return isNewQuestion(p, m);
+}
+
+function isNewQuestion(p: QuestionPolicy, m: QuestionProbe): boolean {
+  if (typeof m.replyTo === 'number') return false;
   if (p.questionKinds.has(low(m.kind)) || p.questionIntents.has(low(m.intent))) return true;
   return (m.refs ?? []).some((r) => { const v = low(r); return p.questionRefPrefixes.some((x) => v.startsWith(x)); });
+}
+
+function isAutoRuleKind(kind: string | undefined): boolean {
+  const normalized = low(kind);
+  return normalized === 'question' || normalized === 'request';
 }
 
 const refHits = (rule: QuestionPolicyRule, refs: readonly string[]): boolean =>
   refs.some((r) => { const v = low(r); return rule.refsAny.some((x) => v === x || v.startsWith(`${x}:`)); });
 
 export type QuestionVerdict =
-  | { readonly action: 'pass'; readonly why: string }
+  | { readonly action: 'pass'; readonly why: string; readonly blockedAutoRule?: string }
   | { readonly action: 'enforce'; readonly rule: QuestionPolicyRule; readonly why: 'refs' | 'jev'; readonly p?: number }
   | { readonly action: 'gap'; readonly why: 'no rule' };
 
@@ -253,23 +274,47 @@ export type QuestionVerdict =
  *  batched to COS with the answer · `gap` = a hole (sent as addressed). Pure. */
 export function questionPolicyVerdict(p: QuestionPolicy, m: QuestionProbe): QuestionVerdict {
   const to = up(m.to);
-  if (!p.targets.has(to)) return { action: 'pass', why: 'not a guarded target' };
+  if (!p.targets.has(to)) {
+    const peer = p.peerQuestions;
+    if (!peer || roleOf(m.from) !== peer.role || roleOf(to) !== peer.role) {
+      return { action: 'pass', why: 'not a guarded target' };
+    }
+    const bypass = questionBypassReason(p, m);
+    if (bypass !== null) return { action: 'pass', why: bypass };
+    if (!isNewQuestion(p, m)) return { action: 'pass', why: 'not a question' };
+    const rule = peer.rules.find((candidate) => refHits(candidate, m.refs ?? []));
+    // Unmatched peer questions need the addressed peer. Keep the HQ classifier off this path.
+    return rule ? { action: 'enforce', rule, why: 'refs' } : { action: 'pass', why: 'no peer self-service rule' };
+  }
   const bypass = questionBypassReason(p, m);
   if (bypass !== null) return { action: 'pass', why: bypass };
   if (!isPolicyQuestion(p, m)) return { action: 'pass', why: 'not a question' };
   const refs = m.refs ?? [];
-  for (const rule of p.rules) if (refHits(rule, refs)) return { action: 'enforce', rule, why: 'refs' };
+  const allowsAutoRule = isAutoRuleKind(m.kind);
+  let blockedAutoRule: string | undefined;
+  for (const rule of p.rules) {
+    if (!refHits(rule, refs)) continue;
+    if (rule.category !== 'auto_rule' || allowsAutoRule) return { action: 'enforce', rule, why: 'refs' };
+    blockedAutoRule ??= rule.id;
+  }
+  if (blockedAutoRule) return { action: 'pass', why: 'ineligible auto-rule kind', blockedAutoRule };
   return { action: 'gap', why: 'no rule' };
 }
 
 /** The policy answer line appended to the batched mail (what COS ⊕ the addressed seat read next to the question). Pure. */
 export function questionPolicyAnswerLine(p: QuestionPolicy, m: QuestionProbe, rule: QuestionPolicyRule): string {
+  if (p.peerQuestions?.rules.includes(rule)) {
+    return `[Policy answer · ${rule.id}] ${rule.rule} · Command: ${rule.enforceDoor} · Owner: ${policyExecutor(p, m, rule)}`;
+  }
   return `[정책 답 · ${rule.id}] ${rule.rule} · 문: ${rule.enforceDoor} · 집행 ${policyExecutor(p, m, rule)}`;
 }
 
 /** The one line the sender / caller reads for a batched question (the policy answer). Pure. */
 export function questionPolicyNote(p: QuestionPolicy, m: QuestionProbe, v: Extract<QuestionVerdict, { action: 'enforce' }>, receiptId?: string): string {
   const r = v.rule;
+  if (p.peerQuestions?.rules.includes(r)) {
+    return `${questionPolicyAnswerLine(p, m, r)} · Filed with ${p.batch.to}${receiptId ? ` · Receipt: ${receiptId}` : ''}`;
+  }
   const secondary = r.secondaryOwner ? ` · 2차 ${r.secondaryOwner}` : '';
   return `policy: ${up(m.to)} 질문 → 정책 «${r.title}»(${r.id} · ${r.category} · ${v.why === 'jev' ? `Jev 판정 p=${(v.p ?? 0).toFixed(2)}` : 'refs 적중'}) — 버리지 않고 ${p.batch.to} 묶음(door-tier:${p.batch.tier})으로 전달 · 정책 답 `
     + `(${r.enforceDoor} · 집행 ${policyExecutor(p, m, r)}${secondary}${receiptId ? ` · 영수 ${receiptId}` : ''}) — ${r.rule}`;
@@ -303,10 +348,13 @@ export async function classifyQuestionByJev(p: QuestionPolicy, m: QuestionProbe,
     const maxChars = typeof site.params.maxBodyChars === 'number' && site.params.maxBodyChars > 0 ? site.params.maxBodyChars : 600;
     const instructions = site.questions.rule?.instructions ?? 'Does one of the policy rules already answer the mail in state? Pick that rule, or not-a-policy-question.';
     const state = { from: up(m.from), to: up(m.to), kind: m.kind ?? null, intent: m.intent ?? null, refs: [...(m.refs ?? [])], body: (m.body ?? '').slice(0, maxChars) };
-    const decided = await jevDecide({ site, state, questions: { rule: questionJevQuestion(p, instructions) } }, deps);
+    const eligiblePolicy = isAutoRuleKind(m.kind)
+      ? p
+      : { ...p, rules: p.rules.filter((rule) => rule.category !== 'auto_rule') };
+    const decided = await jevDecide({ site, state, questions: { rule: questionJevQuestion(eligiblePolicy, instructions) } }, deps);
     if (!decided.ok) return { ok: false, reason: decided.reason, ms: decided.ms };
     const top = jevTopChoice(decided.response.answers?.rule);
-    const rule = top.word && top.word !== QUESTION_JEV_NONE && top.p >= site.threshold ? p.rules.find((r) => r.id === top.word) ?? null : null;
+    const rule = top.word && top.word !== QUESTION_JEV_NONE && top.p >= site.threshold ? eligiblePolicy.rules.find((r) => r.id === top.word) ?? null : null;
     return { ok: true, rule, word: top.word, p: top.p, threshold: site.threshold, ms: decided.ms };
   } catch (e) { return { ok: false, reason: `error:${e instanceof Error ? e.message.slice(0, 80) : String(e)}`, ms: 0 }; }
 }
@@ -325,6 +373,10 @@ export interface QuestionKpiSnapshot {
   readonly gaps: number;
   /** Legacy (pre QUESTION-GATE-NO-DROP ledgers): a rule hit sent as addressed because no receipt could be written. Target 0. */
   readonly policyHitSent: number;
+  /** Enforced auto rules on ineligible kinds, as recorded by earlier versions. */
+  readonly autoRuleFalsePositives: number;
+  /** Structured auto-rule matches rejected because the mail kind was ineligible. */
+  readonly autoRuleFalsePositivesPrevented: number;
   /** ✋ among the gated questions (the ✋/착지 numerator: every enforced ✋ landed on a door, not on OP). */
   readonly handRaises: number;
   readonly handRaisesEnforced: number;
@@ -342,14 +394,23 @@ export function readQuestionKpi(dir: string, p: QuestionPolicy, nowMs = Date.now
   let enforced = 0;
   let gaps = 0;
   let policyHitSent = 0;
+  let autoRuleFalsePositives = 0;
+  let autoRuleFalsePositivesPrevented = 0;
+  const autoRuleIds = new Set(p.rules.filter((rule) => rule.category === 'auto_rule').map((rule) => rule.id));
   let handRaises = 0;
   let handRaisesEnforced = 0;
   for (const line of lines) {
     try {
-      const r = JSON.parse(line) as { at?: string; action?: string; rule?: string | null; handRaise?: boolean };
+      const r = JSON.parse(line) as { at?: string; action?: string; rule?: string | null; kind?: string | null; handRaise?: boolean };
       const at = r.at ? Date.parse(r.at) : Number.NaN;
       if (!Number.isFinite(at) || at < since || at > nowMs) continue;
-      if (r.action === 'enforce') { enforced += 1; const k = r.rule ?? '?'; byRule[k] = (byRule[k] ?? 0) + 1; }
+      if (r.action === 'enforce') {
+        enforced += 1;
+        const rule = r.rule ?? '?';
+        byRule[rule] = (byRule[rule] ?? 0) + 1;
+        if (autoRuleIds.has(rule) && r.kind !== undefined && !isAutoRuleKind(r.kind ?? undefined)) autoRuleFalsePositives += 1;
+      }
+      else if (r.action === 'auto-rule-kind-blocked') { autoRuleFalsePositivesPrevented += 1; continue; }
       else if (r.action === 'gap') gaps += 1;
       else if (r.action === 'enforce-failopen') policyHitSent += 1;
       else continue;
@@ -357,7 +418,7 @@ export function readQuestionKpi(dir: string, p: QuestionPolicy, nowMs = Date.now
     } catch { /* a torn line is skipped */ }
   }
   const total = enforced + gaps + policyHitSent;
-  return { at: new Date(nowMs).toISOString(), windowHours: p.kpi.windowHours, enforced, gaps, policyHitSent, handRaises, handRaisesEnforced, hitRate: total ? enforced / total : null, byRule };
+  return { at: new Date(nowMs).toISOString(), windowHours: p.kpi.windowHours, enforced, gaps, policyHitSent, autoRuleFalsePositives, autoRuleFalsePositivesPrevented, handRaises, handRaisesEnforced, hitRate: total ? enforced / total : null, byRule };
 }
 
 /** A stored mail as the audit reads it (msg-store Message has these fields). */

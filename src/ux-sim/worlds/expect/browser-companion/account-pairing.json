@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-companion/ELANOUS-BROWSER-EXT-ACCOUNT-6": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELANOUS-BROWSER-EXT-ACCOUNT-6",
+      "reason": "The side panel requests approval without a code, shows the pending request, handles a decline, and shows the connected state after a synthetic approval."
+    }
+  }
+}

@@ -1,9 +1,15 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decide, type PrInfo } from '../land-graph/land-graph.js';
+import { readFocused as readFocusedEvidence } from '../land-graph/receipt-evidence.js';
 import { createLedgerSshGrep, parseFocused, readFocused, readReceipt, type RemoteGrep } from './land-graph-cli.js';
+
+test('the CLI exposes the dedicated focused-evidence reader', () => {
+  expect(readFocused).toBe(readFocusedEvidence);
+});
 
 // Fixtures = real RES pregate.py GREEN-lane receipt dirs (home path sanitized to /Users/op, process lists dropped;
 // 39636's rawSha256['focused.raw'] re-hashed after the sanitize). Layout: <PR>-<head12>-<host>/{receipt.json,SUMMARY.json[,focused.raw]}.
@@ -29,11 +35,11 @@ describe('pregate receipt reader (real light/full receipt layout)', () => {
     expect(readFocused(readReceipt(join(FIX, '39636-125b88e8f22c-msb1'))!, remoteNever)).toEqual({ pass: 24, fail: 0 });
   });
 
-  test('local copy from another run (SHA mismatch) is ignored', () => {
+  test('a SHA mismatch remains unreadable even when the remote raw was swept', () => {
     const dir = join(mkdtempSync(join(tmpdir(), 'lg-rcpt-')), '39636-125b88e8f22c-msb1');
     cpSync(join(FIX, '39636-125b88e8f22c-msb1'), dir, { recursive: true });
     writeFileSync(join(dir, 'focused.raw'), ' 99 pass\n 0 fail\n');
-    expect(readFocused(readReceipt(dir)!, remoteMissing)).toEqual({ swept: true, exit: 0 });
+    expect(readFocused(readReceipt(dir)!, remoteMissing)).toBe('unreadable');
   });
 
   test('raws/ subdir mirror is read', () => {
@@ -54,8 +60,11 @@ describe('pregate receipt reader (real light/full receipt layout)', () => {
   });
 
   test('ssh grep output parses like coach-land.sh', () => {
-    const remote: RemoteGrep = () => ({ ok: true, stdout: ' 26 pass\n 0 fail\n', missing: false });
-    expect(readFocused(readReceipt(join(FIX, '40085-e6d2f3e7bf37-minim5'))!, remote)).toEqual({ pass: 26, fail: 0 });
+    const stdout = ' 26 pass\n 0 fail\n';
+    const remote: RemoteGrep = () => ({ ok: true, stdout, missing: false });
+    const receipt = readReceipt(join(FIX, '40085-e6d2f3e7bf37-minim5'))!;
+    const focusedSha = createHash('sha256').update(stdout).digest('hex');
+    expect(readFocused({ ...receipt, focusedSha }, remote)).toEqual({ pass: 26, fail: 0 });
     expect(parseFocused('(pass) a > b [1ms]\n\n 3 pass\n 2 fail\n 9 expect() calls\n')).toEqual({ pass: 3, fail: 2 });
     expect(parseFocused('(pass) only names\n')).toBe('unreadable');
   });

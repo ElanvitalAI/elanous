@@ -1,0 +1,5 @@
+schema: 1
+world: commitment
+scenarios:
+  - id: WATCH-EVAL-FALSE-UNMET
+    module: src/ux-sim/sim-world/commitment/watch-eval-false-unmet.ts

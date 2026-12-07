@@ -29,7 +29,7 @@ import { debug } from '../debug/log.js';
 /** 추가 묶음 — 코딩 기본에서 빠지고 «고르면 더해지는» 도구들. 접두 ⊕ 정확한 이름. */
 export const TOOL_EXTRA_GROUPS = {
   finance: { prefixes: ['finance_', 'conatus_'], names: [] as string[] },
-  ops: { prefixes: [] as string[], names: ['schedule_manage', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
+  ops: { prefixes: [] as string[], names: ['schedule_manage', 'propose_schedule', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
   /** 판·자리·결정 운영 — 코딩 일에는 안 쓴다. */
   admin: { prefixes: ['release_'], names: ['coo_admin', 'ops_seats', 'decisions_pending', 'proact_meter'] },
   /** 기억 저장(#36659)·회수·관측 — 저장은 공통 턴 몫이지 코딩 자식 몫이 아니다. */
@@ -62,7 +62,7 @@ export function activeToolProfile(env: NodeJS.ProcessEnv = process.env): ToolPro
  *  ⛔ 틀려도 «더하는» 쪽으로만 틀린다(도구가 늘 뿐 사라지지 않는다) — 그래서 넓게 잡는다. */
 export const SITUATIONAL_GROUP_SIGNALS: Record<ToolExtraGroup, RegExp> = {
   finance: /금융|주식|종목|주가|시세|매매|포트폴리오|포지션|투자|백테스트|13F|재무|finance_|conatus|stock|ticker|portfolio|backtest|trading/i,
-  ops: /스케줄|크론|예약 실행|오토파일럿|미션 결정|운영 상태|schedule_manage|autopilot|ops_status|mission_decide|cron/i,
+  ops: /스케줄|크론|예약 실행|자동 실행|매주|오토파일럿|미션 결정|운영 상태|schedule_manage|autopilot|ops_status|mission_decide|cron|automation/i,
   admin: /release_(status|change)|coo_admin|ops_seats|decisions_pending|proact_meter|판 칸|칸 근거|칸 상태|체크리스트 칸|checklist (set|status)|결정 대기|자리 현황/i,
   recall: /memory_recall|fact_check|self_recall|context_now|logs_query|기억 조회|기억을 (찾|조회|회수)|자기 이력|사실 확인|팩트 ?체크/i,
   skills: /elanous_skills_list|skill_exec|스킬(을)? 실행|스킬 목록|run (a|the) skill/i,

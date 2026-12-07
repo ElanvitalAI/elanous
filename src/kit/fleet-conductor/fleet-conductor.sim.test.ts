@@ -8,6 +8,7 @@ import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-
 import { simWorldScenarios as boardLaunchScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-board-launch.js';
 import { simWorldScenarios as lookaheadScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-lookahead.js';
 import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/fleet/fleet-yield-capacity-mix.js';
+import { simWorldScenarios as poolGateRoomScenarios } from '../../ux-sim/sim-world/fleet/pool-gate-room.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
 import {
@@ -16,6 +17,25 @@ import {
 } from './index.js';
 
 const policy = loadFleetConductorPolicy();
+
+test('pool gate room scene and shipped policy contracts', async () => {
+  const conductor = readFileSync('graphs/policies/fleet-conductor.yaml', 'utf8');
+  const pack = readFileSync('src/ux-sim/worlds/packs/fleet/pool-gate-room.yaml', 'utf8');
+  const expected = JSON.parse(readFileSync('src/ux-sim/worlds/expect/fleet/pool-gate-room.json', 'utf8'));
+  expect(conductor).not.toMatch(/^\s*per_host:/m);
+  expect(pack).toContain('id: POOL-GATE-ROOM');
+  expect(pack).toContain('module: src/ux-sim/sim-world/fleet/pool-gate-room.ts');
+  expect(expected.entries['fleet/POOL-GATE-ROOM'].expect).toBe('green');
+  expect(poolGateRoomScenarios[0]!.id).toBe('POOL-GATE-ROOM');
+  const root = mkdtempSync(join(tmpdir(), 'pool-gate-contract-'));
+  try {
+    const events: Array<{ ok: boolean }> = [];
+    const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => events.push(v as { ok: boolean }) } } as unknown as SimWorldScenarioContext;
+    expect(await poolGateRoomScenarios[0]!.run(ctx)).toEqual({ ok: true });
+    expect(events).toHaveLength(1);
+    expect(events[0]!.ok).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('fleet conductor verbs', () => {
   test('candidates: wanted priority ⊕ status · no evidence · not skipped · not taken · P0 first · land repair before a scene', () => {
@@ -84,7 +104,7 @@ describe('fleet conductor verbs', () => {
       .toEqual({ cls: 'no-commit', action: 'retry', organ: null });
   });
 
-  test('re-card: a carded goal whose failure the current policy retries is routed again (rewritten) · at most batch_goals_max · P0 first', () => {
+  test('re-card: a carded goal whose failure the current policy retries is routed again (rewritten) · at most recard_per_tick · P0 first', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-recard-'));
     try {
       const row = (id: string, priority: string, summary: string, cls: string, attempts: number) => ({
@@ -106,7 +126,7 @@ describe('fleet conductor verbs', () => {
       const l = readLedger({ dir });
       expect(l.goals['LAND-REPAIR-200']).toMatchObject({ status: 'routed', cls: 'ungrounded', attempts: 1, why: 'recarded: ungrounded' });
       expect(l.goals['LAND-REPAIR-200']!.goal).toBeUndefined();
-      expect(l.goals['LAND-REPAIR-105']!.status).toBe('carded');      // past this tick's batch_goals_max (6) — next tick
+      expect(l.goals['LAND-REPAIR-105']!.status).toBe('carded');      // past this tick's recard_per_tick (6) — next tick
       expect(l.goals['LAND-REPAIR-300']!.status).toBe('carded');      // still a person's (unclassified → human)
       expect(l.goals['LAND-REPAIR-400']!.status).toBe('carded');      // already carded under this class — retries spent
       expect(l.goals['LAND-REPAIR-500']!.status).toBe('carded');      // attempts used up
@@ -164,15 +184,15 @@ describe('fleet conductor verbs', () => {
         status: 'verified', attempts: 0, at: '2026-12-06T03:00:00.000Z', triedHosts: [], goal: `g ${id}` });
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { A: goal('A'), B: goal('B') }, batches: {}, pregates: {} }));
       const launches: string[] = [];
-      const load: Record<string, number | null> = { msb1: 37 / 32, 'spot-x': 0.02, minim5: null };
-      const ports = { hosts: () => ['msb1', 'spot-x', 'minim5'], loadPerCpu: (h: string) => load[h] ?? null, accountPin: () => ({ account: null, why: 'sim' }),
+      const load: Record<string, number | null> = { 'host-hot': 37 / 32, 'spot-x': 0.02, 'host-unknown': null };
+      const ports = { hosts: () => ['host-hot', 'spot-x', 'host-unknown'], loadPerCpu: (h: string) => load[h] ?? null, accountPin: () => ({ account: null, why: 'sim' }),
         launch: (host: string) => { launches.push(host); return { ok: true, detail: 'launched' }; } } as unknown as ConductorPorts;
-      const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, placement: { ...policy.placement, batchGoalsMax: 1 } }, ports };
+      const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
-      expect(launches).toEqual(['spot-x', 'minim5']);   // msb1 hot → skipped · unknown load = not refused on a guess
+      expect(launches).toEqual(['spot-x', 'host-unknown']);   // host-hot hot → skipped · unknown load = not refused on a guess
       expect(policy.placement.hostLoadPerCpuMax).toBe(0.8);
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { C: goal('C') }, batches: {}, pregates: {} }));
-      const allHot = { ...d, ports: { ...ports, hosts: () => ['msb1'] } as ConductorPorts };
+      const allHot = { ...d, ports: { ...ports, hosts: () => ['host-hot'] } as ConductorPorts };
       expect(nodePlace(allHot)).toMatchObject({ outcome: 'none', why: 'every free host is hot (load/cpu ≥ 0.8) — gate room kept' });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -182,9 +202,9 @@ describe('fleet conductor verbs', () => {
     expect(pregateVerdict(1, '{"status":"RED","head":"abc"}', policy).verdict).toBe('red');
     expect(pregateVerdict(124, 'killed', policy).verdict).toBe('timeout');
     expect(pregateVerdict(3, 'PREGATE_INFLIGHT_REFUSED', policy).verdict).toBe('requeue');
-    expect(nextPregateHost(['g1', 'g2'], ['g1'], {}, policy)).toBe('g2');
-    expect(nextPregateHost(['g1', 'g2'], [], { g1: 1 }, policy)).toBe('g2');
-    expect(nextPregateHost(['g1'], ['g1'], {}, policy)).toBeNull();
+    expect(nextPregateHost(['g1', 'g2'], ['g1'], {})).toBe('g2');
+    expect(nextPregateHost(['g1', 'g2'], [], { g1: 1 })).toBe('g2');
+    expect(nextPregateHost(['g1'], ['g1'], {})).toBeNull();
     expect(evidenceDone('old', 'C', 'w', 7, policy)).toBe('old · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)');
     expect(evidenceDone('x eln sim run w/C --cell C', 'C', 'w', 7, policy)).toBeNull();
   });
@@ -226,16 +246,16 @@ describe('fleet scene FLEET-CONDUCTOR-BOARD-LAUNCH', () => {
 
 describe('fleet scene FLEET-YIELD-CAPACITY-MIX', () => {
   test('pure verbs: feature want · mixed batch · room why · capacity ask · merged verdict', () => {
-    expect(featureWant({ deficit: 15, hostsTotal: 3, queuedFeatures: 7 }, policy)).toBe(2);
-    expect(featureWant({ deficit: 0, hostsTotal: 3, queuedFeatures: 0 }, policy)).toBe(0);
-    expect(featureWant({ deficit: null, hostsTotal: 3, queuedFeatures: 0 }, policy)).toBe(0);
+    expect(featureWant({ deficit: 15, hostSlots: [6, 6, 6], queuedFeatures: 7 }, policy)).toBe(2);
+    expect(featureWant({ deficit: 0, hostSlots: [6, 6, 6], queuedFeatures: 0 }, policy)).toBe(0);
+    expect(featureWant({ deficit: null, hostSlots: [6, 6, 6], queuedFeatures: 0 }, policy)).toBe(0);
     expect(mixBatch(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'f1'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'f1']);
     expect(mixBatch(['r1', 'r2'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2']);
     expect(roomWhy({ hosts: [], busy: [], queued: 0, room: 0 }, policy, new Date('2026-12-04T13:00:00Z'))).toBe('no host for ta-launch in the resource facts · waiting 0 goals');
-    expect(capacityAskOf({ deficit: 15, freeHosts: 0, waiting: 44 }, policy, new Date('2026-12-04T13:00:00Z')))
+    expect(capacityAskOf({ deficit: 15, freeHosts: 0, waiting: 44, hostSlots: [6, 6, 6] }, policy, new Date('2026-12-04T13:00:00Z')))
       .toEqual({ extra: 3, why: 'fleet-conductor ta-launch 0 free · 44 goals waiting · lands deficit 15/h', until: '2026-12-04T14:00:00.000Z' });
-    expect(capacityAskOf({ deficit: 15, freeHosts: 1, waiting: 44 }, policy, new Date())).toBeNull();
-    expect(capacityAskOf({ deficit: 0, freeHosts: 0, waiting: 44 }, policy, new Date())).toBeNull();
+    expect(capacityAskOf({ deficit: 15, freeHosts: 1, waiting: 44, hostSlots: [6, 6, 6] }, policy, new Date())).toBeNull();
+    expect(capacityAskOf({ deficit: 0, freeHosts: 0, waiting: 44, hostSlots: [6, 6, 6] }, policy, new Date())).toBeNull();
     expect(mergeCapacityAsk({ extra: 5 }, { extra: 3, why: 'w', until: 'u' })).toBeNull();
     expect(mergeCapacityAsk({ extra: 1 }, { extra: 3, why: 'w', until: 'u' })).toEqual({ extra: 3, why: 'w', until: 'u' });
     expect(pregateVerdict(3, 'PREGATE_PR_NOT_OPEN pr=42746 state=MERGED', policy).verdict).toBe('merged');

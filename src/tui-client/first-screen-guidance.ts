@@ -49,6 +49,11 @@ const GUIDANCE: Record<'ko' | 'en', {
   },
 };
 
+/** Whether a normalized screen row is the example printed above the empty composer. */
+export function isFirstScreenTypingExample(row: string): boolean {
+  return row === GUIDANCE.en.example || row === GUIDANCE.ko.example;
+}
+
 export function firstScreenGuidanceLines(
   locale: 'ko' | 'en',
   width: number,

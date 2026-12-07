@@ -19,11 +19,12 @@
 // 세 얼굴: 관측 = organ-event@1 lines (events-g<n>.jsonl) ⊕ the organ channel ⊕ the door's lease rows / 판단 근거 = organ.yaml ⊕ the
 //          Elan ends ⊕ uses.yaml grades / 수복과 인계 = a dead Elan's lease is released and its units re-split (reap · resplit) · a brain
 //          that fits nothing = no body (the tick records the missing organ) · a door refusal = the same.
+import { OrganGenerationFenced } from './store.js';
 import type { OrganMemoryNote, OrganMove, OrganNeed, OrganTickDeps, OrganTickResult } from './tick.js';
 import type { OrganSpec } from './spec.js';
 import { taskMemberFor } from './spec.js';
 import type { ElanBrain } from './brain.js';
-import { elanEvents, organEvents, type ElanFact, type OrganEventLine } from './events.js';
+import { elanEvents, organEvents, type ElanFact, type OrganEventLine, type RaisedOrganDecision } from './events.js';
 import { aggregateEvents, type AggregateResult, type AggregateSpec } from './aggregate-package.js';
 import type { ArtifactEnvelope } from './artifact.js';
 import { createAskDesk, type AskRow, type OrganAskPort } from './ask-desk.js';
@@ -63,7 +64,7 @@ export interface LiveOrganDeps {
   readonly door: {
     open(need: OrganNeed, brain: ElanBrain, start: () => Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>): Promise<{ readonly body: string; readonly handle: LiveElanHandle } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
     /** Give the lease back (a reaped / dissolved slot) — the door's ledger row is closed. */
-    release(organ: string, lease: string): void;
+    release(organ: string, lease: string, previousBody?: string): void;
   };
   /** startElan (src/loop-agent/v5/elan-life.ts) for this template with this brain and this lease's own workdir body. */
   start(req: LiveElanRequest): Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
@@ -74,7 +75,7 @@ export interface LiveOrganDeps {
    *  (null = none) — the next brainOf already routes around it, on this organ and on every other consumer. */
   brainReport?(brain: ElanBrain, result: { readonly ok: true } | { readonly ok: false; readonly error: string }): string | null;
   /** One organ tick with its writes (store.ts runOrganTick · sims may pass organTick over an in-memory state). */
-  tick(facts: import('./tick.js').OrganFacts, now: Date, deps: OrganTickDeps): Promise<OrganTickResult>;
+  tick(facts: import('./tick.js').OrganFacts, now: Date, deps: OrganTickDeps & { readonly ownerGeneration?: number; readonly ownerPhase?: 'active' | 'dormant' }): Promise<OrganTickResult>;
   /** Resident members by role (convener · doctor) — the driver IS the convener of a live organ it was asked to run. */
   readonly residents?: () => Readonly<Record<string, 'up' | 'down'>>;
   readonly decide?: OrganTickDeps['decide'];
@@ -84,7 +85,7 @@ export interface LiveOrganDeps {
    *  answer = its recorded choice (null = not answered yet). Absent = the old line: human.needed is emitted and the organ packages. */
   readonly human?: {
     /** `delegated` = the question went to the routed owner (not a card): the slot waits, the next run opens the door again. */
-    ask(q: OrganHumanAsk): { readonly id: string } | { readonly delegated: string } | { readonly refused: string };
+    ask(q: OrganHumanAsk): RaisedOrganDecision | { readonly delegated: string } | { readonly refused: string };
     answer(id: string): { readonly choice: string; readonly by: string } | null;
   };
   /** DESKTOP-PROJECT-CONTEXT — the project-context receptor for the organ's working folder (src/project/project-context.ts): read
@@ -92,6 +93,11 @@ export interface LiveOrganDeps {
    *  belongs to no project. */
   context?(): OrganContextReading | null | Promise<OrganContextReading | null>;
   emit(line: OrganEventLine): void;
+  eventCursor?(generation: number): number;
+  recoverState?(): import('./tick.js').OrganState | null;
+  recoverOutputs?(generation: number, slots: readonly string[]): Readonly<Record<string, readonly LiveArtifact[]>>;
+  markBlockedNotified?(generation: number, unit: string, decision: string): void;
+  recoverSlots?(): ReadonlyArray<{ readonly slot: string; readonly units: readonly string[]; readonly status: 'running' | 'done' | 'failed'; readonly reason: string }>;
   now(): Date;
   /** Wait at most ms (the tick period) — resolves early when an Elan ends. */
   sleep(ms: number): Promise<void>;
@@ -118,6 +124,7 @@ export interface OrganHumanAsk {
 }
 
 export interface LiveOrganInput {
+  readonly startDormant?: boolean;
   readonly spec: OrganSpec;
   readonly units: readonly LiveUnit[];
   /** Ticks at most (a live organ also ends on its own wall / idle budget). */
@@ -168,13 +175,25 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   const aggregates: AggregateResult[] = []; let packaged = !spec.package || !deps.aggregate;
   const humanLog: { node: string; decision: string | null; choice: string | null; by: string | null; refused?: string }[] = []; let humanRounds = 0;
   const since = deps.now().toISOString();
-  const done = new Set<string>();
+  const initialState = deps.recoverState?.();
+  if (input.startDormant && initialState?.phase === 'active') throw new OrganGenerationFenced();
+  const done = new Set<string>(initialState?.phase === 'active' ? Object.entries(initialState.units).filter(([, u]) => u.done).map(([id]) => id) : []);
   const running = new Map<string, Running>();
   const history: { lease: string; role: string; elan: string; brain: ElanBrain; end: 'done' | 'failed' | 'died' | 'running' }[] = [];
   const outputs: Record<string, LiveArtifact[]> = {};
+  const restoreOutputs = (slots: readonly string[]): void => {
+    if (!initialState || slots.length === 0) return;
+    for (const [role, artifacts] of Object.entries(deps.recoverOutputs?.(initialState.generation, slots) ?? {})) {
+      (outputs[role] ??= []).push(...artifacts);
+    }
+  };
+  if (initialState?.phase === 'active') restoreOutputs(initialState.slots.filter(s => s.status === 'done').map(s => s.id));
   const released: string[] = [];
   const events: OrganEventLine[] = []; const allMoves: OrganMove[] = [];
-  let seq = 0; let gen = 0;
+  let ownerGeneration = initialState?.generation ?? 0;
+  let ownerPhase: 'active' | 'dormant' = initialState?.phase ?? 'dormant';
+  let gen = initialState?.phase === 'active' ? initialState.generation : 0;
+  let seq = gen ? deps.eventCursor?.(gen) ?? 0 : 0;
   let contextRead = false;
   // DESKTOP-PROJECT-CONTEXT — read once, before the first tick can start an Elan (the tick's assign starts them)
   let projectContext: OrganContextReading | null = null;
@@ -226,7 +245,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     const delegated = raised && 'delegated' in raised ? raised.delegated : null;
     blockedCards.set(why, { id, answered: false });
     emit([{ v: 1, seq: seq + 1, at: deps.now().toISOString(), organ: spec.id, gen, type: 'human.needed', node: 'world-blocked', role, ask: why,
-      ...(id ? { decision: id, choices: q.choices.map(c => c.key) } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}),
+      ...(raised && 'id' in raised ? { decision: raised.id, options: raised.options } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}),
       ...(delegated ? { delegated } : {}),
       say: `The ${role} part cannot start here (${why.slice(0, 120)}) — the captain asks the owner${id ? ` (${id})` : delegated ? ` (${delegated})` : ''} and spends no run.` }]);
     return { wait: why };
@@ -270,8 +289,14 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     return opened.body;
   };
 
+  const inherited = new Set(deps.recoverSlots?.().map(s => s.slot) ?? []);
   let ticks = 0; let note: OrganMemoryNote | null = null;
   while (ticks < input.maxTicks) {
+    const current = deps.recoverState?.();
+    if (deps.recoverState && ((current?.generation ?? 0) !== ownerGeneration || (current?.phase ?? 'dormant') !== ownerPhase)) {
+      emit([{ v: 1, seq: seq + 1, at: deps.now().toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);
+      break;
+    }
     if (stoppedBy) {
       emit([{ v: 1, seq: seq + 1, at: deps.now().toISOString(), organ: spec.id, gen, type: 'organ.stopped', say: `The owner stopped the organ (${stoppedBy}) — nothing is delivered.` }]);
       break;
@@ -281,6 +306,18 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     // ── what the Elans did since the last tick ──
     const members: Record<string, 'up' | 'down'> = { convener: 'up', ...(spec.members.some(m => m.role === 'doctor') ? { doctor: 'up' } : {}), ...(deps.residents?.() ?? {}) };
     const stages: Record<string, 'done' | 'failed'> = {};
+    const failureReasons: Record<string, string> = {};
+    for (const old of deps.recoverSlots?.() ?? []) {
+      if (!inherited.has(old.slot) || old.status === 'running') continue;
+      inherited.delete(old.slot);
+      deps.door.release(spec.id, old.slot); released.push(old.slot);
+      if (old.status === 'done') {
+        restoreOutputs([old.slot]);
+        for (const unit of old.units) done.add(unit);
+        stages[old.slot] = 'done';
+      } else { stages[old.slot] = 'failed'; failureReasons[old.slot] = old.reason; }
+    }
+
     for (const r of [...running.values()]) {
       if (!r.settled) continue;
       running.delete(r.lease);
@@ -300,7 +337,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         }
       }
       if ('died' in r.settled) {
-        members[r.lease] = 'down'; h.end = 'died';
+        members[r.lease] = 'down'; failureReasons[r.lease] = r.settled.died; h.end = 'died';
         factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: 'died', reason: r.settled.died });
         continue;
       }
@@ -314,7 +351,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       }
       factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: end.verdict, reason: end.reason });
       if (end.verdict === 'done') for (const u of r.units) done.add(u);
-      else stages[r.lease] = 'failed';
+      else { stages[r.lease] = 'failed'; failureReasons[r.lease] = end.reason; }
     }
     // ── aggregate@1: every unit done and no Elan running → the captain merges · checks · decides (a reassign = one rework unit) ──
     if (!packaged && !running.size && units.every(u => done.has(u.id))) {
@@ -363,7 +400,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
             emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.refused', node, ask: q.problem, refused: raised.refused,
               say: `The owner's card could not be raised (${raised.refused}) — the package stays undelivered.` }]);
           } else {
-            emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.needed', node, ask: q.problem, decision: raised.id, choices: choices.map(c => c.key),
+            emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.needed', node, ask: q.problem, decision: raised.id, options: raised.options,
               say: `The captain asks the owner (${raised.id}): ${q.problem}` }]);
             const waitUntil = now.getTime() + (spec.signOff?.waitMin ?? 0) * 60_000;
             let got = deps.human.answer(raised.id);
@@ -388,11 +425,20 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       }
     }
     const pending = units.filter(u => !done.has(u.id)).map(u => ({ id: u.id, since, ...(u.files ? { files: [...u.files] } : {}), ...(u.role ? { role: u.role } : {}) }));
-    const res = await deps.tick({ pending, members, stages, hands: null }, now, { assign, ...(deps.decide ? { decide: deps.decide } : {}) });
+    let res: OrganTickResult;
+    try {
+      res = await deps.tick({ pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}) });
+    } catch (e) {
+      if (!(e instanceof OrganGenerationFenced)) throw e;
+      emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);
+      break;
+    }
+    ownerGeneration = res.state.generation;
+    ownerPhase = res.state.phase;
     allMoves.push(...res.moves);
     for (const m of res.moves) if (m.kind === 'elect' && m.by) captainId = m.by;
     const g = res.note?.generation ?? res.state.generation;
-    if (g !== gen) { gen = g; seq = 0; }
+    if (g !== gen) { gen = g; seq = deps.eventCursor?.(gen) ?? 0; }
     const at = now.toISOString();
     // a reaped slot's lease goes back to the door (the re-split took a new lease)
     for (const m of res.moves) if ((m.kind === 'reap' || m.kind === 'dissolve') && m.slot && !released.includes(m.slot)) { deps.door.release(spec.id, m.slot); released.push(m.slot); }
@@ -406,6 +452,19 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     factsQueue.length = 0;
     emit(elanEvents(ended, { spec, gen, at, seq0: seq }));
     emit(organEvents(res.moves, { spec, gen, at, seq0: seq, slotRole, slotElan, units }));
+    for (const [unit, state] of Object.entries(res.state.units).filter(([, u]) => u.retry?.blocked && !u.retry.notification)) {
+      const reason = state.retry!.reason;
+      const q: OrganHumanAsk = { organ: spec.id, gen, node: `unit-blocked:${unit}`, round: 1,
+        title: `${spec.title} — unit blocked`, situation: `Unit ${unit} cannot continue after repeated failures.`, problem: reason,
+        choices: [{ key: 'investigate', label: 'Investigate the failure', consequence: 'the unit remains blocked while the cause is investigated' },
+          { key: 'stop', label: 'Stop the unit', consequence: 'the unit remains blocked until a new generation' }] };
+      let raised: ReturnType<NonNullable<LiveOrganDeps['human']>['ask']> | undefined;
+      try { raised = deps.human?.ask(q); } catch (e) { raised = { refused: e instanceof Error ? e.message : String(e) }; }
+      if (raised && 'id' in raised) deps.markBlockedNotified?.(gen, unit, raised.id);
+      emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'human.needed', node: q.node, unit, ask: reason,
+        ...(raised && 'id' in raised ? { decision: raised.id } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}) }]);
+    }
+
     if (!contextRead && projectContext && res.moves.some(m => m.kind === 'convene')) {
       contextRead = true;
       const ctx = projectContext;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-HOSTS": {
+      "expect": "green",
+      "reason": "With the shipped panels policy (the side panel stays) one BrowserPane has three hosts: a person's open lands in the side panel beside the app view; the rail moves the same view onto a main-area cell; the side panel's Browser tab moves it back; a pop-out from either host docks back to the host it came from; across every move the view objects, tabs, history, partition and sign-in are kept.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

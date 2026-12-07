@@ -5,7 +5,7 @@
 // C: nothing hands the fleet N goals at once — a caller spawned one, waited, spawned the next. What stopped parallel runs was
 //    never the structure but the missing ceiling: how many capsules fit on this host before it swaps.
 // Q: how does one call run N goals in parallel without OOM, without two capsules writing the same file, and with 0 residue?
-// A: this batch, ON the fleet (no second worktree manager): slots = min(RAM · CPU · LLM · policy max) from the `batch:` block of
+// A: this batch, ON the fleet (no second worktree manager): slots = min(RAM · CPU · LLM) from the `batch:` block of
 //    graphs/policies/worker-fleet.yaml · goals that write a shared file join one serial lane (union-find) · each lane runs its
 //    goals one after another through fleet.spawn → fleet.collect (the fleet's own finish runs salvage + worktree remove) · a
 //    failed spawn or a failed child is one envelope, never the end of the batch. On the HQ host heavy children are not run
@@ -48,13 +48,12 @@ export interface FleetBatchPolicy {
   /** FLEET-GATE-RESERVE: on a host with at least `minCpus` cores, `cpus` cores no capsule may take — the gates' (pregate · ratchet ·
    *  tsc) room · absent = none (a small single machine keeps every core). */
   readonly gateReserve?: { readonly minCpus: number; readonly cpus: number };
-  readonly maxParallel: number;
   readonly pollMs: number;
   readonly goalTimeoutMin: number;
   /** true: on the declared HQ host heavy children are placed elsewhere or refused, never run locally. */
   readonly refuseLocalOnHq: boolean;
   /** ELAN-LIGHT-BODY-SLOTS: bodies whose work is a model's (document · data · media work graphs — no build, no test run) — their own
-   *  RSS, no test peak, and no CPU share (the host's load does not gate them; RAM and max_parallel still do) · absent = every body
+   *  RSS, no test peak, and no CPU share (the host's load does not gate them; RAM and LLM still do) · absent = every body
    *  is a code capsule. */
   readonly lightBodies?: { readonly kinds: readonly string[]; readonly capsuleRssMb: number };
 }
@@ -73,6 +72,7 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
   } catch (error) {
     errors.push(`batch: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (Object.hasOwn(raw, 'max_parallel')) errors.push('batch.max_parallel: unsupported; remove this setting and use RAM, CPU and LLM capacity');
   const need = <T>(key: string, v: T | null, what: string): T => { if (v === null) errors.push(`batch.${key}: ${what}`); return v as T; };
   const p = {
     capsuleRssMb: need('capsule_rss_mb', posInt(raw.capsule_rss_mb), 'a positive integer is required'),
@@ -86,7 +86,6 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
       if (cpus === null) errors.push('batch.gate_reserve.cpus: a number ≥ 0 is required');
       return minCpus === null || cpus === null ? {} : { gateReserve: { minCpus, cpus } };
     })()),
-    maxParallel: need('max_parallel', posInt(raw.max_parallel), 'a positive integer is required'),
     pollMs: need('poll_ms', posInt(raw.poll_ms), 'a positive integer is required'),
     goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
     ...(raw.light_bodies === undefined ? {} : (() => {
@@ -113,7 +112,8 @@ export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatch
 
 export interface BatchHost {
   readonly hostname: string;
-  readonly totalRamMb: number;
+  /** Total RAM in MiB; null when the host fact only reports available RAM (then the OS reserve comes off the available RAM). */
+  readonly totalRamMb: number | null;
   /** RAM the OS says is available now (MiB). */
   readonly freeRamMb: number;
   readonly cpus: number;
@@ -121,7 +121,7 @@ export interface BatchHost {
   readonly load1?: number;
 }
 
-export type SlotLimit = 'ram' | 'cpu' | 'llm' | 'max_parallel';
+export type SlotLimit = 'ram' | 'cpu' | 'llm';
 
 export interface BatchSlots {
   readonly slots: number;
@@ -129,7 +129,6 @@ export interface BatchSlots {
   readonly cpuSlots: number;
   /** null = no LLM ceiling known (not limiting). */
   readonly llmSlots: number | null;
-  readonly maxParallel: number;
   readonly limitedBy: SlotLimit;
   readonly perCapsuleMb: number;
   readonly usableRamMb: number;
@@ -140,18 +139,18 @@ export interface BatchSlots {
 export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: number | null = null, deliverable: string | null = null): BatchSlots {
   const light = deliverable !== null && !!policy.lightBodies?.kinds.includes(deliverable);
   const perCapsuleMb = light ? policy.lightBodies!.capsuleRssMb : policy.capsuleRssMb + policy.testPeakMb;
-  const usableRamMb = Math.max(0, Math.min(host.totalRamMb - policy.osReserveMb, host.freeRamMb));
+  const usableRamMb = Math.max(0, host.totalRamMb === null ? host.freeRamMb - policy.osReserveMb : Math.min(host.totalRamMb - policy.osReserveMb, host.freeRamMb));
   const ramSlots = Math.floor(usableRamMb / perCapsuleMb);
   // FLEET-GATE-RESERVE (12-06 msb1 load 108–128 on 32 cores: 16 nested decompose batches each saw idle cores — gates timed out):
   // the reserved cores are never handed to capsules, whatever the load reads now.
   const reserve = policy.gateReserve && host.cpus >= policy.gateReserve.minCpus ? policy.gateReserve.cpus : 0;
   const cpuSlots = Math.floor(Math.max(0, host.cpus - reserve - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
   const llm = llmSlots === null ? null : Math.max(0, Math.floor(llmSlots));
-  // a light body waits on a model, not on this host's cores — the load never gates it (RAM · max_parallel · llm still do)
-  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]]), ['max_parallel', policy.maxParallel]];
+  // a light body waits on a model, not on this host's cores — the load never gates it (RAM · llm still do)
+  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
   let [limitedBy, slots] = candidates[0]!;
   for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
-  return { slots, ramSlots, cpuSlots, llmSlots: llm, maxParallel: policy.maxParallel, limitedBy, perCapsuleMb, usableRamMb };
+  return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };
 }
 
 // ---------- hot-file lanes ----------
@@ -160,6 +159,11 @@ export interface BatchGoal {
   /** Caller's label (default g1, g2, …). */
   readonly id?: string;
   readonly goal: string;
+  /** Caller identity and base for an individually submitted harness goal. */
+  readonly base?: string;
+  readonly seat?: string;
+  readonly correlation?: string;
+  readonly askRunId?: string;
   /** Files this goal will write — two goals sharing one run in the same serial lane. */
   readonly files?: readonly string[];
   /** The board cell this goal works — claimed through the assignment door before the spawn (two goals naming one cell share a
@@ -338,12 +342,16 @@ export interface BatchResult {
   readonly summary: string;
 }
 
+export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy'>>;
+
 export interface RunFleetBatchInput {
   readonly goals: readonly BatchGoal[];
   readonly kind: string;
   readonly params?: Readonly<Record<string, unknown>>;
   readonly owner?: string;
-  readonly fleet: Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy'>>;
+  readonly fleet: BatchFleet;
+  /** The spawn, collect and stop handles for the selected remote host. */
+  readonly remoteFleet?: (host: string) => BatchFleet;
   readonly host: BatchHost;
   readonly policy: FleetBatchPolicy;
   readonly llmSlots?: number | null;
@@ -418,7 +426,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const env = ids.map((id) => ({ ...base(id), state, summary }));
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   };
-  if (plan.placement.mode === 'placed') return notRun('placed', plan.placement.reason);
+  const remote = plan.placement.mode === 'placed' && input.kind === 'child-harness' ? input.remoteFleet : undefined;
+  if (plan.placement.mode === 'placed' && (!remote || input.dryRun)) return notRun('placed', plan.placement.reason);
   if (plan.placement.mode === 'refused') return notRun('refused', plan.placement.reason);
   if (input.workdir) {
     const v = validateElanWorkdirContract(input.workdir.contract, { scope: 'run', policy: input.workdir.policy });
@@ -432,7 +441,12 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     });
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   }
-  if (plan.slots.slots < 1) return notRun('refused', `no slot on ${plan.placement.host}: limited by ${plan.slots.limitedBy} (ram ${plan.slots.ramSlots} · cpu ${plan.slots.cpuSlots} · llm ${plan.slots.llmSlots ?? '—'})`);
+  const fleet = plan.placement.mode === 'placed' ? remote!(plan.placement.host) : input.fleet;
+  const slots = plan.placement.mode === 'placed'
+    ? Math.min(input.byHost?.[plan.placement.host]?.idle ?? 0, input.llmSlots ?? Infinity)
+    : plan.slots.slots;
+  if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', `no remote slot on ${plan.placement.host}`);
+  if (slots < 1) return notRun('refused', `no slot on ${plan.placement.host}: limited by ${plan.slots.limitedBy} (ram ${plan.slots.ramSlots} · cpu ${plan.slots.cpuSlots} · llm ${plan.slots.llmSlots ?? '—'})`);
 
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = input.now ?? Date.now;
@@ -462,8 +476,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const body = resolveBatchGoalBody(g, input.bodyKinds); // runOne refused a bad one before the claim
     let spawned;
     try {
-      spawned = await input.fleet.spawn({ target: input.kind, goal: g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
+      spawned = await fleet.spawn({ target: input.kind, goal: g.goal, owner: input.owner ?? 'fleet-batch',
+        params: { ...(input.params ?? {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
           ...(body.ok ? body.params : {}) } });
     } catch (error) {
       return { ...base(id), state: 'refused', summary: `spawn threw: ${errText(error)}` };
@@ -477,22 +491,22 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     try {
       for (;;) {
         let c;
-        try { c = await input.fleet.collect(workerId); } catch (error) { c = { refused: `collect threw: ${errText(error)}` }; }
+        try { c = await fleet.collect(workerId); } catch (error) { c = { refused: `collect threw: ${errText(error)}` }; }
         if ('refused' in c) return { ...base(id), workerId, state: 'failed', summary: c.refused };
         if (c.final) {
           const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
           const salvagedPr = stopReason?.state === 'timeout' ? Number(c.result?.outputPr?.split('#').at(-1) ?? 0) : 0;
           if (salvagedPr > 0) {
             return { ...base(id), workerId, state: 'done', left, outputPr: c.result!.outputPr!, ...(c.measurement ? { measurement: c.measurement } : {}),
-              summary: `${stopReason!.why} · salvaged after the goal timeout${c.result?.summary ? ` · ${c.result.summary}` : ''} · CHILD_RESULT ${id} pr=${salvagedPr}` };
+              summary: `${stopReason!.why} · salvaged to PR ${salvagedPr}${c.result?.summary ? ` · ${c.result.summary}` : ''} · CHILD_RESULT ${id} pr=${salvagedPr}` };
           }
           const state: EnvelopeState = stopReason?.state ?? (c.result?.ok ? 'done' : 'failed');
           const summary = stopReason ? `${stopReason.why}${c.result?.summary ? ` · ${c.result.summary}` : ''}` : (c.result?.summary ?? `ended ${c.state}`);
           return { ...base(id), workerId, state, summary, left, ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
         if (!stopReason && (input.signal?.aborted || now() - started > timeoutMs)) {
-          stopReason = input.signal?.aborted ? { state: 'stopped', why: 'batch stopped' } : { state: 'timeout', why: `over ${input.policy.goalTimeoutMin} min` };
-          const r = await input.fleet.stop(workerId, stopReason.state === 'timeout' ? `${GOAL_TIMEOUT_STOP}: ${stopReason.why}` : stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
+          stopReason = input.signal?.aborted ? { state: 'stopped', why: typeof input.signal.reason === 'string' ? input.signal.reason : 'batch stopped' } : { state: 'timeout', why: `over ${input.policy.goalTimeoutMin} min` };
+          const r = await fleet.stop(workerId, stopReason.state === 'timeout' ? `${GOAL_TIMEOUT_STOP}: ${stopReason.why}` : stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
           if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}` };
           continue;
         }
@@ -507,11 +521,11 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
       for (const id of lane.goals) envelopes.set(id, await runOne(id));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(plan.slots.slots, plan.lanes.length) }, runner));
+  await Promise.all(Array.from({ length: Math.min(slots, plan.lanes.length) }, runner));
   const env = ids.map((id) => envelopes.get(id)!);
   const left = env.reduce((n, e) => n + e.left.length, 0);
-  const cost = input.fleet.policy?.drivers['child-harness']?.cost;
-  return { plan, envelopes: env, maxConcurrent, worktreesLeft: left, summary: batchSummaryLine(plan, env, maxConcurrent, left, input.fleet.kpi?.({ landings: 0 }).idleRssBytes ?? null, cost?.rssMb != null && cost.minutes != null) };
+  const cost = fleet.policy?.drivers['child-harness']?.cost;
+  return { plan, envelopes: env, maxConcurrent, worktreesLeft: left, summary: batchSummaryLine(plan, env, maxConcurrent, left, fleet.kpi?.({ landings: 0 }).idleRssBytes ?? null, cost?.rssMb != null && cost.minutes != null) };
 }
 
 // ---------- live host facts ----------

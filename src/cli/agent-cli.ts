@@ -1,4 +1,5 @@
-import type { Command } from 'commander';
+import type { AgentCliEventRow } from '../worker/agent-cli-events.js';
+import { Option, type Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { getUserConfig, reloadUserConfig } from '../user-config.js';
@@ -124,8 +125,9 @@ export function registerAgentCommands(program: Command): void {
   .option('--resume [id]', 'Continue a session: the given id (or unique prefix), or the active session when no id is given. A word after --resume that is not session-id shaped (hex uuid) is read as the prompt, not the id.')
   .option('--session <id>', 'Continue an explicit session (id or unique prefix). Overrides --new, --continue and --resume.')
   .option('--json', 'Emit a single JSON line {sessionId, provider, model, reply, logPath, budget} instead of streaming text + ui.info trailer. Stable shape for LLM self-spawn.')
+  .addOption(new Option('--stream-events', 'Emit worker progress alongside JSON turn results.').hideHelp())
   .option('--no-tools', 'Disable the tool loop and fall back to text-only chat (for benchmarking / parity with `chat`).')
-  .action(async (rawParts: string[], opts: { new?: boolean; continue?: boolean; resume?: string | boolean; session?: string; json?: boolean; tools?: boolean }) => {
+  .action(async (rawParts: string[], opts: { new?: boolean; continue?: boolean; resume?: string | boolean; session?: string; json?: boolean; streamEvents?: boolean; tools?: boolean }) => {
     // TUI-H8-FOLLOW ② — `agent --resume "질문"` 에서 Commander 가 질문 첫 낱말을 세션 id 로 먹지 않게.
     const split = splitResumeArgument(opts.resume, rawParts ?? [], 'agent', process.argv.slice(2));
     opts.resume = split.resume;
@@ -171,6 +173,7 @@ export function registerAgentCommands(program: Command): void {
       reuseActive: opts.continue === true || opts.resume === true,
       forceNew: opts.new === true,
       json: opts.json === true,
+      streamEvents: opts.streamEvents,
       surface: 'agent',
       confirmBashCommand: cliConfirmBashCommandForTesting,
       // commander stores --no-tools as `tools: false`, plain absence as undefined → default true here.
@@ -178,7 +181,7 @@ export function registerAgentCommands(program: Command): void {
     });
     // CHILD-HARNESS-BG-SUBAGENT-WAIT: in a non-interactive capsule child, turn end = work end — wait for live background
     // subagents and hand their results to one more same-session turn (each turn writes its own JSON line; the parent reads the last).
-    if (opts.json === true && opts.tools !== false) await continueAfterBackgroundSubagents(refreshed);
+    if (opts.json === true && opts.tools !== false) await continueAfterBackgroundSubagents(refreshed, opts.streamEvents);
     // runChatTurnCli has already flushed its JSON reply. Let clean turns exit
     // naturally; a referenced child/socket/timer left by a tool gets one second
     // before we log the surviving handles and end this standalone process.
@@ -458,7 +461,7 @@ tierCmd
  *  worker-fleet.yaml drivers.child-harness.background_wait) and run one more same-session turn with their results, up to
  *  max_rounds. Not a capsule child, or no live background subagent → returns at once (unchanged behaviour). Fail-open: a
  *  policy or registry error leaves the turn as it ended. */
-async function continueAfterBackgroundSubagents(cfg: ReturnType<typeof reloadUserConfig>): Promise<void> {
+async function continueAfterBackgroundSubagents(cfg: ReturnType<typeof reloadUserConfig>, streamEvents?: boolean): Promise<void> {
   try {
     const bg = await import('../worker/capsule-background-wait.js');
     if (!bg.isCapsuleChild(process.env[HARNESS_POLICY_ENV])) return;
@@ -474,7 +477,7 @@ async function continueAfterBackgroundSubagents(cfg: ReturnType<typeof reloadUse
       if (!sessionId) return;
       await runChatTurnCli({
         cfg, userText: bg.backgroundResultsTurn(waited.finished, waited.stillRunning, policy.resultChars),
-        explicitSessionId: sessionId, reuseActive: false, forceNew: false, json: true, surface: 'agent',
+        explicitSessionId: sessionId, reuseActive: false, forceNew: false, json: true, streamEvents, surface: 'agent',
         confirmBashCommand: cliConfirmBashCommandForTesting, enableTools: true,
       });
     }
@@ -508,6 +511,7 @@ export async function runChatTurnCli(opts: {
   reuseActive: boolean;
   forceNew: boolean;
   json: boolean;
+  streamEvents?: boolean;
   /** 관측용 표면 이름(`session`/`start`). 기본 'chat'. */
   surface?: 'chat' | 'agent' | 'ask';
   /** When true, build a CORE-native + Bash tool catalog and route
@@ -587,6 +591,11 @@ export async function runChatTurnCli(opts: {
     finalMessage = segmentChunks.join('').trim();
     if (finalMessage) lastSegment = finalMessage;
     segmentChunks = [];
+  };
+  const emitWorkerEvent = (workerEvent: AgentCliEventRow['workerEvent']): void => {
+    if (opts.json && opts.streamEvents) {
+      process.stdout.write(JSON.stringify({ workerEvent } satisfies AgentCliEventRow) + '\n');
+    }
   };
   if (!opts.json) {
     console.log(`[elanous] ${oneLineProvider(inspectActiveProvider(opts.cfg))}`);
@@ -735,6 +744,8 @@ export async function runChatTurnCli(opts: {
           planOutput.write(`${plan || fallbackPlan}\n`);
         }
         closeSegment();
+        if (finalMessage) emitWorkerEvent({ kind: 'output', stream: 'stdout', text: finalMessage });
+        emitWorkerEvent({ kind: 'tool', name: call.name, phase: 'start' });
         if (opts.showToolPlan && call.name === 'Bash' && typeof call.args.command === 'string') {
           planOutput.write(`\n$ ${call.args.command}\n`);
         } else if (!opts.json) {
@@ -742,6 +753,7 @@ export async function runChatTurnCli(opts: {
         }
       },
       onToolResult: (call) => {
+        emitWorkerEvent({ kind: 'tool', name: call.name, phase: 'end' });
         if (!opts.json) {
           const preview = truncateResultForLog(call.result);
           process.stdout.write(`     ↳ ${preview}\n`);

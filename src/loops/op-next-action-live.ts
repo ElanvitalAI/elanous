@@ -185,7 +185,8 @@ export async function liveNextActionState(roots: LiveRoots, now: Date): Promise<
 /** THROTTLE-AUDIT: config `op.next` {handMailsPerHour · handMailsPerHand · assignPerPlan}; unreadable = {} (scaled defaults). */
 export function readPushPolicy(read: () => unknown = () => (require('../user-config/reader.js') as typeof import('../user-config/reader.js')).getUserConfig()): PushPolicy {
   try {
-    const next = (read() as { op?: { next?: unknown } } | null)?.op?.next;
+    const config = read() as { raw?: { op?: { next?: unknown } }; op?: { next?: unknown } } | null;
+    const next = config?.raw?.op?.next ?? config?.op?.next;
     return next && typeof next === 'object' ? next as PushPolicy : {};
   } catch { return {}; }
 }
@@ -234,6 +235,19 @@ export async function opSeatWake(seat: string, lines: readonly string[], opts: {
 export function liveNextActuators(roots: LiveRoots): NextActuators {
   return {
     // OP-PUSH-BUDGET (11-27): no [SEAT-ASSIGN] mail — priorityOrder ⊕ a pull hint; the hand claims on `eln work next`.
+    async reservePulls(entries) {
+      const { liveHandPool } = await import('../seat/hand-pool-live.js');
+      const now = Date.now();
+      const pool = await liveHandPool({ now });
+      const { fileLeaseStore, foldLeases, activeLease } = await import('../nexus/cell-writer-lease.js');
+      const leases = fileLeaseStore(join(roots.seatState, 'nexus', 'cell-writer-leases.jsonl')).read();
+      const busy = new Set([...foldLeases(leases).values()]
+        .filter(row => activeLease(leases, row.version, row.cell, now))
+        .map(row => row.seat.toUpperCase()));
+      const available = new Set(pool.filter(h => h.state === 'idle' && !h.cell && !h.ownerIdle && !busy.has(h.seat.toUpperCase())).map(h => h.seat.toUpperCase()));
+      const { reserveOpPulls } = await import('./op-pull-reservation.js');
+      return reserveOpPulls(join(roots.stateRoot, 'loops', 'op-pull-reservations.sqlite'), entries.filter(e => available.has(e.seat.toUpperCase())), Date.now());
+    },
     async hint(entries) {
       const { addPullHints } = await import('../steward/space/work-next-cli.js');
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');

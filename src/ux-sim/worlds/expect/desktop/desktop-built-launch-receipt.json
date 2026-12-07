@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SELF-DOCTOR-ON-LAUNCH-6": {
+      "expect": "green",
+      "reason": "Synthetic launch evidence exercises the production receipt validator and rejects missing or unhealthy observations.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

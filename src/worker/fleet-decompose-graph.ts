@@ -306,7 +306,10 @@ export async function runGoalDecompose(goal: DecomposeGoal, ports: FleetDecompos
   const id = goal.cellId ?? goal.id;
   const unregistered = ((resultOf(outputs.register)?.rows as { id: string; ok: boolean; detail: string }[] | undefined) ?? [])
     .filter((r) => !r.ok).map((r) => `${r.id}: ${r.detail}`.slice(0, 200));
-  const summary = terminal === 'launch' ? `decompose ${id}: ${size?.size_class ?? '?'}${size?.kind === 'subcell' ? ' sub-cell' : ''} → launch as is`
+  const launchScope = size?.atomic_invariant
+    ? `one atomic CORE (${size.atomic_invariant})`
+    : `${size?.size_class ?? '?'}${size?.kind === 'subcell' ? ' sub-cell' : ''}`;
+  const summary = terminal === 'launch' ? `decompose ${id}: ${launchScope} → launch as is`
     : terminal === 'decomposed' ? `decompose ${id}: ${plan?.subcells.length ?? 0} sub-cells in ${lanes.length} lanes → PRs ${Object.entries(prs).map(([k, v]) => `${k}=${v ?? 'none'}`).join(' ')}`
       : terminal === 'needs-design' ? `decompose ${id}: needs design → decision card ${card ?? '(none)'} · not launched`
         : terminal === 'indivisible' ? `decompose ${id}: big but indivisible — no valid split after ${(resultOf(outputs['verify-plan'])?.replans as number | undefined) ?? '?'} replans (${((resultOf(outputs['verify-plan'])?.reasons as string[] | undefined) ?? []).slice(0, 2).join(' · ')}) → launchable as one capsule (the batch reports whether it ran)`

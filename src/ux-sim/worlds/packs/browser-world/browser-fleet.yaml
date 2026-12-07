@@ -1,0 +1,5 @@
+schema: 1
+world: browser-world
+scenarios:
+  - id: ELANOUS-BROWSER-FLEET-RUN
+    module: src/ux-sim/sim-world/browser-world/browser-fleet.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GH-QUOTA-BURN-1204-2
+    module: src/ux-sim/sim-world/ops/gh-quota-burn-1204-2.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "classic-tui-retire/TURN-OUTCOME-TESTS": {
+      "expect": "green",
+      "reason": "CLASSIC-DEL-SHIMS-COMMITMENT-2: canonical test exists, old test is absent, and all seven cases pass.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

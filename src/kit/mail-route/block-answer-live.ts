@@ -2,14 +2,15 @@
 // file reads the ledgers (cell-blocks.jsonl · the board · open PRs) and writes the answers (block-answers.jsonl · resume rows ·
 // one mail per block). Three callers, one path: the block door (`eln work block`, at once), the steward tick (every 10 min, the
 // blocks still open) and `eln work answer` (OP's batch: the same table by pattern, or a manual answer).
-import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeCellBlock, withCellBlockLedger } from '../work-pull/block-close.js';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { sshHostsWithRole } from '../../ssh/ssh-hosts.js';
-import { appendBlockAnswer, blockAnswersPath, readBlockAnswers } from '../work-pull/block-answers.js';
-import { applyBlockAnswer, blockAnswerKpi, blockFacts, decideBlockAnswer, type Applied, type ApplyDeps, type BlockAnswerDecision, type BlockAnswerPolicy, type BlockFacts, type OpenBlock } from './block-answer.js';
+import { answerOf, answersByBlock, appendBlockAnswer, blockAnswersPath, markBlockReleaseNotified, pendingBlockReleaseNotices, readBlockAnswers } from '../work-pull/block-answers.js';
+import { applyBlockAnswer, blockAnswerKpi, blockFacts, decideBlockAnswer, finishBlockRelease, type Applied, type ApplyDeps, type BlockAnswerDecision, type BlockAnswerPolicy, type BlockFacts, type BlockPattern, type OpenBlock } from './block-answer.js';
 import { PACKAGE_ROOT } from './system-senders.js';
 import { blockRefIds, boardCanonLine, inferBlockAbout, runnerStatus, workWhoLines, type RunnerEvidence, type RunnerReceipt } from './runner-status.js';
 
@@ -42,6 +43,8 @@ export function liveOpenBlocks(nowMs: number, root: string = effectiveInstanceRo
   const { loadFederationLadder } = req<typeof import('../../msg/hand-raise-ladder.js')>('../../msg/hand-raise-ladder.js');
   const { listChecklist } = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
   const rows = readCellBlockRows(cellBlocksPath(root));
+  let answers: ReturnType<typeof answersByBlock>;
+  try { answers = answersByBlock(pendingBlockReleaseNotices(blockAnswersPath(root))); } catch { answers = new Map(); }
   const versions = [...new Set(rows.map((r) => r.version))];
   const ladder = loadFederationLadder();
   const pull = livePullPolicy().policy;
@@ -56,7 +59,7 @@ export function liveOpenBlocks(nowMs: number, root: string = effectiveInstanceRo
       const c = items.find((i) => i.id === cell) ?? { id: cell };
       out.push({ version: v, cell, by: b.by, on: b.on, at: b.at, ...(b.kind ? { kind: b.kind } : {}), ...((b as { about?: string }).about ? { about: (b as { about?: string }).about } : {}),
         ...(b.reason ? { reason: b.reason } : {}), ...((b as { refs?: string[] }).refs?.length ? { refs: (b as { refs?: string[] }).refs } : {}),
-        answered: view.answeredAt(c) !== undefined, released: view.clockOf(c, nowMs) === 'released' });
+        answered: !!answerOf(answers, b)?.releaseNotice || view.answeredAt(c) !== undefined, released: view.clockOf(c, nowMs) === 'released' });
     }
   }
   return out;
@@ -205,34 +208,38 @@ function liveLookups(nowMs: number, pull: { writerLeaseMin: number; doorPrHoldMi
 
 /** The live apply deps: answer rows · resume rows · mail through the msg store (idempotent by key). */
 export function liveApplyDeps(now: Date, by: string, auto: boolean, source: 'steward:mail' | 'work-answer' | 'block-door', root: string = effectiveInstanceRoot()): ApplyDeps & { close(): void } {
-  const { cellBlocksPath } = req<typeof import('../../steward/space/cell-block.js')>('../../steward/space/cell-block.js');
+  const { cellBlocksPath, openBlocks, readCellBlockRows } = req<typeof import('../../steward/space/cell-block.js')>('../../steward/space/cell-block.js');
   const { MsgStore } = req<typeof import('../../msg/msg-store.js')>('../../msg/msg-store.js');
   let store: InstanceType<typeof MsgStore> | null = null;
   const voice = stewardVoice();
+  const answerPath = blockAnswersPath(root);
+  const blockPath = cellBlocksPath(root);
   return {
     now, voice,
     answer: (b, r) => {
       try {
-        appendBlockAnswer(blockAnswersPath(root), { op: 'answer', at: now.toISOString(), version: b.version, cell: b.cell, blockAt: b.at, on: b.on.toUpperCase(),
-          by, pattern: r.pattern, action: r.action, auto, source, text: r.text.slice(0, 600) });
-        return true;
+        const text = r.text.slice(0, 600);
+        const record = () => appendBlockAnswer(answerPath, { op: 'answer', at: now.toISOString(), version: b.version, cell: b.cell, blockAt: b.at, on: b.on.toUpperCase(),
+          by, pattern: r.pattern, action: r.action, auto, source, text, ...(r.releaseNotice ? { releaseNotice: r.releaseNotice } : {}) }).row;
+        if (!r.releaseNotice) return record().action !== 'release';
+        return withCellBlockLedger(blockPath, () => {
+          if (openBlocks(readCellBlockRows(blockPath), b.version).get(b.cell)?.at !== b.at) return false;
+          const row = record();
+          return row.action === 'release' && row.pattern === r.pattern && row.releaseNotice?.body === r.releaseNotice?.body
+            && row.releaseNotice?.to === r.releaseNotice?.to && row.releaseNotice?.voice === r.releaseNotice?.voice;
+        });
       } catch { return false; }
     },
-    resume: (b, reason) => {
-      try { appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by, on: b.on, reason })}\n`); }
-      catch { return false; }
-      // ASSIGN-ONE-DOOR — «풀로 돌림» is a request at DSP's door (path cos-auto · graphs/policies/stage-ledger/assign.yaml): the
-      // cell leaves its last holder for the pool; DSP / the next `work next` gives it a writer.
-      if (auto) {
-        try {
-          const { recordAssign } = req<typeof import('../stage-ledger/assign.js')>('../stage-ledger/assign.js');
-          recordAssign({ version: b.version, cell: b.cell, via: 'swap', field: 'writer', actor: 'COS', reason: `${source} ${reason} — the cell goes to the pool (was ${b.by})`, from: b.by, to: null }, 'done', { now });
-        } catch { /* the ledger never blocks an answer */ }
-      }
-      return true;
-    },
+    resume: (b, reason, actor) => closeCellBlock(blockPath, {
+      disposition: 'pool',
+      blockAt: b.at,
+      row: { op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by: actor ?? by, on: b.on, reason, closeStatus: 'closed-answered' },
+    }),
     post: (key, m) => {
       try { store ??= new MsgStore(); return store.appendWithProvenance({ from: m.from ?? voice, to: m.to, kind: m.kind, intent: m.intent as 'request', body: m.body, refs: m.refs }, key).id; } catch { return null; }
+    },
+    markReleaseNotified: (block) => {
+      try { markBlockReleaseNotified(answerPath, block); return true; } catch { return false; }
     },
     close: () => { try { store?.close(); } catch { /* closed */ } },
   };
@@ -256,20 +263,40 @@ export interface SweepOptions {
 
 export interface SweepRow { readonly block: OpenBlock; readonly decision: BlockAnswerDecision; readonly written: boolean }
 
+/** Replay durable answers independently of whether the original block is still open. */
+export function retryBlockReleaseNotices(root: string, deps: ApplyDeps, accepts: (block: OpenBlock, pattern: string) => boolean): Applied[] {
+  let pending: ReturnType<typeof pendingBlockReleaseNotices>;
+  try { pending = pendingBlockReleaseNotices(blockAnswersPath(root)); } catch { return []; }
+  const replayed: Applied[] = [];
+  for (const row of pending) {
+    if (!row.releaseNotice) continue;
+    const { to: by, rule, voice } = row.releaseNotice;
+    const block = { version: row.version, cell: row.cell, at: row.blockAt, on: row.on, by };
+    if (!accepts(block, row.pattern)) continue;
+    const decision = { verdict: 'answer', pattern: row.pattern as BlockPattern | 'manual', action: 'release', text: row.text ?? '', rule: rule ?? -1, voice } as const;
+    replayed.push({ block, decision, written: finishBlockRelease(block, row.pattern, row.releaseNotice, deps, row.by) });
+  }
+  return replayed;
+}
+
 /** One sweep over the open, unanswered blocks (the steward tick · `eln work answer`). Fail-soft: a read failure = no rows. */
 export function liveBlockAnswerSweep(opts: SweepOptions = {}): SweepRow[] {
   const now = opts.now ?? new Date();
+  const root = effectiveInstanceRoot();
   const policy0 = liveBlockAnswerPolicy();
   let blocks: LiveOpenBlock[];
-  try { blocks = liveOpenBlocks(now.getTime()); } catch { return []; }
+  try { blocks = liveOpenBlocks(now.getTime(), root); } catch { blocks = []; }
   const on = opts.on?.trim().toUpperCase();
-  const pending = blocks.filter((b) => !b.answered && !b.released && (!on || b.on.toUpperCase() === on) && (!opts.cells?.length || opts.cells.includes(b.cell)));
-  if (!pending.length) return [];
+  const matches = (b: OpenBlock): boolean => (!on || b.on.toUpperCase() === on) && (!opts.cells?.length || opts.cells.includes(b.cell));
+  const pending = blocks.filter((b) => !b.answered && !b.released && matches(b));
+  if (!pending.length && opts.listOnly) return [];
   const policy: BlockAnswerPolicy = opts.anyRecipient ? { ...policy0, answerFor: new Set(pending.map((b) => b.on.toUpperCase())) } : policy0;
-  const facts = liveFactsReader(now.getTime());
-  const deps = opts.listOnly ? null : liveApplyDeps(now, opts.by ?? stewardVoice(), (opts.source ?? 'steward:mail') !== 'work-answer', opts.source ?? 'steward:mail');
+  const deps = opts.listOnly ? null : liveApplyDeps(now, opts.by ?? stewardVoice(), (opts.source ?? 'steward:mail') !== 'work-answer', opts.source ?? 'steward:mail', root);
   const out: SweepRow[] = [];
   try {
+    if (deps) out.push(...retryBlockReleaseNotices(root, deps, (block, pattern) => matches(block) && (!opts.pattern || pattern === opts.pattern.toUpperCase())));
+    if (!pending.length) return out;
+    const facts = liveFactsReader(now.getTime());
     for (const b of pending) {
       let d: BlockAnswerDecision;
       try { d = decideBlockAnswer(b, facts(b), policy); } catch { continue; }

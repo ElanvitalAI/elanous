@@ -33,6 +33,7 @@ import {
   type BlockCloseStatus,
   type BlockQuestionCause,
 } from '../kit/work-pull/block-question.js';
+import { closeCellBlock } from '../kit/work-pull/block-close.js';
 import { debug } from '../debug/log.js';
 
 export const BLOCK_CLOCK_CASE_DOMAIN = 'block-unanswered';
@@ -216,6 +217,20 @@ export function openBlocksLine(c: OpenBlockCounts, top = 6): string {
   return `open blocks ${c.total}${parts.length ? `: ${parts.join(' · ')}` : ''}${c.answerMin !== null ? ` (≥${c.answerMin}m old ${c.pastAnswerMin})` : ''}`;
 }
 
+/** Persist clock dispositions through the checklist and block ledger. */
+export function blockClockRelease(path: string, now: Date, sender: string): BlockClockDeps['release'] {
+  return (block, reason, meta) => closeCellBlock(path, {
+    disposition: reason === 'clock-release' ? 'pool' : 'close-only',
+    blockAt: block.at,
+    row: buildResumeBlockRow(block, {
+      at: now.toISOString(),
+      by: sender,
+      reason,
+      closeStatus: meta?.closeStatus ?? (reason === 'answered-close' || block.answered ? 'closed-answered' : 'closed-unanswered'),
+    }),
+  });
+}
+
 /** The live sweep (fed snapshot saved run): every board's open blocks · answers via the one block view · resume rows and
  *  evidence lines through the checklist · mail through the msg store (idempotent by key). Fail-soft. */
 export function liveSyncBlockClock(now: Date): BlockClockResult | null {
@@ -231,7 +246,6 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   const { listChecklist, setItemIfSnapshot } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
   const { liveCellLanes } = require('../steward/space/sources.js') as typeof import('../steward/space/sources.js');
-  const { appendFileSync } = require('node:fs') as typeof import('node:fs');
   const { MsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const root = effectiveInstanceRoot();
@@ -272,18 +286,7 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
     const out = syncBlockClock(inputs, {
       stateRoot: elanousStateRoot(), now, clock, isCoordinator, coordinatorOf,
       post: (key, to, body, meta) => { batch.push({ key, to: up(to), body, ...(meta ? { meta } : {}) }); return 0; },
-      release: (b, reason, meta) => {
-        try {
-          const row = buildResumeBlockRow(b, {
-            at: now.toISOString(),
-            by: clock.sender,
-            reason,
-            closeStatus: meta?.closeStatus ?? (reason === 'answered-close' || b.answered ? 'closed-answered' : 'closed-unanswered'),
-          });
-          appendFileSync(blocksFile, `${JSON.stringify(row)}\n`);
-          return true;
-        } catch { return false; }
-      },
+      release: blockClockRelease(blocksFile, now, clock.sender),
       note: (b, line) => {
         const i = items(b.version).find((x) => x.id === b.cell);
         if (!i) return false;

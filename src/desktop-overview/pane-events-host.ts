@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ENV_EVENT_PANE, ENV_EVENT_SOCKET, ENV_EVENT_WS, parseEventFrame } from '../agent-events/protocol.js';
 import { debug } from '../debug/log.js';
+import { DESKTOP_PANE_ID } from '../maturity/desktop-overview.js';
+import { DESKTOP_PANE_FRAME_CHARS, type DesktopPaneHandoff } from '../maturity/desktop-pane-handoff.js';
 import type { OverviewChild, PaneEventFacts } from '../maturity/desktop-overview.js';
 
 /** The workspace name a desktop pane's emitter reports (frames from any other ws are not desktop panes). */
@@ -28,6 +30,7 @@ export interface PaneEventRecord {
 
 export class DesktopPaneEventStore {
   private readonly panes = new Map<string, PaneEventRecord>();
+  private readonly inbox = new Map<string, DesktopPaneHandoff>();
   private readonly lastSeq = new Map<string, number>();
   /** childrenKept = graphs/policies/desktop-overview.yaml panes.children_kept. */
   constructor(private readonly childrenKept: number) {}
@@ -76,6 +79,25 @@ export class DesktopPaneEventStore {
     return { event: record.released ? null : record.event, children: [...record.children.values()] };
   }
 
+  /** Keep the latest message per active destination, across Overview refreshes. */
+  readHandoffs(activePanes: readonly string[]): DesktopPaneHandoff[] {
+    const active = new Set(activePanes);
+    for (const to of this.inbox.keys()) {
+      if (!active.has(to)) this.inbox.delete(to);
+    }
+    return [...this.inbox.values()];
+  }
+
+  receiveHandoff(frame: Partial<DesktopPaneHandoff>, activePanes: readonly string[]): void {
+    const { from, to, message } = frame;
+    if (typeof from !== 'string' || typeof to !== 'string' || from === to ||
+        !DESKTOP_PANE_ID.test(from) || !DESKTOP_PANE_ID.test(to)) throw new Error('Choose two distinct desktop panes.');
+    if (typeof message !== 'string' || !message.trim()) throw new Error('Handoff message is empty.');
+    if (!activePanes.includes(from) || !activePanes.includes(to)) throw new Error('A handoff pane is no longer active.');
+    this.readHandoffs(activePanes);
+    this.inbox.set(to, { from, to, message });
+  }
+
   forget(pane: string): void { this.panes.delete(pane); }
 }
 
@@ -93,9 +115,13 @@ export function desktopPaneEvents(): DesktopPaneEventStore {
 const emptyStore = new DesktopPaneEventStore(0); // never applies a frame — read-only stand-in before the host starts
 
 /** Start the host once (idempotent). Returns the socket path, or null when it cannot listen (the screen still decides). */
-export function ensureDesktopPaneEventHost(instanceRoot: string, childrenKept: number): string | null {
+export function ensureDesktopPaneEventHost(
+  instanceRoot: string,
+  childrenKept: number,
+  activePanes: () => readonly string[] = () => [],
+  socketPath = desktopPaneEventSocketPath(instanceRoot),
+): string | null {
   if (host) return host.socketPath;
-  const socketPath = desktopPaneEventSocketPath(instanceRoot);
   try {
     mkdirSync(dirname(socketPath), { recursive: true });
     if (existsSync(socketPath)) unlinkSync(socketPath);
@@ -109,13 +135,22 @@ export function ensureDesktopPaneEventHost(instanceRoot: string, childrenKept: n
     let buffered = '';
     socket.on('data', (chunk: string) => {
       buffered += chunk;
-      if (buffered.length > 64_000) { socket.destroy(); return; }
+      if (buffered.length > DESKTOP_PANE_FRAME_CHARS) { socket.destroy(); return; }
       let end: number;
       while ((end = buffered.indexOf('\n')) >= 0) {
         const line = buffered.slice(0, end); buffered = buffered.slice(end + 1);
         let raw: unknown;
         try { raw = JSON.parse(line); } catch { socket.write('{"exitCode":1,"message":"not json"}\n'); continue; }
         if (raw && typeof raw === 'object' && (raw as { op?: unknown }).op === 'auth') { socket.write('{"exitCode":0,"message":"ok"}\n'); continue; }
+        if (raw && typeof raw === 'object' && (raw as { op?: unknown }).op === 'desktop-pane-handoff') {
+          try {
+            store.receiveHandoff(raw as Partial<DesktopPaneHandoff>, activePanes());
+            socket.write('{"exitCode":0,"message":"ok"}\n');
+          } catch (error) {
+            socket.write(`${JSON.stringify({ exitCode: 1, message: error instanceof Error ? error.message : 'Handoff write failed.' })}\n`);
+          }
+          continue;
+        }
         const ok = store.apply(raw);
         socket.write(ok ? '{"exitCode":0,"message":"ok"}\n' : '{"exitCode":0,"message":"ignored"}\n');
       }

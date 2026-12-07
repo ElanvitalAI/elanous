@@ -3,6 +3,8 @@
 // personal-vs-enterprise data ownership boundaries (R3), and a fail-closed validator guaranteeing
 // zero pricing/currency numbers and full R1/R2/R3 clause coverage in the draft terms document.
 
+import type { OrgRecord } from './org-ledger.js';
+
 export const ENTERPRISE_TERMS_VERSION = 'draft-v1';
 
 /** R2: exact closed set of member profile fields visible to an org-admin. */
@@ -63,6 +65,18 @@ export const ENTERPRISE_CONSENT_COPY: Readonly<Record<'ko' | 'en', EnterpriseCon
     ],
   },
 };
+
+export interface OrganizationEnterpriseTerms {
+  readonly organization: OrgRecord;
+  readonly consent: EnterpriseConsentCopy;
+}
+
+export interface EnterpriseTermsMethods {
+  getOrgEnterpriseTerms(
+    idOrSlug: string,
+    locale: keyof typeof ENTERPRISE_CONSENT_COPY,
+  ): OrganizationEnterpriseTerms | null;
+}
 
 export interface TermsDraftValidationResult {
   readonly ok: boolean;

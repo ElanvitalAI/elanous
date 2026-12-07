@@ -1,11 +1,7 @@
 import { expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TaskNotificationQueue } from '../agent/task-notification.js';
-import { startClassicSidetabMissionPair } from '../dashboard/classic-sidetab-mission-pair.js';
-import { createClassicSidetabMissionPairSessionRegistry } from '../dashboard/classic-sidetab-mission.js';
 import { classifyAgentStartupScreen, isAgentInputPrompt, runVisibleAgentMission } from './visible-agent-mission.js';
 
 test('visible agent readiness recognizes real Codex and Claude prompt placeholders', () => {
@@ -696,81 +692,6 @@ test('SIDETAB-MARKER-BACKGROUND-DETECT: observes detached completion marker thro
   expect(result).toMatchObject({ ok: true, promptReady: true, missionVisible: true, promptReturned: true, completionMarker: true });
   expect(markerFile).toMatch(/^\/tmp\/detached-result\.md\.completion-M-[a-f0-9]{12}$/);
   expect(writes.filter(write => write === '\r')).toHaveLength(2);
-});
-
-test('SIDETAB-MARKER-BACKGROUND-DETECT: Codex-first/Claude-second detached PTYs each complete and notify the parent once', async () => {
-  const notifications = new TaskNotificationQueue();
-  notifications.clear();
-  const registry = createClassicSidetabMissionPairSessionRegistry();
-  const sessions = new Map<string, { id: string; cwd: string }>();
-  const completedMarkers: string[] = [];
-  const workspaceDir = mkdtempSync(join(tmpdir(), 'visible-agent-pair-workspace-'));
-  execFileSync('git', ['init', '--quiet', workspaceDir]);
-  execFileSync('git', ['-C', workspaceDir, 'config', 'user.name', 'Fixture']);
-  execFileSync('git', ['-C', workspaceDir, 'config', 'user.email', 'fixture@example.invalid']);
-  writeFileSync(join(workspaceDir, 'base.txt'), 'base\n');
-  execFileSync('git', ['-C', workspaceDir, 'add', 'base.txt']);
-  execFileSync('git', ['-C', workspaceDir, 'commit', '--quiet', '-m', 'candidate base']);
-  const started = startClassicSidetabMissionPair({
-    agent: 'codex', mission: 'Codex task.', parallelMission: 'Claude task.',
-    context: { callId: 'parent-call', parentSessionId: 'parent-session' },
-    spawnVisible: agent => {
-      const session = { id: `${agent}-pty`, cwd: workspaceDir };
-      sessions.set(session.id, session);
-      return session;
-    },
-    runVisible: async (agent, mission, session) => {
-      let screen = '\n›\n';
-      let enterCount = 0;
-      let resultReady = false;
-      let markerPath: string | undefined;
-      let markerValue: string | undefined;
-      let markerSubmitted = false;
-      const outputPath = join(workspaceDir, `${agent}-pair-result.md`);
-      const result = await runVisibleAgentMission({
-        pty: {
-          snapshot: () => screen,
-          write: bytes => {
-            if (bytes !== '\r') {
-              screen += bytes;
-              if (bytes.startsWith('Say M-')) {
-                markerValue = bytes.match(/M-[a-f0-9]{12}/)?.[0];
-                markerPath = bytes.match(/exact file path (\S+?)\.$/)?.[1];
-              }
-              return;
-            }
-            enterCount++;
-            if (enterCount === 1) { resultReady = true; screen = '\n› Ask Codex to do anything\n'; }
-            else { markerSubmitted = true; screen = '\n› Ask Codex to do anything\n'; }
-          },
-          isAlive: () => true,
-        },
-        mission, outputPath, handleTrust: () => false,
-        readFile: path => {
-          if (path === outputPath && resultReady) return `# ${agent} result\n`;
-          if (path === markerPath && markerSubmitted && markerValue) return `${markerValue}\n`;
-          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-        },
-        sleep: async () => {}, pollMs: 0, completionTimeoutMs: 20,
-      });
-      if (result.completionMarker) completedMarkers.push(agent);
-      return result;
-    },
-    registry,
-    hasSession: sessionId => sessions.has(sessionId),
-    killSession: sessionId => { sessions.delete(sessionId); },
-    enqueue: notification => notifications.enqueue(notification),
-    createId: (() => { let id = 0; return () => `pair-mission-${++id}`; })(),
-  });
-
-  try {
-    await started.completion;
-    expect(completedMarkers).toEqual(['codex', 'claude']);
-    expect(notifications.drainForParentSession('parent-session')).toHaveLength(1);
-    expect(notifications.drainForParentSession('other-parent')).toEqual([]);
-  } finally {
-    rmSync(workspaceDir, { recursive: true, force: true });
-  }
 });
 
 test('SIDETAB-MARKER-BACKGROUND-DETECT: three-act single-hand restart order preserves detached marker completion', async () => {

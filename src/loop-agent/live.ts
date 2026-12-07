@@ -1,3 +1,4 @@
+import { hqWriteFrozen } from '../hq/write-freeze.js';
 // LOOP-AGENT v2 generic shell — live ports: instance-root memory · deduped mail from the agent's own address · watchers beat ·
 // the configured role LLM (one non-tool call) · the knowhow seed from the repo. Every reader fails open into «unknown».
 import { existsSync, readFileSync } from 'node:fs';
@@ -66,7 +67,11 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
   const post = liveBusNoticePort(card.id, card.address, mail, { stateRoot, mailHas: (key) => { try { return openStore().findByProvenanceKey(key) !== null; } catch { return false; } } });
   return {
     memory,
-    post(key, to, body, kind = 'request') { return post(key, to, body, kind); },
+    writeFrozen: () => hqWriteFrozen(stateRoot),
+    post(key, to, body, kind = 'request') {
+      if (hqWriteFrozen(stateRoot)) throw new Error('HQ write freeze is active');
+      return post(key, to, body, kind);
+    },
     beat(b) { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe(b); } catch { /* fail-soft */ } },
     ...(opts.speak ? { speak: opts.speak } : {}),
     // LOOP-VOICE-MODEL: agent.yaml voice.model ⊕ uses.yaml loop-voice → the role LLM last (role-llm agentVoiceLlm)

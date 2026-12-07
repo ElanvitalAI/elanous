@@ -3,12 +3,15 @@
 import { describe, expect, test } from 'bun:test';
 import { dispatchTrainReview, trainReviewVerdict, type TrainReviewDispatch } from './review-dispatch.js';
 import { REVIEWER_SUPPLY_EMPTY } from './body.js';
-import { emptyReviewLoopState, planReviewTick, runKey, trainRequestWaits, type ReviewLoopPolicy, type ReviewLoopState, type RunState } from '../../kit/review-loop/index.js';
+import { emptyReviewLoopState, planReviewTick, reviewLoopPolicy, runKey, trainRequestWaits, type ReviewLoopState, type RunState } from '../../kit/review-loop/index.js';
 import {
   assignReview, loadReviewStagePolicy, memoryReviewLedgerStore, projectReviewLedger, recordReviewResult, startReviewRun, type ReviewIo,
 } from '../../kit/stage-ledger/review.js';
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+import { loadCard } from '../../loop-agent/card.js';
+
+const namedPolicies = loadCard('review-loop').policies!;
+const policy = reviewLoopPolicy(name => Number(namedPolicies[name]));
 const H = 'b'.repeat(40); const H2 = 'c'.repeat(40);
 const T0 = new Date('2027-01-01T00:00:00Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
@@ -16,7 +19,7 @@ const mkIo = () => { const store = memoryReviewLedgerStore(); const io: ReviewIo
 const waitsOf = (io: ReviewIo, now: Date) => { const r = io.store.read(); if (!r.ok) throw new Error('read'); return trainRequestWaits(projectReviewLedger(r.rows), now.getTime(), policy.trainRequestMaxAgeMin); };
 const pick = () => ({ reviewer: 'terra' as const, line: 'terra' });
 const plan = (io: ReviewIo, now: Date, o: { free: number | null; state?: ReviewLoopState; runStates?: Map<string, RunState>; overCap?: (pr: number, head: string) => string | null; hasResult?: boolean }) =>
-  planReviewTick({ waits: waitsOf(io, now), state: o.state ?? emptyReviewLoopState(), runStates: o.runStates ?? new Map(), hasResult: () => o.hasResult ?? false,
+  planReviewTick({ now, waits: waitsOf(io, now), state: o.state ?? emptyReviewLoopState(), runStates: o.runStates ?? new Map(), hasResult: () => o.hasResult ?? false,
     free: o.free, decide: pick, policy, ...(o.overCap ? { overCap: o.overCap } : {}) });
 
 describe('TRAIN-REVIEW-SELF-DISPATCH', () => {
@@ -72,16 +75,20 @@ describe('TRAIN-REVIEW-SELF-DISPATCH', () => {
     expect(plan(io, at(11), { free: 4, overCap: () => null, state: noted }).steps.map(s => s.action)).toEqual(['review']);
   });
 
-  test('a result that reviewed nothing → the train asks again once · the loop retry bound stops it', () => {
+  test('an exhausted head resumes only after the train records a newer ask', () => {
     const { io } = mkIo();
     dispatchTrainReview(io, 7, H, at(0));
-    recordReviewResult(io, { pr: 7, head: H, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra', reviewed: false, verdict: null, failed: true, failureReason: 'failed: timeout' }, at(5));
+    recordReviewResult(io, { pr: 7, head: H, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra', reviewed: false, verdict: null, failed: true, failureReason: 'failed: no-verdict-line' }, at(5));
     const again = dispatchTrainReview(io, 7, H, at(10));
     expect(again.state).toBe('no-verdict');
-    expect(again.line).toContain('failed: timeout');
+    expect(again.line).toContain('failed: no-verdict-line');
     expect(plan(io, at(11), { free: 2 }).steps.map(s => s.action)).toEqual(['review']);
-    const spent = { ...emptyReviewLoopState(), retries: { [runKey(7, H)]: 2 } };
+    const target = runKey(7, H);
+    const spent = { ...emptyReviewLoopState(), retries: { [target]: policy.retryMax + 1 },
+      retryFailedAt: { [target]: at(10).toISOString() } }; // 출처: #43764 the same-time ask cannot clear exhaustion
     expect(plan(io, at(11), { free: 2, state: spent }).steps.filter(s => s.action === 'review')).toEqual([]);
+    dispatchTrainReview(io, 7, H, at(12), { refreshAfterMs: 60_000 }); // 출처: #43764 refresh after one minute
+    expect(plan(io, at(12), { free: 2, state: spent }).steps.map(s => s.action)).toEqual(['review']); // 출처: #43764 same-head ask newer than exhaustion
   });
 
   test('a stale ask (older than train_request_max_age_min) is not served', () => {
@@ -107,7 +114,7 @@ describe('TRAIN-REVIEW-SELF-DISPATCH', () => {
     expect(r.verdict).toBe('none');
     expect(r.findings[0]!.startsWith(`${REVIEWER_SUPPLY_EMPTY}:`)).toBe(true);
     // the loop sees the head: no reviewer → one waiver card, no review
-    const p = planReviewTick({ waits: waitsOf(io, at(1)), state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, free: 4,
+    const p = planReviewTick({ now: at(1), waits: waitsOf(io, at(1)), state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, free: 4,
       decide: () => ({ reviewer: null, line: 'reviewer=none' }), policy });
     expect(p.steps.map(s => s.action)).toEqual(['waiver-card']);
   });

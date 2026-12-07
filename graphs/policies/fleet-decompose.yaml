@@ -22,8 +22,10 @@ size:
     done_when_clauses: 3   # clauses of the CELL's own done-when line (the fleet wrapper's generic steps are not counted)
     title_scope_items: 4   # items the title lists (separated by title_separators · parentheses ignored)
   # FLEET-BATCH-NO-REFUSE (대표 12-06 «끊임없는 공급»): a goal that LISTS its files (goals-file `files:`) and lists at most this many
-  # is launched as is — never sized big, never split (12-06 msb1: four two-file BSIM goals were sized big on comma counts in a
+  # is launched as is unless its done-when clauses reach the big bound (12-06 msb1: four two-file BSIM goals were sized big on comma counts in a
   # one-line goal, every plan was rejected because the new files «do not exist» → 4/4 refused, 0 launched)
+  # A cell can declare `Atomic change: <shared invariant>` with one done-when clause and paths in multiple modules.
+  # Keep it together even if size signals are high. Open design questions still take precedence.
   as_is_max_listed_files: 3
   title_separators: ['·', ',', '、']
   # the cell's own done-when line starts with one of these (case-insensitive)

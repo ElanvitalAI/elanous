@@ -4,7 +4,7 @@
 #   Chats (multi-project) ─┬─ <project> ─┬─ conversations
 #                          │             └─ Apps (only when the project deploys an app)
 #                          └─ No project ─── conversations
-#   Settings (bottom) · the in-app browser stays the right pane (Browser menu, not listed here).
+#   Settings (bottom) · Browser (a rail action: the in-app browser as a cell of the main area · DESKTOP-BROWSER-RAIL).
 # Read by apps/pwa/src/lib/desktop-menu-tree.ts (the PWA shell inside the desktop window — webpack hands this file over as
 # text) and apps/desktop/src/menu-routes.ts (the Electron application menu — Bun's YAML import). Parsed and checked by
 # src/maturity/desktop-menu-tree.ts; a malformed file throws at load.
@@ -14,14 +14,14 @@
 # `requires` words: advanced = Settings → Advanced «Show advanced and admin tools» (desktop menu: «Show Advanced Features») ·
 #                   enterprise = the viewer belongs to an enterprise space (org) ·
 #                   project.deploys_to = the project has a deploysTo relation (it has an app to run).
+# Rail action items (DESKTOP-BROWSER-RAIL) add: action (open-browser) · icon · shortcut (display text) — their route is the
+# page they act on, never a screen of their own (a route's label and place come from its screen entry).
 # A hidden entry comes back when ANY of its reveal words (advanced · enterprise) holds; project.deploys_to always must hold.
 # Hidden is not deleted: every hidden entry comes back with the advanced toggle.
 version: 1
 
-# DESKTOP-OVERVIEW-GRID (대표 12-04 08:13 «기본 터미널을 한 번에 보고 오케스트레이션하는 요구사항을 충족시킨 다음 엘란 연합 등을
-# 보여줘야» · 내부 문서 `DESKTOP-SHELL-REDESIGN` §3a·§4c): the desktop window opens on Overview — every terminal pane
-# and chat of every project, a «Needs you» strip on top, the Elans after. Home (DESKTOP-HOME-FIRST-SCREEN) stays reachable.
-default_route: /overview
+# DESKTOP-UX-FLOW F1: open Chat by default. Overview remains available from its rail entry.
+default_route: /chat
 
 # Left rail of the desktop window (PWA sidebar). Every sidebar route is listed; a route missing here is not shown on desktop.
 rail:
@@ -29,7 +29,7 @@ rail:
   - { id: home, label: Home, route: /home, visible: false, requires: [advanced] }
   # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
   - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
-  - { id: chats, label: Chats, route: /chat, visible: true, requires: [] }
+  - { id: chats, label: Chat, route: /chat, visible: true, requires: [] }
   # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59 «혼자 에이전트를 초대하고 슬랙형 인터페이스를 원하는 사람들을 위해서 ROOM 포함»):
   # Slack-style rooms under Chats for everyone — a personal space for one person and their agents, org rooms on top.
   - { id: rooms, label: Rooms, route: /rooms, visible: true, requires: [] }
@@ -43,6 +43,11 @@ rail:
   # DESKTOP-TERMINAL-UNHIDE (DESKTOP-SHELL-REDESIGN §5 ③ · after DESKTOP-TERM-SPLIT): the terminal is back for everyone —
   # panes split right/down with the agent picker; the sidebar's «New terminal ⌘T» opens one in the current project.
   - { id: terminal, label: Terminal, route: /term, visible: true, requires: [] }
+  # DESKTOP-BROWSER-RAIL (대표 12-06 16:5x «Browser 를 사이드 메뉴에서도 선택 · 메인 칸에서 바로»): an action item, not a screen.
+  # Click = the built-in browser shows as a cell of the main area on the cells page (route) — opened if closed, docked back
+  # if popped out, focused if already there. Same browser (tabs · history · sign-in) as the cell, the panel and the window.
+  # `shortcut` is display text and must match the Browser menu's toggle (apps/desktop/src/browser-keymap.ts · CmdOrCtrl+Shift+B).
+  - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, shortcut: "⌘⇧B", visible: true, requires: [] }
   - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
   # DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h): Apps for everyone — one search over My apps ·
   # From your space · Marketplace · Run opens the app in a cell · the last 3 run are pinned under it. One item, no separate
@@ -57,7 +62,7 @@ rail:
 # The Electron application menu (Elanous menu). Shortcuts are fixed per entry; hiding one never renumbers another.
 menu:
   - { id: overview, label: Overview, route: /overview, accelerator: CmdOrCtrl+0, visible: true, requires: [] }
-  - { id: chats, label: Chats, route: /chat, accelerator: CmdOrCtrl+1, visible: true, requires: [] }
+  - { id: chats, label: Chat, route: /chat, accelerator: CmdOrCtrl+1, visible: true, requires: [] }
   - { id: space, label: Space, route: /space, accelerator: CmdOrCtrl+2, visible: true }
   - { id: terminal, label: Terminal, route: /term, accelerator: CmdOrCtrl+3, visible: true, requires: [] }
   - { id: agents, label: Agents, route: /agents, accelerator: CmdOrCtrl+4, visible: false, requires: [advanced] }

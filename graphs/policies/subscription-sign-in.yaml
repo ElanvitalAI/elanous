@@ -33,6 +33,8 @@ vendors:
     install: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
     # Platforms the official installer ships a build for (os-arch). Linux ARM has no build (12-03).
     platforms: [darwin-arm64, darwin-x64, linux-x64]
+    # Wait for split PTY writes before acting on a draw without a line ending.
+    pty_output_settle_ms: 100
   grok:
     # xAI's official Grok Build installer (docs.grok.com/build/overview · the «unified» CLI, grok 2.x · verified gcp3/aws1/aws2 12-03). Sign-in = the X account that has
     # SuperGrok or X Premium+ (~/.grok/auth.json); the brain is the native grok path. XAI_API_KEY is never used for it.

@@ -11,6 +11,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/admin-agent.yaml is
 # only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen admin).
 apiVersion: elanous/loop-agent@3
+authority: super
 manifest:
   name: admin
   version: 1.0.0

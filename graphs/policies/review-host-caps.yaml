@@ -1,17 +1,13 @@
 # REVIEW-HOST-CAPS (GUARDIAN-KPI-ACT · 12-03) — what the guardian does when its KPI review_slot_wait_p50 breaks its target.
 # S: the guardian pane showed «review_slot_wait_p50 18 (목표 ≤ 2) 위반» and nothing happened — the KPI had no action behind it
 #    (graphs/loop-agents/guardian/agent.yaml kpis: had the KPI, no detector of any sub read it).
-# A: the 임대관 (lease sub) detector `review-slot-wait` raises the per-host heavy-slot review cap (RES POOL-CAPS.json review_cap →
-#    caps-sync.py → each host's K-EAST/tools/heavy-slot-review-cap.txt) on the hosts routable for `route_purpose`, idle hosts first,
+# A: the 임대관 (lease sub) detector `review-slot-wait` raises the per-host heavy-slot review cap (RES POOL-CAPS.json review_cap),
 #    each host bounded by its own facts (cores · RAM) — and posts ONE bus status line per status window (agent.yaml policies
 #    review_rebalance_status_every_min · the raise cooldown review_cap_raise_cooldown_min lives there too: card/act throttles).
 # Code: src/kit/review-host-caps (pure plan · live ports). Every number the plan reads is here.
 version: 1
-# The canonical per-host review cap (one JSON · `review_cap: { host: n }`) and the existing distributor (one host per call:
-# `python3 <sync_tool> --hosts <host>` → the host's heavy-slot-review-cap.txt ⊕ config gateRemote.hostCaps).
+# The canonical per-host review cap (one JSON · `review_cap: { host: n }`).
 pool_caps_file: '{seatState}/RES-INFRA/POOL-CAPS.json'
-sync_tool: '{seatState}/RES-INFRA/caps-sync.py'
-sync_timeout_sec: 60
 # Which hosts may take more review slots: the resource facts' routable hosts for this purpose (`eln world facts get hosts.pregate`).
 route_purpose: pregate
 bounds:
@@ -31,10 +27,12 @@ hosts_per_tick_max: 2
 idle_load_per_cpu_max: 0.5
 busy_load_per_cpu_min: 1.0
 # REVIEW-REMOTE-PLACEMENT (대표 12-06 19:0x «리뷰를 다 원격으로»): `eln self review` picks where its body runs, whoever calls it.
-# The review_cap in POOL-CAPS (pool_caps_file above) is the one switch: a host whose cap is 0 (mshq) never runs a review body —
-# the call goes over ssh to the routable hosts (route_purpose) whose cap > 0, the least loaded (load1 ÷ ncpu) first, and only the
+# A host with review_cap 0 routes to eligible hosts with positive caps, except for the bounded local ACP lane below.
+# Remote hosts must have a usable brain for the reviewer. The least loaded goes first and only the
 # result comes back (stdout ⊕ the saved review file). No host reachable → the caller waits here (no review body runs) and polls.
 placement:
+  # Source: #43687, 12-07 11:1x — HQ has the usable Claude login. Bound existing ACP reviews on HQ.
+  acp_local_slots: { claude-acp: 2 }
   remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
   remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
   # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)
@@ -46,6 +44,5 @@ placement:
 # (stage-ledger review request·assign·start·result · waiver issue/consume · hot-record review rows) go to a per-call outbox the
 # caller seeded with its own rows for those PRs; they travel back and the caller appends them to ITS ledgers (exact-row dedupe =
 # retry-safe). A JUD-signed save is signed and saved by the caller (its key · its seat).
-# Reviewer mix split (documented here · not yet code): the ACCOUNT choice (which Claude home / codex account runs the turn) is the
-# EXECUTION host's — its own sign-ins · the FAILURE / BLOCK state (review-mix recordReviewerFailure · gemini block · failing
-# window) is the caller's (HQ) ledger — a placed body will return its failure rows through the same outbox.
+# The review mix orders the lanes. The brain door chooses the usable account on each execution host.
+# Caller Codex pins are ignored. Only the resolved account travels. The caller owns the failure streak.

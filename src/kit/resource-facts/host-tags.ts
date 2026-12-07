@@ -35,6 +35,8 @@ export interface HostTagSchema {
   readonly purposeTags: Readonly<Record<string, string>>;
   readonly topics: Readonly<Record<string, { select: string; consumer: string; effect: string; params: Readonly<Record<string, unknown>> }>>;
   readonly reconcile: { readonly providers: readonly string[]; readonly presentStates: readonly string[]; readonly ignoreNames: readonly string[]; readonly namePrefixes: readonly string[]; readonly escalateTo: string;
+    /** host-name prefix → provider for registry rows with no `cloud:` tag (spot rows) — judged «missing» only against that provider. */
+    readonly providerHostPrefixes: Readonly<Record<string, string>>;
     /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
     readonly remnantUsdPerDay: Readonly<Record<string, number>> };
 }
@@ -91,6 +93,10 @@ export function parseHostTagSchema(text: string): HostTagSchema {
       ignoreNames: strs(r.ignore_names ?? [], 'reconcile.ignore_names'),
       namePrefixes: strs(r.name_prefixes ?? [], 'reconcile.name_prefixes'),
       escalateTo: typeof r.escalate_to === 'string' ? r.escalate_to : 'CROWN',
+      providerHostPrefixes: Object.fromEntries(Object.entries(rec(r.provider_host_prefixes ?? {}, 'reconcile.provider_host_prefixes')).map(([k, v]) => {
+        if (typeof v !== 'string' || !v) throw new Error(`host-registry policy: reconcile.provider_host_prefixes.${k} must be a provider name`);
+        return [k, v];
+      })),
       remnantUsdPerDay: Object.fromEntries(Object.entries(rec(r.remnant_usd_per_day ?? {}, 'reconcile.remnant_usd_per_day')).map(([k, v]) => {
         if (typeof v !== 'number' || !(v >= 0)) throw new Error(`host-registry policy: reconcile.remnant_usd_per_day.${k} must be a number ≥ 0`);
         return [k, v];

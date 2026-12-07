@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SELF-DOCTOR-ON-LAUNCH-7": {
+      "expect": "green",
+      "reason": "Only matching synthetic clean-Mac runtime evidence permits approval. Missing, stale, mismatched, incomplete, and unsuccessful evidence blocks approval.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

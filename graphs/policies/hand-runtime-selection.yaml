@@ -1,0 +1,17 @@
+# HETERO-M1-VERB-ON-HAND-TAB-2
+# Lowering records the selected capability in the graph node. Missing runtime or verb
+# declarations fail graph validation. An unavailable hand uses the handler's existing
+# needs-human receipt.
+version: 1
+runtimes:
+  eln: &hand-verbs
+    watch: hand.turn@1
+    research: hand.turn@1
+    decide: hand.turn@1
+    make: hand.turn@1
+    execute: hand.turn@1
+    verify: hand.turn@1
+    remember: hand.turn@1
+  codex: *hand-verbs
+  claude: *hand-verbs
+  agy: *hand-verbs

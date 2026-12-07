@@ -35,6 +35,12 @@ export const SETUP_LINKS: readonly SetupLinkCard[] = [
   },
   // Optional — 안 쓰는 사람 많음
   {
+    anchor: 'providers',
+    label: 'Agent providers',
+    description: 'Browse and add ACP providers alongside built-in providers',
+    primary: false,
+  },
+  {
     anchor: 'personas',
     label: 'Personas',
     description: '4 인격 (default · contrarian · pragmatist · sage) 편집',

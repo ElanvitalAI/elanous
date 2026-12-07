@@ -1,0 +1,7 @@
+startedAt: '2026-12-04T00:30:00.000Z'
+hosts: [sim-organ-east, sim-organ-west]
+workers:
+  - { id: sim-elan-one, host: sim-organ-east }
+  - { id: sim-elan-two, host: sim-organ-west }
+  - { id: sim-elan-three, host: sim-organ-west }
+  - { id: sim-elan-reserve, host: sim-organ-west }

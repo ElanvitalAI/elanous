@@ -1,11 +1,11 @@
-// FLEET-GOAL-AUTO-DECOMPOSE ⊕ `eln fleet batch` — every goal walks graphs/work/goal-decompose.yaml before a capsule spawns.
+// FLEET-GOAL-AUTO-DECOMPOSE ⊕ `eln fleet batch` — goals walk graphs/work/goal-decompose.yaml unless eligible to launch directly.
 // `launch` goals go on to runFleetBatch unchanged (as soon as every walk has routed — a long decomposition never holds them);
 // every other terminal is one envelope (decomposed · needs-design · blocked · needs-human): the graph already ran the sub-cells,
 // raised the card or blocked the parent. FLEET-BATCH-NO-REFUSE: indivisible (big, no valid split) is launched as one capsule — never refused.
 import type { BatchEnvelope, BatchGoal, EnvelopeState } from './fleet-batch.js';
 import { goalIds } from './fleet-batch.js';
 import type { DecomposeOutcome, DecomposeTerminal } from './fleet-decompose-graph.js';
-import type { DecomposeGoal } from './fleet-decompose.js';
+import { loadFleetDecomposePolicy, parseCellText, sizeGoal, type DecomposeGoal } from './fleet-decompose.js';
 
 /** Terminals the batch launches as one capsule. */
 const LAUNCHES: readonly DecomposeTerminal[] = ['launch', 'indivisible'];
@@ -37,6 +37,15 @@ export function decomposeBatchGoals(goals: readonly BatchGoal[], walk: Walk, asI
     if (asIs(g)) { routed[i]!.r(true); return { goal: ids[i]!, terminal: 'launch', runId: '', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'launched as is (not code work)' }; }
     const goal: DecomposeGoal = { id: ids[i]!, goal: g.goal, ...(g.cellId ? { cellId: g.cellId } : {}), ...(g.parent ? { parent: g.parent } : {}), ...(g.files ? { files: g.files } : {}), ...(g.pastFailures ? { pastFailures: g.pastFailures } : {}) };
     try {
+      if (goal.files?.length) {
+        const policy = loadFleetDecomposePolicy();
+        const parsed = parseCellText(goal.goal, policy);
+        const size = sizeGoal({ goal, parsed, files: [], radiusFiles: 0, pastFailures: goal.pastFailures ?? 0 }, policy);
+        if (size.as_is && size.open_questions === 0) {
+          routed[i]!.r(true);
+          return { goal: goal.id, terminal: 'launch', runId: '', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'launched as is (listed files)' };
+        }
+      }
       const o = await walk(goal, () => routed[i]!.r(false));
       routed[i]!.r(LAUNCHES.includes(o.terminal));
       return o;

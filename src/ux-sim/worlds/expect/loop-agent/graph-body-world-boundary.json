@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/CHAIN-CUT-UX-SIM-WORLD-4": {
+      "expect": "green",
+      "reason": "Shipped graph bodies construct from YAML and the demoted tick graph routes every synthetic observation outcome to completion.",
+      "greenSince": "2026-12-07 CHAIN-CUT-UX-SIM-WORLD-4"
+    }
+  }
+}

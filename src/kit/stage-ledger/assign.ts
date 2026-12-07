@@ -101,8 +101,8 @@ export function isVacancy(policy: AssignPolicy, req: AssignRequest, coordinator?
 }
 
 /** The rows one request writes: request ⊕ result (outcome) and, on a vacancy, one `vacated` event. Pure. */
-export function assignRows(policy: AssignPolicy, req: AssignRequest, outcome: 'done' | 'refused' | 'lost' | 'same', now: Date, opts: { vacancy?: boolean; refusal?: string } = {}): StageRow[] {
-  const id = requestId(ASSIGN_STAGE, now);
+export function assignRows(policy: AssignPolicy, req: AssignRequest, outcome: 'done' | 'refused' | 'lost' | 'same', now: Date, opts: { vacancy?: boolean; refusal?: string; id?: string } = {}): StageRow[] {
+  const id = opts.id ?? requestId(ASSIGN_STAGE, now);
   const at = now.toISOString();
   const path = assignPath(policy, req);
   const actor = seatOf(req.actor) || 'UNKNOWN';
@@ -171,13 +171,20 @@ export function liveCoordinator(): (seat: string) => boolean {
   } catch { return () => false; }
 }
 
-/** Record one request at the door (fail-soft — the checklist write already happened or was refused). */
-export function recordAssign(req: AssignRequest, outcome: 'done' | 'refused' | 'lost' | 'same', opts: { vacancy?: boolean; refusal?: string; now?: Date } = {}): void {
+/** Record one request at the door. A supplied ID lets a caller retry missing phases. */
+export function recordAssign(req: AssignRequest, outcome: 'done' | 'refused' | 'lost' | 'same', opts: { vacancy?: boolean; refusal?: string; now?: Date; id?: string } = {}): boolean {
   try {
     const { policy } = liveAssignPolicy();
     const root = stateRoot();
-    for (const row of assignRows(policy, req, outcome, opts.now ?? new Date(), opts)) appendStage(root, row);
-  } catch { /* the ledger never blocks an assignment */ }
+    const written = opts.id ? readStage(root, ASSIGN_STAGE).filter((row) => row.id === opts.id || row.id === `${opts.id}-vacated`) : [];
+    let complete = true;
+    for (const row of assignRows(policy, req, outcome, opts.now ?? new Date(), opts)) {
+      if (written.some((entry) => entry.id === row.id && entry.phase === row.phase) || appendStage(root, row)) continue;
+      if (opts.id) return false;
+      complete = false;
+    }
+    return complete;
+  } catch { return false; }
 }
 
 /** The door's check, live: undefined = pass · a line = refused (and the refused request is recorded). */

@@ -1,0 +1,143 @@
+{
+  "cell": "CHAIN-CUT-LOGS-CLI-R2-1",
+  "baseSha": "8018f0ac5f07fb39e2f1815e4c7cc42bf6fd72c1",
+  "source": "PR #42664, cell instructions and original evidence receipt",
+  "replay": {
+    "setup": "Use a clean detached checkout at baseSha with the lockfile dependencies available. If the Git object is missing, fetch origin main with sufficient history to reach baseSha.",
+    "commands": [
+      "bun scripts/land/tsc-radius.ts graph",
+      "bun scripts/land/tsc-radius.ts graph --why src/cli/logs-cli.ts"
+    ],
+    "comparison": "Both commands exited 0. Only buildMs and closureMs are omitted from the recorded stdout.",
+    "audit": "Set ELN_LOGS_CLI_R2_REPLAY_TREE to the pinned checkout and run bun test scripts/land/logs-cli-chain-cut-r2-evidence.test.ts from the evidence branch."
+  },
+  "graph": "TSC_GRAPH files=8772 edges=34015 sccs=7264 largestScc=1367 closure p50=73 p75=3718 mean=1528 p90=3721 max=5717",
+  "why": [
+    "TSC_GRAPH files=8772 edges=34015 sccs=7264 largestScc=1367 closure p50=73 p75=3718 mean=1528 p90=3721 max=5717",
+    "TSC_WHY src/cli/logs-cli.ts closure=3718 inLargestScc=true fanIn=26 fanOut=30",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/log-store.ts closure=6 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/instance-registry.ts closure=36 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/record.ts closure=2 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/render-categories.ts closure=1 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/scoped-level.ts closure=35 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/time/clock.ts closure=3 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/user-config.ts closure=117 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/harness/harness-space.ts closure=36 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/nexus/daemon-endpoint.ts closure=42 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/elanous-config-dir.ts closure=33 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/debug/log.ts closure=33 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/domains/logs-tool.ts closure=37 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/log-axis.ts closure=1 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/turn-life-trace.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/log-event-names.ts closure=1 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/remote-resolve.ts closure=36 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/remotes.ts closure=35 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/log-federation-cli.ts closure=41 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/mss/logging/log-federation.ts closure=40 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/domains/repeated-failure.ts closure=36 inLargestScc=false",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/self-implement/graph-templates.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/self-implement/run-ledger.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-warm-reuse-stats.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-timeline.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-tool-durations.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-model-input.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-degenerate.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-fields.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-unclosed.ts closure=3718 inLargestScc=true",
+    "TSC_WHY_EDGE src/cli/logs-cli.ts → src/cli/logs-abandoned-draft-prs.ts closure=3718 inLargestScc=true"
+  ],
+  "remainingSccEdges": [
+    "src/cli/turn-life-trace.ts",
+    "src/self-implement/graph-templates.ts",
+    "src/self-implement/run-ledger.ts",
+    "src/cli/logs-warm-reuse-stats.ts",
+    "src/cli/logs-timeline.ts",
+    "src/cli/logs-tool-durations.ts",
+    "src/cli/logs-model-input.ts",
+    "src/cli/logs-degenerate.ts",
+    "src/cli/logs-fields.ts",
+    "src/cli/logs-unclosed.ts",
+    "src/cli/logs-abandoned-draft-prs.ts"
+  ],
+  "allowedPaths": [
+    "scripts/land/logs-cli-chain-cut-r2-evidence.json",
+    "scripts/land/logs-cli-chain-cut-r2-evidence.test.ts"
+  ],
+  "proposals": [
+    {
+      "path": "scripts/land/logs-cli-chain-cut-r2-evidence.json",
+      "purpose": "Record the baseline and edit boundary",
+      "disposition": "allowed"
+    },
+    {
+      "path": "scripts/land/logs-cli-chain-cut-r2-evidence.test.ts",
+      "purpose": "Check the evidence and replay the pinned snapshot",
+      "disposition": "allowed"
+    },
+    {
+      "path": "src/cli/logs-cli.ts",
+      "purpose": "Investigate dependency changes in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/turn-life-trace.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/self-implement/graph-templates.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/self-implement/run-ledger.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-warm-reuse-stats.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-timeline.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-tool-durations.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-model-input.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-degenerate.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-fields.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-unclosed.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/cli/logs-abandoned-draft-prs.ts",
+      "purpose": "Investigate this edge target in a separate source-edit cell",
+      "disposition": "outside-allowlist"
+    },
+    {
+      "path": "src/llm.ts",
+      "purpose": "Explicit protection from modification",
+      "disposition": "excluded"
+    }
+  ]
+}

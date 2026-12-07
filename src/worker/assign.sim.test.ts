@@ -247,6 +247,20 @@ describe('stale leases — the door releases them before it offers', () => {
     ...(assignment ? { assignment: { worker: seat, brain: null, host: 'gcp3', door: 'hand-pull' } } : {}),
   });
 
+  test('reaps only a confirmed dead local fleet-batch lease without assignment metadata', () => {
+    const startedAt = new Date(NOW).toISOString();
+    const rows = [
+      lease('SUB-DEAD', 'FLEET-BATCH@LOCAL#101', startedAt, false),
+      lease('SUB-LIVE', 'FLEET-BATCH@LOCAL#102', startedAt, false),
+      lease('SUB-REMOTE', 'FLEET-BATCH@REMOTE#101', startedAt, false),
+      lease('SUB-INVALID', 'FLEET-BATCH@LOCAL#0', startedAt, false),
+      lease('OP-LEASE', 'OP', startedAt, false),
+    ];
+    const probe = { host: 'local', isGone: (pid: number) => pid === 101 };
+    expect(staleLeases(rows, null, NOW, policy(), probe).map((s) => [s.lease.cell, s.why]))
+      .toEqual([['SUB-DEAD', 'holder-gone']]);
+  });
+
   test('gone holder · idle holder released · working holder and a coordinator row kept · a failed census read releases no gone holder', () => {
     const rows = [
       lease('S-GONE', 'HAND-DEAD', '2026-12-03T13:20:00.000Z'),

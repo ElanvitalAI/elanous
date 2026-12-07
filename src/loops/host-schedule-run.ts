@@ -9,12 +9,12 @@
  *   cwd          working directory (default {home} — cron's HOME)
  *   env          extra environment (string → string)
  *   timeout_sec  the process group is stopped past this (SIGTERM, then SIGKILL after 5 s)
- *   stamp        goal file touched when the command ran to the end (any exit code) — the trigger's file-mtime goal
+ *   stamp        goal file touched when the command exits successfully — the trigger's file-mtime goal
  *   log          file that gets one header line per run ⊕ the command's unredirected stdout/stderr
  *
  * Output (one JSON line the runner routes on · also one row in {stateRoot}/loops/host-schedule/runs.jsonl):
  *   ok     exit 0
- *   fail   exited non-zero — it RAN (cron did not page on a non-zero exit either); the stamp is touched
+ *   fail   exited non-zero or was terminated by a signal — no stamp
  *   error  did not run to the end (timeout · spawn error · bad input) — no stamp → the registry's goal check pages the owner
  *
  * 세 얼굴: 관측 = runs.jsonl row (graph · run · window · exit · ms · tails) ⊕ the graph run's node output ⊕ `loops.host-schedule`
@@ -134,7 +134,7 @@ export async function hostScheduleRun(ctx: NodeContext, o: { dryRun?: boolean; h
   if (input.log) appendText(input.log, `--- ${new Date().toISOString()} ${base.graphId ?? '?'} window ${window} run ${base.runId ?? '?'}\n`);
   const r = await runCommandLine({ ...input, cwd: input.cwd ?? t.home }, o.env ? { env: o.env } : {});
   if (input.log && (r.stdoutTail || r.stderrTail)) appendText(input.log, `${r.stdoutTail}${r.stderrTail}${(r.stdoutTail + r.stderrTail).endsWith('\n') ? '' : '\n'}`);
-  if (input.stamp && r.outcome !== 'error') touch(input.stamp);
+  if (input.stamp && r.outcome === 'ok') touch(input.stamp);
   const row = { ...base, at: new Date().toISOString(), ...r };
   appendRow(ledger, row);
   try {

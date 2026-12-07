@@ -15,7 +15,7 @@ describe('buildCoreTools — L2 코어 앱 도구', () => {
     // (main 에서 이미 fail). 현행 전체 코어 세트로 갱신 + logs_query 합류.
     expect(names).toEqual([
       'autopilot_missions', 'context_now', 'coo_admin', 'decisions_pending', 'fact_check', 'firecrawl', 'logs_query', 'memory_recall', 'memory_save', 'mission_decide',
-      'ops_seats', 'ops_status', 'proact_meter', 'release_change', 'release_status', 'schedule_manage', 'se_build', 'self_recall', 'session_manage',
+      'ops_seats', 'ops_status', 'proact_meter', 'propose_schedule', 'release_change', 'release_status', 'schedule_manage', 'se_build', 'self_recall', 'session_manage',
     ]);
     expect(core.specs.length).toBe(CORE_TOOL_SPECS.length);
     for (const s of core.specs) {
@@ -67,7 +67,7 @@ describe('L2 배선 가드 (서피스 무관 코어 노출)', () => {
   //   조립기) 경유로 상속(직접 buildCoreTools 대신). shared-app-tools 가 buildCoreTools 를 품는다(아래 별도 가드).
   test('CLI(buildCliAgentTools)가 core 를 buildSharedAppTools 로 상속', () => {
     const src = read('../cli/agent-cli.ts');
-    expect(src).toContain('buildSharedAppTools(cfg)');
+    expect(src).toContain('buildSharedAppTools(cfg,');
   });
   test('daemon toolSurface(PWA/iOS/discord/TUI)가 core 를 buildSharedAppTools 로 상속', () => {
     const src = read('../boot/daemon-tools/index.ts');

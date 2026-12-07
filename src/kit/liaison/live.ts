@@ -5,12 +5,20 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from 'node:path';
 import { eventOf, loadLiaisonMap, REPO_ROOT, resourceMeasures, situationFrom, SITUATION_FILE, type Situation } from './index.js';
 
-type TpSnap = Parameters<typeof situationFrom>[0];
+import { blockResolveLatency, readyClaimsPerHour, readPrescriptionLatency } from './flow-measures.js';
+import { cellBlocksPath, readCellBlockRows } from '../../steward/space/cell-block.js';
+import { releaseLedgerRoot } from '../../instance/resolve.js';
+import { listChecklist } from '../../release-loop/checklist.js';
+
+type TpSnap = Parameters<typeof situationFrom>[0] & {
+  readonly version?: string | null;
+  readonly supplyVersion?: { readonly version: string };
+};
 
 /** The fed snapshots dir (`eln fed snapshot` latest.json lives here) — the situation file sits next to it. */
-export function situationDir(): string {
+export function situationDir(root?: string): string {
   const { snapshotDir } = require('../../fed-observe/fed-observe-cli.js') as typeof import('../../fed-observe/fed-observe-cli.js');
-  return snapshotDir();
+  return snapshotDir(root);
 }
 
 /** Build ⊕ write `<snapshots>/situation.json` (atomic). Returns the situation (null = write failed). */
@@ -34,11 +42,8 @@ export function writeSituation(
     } catch { openIncidents = null; }
     let reviewWaiting: number | null = null; let reviewSlots: number | null = null;
     try {
-      const { ReviewSlotLedger } = require('../../agent-substrate/review-runner-guard.js') as typeof import('../../agent-substrate/review-runner-guard.js');
-      const { homedir, hostname } = require('node:os') as typeof import('node:os');
-      const capOverride = () => { try { return (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveReviewSlots()?.cap ?? null; } catch { return null; } };
-      const cap = new ReviewSlotLedger({ root: process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(homedir(), 'elanous-hq/seat-state/OP/review-acp-slots'), capFile: process.env.ELANOUS_REVIEW_CAP_FILE ?? join(homedir(), 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt'), capOverride, now: () => Date.now(), host: hostname(), pid: process.pid, pidAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } } }).cap();
-      reviewSlots = options.reviewCap ? options.reviewCap() : 'cap' in cap ? cap.cap : null;
+      const { liveReviewSlots } = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
+      reviewSlots = options.reviewCap ? options.reviewCap() : liveReviewSlots({ stateRoot })?.cap ?? null;
     } catch { /* unknown cap */ }
     // REVIEW-STAGE-ONE-LEDGER (SITUATION-REVIEW-QUEUE): read review queue counts from the ONE review stage ledger first;
     // fall back to land-graph/ledger.jsonl only when the review stage ledger has not been created yet.
@@ -105,7 +110,19 @@ export function writeSituation(
       const b = pl.livePipelineBoard(stateRoot, Date.parse(tp.now) || Date.now());
       if (b) pipe = { pipelineBalanceBreaches: b.balanceBreaches.length, pipelineSupplyLagMaxMin: b.supplyLagMaxMin, pipeline: (require('../pipeline/index.js') as typeof import('../pipeline/index.js')).boardLine(b) };
     } catch { /* board unread → «?» */ }
-    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, ...pipe,
+    const nowMs = Date.parse(tp.now);
+    let readyToClaimPerH: number | null = null;
+    let blockResolveP50Min: number | null = null;
+    let fleetGoalsToPrRatio: number | null = null;
+    const version = tp.supplyVersion?.version ?? tp.version;
+    try { if (version) readyToClaimPerH = readyClaimsPerHour(listChecklist(version, releaseLedgerRoot()).history, nowMs); } catch { /* checklist unavailable */ }
+    try { blockResolveP50Min = blockResolveLatency(readCellBlockRows(cellBlocksPath(stateRoot)), nowMs); } catch { /* ledger unavailable */ }
+    try {
+      const tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-conductor', 'last-tick.json'), 'utf8'));
+      if (typeof tick.kpi?.goals_to_pr_ratio === 'number') fleetGoalsToPrRatio = tick.kpi.goals_to_pr_ratio;
+    } catch { /* conductor has not reported */ }
+    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+      ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);

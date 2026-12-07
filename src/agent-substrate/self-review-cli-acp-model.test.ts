@@ -25,6 +25,7 @@ describe('ACP-REVIEW-DEFAULT-MODEL-PIN — no-model --acp backend default pin', 
     const outcome = await runSelfReviewCliCommand(['5502'], { ...OPTS, acp: true, acpBackend: 'agy', json: true }, h.deps);
     const policyModel = reviewerModel('gemini-acp', loadReviewMixPolicy());
     expect(h.acpLlmOpts[0]?.backend).toBe('agy');
+    expect(h.acpLlmOpts[0]?.timeoutMs).toBe(600_000);
     expect(h.acpLlmOpts[0]?.model).toBe(policyModel);
     expect(outcome.results[0]).toMatchObject({ reviewed: true, invalid: false, respondedModel: policyModel,
       requestedEngine: 'gemini', respondedEngine: 'gemini' });

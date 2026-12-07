@@ -946,6 +946,41 @@ test('dev-bump preserves a later stable main but rejects an older stable main', 
   expect(result.calls).not.toContain('worktree add');
 });
 
+test('RELEASE-DEV-BUMP-AFTER-TAG: main stranded on an OLDER -dev line (0.4.6-dev.0 at the 0.4.7 cut) moves straight to the target', async () => {
+  const previousContext = process.env.ELANOUS_GRAPH_CONTEXT;
+  process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.4', previousVersion: '0.2.3' } });
+  try {
+  const { root, runAt } = fixture('0.2.3-dev.0');
+  const result = await runAt(new Date(), 'dev-bump', '--json');
+  expect(result.status).toBe(0);
+  expect(result.output).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.2.5-dev.0', commit: 'merged-sha' });
+  expect(result.calls).toContain('pr land --commit-message version: 0.2.5-dev.0');
+  expect(JSON.parse(readFileSync(join(root, 'state.json'), 'utf8')).version).toBe('0.2.5-dev.0');
+  } finally { if (previousContext === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = previousContext; }
+});
+
+test('RELEASE-DEV-BUMP-AFTER-TAG: a dev bump that cannot land in place goes onto the land-train queue head as p0 (never dropped)', async () => {
+  const previousContext = process.env.ELANOUS_GRAPH_CONTEXT;
+  process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.4', previousVersion: '0.2.3' } });
+  try {
+  const { root, runAt } = fixture('0.2.4', 'fail');
+  const queue = join(root, 'land-graph', 'train', 'hq-lane.queue');
+  mkdirSync(dirname(queue), { recursive: true });
+  writeFileSync(queue, '777|p1\n');
+  const result = await runAt(new Date(), 'dev-bump', '--json');
+  expect(result.status).toBe(0);
+  expect(result.output).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.2.5-dev.0', pr: 42, queued: queue });
+  expect(readFileSync(queue, 'utf8').split('\n')[0]).toBe('42|p0 · release dev-bump 0.2.5-dev.0');
+  expect(readFileSync(queue, 'utf8')).toContain('777|p1');
+  // no queue file in this universe → the stage failure stands (nothing is silently dropped either way)
+  const bare = fixture('0.2.4', 'fail');
+  const failed = await bare.runAt(new Date(), 'dev-bump', '--json');
+  expect(failed.status).toBe(1);
+  expect(failed.output.error).toContain('dev-bump pinned pr land failed');
+  scratch.push(dirname(failed.output.worktree!));
+  } finally { if (previousContext === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = previousContext; }
+});
+
 test('dev-bump rejects a source other than the released version', () => {
   const { run } = fixture('0.2.5-dev.1');
   const { status, output, calls } = run('dev-bump', '--version', '0.2.4', '--json');

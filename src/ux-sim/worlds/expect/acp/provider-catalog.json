@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "acp/ACP-PROVIDER-CATALOG": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The shared catalog lists native and ACP providers. Install guidance precedes Add, and a registered ACP executable remains visible when the registry is offline."
+    }
+  }
+}

@@ -6,6 +6,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { QueueStore } from './queue.js';
+import type { LoopBreaker } from '../no-spin/loop-breaker.js';
+import type { NoSpinPolicy } from '../no-spin/policy.js';
 
 export interface StackPair { base: number; child: number; note: string; needsMerge: boolean; /** released together with its (unlanded) parent — the dependency is kept until the child is released with the parent mark */ withParent?: boolean }
 
@@ -40,6 +42,14 @@ export interface StackDeps {
   green(child: number): boolean | null;
   queue: QueueStore;
   ledger(event: Record<string, unknown>): void;
+  /** LAND-NO-SPIN (b): the child's live state ⊕ base branch · null = unreadable now. Absent = not asked (old behaviour). */
+  childState?(child: number): { state: string; base: string } | null;
+  /** LAND-NO-SPIN (b): stack knobs (graphs/policies/land-no-spin.yaml stack) · the loop breaker · the ONE unstack card. */
+  stackPolicy?(): NoSpinPolicy['stack'];
+  breaker?: LoopBreaker;
+  card?(to: string, body: string, subject: string): void;
+  loopOwner?(): string;
+  now?(): number;
 }
 
 /** The queue note mark of a stacked child released together with its parent (pickTrain reads it · composeTrain lets the child ride
@@ -56,6 +66,16 @@ export function releaseStacks(d: StackDeps): { released: number[]; waiting: numb
   const keep: StackPair[] = []; const released: number[] = []; const waiting: number[] = [];
   const requeue: { pr: number; note: string }[] = [];
   let changed = false;
+  const now = d.now?.() ?? Date.now();
+  const sp = (() => { try { return d.stackPolicy?.() ?? null; } catch { return null; } })();
+  const unstack = (p: StackPair, why: string, card: boolean): void => {
+    changed = true;
+    d.breaker?.clear(`stack:${p.base}:${p.child}`);
+    const owner = (() => { try { return d.loopOwner?.() ?? 'TRAIN-MANAGER'; } catch { return 'TRAIN-MANAGER'; } })();
+    const next = card ? { owner, action: `retarget #${p.child} to main by hand or close it (stack link dropped)` } : { owner: 'land-train', action: 'none — nothing left to release' };
+    d.ledger({ event: 'train.stack-unstack', base: p.base, child: p.child, why, next });
+    if (card) { try { d.card?.(owner, `[land-train · unstack] #${p.child} (stacked on #${p.base}, landed) — ${why} · next: ${next.action}`, `stack:${p.base}:${p.child}`); } catch { /* the row stays */ } }
+  };
   // chain order: a pair whose base is another pair's child comes after that pair
   const childOf = new Set(all.map((p) => p.child));
   const pairs: StackPair[] = [];
@@ -70,14 +90,27 @@ export function releaseStacks(d: StackDeps): { released: number[]; waiting: numb
   for (const p0 of pairs) {
     const p = { ...p0 };
     const parentReleased = released.includes(p.base);
+    // LAND-NO-SPIN (b): a child that is already merged / closed has nothing left to release — drop the pair (12-05: 190×
+    // `stack-retarget-failed 42560→42555` every ~30 s for a merged child).
+    // Check the child once its base landed, was released in this pass, or the child is already waiting for repair.
+    if (!p.needsMerge && !parentReleased && d.baseLanded(p.base) !== true) { keep.push(p); continue; }
+    const cs = sp && d.childState ? d.childState(p.child) : null;
+    if (sp && cs && sp.dropWhenChild.includes(cs.state.toUpperCase())) { unstack(p, `child #${p.child} is ${cs.state}`, false); continue; }
     if (!p.needsMerge) {
-      const landed = parentReleased ? true : d.baseLanded(p.base);
-      if (landed !== true) { keep.push(p); continue; }
-      if (!d.retarget(p.child)) { keep.push(p); d.ledger({ event: 'train.stack-retarget-failed', base: p.base, child: p.child }); continue; }
+      const subject = `stack:${p.base}:${p.child}`;
+      if (d.breaker?.blockedUntil(subject, now)) { keep.push(p); continue; } // backoff: no retarget, no row
+      const already = !!sp?.alreadyMainIsRetargeted && cs?.base === 'main';
+      if (!already && !d.retarget(p.child)) {
+        const s = d.breaker && sp ? d.breaker.strike(subject, 'retarget-failed', now) : null;
+        d.ledger({ event: 'train.stack-retarget-failed', base: p.base, child: p.child, ...(s ? { strikes: s.count, ...(s.until ? { until: new Date(s.until).toISOString() } : {}) } : {}) });
+        if (s && sp && s.count >= sp.unstackAfterFailures) { unstack(p, `retarget to main failed ${s.count}× in a row`, true); continue; }
+        keep.push(p); continue;
+      }
+      d.breaker?.clear(subject);
       p.needsMerge = true; changed = true;
       if (parentReleased) p.withParent = true;   // kept in the file: a later pass still releases it only with the parent mark
       d.needsMerge(p.child, p.base);
-      d.ledger({ event: 'train.stack-retarget', base: p.base, child: p.child });
+      d.ledger({ event: 'train.stack-retarget', base: p.base, child: p.child, ...(already ? { already: true } : {}) });
     }
     const green = d.green(p.child);
     if (green === true) {

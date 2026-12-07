@@ -6,6 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { effectiveStateRoot } from '../../instance/resolve.js';
 
 export type ScoutCliTarget = 'claude-code' | 'codex' | 'agy';
 export type ScoutSourceKind = 'official-market' | 'mcp-registry' | 'github';
@@ -271,4 +272,39 @@ export async function runPluginScoutCycle(input: RunPluginScoutCycleInput): Prom
   }
 
   return report;
+}
+
+if (import.meta.main) {
+  try {
+    const contextPath = process.env.ELANOUS_GRAPH_CONTEXT;
+    const context = contextPath
+      ? JSON.parse(readFileSync(contextPath, 'utf8')) as { input?: { vars?: { stateRoot?: string } } }
+      : undefined;
+    const root = context?.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveStateRoot();
+    const dir = join(root, 'plugin-scout');
+    const policy = loadPluginScoutPolicy(defaultPluginScoutPolicyPath(resolve(import.meta.dir, '../../..')));
+    // Catalog crawlers can hand off normalized candidates without granting the scout install privileges.
+    let feed: { candidates: PluginScoutCandidate[]; workTags?: string[] } = { candidates: [] };
+    let feedMissing = false;
+    try {
+      feed = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')) as typeof feed;
+      if (!Array.isArray(feed.candidates)) throw new Error('plugin-scout feed must contain a candidates array');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      feedMissing = true;
+    }
+    const report = await runPluginScoutCycle({
+      policy,
+      collectors: [{ name: 'candidate-feed', collect: async () => feed.candidates }],
+      workTags: feed.workTags ?? [],
+      ledgerPath: join(dir, 'latest.json'),
+    });
+    console.log(JSON.stringify({
+      outcome: report.coverageMet ? 'ok' : 'fail',
+      perCliCounts: report.perCliCounts,
+      ...(feedMissing ? { reason: 'candidate feed missing' } : !report.coverageMet ? { reason: 'candidate coverage below policy' } : {}),
+    }));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: error instanceof Error ? error.message : String(error) }));
+  }
 }

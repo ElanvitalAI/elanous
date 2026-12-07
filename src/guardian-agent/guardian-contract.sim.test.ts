@@ -30,7 +30,7 @@ function writeSlots(waitP50: number, snapAt: Date): void {
   writeFileSync(join(home(), 'stage-slots.json'), JSON.stringify({ at: snapAt.toISOString(), line: '', stages: { review: { kpi: { waitP50 } } } }));
 }
 // 출처: 내부 문서 `ELAN` (§0j fixture) — review-host-caps policy shape, literal (not read from the product file)
-const POLICY: ReviewHostCapsPolicy = { poolCapsFile: '/nonexistent', syncTool: '/nonexistent', syncTimeoutSec: 5, routePurpose: 'pregate', minCap: 1, maxCap: 16, coresPerSlot: 2, ramGiBPerSlot: 8, step: 1, hostsPerTickMax: 2, idleLoadPerCpuMax: 0.5, busyLoadPerCpuMin: 1.0 };
+const POLICY: ReviewHostCapsPolicy = { poolCapsFile: '/nonexistent', routePurpose: 'pregate', minCap: 1, maxCap: 16, coresPerSlot: 2, ramGiBPerSlot: 8, step: 1, hostsPerTickMax: 2, idleLoadPerCpuMax: 0.5, busyLoadPerCpuMin: 1.0 };
 
 function deps(hosts: ReviewHostIn[] | null, now: Date, raises: string[]): PulseDeps {
   mkdirSync(home(), { recursive: true });

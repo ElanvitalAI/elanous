@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HOT-FILE-SPLIT-RED-RECEIPT-736136
+    module: src/ux-sim/sim-world/land/red-receipt-hot-split.ts

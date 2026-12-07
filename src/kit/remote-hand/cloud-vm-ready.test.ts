@@ -1,10 +1,19 @@
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/spot-source-tree-fresh.js';
 import {
   loadCloudVmHandReadyPolicy,
+  loadSourceTreePolicy,
   openCloudVmHands,
   renderCloudVmGoldenImageScript,
   renderElsSystemdUnit,
   sanitizeCloudVmHost,
+  sanitizeSourceTree,
   type CloudVmSanitizeDeps,
 } from './cloud-vm-ready.js';
 import { openRemoteHand, probeRemoteHostLayout, remoteHandCommand, remoteHandWrapper } from './index.js';
@@ -29,6 +38,7 @@ function makeDepsForPool(vms: Record<string, FakeVmState>): CloudVmSanitizeDeps 
       const vm = vms[host]!;
       return { platform: 'linux', home: vm.home, remoteSeatsRoot: `${vm.home}/hq-root/seats` };
     },
+    checkSourceTree: () => ({ ok: true, detail: 'source tree ready' }),
     checkTailscale: (host) => {
       const ok = vms[host]!.tailscaleOnline;
       return { ok, detail: ok ? 'tailscale online' : 'Logged out' };
@@ -76,6 +86,53 @@ function makeDepsForPool(vms: Record<string, FakeVmState>): CloudVmSanitizeDeps 
 }
 
 describe('CLOUD-VM-HAND-READY', () => {
+  test('source tree policy, spot checklist and simulation pack are wired', () => {
+    const root = resolve(import.meta.dir, '../../..');
+    const yaml = (path: string) => parseYaml(readFileSync(join(root, path), 'utf8'));
+    const policy = yaml('graphs/policies/cloud-vm-hand-ready.yaml');
+    expect(loadCloudVmHandReadyPolicy().requiredChecks).toContain('source_tree_fresh');
+    expect(loadSourceTreePolicy()).toEqual({ checkout: policy.source_tree.checkout, origin: policy.source_tree.origin,
+      maxBehindMinutes: policy.source_tree.max_behind_minutes, lockFile: policy.source_tree.lock_file, installStamp: policy.source_tree.install_stamp });
+    expect(policy.checks.required).toContain('source_tree_fresh');
+    expect(yaml('graphs/policies/guardian-spot-workers.yaml').onboard.checklist).toContain('source_tree_fresh');
+    const calls: string[][] = [];
+    const result = sanitizeSourceTree('spot-test', 'linux', loadSourceTreePolicy(), (_host, _script, args) => {
+      calls.push([...args]);
+      return { status: calls.length === 1 ? 1 : 0, stdout: '', stderr: '' };
+    });
+    expect(result).toMatchObject({ ok: true, remediated: true });
+    expect(calls).toEqual(Array(3).fill([policy.source_tree.checkout, policy.source_tree.origin,
+      String(policy.source_tree.max_behind_minutes), policy.source_tree.lock_file, policy.source_tree.install_stamp]));
+    const pack = yaml('src/ux-sim/worlds/packs/fleet/spot-source-tree-fresh.yaml');
+    expect(pack.scenarios).toContainEqual({ id: 'SPOT-SOURCE-TREE-FRESH', module: 'src/ux-sim/sim-world/fleet/spot-source-tree-fresh.ts' });
+    expect(simWorldScenarios.map(s => s.id)).toContain('SPOT-SOURCE-TREE-FRESH');
+    const expected = JSON.parse(readFileSync(join(root, 'src/ux-sim/worlds/expect/fleet/spot-source-tree-fresh.json'), 'utf8'));
+    expect(expected.entries['fleet/SPOT-SOURCE-TREE-FRESH'].expect).toBe('green');
+  });
+
+  for (const reason of ['missing tree', 'stale head', 'lock mismatch']) {
+    test(`remeasures source tree after preparing ${reason}`, () => {
+      const vm: FakeVmState = { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
+      const base = makeDepsForPool({ spot: vm });
+      let measurements = 0;
+      const report = sanitizeCloudVmHost('spot', { hqSsh: 'hq' }, { ...base,
+        checkSourceTree: () => ({ ok: ++measurements > 1, detail: reason }),
+        prepareSourceTree: () => ({ ok: true, detail: 'prepared' }),
+      });
+      expect(measurements).toBe(2);
+      expect(report.checks.find(c => c.id === 'source_tree_fresh')).toMatchObject({ ok: true, remediated: true });
+    });
+  }
+
+  test('successful preparation cannot substitute for a successful remeasurement', () => {
+    const vm: FakeVmState = { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
+    const report = sanitizeCloudVmHost('spot', { hqSsh: 'hq' }, { ...makeDepsForPool({ spot: vm }),
+      checkSourceTree: () => ({ ok: false, detail: 'not fresh' }),
+      prepareSourceTree: () => ({ ok: true, detail: 'prepared' }),
+    });
+    expect(report.ready).toBe(false);
+    expect(report.checks.find(c => c.id === 'source_tree_fresh')).toMatchObject({ ok: false, remediated: false });
+  });
   test('done criterion: 4 Linux cloud VMs sanitize all 5 blockers, auto-start els after reboot, open 2 hands/VM (OpenRouter neon/glm) with 0 macOS paths + 1 DSP assignment receipt', () => {
     const policy = loadCloudVmHandReadyPolicy();
     expect(policy.handsPerVm).toBe(2);
@@ -221,3 +278,95 @@ describe('CLOUD-VM-HAND-READY', () => {
     expect(() => renderCloudVmGoldenImageScript({ remoteHome: '/Users/macuser', user: 'macuser' })).toThrow('Linux home required');
   });
 });
+
+
+test('source-tree preparation success cannot override a failed remeasurement', () => {
+  let calls = 0;
+  const result = sanitizeSourceTree('spot-test', 'linux', undefined, () => {
+    calls++;
+    return { status: calls === 2 ? 0 : 1, stdout: calls === 2 ? 'prepared' : 'not fresh', stderr: '' };
+  });
+  expect(calls).toBe(3);
+  expect(result).toMatchObject({ ok: false, remediated: false });
+});
+
+test('source-tree check on macOS observes without preparing', () => {
+  let calls = 0;
+  const result = sanitizeSourceTree('local-mac', 'darwin', undefined, () => {
+    calls++;
+    return { status: 1, stdout: 'missing', stderr: '' };
+  });
+  expect(calls).toBe(1);
+  expect(result).toMatchObject({ ok: false, remediated: false });
+});
+
+test('real source preparation clones, remeasures, repairs lock mismatch and refuses dirty trees', () => {
+  const root = mkdtempSync(join(tmpdir(), 'source-tree-test-'));
+  const home = join(root, 'home'); const source = join(root, 'origin');
+  const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
+  const cmd = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stderr);
+  };
+  try {
+    mkdirSync(home); mkdirSync(source); mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
+    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
+    writeFileSync(join(home, '.bun', 'bin', 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
+    cmd(source, 'init', '-b', 'main');
+    cmd(source, 'config', 'user.email', 'test@example.invalid'); cmd(source, 'config', 'user.name', 'Test');
+    writeFileSync(join(source, 'bun.lock'), 'first\n');
+    writeFileSync(join(source, '.gitignore'), 'node_modules/\n');
+    cmd(source, 'add', '.'); cmd(source, 'commit', '-m', 'initial');
+    const policy = { checkout: 'source/repo', origin: source, maxBehindMinutes: 60, lockFile: 'bun.lock', installStamp: 'node_modules/.stamp' };
+    const run = (_host: string, script: string, args: readonly string[]) => {
+      const r = spawnSync('bash', ['-s', '--', ...args], { input: script, env: { ...gitEnv, HOME: home, PATH: `${join(home, '.bun', 'bin')}:${process.env.PATH}` }, encoding: 'utf8' });
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    };
+    const first = sanitizeSourceTree('spot-test', 'linux', policy, run);
+    expect(first).toMatchObject({ ok: true, remediated: true });
+    const tree = join(home, policy.checkout);
+    // SPOT-SOURCE-PROBE-FETCH: origin moved after the prepare (a landing during bun install) — the probe fetches the commit
+    // ls-remote names and measures «behind but fresh» instead of «unknown-or-diverged-head».
+    writeFileSync(join(source, 'moved.txt'), 'landed\n');
+    cmd(source, 'add', 'moved.txt'); cmd(source, 'commit', '-m', 'a landing during the prepare');
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: true, remediated: false, detail: 'source-tree-fresh' });
+    rmSync(join(tree, 'node_modules'), { recursive: true });
+    mkdirSync(join(tree, 'node_modules'), { recursive: true });
+    writeFileSync(join(tree, policy.installStamp), `${createHash('sha256').update(readFileSync(join(tree, 'bun.lock'))).digest('hex')}\n`);
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    cmd(tree, 'remote', 'set-url', 'origin', join(root, 'wrong-origin'));
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false, detail: 'origin-mismatch' });
+    cmd(tree, 'remote', 'set-url', 'origin', source);
+    writeFileSync(join(source, 'bun.lock'), 'second\n');
+    cmd(source, 'add', 'bun.lock');
+    const old = new Date(Date.now() - 21 * 86_400_000).toISOString();
+    const commit = spawnSync('git', ['commit', '-m', 'old upstream'], { cwd: source, encoding: 'utf8', env: { ...gitEnv, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } });
+    expect(commit.status).toBe(0);
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    expect(readFileSync(join(tree, 'bun.lock'), 'utf8')).toBe('second\n');
+    writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
+    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
+    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    const active = join(home, 'active-worktree');
+    cmd(tree, 'worktree', 'add', '--detach', active, 'HEAD');
+    writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
+    const activeResult = sanitizeSourceTree('spot-test', 'linux', policy, run);
+    expect(activeResult).toMatchObject({ ok: false, remediated: false, detail: 'linked-worktrees-present' });
+    expect(readFileSync(join(active, 'bun.lock'), 'utf8')).toBe('second\n');
+    cmd(tree, 'worktree', 'remove', active);
+    writeFileSync(join(tree, 'bun.lock'), 'local work\n');
+    writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(readFileSync(join(tree, 'bun.lock'), 'utf8')).toBe('local work\n');
+    const linked = join(home, 'linked');
+    cmd(source, 'worktree', 'add', '--detach', linked, 'main');
+    const linkedPolicy = { ...policy, checkout: 'linked' };
+    expect(sanitizeSourceTree('spot-test', 'linux', linkedPolicy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(readFileSync(join(linked, 'bun.lock'), 'utf8')).toBe('second\n');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

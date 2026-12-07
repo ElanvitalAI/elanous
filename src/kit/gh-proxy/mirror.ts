@@ -130,13 +130,38 @@ function takeLock(stateRoot: string, staleMs: number, nowMs: number): boolean {
   return false;
 }
 
-export interface RefreshOne { readonly fetched: boolean; readonly ok: boolean; readonly skipped?: 'interval' | 'locked'; readonly error?: string; readonly ms?: number }
+/** An observed change to a mirrored PR head. Ref removal alone does not establish PR closure. */
+export interface MirrorPrRefEvent {
+  readonly at: number;
+  readonly pr: number;
+  readonly before: string | null;
+  readonly after: string | null;
+}
+
+export interface RefreshOne { readonly fetched: boolean; readonly ok: boolean; readonly skipped?: 'interval' | 'locked'; readonly error?: string; readonly ms?: number; readonly prEvents?: readonly MirrorPrRefEvent[] }
 export interface TickResult {
   readonly outcome: 'ok' | 'fail';
   readonly mirror: 'absent' | 'present';
   readonly refreshes: RefreshOne[];
   readonly fresh: boolean;
   readonly reconcile: Reconcile[];
+}
+
+function readPrRefEvents(stdout: string, at: number): MirrorPrRefEvent[] {
+  const events: MirrorPrRefEvent[] = [];
+  for (const line of stdout.split('\n')) {
+    // The first character is the status flag, including a space for fast-forwards.
+    const [, oldOid, newOid, number] =
+      /^[ +*t-] ([0-9a-f]+) ([0-9a-f]+) refs\/pull\/([1-9]\d*)\/head$/.exec(line) ?? [];
+    if (!oldOid || !newOid || !number || oldOid === newOid) continue;
+    events.push({
+      at,
+      pr: Number(number),
+      before: /^0+$/.test(oldOid) ? null : oldOid,
+      after: /^0+$/.test(newOid) ? null : newOid,
+    });
+  }
+  return events;
 }
 
 /** One GitHub fetch into the mirror unless the last attempt is inside the interval or another refresher holds the lock. */
@@ -151,14 +176,15 @@ export function refreshOnce(d: MirrorDeps, s: MirrorState): { result: RefreshOne
       return { result: { fetched: false, ok: true, skipped: 'interval' }, state: s };
     }
     const t0 = d.now();
-    const r = d.git(['--git-dir', s.mirror, 'fetch', '--prune', '--quiet', '--no-write-fetch-head', s.upstream, ...d.policy.mirror.refspecs],
+    const r = d.git(['--git-dir', s.mirror, 'fetch', '--atomic', '--prune', '--porcelain', '--no-write-fetch-head', s.upstream, ...d.policy.mirror.refspecs],
       { timeoutMs: d.policy.mirror.fetchTimeoutSec * 1000 });
     const ms = d.now() - t0;
     if (r.status === 0) {
       d.git(['--git-dir', s.mirror, 'pack-refs', '--all']);
-      const state: MirrorState = { ...s, lastOkAt: d.now(), lastTryAt: now, lastError: '', refreshes: s.refreshes + 1 };
+      const at = d.now();
+      const state: MirrorState = { ...s, lastOkAt: at, lastTryAt: now, lastError: '', refreshes: s.refreshes + 1 };
       writeJsonAtomic(mirrorStatePath(d.stateRoot), state);
-      return { result: { fetched: true, ok: true, ms }, state };
+      return { result: { fetched: true, ok: true, ms, prEvents: readPrRefEvents(r.stdout, at) }, state };
     }
     const error = (r.stderr.trim().split('\n').pop() ?? `rc=${r.status}`).slice(0, 300) || `rc=${r.status}`;
     const state: MirrorState = { ...s, lastTryAt: now, lastError: error, failures: s.failures + 1 };

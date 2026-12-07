@@ -3,6 +3,8 @@ import policy from '../../graphs/policies/desktop-menu-tree.yaml';
 import {
   desktopChromeShown,
   desktopEntryShown,
+  desktopRailActions,
+  desktopRailScreen,
   desktopRailShown,
   groupChatsByProject,
   isOperationalSession,
@@ -13,7 +15,7 @@ import {
 const tree = parseDesktopMenuTree(policy);
 const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
 
-test('a normal user sees only Overview, Chats, Copilot, Terminal, Apps and Settings on the rail; advanced brings every other route back', () => {
+test('a normal user sees only Overview, Chat, Copilot, Terminal, Apps and Settings on the rail; advanced brings every other route back', () => {
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/chat', '/copilot', '/term', '/apps', '/settings']);
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: true }))).toEqual(RAIL_ROUTES);
   expect(desktopRailShown(tree, '/chat/', { advanced: false })).toBe(true);
@@ -22,17 +24,17 @@ test('a normal user sees only Overview, Chats, Copilot, Terminal, Apps and Setti
   expect(desktopRailShown(tree, '/ops/release', { advanced: true })).toBe(false);
 });
 
-test('the desktop window opens on Overview; a default route that is not a visible rail route is refused', () => {
-  expect(tree.defaultRoute).toBe('/overview');
+test('the desktop window opens on Chat; a default route that is not a visible rail route is refused', () => {
+  expect(tree.defaultRoute).toBe('/chat');
   const doc = structuredClone(policy) as Record<string, any>;
   doc.default_route = '/editor';
   expect(() => parseDesktopMenuTree(doc)).toThrow(/must be a visible rail route/);
 });
 
-test('Settings sits at the bottom of the rail and Chats at the top', () => {
+test('Settings sits at the bottom of the rail and Chat at the top', () => {
   expect(tree.rail.find((entry) => entry.route === '/settings')?.position).toBe('bottom');
   expect(tree.rail.find((entry) => entry.route === '/chat')?.position).toBe('top');
-  expect(tree.rail.find((entry) => entry.route === '/chat')?.label).toBe('Chats');
+  expect(tree.rail.find((entry) => entry.route === '/chat')?.label).toBe('Chat');
 });
 
 test('live strip, camera, microphone and the approvals bar are hidden until advanced; unknown chrome stays', () => {
@@ -64,7 +66,7 @@ test('hand, seat and pinned-worker sessions are operational; a person\'s convers
   expect(isOperationalSession(tree, { id: 'a1b2', preview: 'hello\nYou are seat-TC' })).toBe(false);
 });
 
-test('Chats groups by project (newest first), then No project; Apps only under a project that deploys an app', () => {
+test('Chat groups by project (newest first), then No project; Apps only under a project that deploys an app', () => {
   const projects = [
     { id: 'p-site', name: 'Website', relations: [{ type: 'deploysTo', target: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e' }] },
     { id: 'p-notes', name: 'Notes' },
@@ -106,7 +108,7 @@ test('a malformed policy throws at load', () => {
   expect(() => parseDesktopMenuTree({ ...base(), version: 2 })).toThrow(/version must be 1/);
 });
 
-test('Rooms sits under Chats and is shown to everyone — personal users included (ROOMS-PWA-VIEW · 12-03 23:59)', () => {
+test('Rooms sits under Chat and is shown to everyone — personal users included (ROOMS-PWA-VIEW · 12-03 23:59)', () => {
   const routes = tree.rail.map((entry) => entry.route);
   expect(routes[routes.indexOf('/chat') + 1]).toBe('/rooms');
   expect(tree.rail.find((entry) => entry.route === '/rooms')?.label).toBe('Rooms');
@@ -119,4 +121,12 @@ test('Rooms sits under Chats and is shown to everyone — personal users include
   expect(desktopEntryShown({ ...hidden, requires: [...hidden.requires] }, { advanced: false })).toBe(false);
   expect(desktopEntryShown({ ...hidden, requires: [...hidden.requires] }, { advanced: false, enterprise: true })).toBe(true);
   expect(desktopEntryShown({ ...hidden, requires: [...hidden.requires] }, { advanced: true })).toBe(true);
+});
+
+test('the Browser rail item is an action on the cells page for everyone, never a screen route (DESKTOP-BROWSER-RAIL · 12-06 16:5x)', () => {
+  expect(desktopRailActions(tree, { advanced: false }).map((a) => [a.id, a.label, a.action, a.route, a.icon, a.shortcut])).toEqual([['browser', 'Browser', 'open-browser', '/chat', 'globe', '⌘⇧B']]);
+  expect(desktopRailScreen(tree, '/chat')?.id).toBe('chats');
+  const bad = structuredClone(policy) as Record<string, any>;
+  bad.rail.find((r: { id: string }) => r.id === 'browser').action = 'open-everything';
+  expect(() => parseDesktopMenuTree(bad)).toThrow(/not a known rail action/);
 });

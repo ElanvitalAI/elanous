@@ -35,6 +35,7 @@
  *   clock jump — an evaluator gap longer than the window (sleep/wake · registry down) or a clock that went back (NTP)
  *                restarts the window at that evaluation for older occurrences: time nobody watched is never «silence».
  */
+import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { liveFacts, parseTimeExpr, resolveTime, type Facts } from './trigger-facts.js';
@@ -164,6 +165,7 @@ export type Occurrence =
   /** The newest jsonl row whose fields match; its time is `atField` (ISO or epoch ms). */
   | { ledger: string; match: Record<string, Scalar>; atField: string }
   | { file: string }
+  | { worldSweepProof: string }
   /** A timestamp field of a JSON file (ISO or epoch ms), e.g. the gh mirror's lastOkAt. */
   | { json: string; field: string }
   /** The newest mail from a seat (optionally of one kind). */
@@ -264,14 +266,15 @@ function parsePathRef(raw: unknown, at: string): PathRef {
 export function parseOccurrence(raw: unknown, at: string): Occurrence {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${at} must be an object`);
   const o = raw as Record<string, unknown>;
-  const keys = ['ledger', 'file', 'json', 'mail', 'seen'].filter(k => o[k] !== undefined);
-  if (keys.length !== 1) throw new Error(`${at} needs exactly one of ledger | file | json | mail | seen`);
+  const keys = ['ledger', 'file', 'json', 'mail', 'seen', 'world_sweep_proof'].filter(k => o[k] !== undefined);
+  if (keys.length !== 1) throw new Error(`${at} needs exactly one of ledger | file | json | mail | seen | world_sweep_proof`);
   if (o.seen !== undefined) {
     const v = o.seen as Record<string, unknown> | null;
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${at}.seen must be {by}`);
     return { seen: { by: nonEmpty(v.by, `${at}.seen.by`).toUpperCase() } };
   }
   if (o.ledger !== undefined) return { ledger: nonEmpty(o.ledger, `${at}.ledger`), match: scalarMatch(o.match, `${at}.match`), atField: o.at_field === undefined ? 'at' : nonEmpty(o.at_field, `${at}.at_field`) };
+  if (o.world_sweep_proof !== undefined) return { worldSweepProof: nonEmpty(o.world_sweep_proof, `${at}.world_sweep_proof`) };
   if (o.file !== undefined) return { file: nonEmpty(o.file, `${at}.file`) };
   if (o.json !== undefined) return { json: nonEmpty(o.json, `${at}.json`), field: nonEmpty(o.field, `${at}.field`) };
   const m = o.mail as Record<string, unknown> | null;
@@ -629,6 +632,7 @@ const pathRefId = (ref: PathRef, expand: Expand) => typeof ref === 'string' ? ex
 
 export function occurrenceId(o: Occurrence, expand: Expand): string {
   if ('ledger' in o) return `ledger:${expand(o.ledger)}${matchId(o.match)}`;
+  if ('worldSweepProof' in o) return `world-sweep-proof:${expand(o.worldSweepProof)}`;
   if ('file' in o) return `file:${expand(o.file)}`;
   if ('json' in o) return `json:${expand(o.json)}#${o.field}`;
   if ('seen' in o) return `seen:${o.seen.by}`;
@@ -660,6 +664,13 @@ export async function lastOccurrence(o: Occurrence, probes: ConditionProbes, exp
         return t === null ? { unknown: `newest matching row has ${o.atField}=${JSON.stringify(raw)} (no zone / not a time)` } : { at: t };
       }
       return { at: null };
+    }
+    if ('worldSweepProof' in o) {
+      const path = expand(o.worldSweepProof);
+      const doc = probes.readJson(path);
+      if (doc === undefined && probes.mtimeMs(path) === null) return { at: null };
+      const at = worldSweepProofAt(doc);
+      return at === null ? { unknown: `${path} has no valid host sweep result` } : { at };
     }
     if ('file' in o) return { at: probes.mtimeMs(expand(o.file)) };
     if ('json' in o) {

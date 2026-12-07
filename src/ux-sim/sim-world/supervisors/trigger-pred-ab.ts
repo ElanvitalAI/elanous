@@ -246,6 +246,47 @@ async function shippedMirror(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   } finally { w.close(); }
 }
 
+async function shippedAbsenceWindows(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const w = world(ctx);
+  try {
+    const loopStatus = readTriggerDecl('graphs/triggers/loop-status-notify-absent.yaml', repo);
+    registerTrigger(w.db, loopStatus, { now: new Date(t0) });
+    const artifact = w.path('logs/loop-check.json');
+    w.mtimes.set(artifact, t0);
+    await w.run(0, 6);
+    if (w.runs.length) return fail('false alert before delayed heartbeat', w.runs);
+
+    // The minute-5 write arrived at minute 7, between registry ticks. Then the writer stops.
+    w.mtimes.set(artifact, t0 + 7 * minute);
+    await w.run(8, 30);
+    ctx.recorder.event('trig:shipped-absence-windows', { runs: w.runs });
+    if (JSON.stringify(minutesOf(w)) !== '[18]' || w.runs[0]?.stage !== 'live') {
+      return fail('expected one live alert after genuine silence', w.runs);
+    }
+    const receipt = join(w.stateRoot, 'loops', 'absent-mismatch.jsonl');
+    if (!readFileSync(receipt, 'utf8').includes(`"window":"${iso(18)}"`)) {
+      return fail('missing alert receipt', iso(18));
+    }
+
+    // Periodic file monitors. Mail, readbacks, guarded outcomes, and self-scheduled
+    // maintenance floors have event/SLA windows rather than independent producer periods.
+    const periodicMonitors: ReadonlyArray<{ file: string; periodMin: number }> = [
+      { file: 'loop-status-notify-absent.yaml', periodMin: 5 }, // LOOP-CHECK1 cron
+      { file: 'feed-sync-absent.yaml', periodMin: 10 }, // RES-FEED-SYNC cron
+      { file: 'host-liveness-absent.yaml', periodMin: 15 }, // world-sweep.yaml
+      { file: 'review-waiver-stale-absent.yaml', periodMin: 5 }, // review-waiver.yaml max_wait_min
+    ];
+    for (const { file, periodMin } of periodicMonitors) {
+      const { condition, graphId } = readTriggerDecl(join('graphs/triggers', file), repo);
+      const predicate = condition?.predicate;
+      if (predicate?.kind !== 'absent' || predicate.withinMin < 2 * periodMin) {
+        return fail('absence window must cover two producer periods', { graphId, periodMin, predicate });
+      }
+    }
+    return { ok: true };
+  } finally { w.close(); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'TRIG-ABSENT-LOOP-VOICE', title: 'absent: no ws:supervisors voice line for 60 min while the loop agent ticks → one wake per silence · other channels never count · agent stopped holds it · resumed fires the old silence', run: loopVoice },
   { id: 'TRIG-ABSENT-LANDING', title: 'absent: ready PRs > 0 and no landing in 30 min → once · refusals never count · ready 0 holds it · ready again fires', run: landing },
@@ -255,4 +296,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'TRIG-NOFIRE-EQUAL', title: 'no fire: equal values · steady occurrences inside the window · an unmeasured side · an unreadable probe (condition-error) → zero runs', run: equal },
   { id: 'TRIG-SHIPPED-OP-SILENCE', title: 'shipped op-silence-absent.yaml: silence with nothing waiting is fine · unread + 20 min silence → live wake (marker before the first fire · no shadow stage) · a new silence after it spoke → second', run: shippedOpSilence },
   { id: 'TRIG-SHIPPED-MIRROR-FRESH', title: 'shipped mirror-fresh-mismatch.yaml: no mirror = unmeasured · mirror main stuck behind GitHub for 8 evaluations → once, live · caught up resets the streak', run: shippedMirror },
+  { id: 'LOOP-ABSENT-WINDOW-EQ-PERIOD', title: 'Periodic absence windows tolerate a delayed heartbeat and alert once on sustained silence', run: shippedAbsenceWindows },
 ];

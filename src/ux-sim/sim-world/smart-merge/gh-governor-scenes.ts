@@ -29,7 +29,7 @@ export const ghGovernorDevice: SimWorldDeviceDef<GhGovDevice> = {
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const T0 = Date.parse('2026-11-28T11:00:00.000Z'); // 20:00 KST
-const LIMIT = 'GraphQL: API rate limit already exceeded for user ID 19355785.';
+const LIMIT = 'GraphQL: You have exceeded a secondary rate limit.';
 const TARGET = { slug: 'acme/widget' };
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const policyText = () => readFileSync(ghGovernorPolicyPath(REPO), 'utf8');
@@ -103,15 +103,17 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
     }),
   },
   {
+    // GH-COOLDOWN-FIRSTHIT-NOT-BURNER
     id: 'SM-GH-SECONDARY-COOLDOWN',
-    title: 'GitHub answers «rate limit already exceeded» → global cooldown: every seat skips without calling · the land graph tick is skipped once, then normal',
+    title: 'A secondary limit records the first observer and quota gap · five seats skip without calling · land ticks recover after cooldown',
     devices: [GH_GOV_DEVICE],
     run: (ctx) => withGov(ctx, async (d) => {
       const root = d.tmp();
       const policy: GhGovernorPolicy = parseGhGovernorPolicy(policyText());
       const rows = prRows(1 + (ctx.seed % 4), ctx.seed);
       let now = T0; let limited = true; const calls: string[] = [];
-      const exec = (seat: string) => (args: string[]) => governGhRun({ stateRoot: root, now: () => now, seat, policy }, args, () => {
+      const rateWindow = () => ({ at: T0, core: null, graphql: { limit: 5000, remaining: 4600, reset: T0 / 1000 + 1800 } }); // source: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129`, synthetic quota sample for the secondary-limit incident
+      const exec = (seat: string) => (args: string[]) => governGhRun({ stateRoot: root, now: () => now, seat, policy, rateWindow }, args, () => {
         calls.push(`${seat} ${args[0]} ${args[1]}`);
         if (limited) return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(LIMIT) };
         const body = args[0] === 'pr' ? JSON.stringify(rows) : JSON.stringify(filesAnswer(args.find(a => a.startsWith('query='))!, rows));
@@ -136,17 +138,17 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
       now = (cool?.until ?? T0) + 1_000; limited = false;
       const t2 = await tickLand(deps);
       const tick2File = lastTick();
-      ctx.recorder.event('smart-merge:gh-cooldown', { t1: t1.skipped ?? null, t2: t2.error ?? null, calls, refused: seatOuts.map(o => o.refused ?? null), tick1File, tick2File });
+      ctx.recorder.event('smart-merge:gh-cooldown', { t1: t1.skipped ?? null, t2: t2.error ?? null, calls, refused: seatOuts.map(o => o.refused ?? null), tick1File, tick2File, cooldown: cool });
       if (t1.skipped !== 'gh-error' || !t1.error?.startsWith('gh-error: ')) return fail('tick1-not-skipped', JSON.stringify(t1));
       // The skipped wake still stamps last-tick.json (at · skipped · lastSkipped with its reason) — never «틱 정지» while cooling.
       const skipWhy = (tick1File?.lastSkipped as { at?: string; why?: string } | undefined);
       if (tick1File?.at !== '2026-11-28T11:00:00.000Z' || tick1File?.skipped !== 'gh-error' || skipWhy?.at !== '2026-11-28T11:00:00.000Z'
-        || !skipWhy?.why?.startsWith('gh-error: gh pr list rc=1: GraphQL: API rate limit already exceeded')) return fail('tick1-last-tick', JSON.stringify(tick1File));
+        || !skipWhy?.why?.startsWith('gh-error: gh pr list rc=1: GraphQL: You have exceeded a secondary rate limit.')) return fail('tick1-last-tick', JSON.stringify(tick1File));
       // The next full tick rewrites the file whole: its own time · its numbers · no skip marks.
       if (tick2File?.at !== new Date(now).toISOString() || tick2File?.decisions !== rows.length || 'skipped' in tick2File || 'lastSkipped' in tick2File) return fail('tick2-last-tick', JSON.stringify(tick2File));
-      if (!cool || cool.durationSec !== 120 || cool.seat !== 'LAND-STEWARD') return fail('cooldown', JSON.stringify(cool));
+      if (!cool || cool.durationSec !== 120 || cool.firstHitBy !== 'LAND-STEWARD' || !cool.reason.includes('possible raw-gh bypass gap: 399 (ledger sum 1, remaining 4600/5000)')) return fail('cooldown', JSON.stringify(cool));
       if (afterHit !== 1) return fail('hit-calls', JSON.stringify(calls));
-      if (!seatOuts.every(o => o.status === 75 && o.refused === 'cooldown')) return fail('seats-not-cooled', JSON.stringify(seatOuts.map(o => [o.status, o.refused])));
+      if (!seatOuts.every(o => o.status === 75 && o.refused === 'cooldown' && o.stderr.toString().includes('first observed by LAND-STEWARD'))) return fail('seats-not-cooled', JSON.stringify(seatOuts.map(o => [o.status, o.refused])));
       if (t2.error || t2.skipped || t2.decisions.length !== rows.length) return fail('tick2-not-normal', JSON.stringify(t2));
       return calls.length === 3 && calls.slice(1).join('|') === 'LAND-STEWARD pr list|LAND-STEWARD api graphql' ? { ok: true } : fail('calls-after', JSON.stringify(calls));
     }),

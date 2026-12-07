@@ -1,10 +1,8 @@
 // kit/review-host-caps live ports — the facts the plan reads and the one effect it has (GUARDIAN-KPI-ACT · 12-03).
 // Reads: review wait p50 = the stage-slots snapshot (stages.review.kpi.waitP50 · the same source as the guardian KPI) · hosts =
 // resource facts' routable hosts for the policy's route_purpose (ncpu · load1) ⊕ the RES host catalog (ramGiB) ⊕ POOL-CAPS
-// review_cap (cap in force). Effect: POOL-CAPS review_cap[host] from → to (compare-and-swap · atomic replace) then the existing
-// distributor `caps-sync.py --hosts <host>`; a failed distribution puts the old value back (the canonical file never claims a cap
-// the host does not have). Never throws.
-import { spawnSync } from 'node:child_process';
+// review_cap (per-host budget). Effect: atomically replace POOL-CAPS after comparing the expected budget.
+// Legacy host cap file distribution is deprecated.
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
@@ -44,28 +42,22 @@ export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot()): Review
   return { policy, waitP50: typeof w === 'number' && Number.isFinite(w) ? w : null, hosts };
 }
 
-/** Raise one host's review cap from → to (compare-and-swap on POOL-CAPS · then caps-sync for that host · revert on failure). */
-export function liveSetReviewHostCap(host: string, from: number, to: number, policy: ReviewHostCapsPolicy, deps: { sync?: (host: string) => { rc: number | null; line: string }; gateRange?: { readonly min: number; readonly max: number } } = {}): { ok: boolean; line: string } {
+/** Raise one host's review cap from → to (compare-and-swap on POOL-CAPS). */
+export function liveSetReviewHostCap(host: string, from: number, to: number, policy: ReviewHostCapsPolicy, deps: { gateRange?: { readonly min: number; readonly max: number } } = {}): { ok: boolean; line: string } {
   const gate = deps.gateRange ?? loadOfficialReviewCapRange();
   if (to < gate.min || to > gate.max) return { ok: false, line: `${host} review cap ${to} outside official gate range ${gate.min}..${gate.max}` };
   const file = resolveSeatPath(policy.poolCapsFile);
-  const swap = (want: number, put: number): string | null => {
-    const doc = readJson(file) as Record<string, unknown> | null;
-    const caps = reviewCapsOf(doc);
-    if (!doc || !caps) return `${file} 읽기 실패`;
-    if (caps[host] !== want) return `${host} cap 이 그새 ${caps[host] ?? '없음'} (기대 ${want}) — 건너뜀`;
-    const next = { ...doc, review_cap: { ...(doc.review_cap as Record<string, unknown>), [host]: put } };
-    const tmp = `${file}.guardian-${process.pid}`;
-    try { writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`); renameSync(tmp, file); return null; } catch (e) { return `쓰기 실패 ${String(e).slice(0, 80)}`; }
-  };
-  const refused = swap(from, to);
-  if (refused) return { ok: false, line: refused };
-  const sync = deps.sync ?? ((h: string) => {
-    const r = spawnSync('python3', [resolveSeatPath(policy.syncTool), '--hosts', h], { encoding: 'utf8', timeout: policy.syncTimeoutSec * 1000 });
-    return { rc: r.status, line: `${String(r.stdout ?? '').trim().split('\n').filter(Boolean).at(0) ?? ''} ${String(r.stderr ?? '').trim().slice(0, 80)}`.trim() };
-  });
-  const s = (() => { try { return sync(host); } catch (e) { return { rc: null, line: String(e).slice(0, 80) }; } })();
-  if (s.rc === 0) return { ok: true, line: `${host} 리뷰 상한 ${from}→${to} (${s.line || 'synced'})` };
-  const back = swap(to, from);
-  return { ok: false, line: `${host} 배포 실패 rc=${s.rc ?? '?'} ${s.line}${back ? ` · 되돌리기 실패: ${back}` : ' · POOL-CAPS 되돌림'}` };
+  const doc = readJson(file) as Record<string, unknown> | null;
+  const caps = reviewCapsOf(doc);
+  if (!doc || !caps) return { ok: false, line: `${file} 읽기 실패` };
+  if (caps[host] !== from) return { ok: false, line: `${host} cap 이 그새 ${caps[host] ?? '없음'} (기대 ${from}) — 건너뜀` };
+  const next = { ...doc, review_cap: { ...(doc.review_cap as Record<string, unknown>), [host]: to } };
+  const tmp = `${file}.guardian-${process.pid}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    renameSync(tmp, file);
+    return { ok: true, line: `${host} 리뷰 상한 ${from}→${to} (POOL-CAPS)` };
+  } catch (e) {
+    return { ok: false, line: `쓰기 실패 ${String(e).slice(0, 80)}` };
+  }
 }

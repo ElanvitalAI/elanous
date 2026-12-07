@@ -203,7 +203,7 @@ async function seedFailedReleaseRun(root: string, runId = 'recovery-fixture') {
   git(checkout, 'config', 'user.name', 'MK test');
   git(checkout, 'config', 'user.email', 'mk-test@example.invalid');
   mkdirSync(join(checkout, 'graphs', 'release'), { recursive: true });
-  for (const file of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
+  for (const file of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
     copyFileSync(join(import.meta.dir, '../../graphs/release', file), join(checkout, 'graphs', 'release', file));
   writeFileSync(join(checkout, 'release-fixture.txt'), 'local recovery fixture\n');
   git(checkout, 'add', 'graphs/release', 'release-fixture.txt');

@@ -1,11 +1,14 @@
 // Server-observed process identity; never derived from request fields or pane ownership.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-export type RuntimeProcess = { pid: number; ppid: number; uid: number; start: string; name: string };
+import { readLinuxRuntimeProcessIdentity } from './linux-peer-cred.js';
+export type RuntimeProcess = { pid: number; ppid: number; uid: number; start: string; name: string; startedMs?: number };
 type Lookup = (pid: number) => RuntimeProcess | undefined;
 
-/** Read Darwin proc_bsdinfo directly; unlike pane identity this does not require a TTY. */
+/** Read Darwin proc_bsdinfo or Linux /proc directly; unlike pane identity this does not require a TTY. */
 export function runtimeProcessIdentity(pid: number): RuntimeProcess | undefined {
-  if (process.platform !== 'darwin' || !Number.isSafeInteger(pid) || pid < 1) return;
+  if (!Number.isSafeInteger(pid) || pid < 1) return;
+  if (process.platform === 'linux') return readLinuxRuntimeProcessIdentity(pid);
+  if (process.platform !== 'darwin') return;
   try {
     const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
     const lib = dlopen('/usr/lib/libSystem.B.dylib', {

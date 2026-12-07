@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/MOBILE-CHAT-REVIEW-PWA": {
+      "expect": "green",
+      "reason": "At 390px the PWA switches chats, restores the selected transcript with image and screenshot cards, sends one instruction to the selected ACP session, displays the reply, and clears the accepted approval.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

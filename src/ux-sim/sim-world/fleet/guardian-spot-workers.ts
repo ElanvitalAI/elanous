@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadSpotPolicy, runSpotNode, type SpotDeps, type SpotFleet } from '../../../res-graphs/spot-workers.js';
+import { sanitizeSourceTree } from '../../../kit/remote-hand/cloud-vm-ready.js';
 import type { JevAsk } from '../../../res-graphs/vm-autoscale.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
@@ -32,6 +33,8 @@ interface Opts {
   onDemandStartAllowed?: boolean;
   monthSpendUsd?: number;
   smokeFails?: boolean;
+  sourceFails?: boolean;
+  onSource?: (host: string, health: string | undefined) => void;
   terminateRefused?: boolean;
   /** SPOT-IMPLEMENT-ROLE seams: the static-key lease door ⊕ a fleet batch output on the host (absent = no port) */
   lease?: SpotDeps['lease'];
@@ -49,6 +52,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
   const notices: Record<string, string> = {};
   const load: Record<string, number> = {};
   const registry: Record<string, Record<string, unknown>> = {};
+  const health: Record<string, string> = {};
   const setPressure = (on: boolean) => write(join(root, 'vm-autoscale/candidates.json'), { ts: now.toISOString(), candidates: o.onDemandStartAllowed ? [{ action: 'start', allowed: true }] : [],
     pressure: { on, sustained: on, why: on ? 'land wait/slot 5 · host-room' : 'no signal' } });
   if (o.monthSpendUsd) write(join(root, 'vm-roster/samples.jsonl'), `${JSON.stringify({ ts: now.toISOString(), hourlyUsd: o.monthSpendUsd * 6 })}\n`);
@@ -72,6 +76,18 @@ export function spotWorld(universe: string, o: Opts = {}) {
     incident: { raise: (i) => { incidents.push(i.detail); return 'raised'; } },
     meter: (row) => { meter.push(row); },
     facts: { register: (h, row) => { registry[h] = row; }, retire: (h) => { delete registry[h]; } },
+    onboardSafety: {
+      registryHealth: (host, value) => { health[host] = value; calls.push(`health-${value}:${host}`); },
+      sourceTree: (host) => {
+        o.onSource?.(host, health[host]);
+        let count = 0;
+        return sanitizeSourceTree(host, 'linux', undefined, () => {
+          count++; calls.push(`source-tree-${count}:${host}`);
+          const ok = count === 3 || (count === 2 && !o.sourceFails);
+          return { status: ok ? 0 : 1, stdout: count === 1 ? 'tree missing' : ok ? 'ok' : 'install failed', stderr: '' };
+        });
+      },
+    },
     newHost: (offer) => `spot-${offer.provider}-sim-${++n}`,
     spot: (step, host, offer) => {
       const id = String((offer as { id?: string } | null)?.id ?? '-');
@@ -123,7 +139,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
   }
   const prevPr = process.env.ELANOUS_RES_SMOKE_PR;
   return {
-    root, calls, meter, incidents, registry, cloud, notices, load, walk, setPressure, deps,
+    root, calls, meter, incidents, registry, health, cloud, notices, load, walk, setPressure, deps,
     tick(min: number) { now = new Date(now.getTime() + min * 60_000); },
     get now() { return now; },
     fleet: (): SpotFleet => JSON.parse(readFileSync(join(root, 'spot-workers/fleet.json'), 'utf8')) as SpotFleet,

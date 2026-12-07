@@ -12,7 +12,7 @@ import { ArrowUp } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
 import { decide } from '@/lib/decisions-api';
-import { writeSharePrefill } from '@/lib/share-prefill';
+import { stageHomeChatSubmit } from '@/lib/home-chat-submit';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { StatusDot } from './StatusDot';
 import { NoticedPanel } from './NoticedPanel';
@@ -48,6 +48,8 @@ export function DesktopHome() {
   const [sessions, setSessions] = useState<RouteSession[]>([]);
   const [picked, setPicked] = useState<string | null | undefined>(undefined);
   const [text, setText] = useState('');
+  const [sendError, setSendError] = useState(false);
+  const leavingForChat = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -86,8 +88,16 @@ export function DesktopHome() {
     // The daemon scans the other projects' sessions after answering (it can take a moment): look once more.
     const later = window.setTimeout(() => { void load(); }, 4000);
     const onFocus = () => { void load(); };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) leavingForChat.current = false;
+    };
     window.addEventListener('focus', onFocus);
-    return () => { window.clearTimeout(later); window.removeEventListener('focus', onFocus); };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.clearTimeout(later);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, [load]);
 
   useEffect(() => { if (picked !== undefined) void load(); }, [picked, load]);
@@ -120,10 +130,17 @@ export function DesktopHome() {
 
   const send = () => {
     const message = text.trim();
-    if (!message || (picked != null && !projects.some((project) => project.id === picked))) return;
-    writeSharePrefill(message);
-    debugLog('desktop.home.send', { project: hint.projectId, reason: hint.reason });
-    window.location.assign(hint.projectId ? `/app/chat/?project=${encodeURIComponent(hint.projectId)}` : '/app/chat/');
+    if (!message || leavingForChat.current || (picked != null && !projects.some((project) => project.id === picked))) return;
+    setSendError(false);
+    leavingForChat.current = true;
+    try {
+      window.location.assign(stageHomeChatSubmit(message, hint.projectId));
+      debugLog('desktop.home.send', { project: hint.projectId, reason: hint.reason });
+    } catch {
+      leavingForChat.current = false;
+      setSendError(true);
+      debugLog('desktop.home.send.failed', { project: hint.projectId });
+    }
   };
 
   const choose = async (id: string, option: string) => {
@@ -174,7 +191,12 @@ export function DesktopHome() {
       <section aria-label="Composer" className="rounded-[14px] border border-border bg-card p-3">
         <div className="flex items-end gap-2">
           <textarea aria-label="Ask, build, or run anything" value={text} rows={2} onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || event.altKey ||
+                  event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              event.preventDefault();
+              if (!event.repeat) send();
+            }}
             placeholder="Ask, build, or run anything…" className="min-h-[3rem] flex-1 resize-none bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
           <button type="button" aria-label="Send" disabled={!text.trim() || (picked != null && !projects.some((project) => project.id === picked))} onClick={send}
             className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-40"><ArrowUp className="h-4 w-4" /></button>
@@ -189,8 +211,9 @@ export function DesktopHome() {
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
           <span>— {hint.reason}</span>
-          <span className="ml-auto">⌘↵</span>
+          <span className="ml-auto">Enter to send</span>
         </div>
+        {sendError && <p role="alert" className="mt-2 text-xs text-destructive">Could not open Chat. Try sending again.</p>}
       </section>
 
       <section aria-label="Needs you" data-elanous-home-needs>

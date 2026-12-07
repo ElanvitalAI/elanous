@@ -33,6 +33,8 @@ export const HAND_TURN_CONTRACT: GraphCapabilityContract = Object.freeze({
     type: 'object',
     required: ['task'],
     properties: {
+      runtime: { type: 'string' },
+      verb: { type: 'string' },
       task: { type: 'string' },
       requiredCapabilities: { type: 'array', items: { type: 'string' } },
       maxRetries: { type: 'number' },
@@ -110,6 +112,8 @@ export interface HandMissionTurnRequest {
   readonly attempt: number;
   readonly maxRetries: number;
   readonly task: string;
+  readonly runtime?: string;
+  readonly verb?: string;
   readonly requiredCapabilities: readonly string[];
   readonly instanceId: string;
   readonly triggerEvent?: HandMissionTriggerEventRef;
@@ -473,7 +477,12 @@ export function createHandTurnCapabilityProvider(options: HandMissionCapabilityO
     const attempt = priorReceipts.length + 1;
     const lastPrior = priorReceipts[priorReceipts.length - 1];
 
-    const pool = typeof options.instances === 'function' ? options.instances() : options.instances;
+    const runtime = typeof raw.runtime === 'string' ? raw.runtime : undefined;
+    const verb = typeof raw.verb === 'string' ? raw.verb : undefined;
+    const instances = typeof options.instances === 'function' ? options.instances() : options.instances;
+    const pool = runtime === undefined ? instances : (instances ?? []).filter(instance => instance.declaration.kind === runtime);
+    const requirements = runtime === undefined ? requiredCapabilities.join(', ') :
+      [`runtime: ${runtime}`, ...requiredCapabilities].join(', ');
     let instanceId = 'default-hand';
     if (pool) {
       const heldInstances = new Set(priorReceipts.filter(receipt => receipt.failureClass === 'gatekeeper').map(receipt => receipt.instanceId));
@@ -493,7 +502,7 @@ export function createHandTurnCapabilityProvider(options: HandMissionCapabilityO
           verified: false,
           receiptSha256: sha256Json({ attempt, requiredCapabilities, reason: 'no_capable_hand', createdAt }),
           artifactRefs: [],
-          errors: [`no hand instance satisfies requiredCapabilities: ${requiredCapabilities.join(', ')}`],
+          errors: [`no hand instance satisfies requiredCapabilities: ${requirements}`],
         };
         const attemptReceipts = [...priorReceipts, noHandReceipt];
         const handoffCard = buildHandMissionHandoffCard({
@@ -505,7 +514,7 @@ export function createHandTurnCapabilityProvider(options: HandMissionCapabilityO
           attempts: attemptReceipts.length,
           maxRetries,
           failureClass: 'no_capable_hand',
-          reason: `no capable hand instance available for [${requiredCapabilities.join(', ')}]`,
+          reason: `no capable hand instance available for [${requirements}]`,
           attemptReceipts,
           createdAt,
         });
@@ -539,6 +548,8 @@ export function createHandTurnCapabilityProvider(options: HandMissionCapabilityO
       attempt,
       maxRetries,
       task,
+      ...(runtime !== undefined ? { runtime } : {}),
+      ...(verb !== undefined ? { verb } : {}),
       requiredCapabilities,
       instanceId,
       ...(triggerEvent ? { triggerEvent } : {}),

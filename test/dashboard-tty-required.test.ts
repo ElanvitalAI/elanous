@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { dashboardCanUseTty, dashboardTtyRefusalMessage } from '../src/dashboard/tty-required.js';
+import { existsSync } from 'node:fs';
+import { dashboardCanUseTty, dashboardTtyRefusalMessage } from '../src/terminal/tty-required.js';
+
+test('retired dashboard TTY helper does not exist', () => {
+  expect(existsSync(new URL('../src/dashboard/tty-required.ts', import.meta.url))).toBe(false);
+});
 
 describe('dashboard TTY guard — 엔터 폭풍 회귀 방어 (2026-09-17)', () => {
   test('stdin 이 TTY 면 뜬다', () => {

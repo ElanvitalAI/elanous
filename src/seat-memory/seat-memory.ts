@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative } from 'node:path';
 import { debug, redactSecretText } from '../debug/log.js';
 import { estimateTokens } from '../tokens.js';
-import { extractKeywords, writeFileDurable } from '../memory.js';
+import { extractKeywords, writeFileDurable } from './memory-files.js';
 import {
   MemoryWriteRefusedError, applyMemoryWriteGate, emitMemoryTriage, fileDailyLedger, memoryTextHash, parseTriageRecord, renderTriageRecord,
   type JevMemoryJudgement, type MemoryGateOutcome, type MemoryTriageRecord, type MemoryWriteGateMode, type MemoryWriteMeta,

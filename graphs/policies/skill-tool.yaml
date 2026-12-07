@@ -1,0 +1,17 @@
+probe_timeout_s: 10
+step_timeout_s: 120
+stdout_max_bytes: 8388608
+inherit_env: [PATH, HOME, USERPROFILE, TMPDIR, TEMP, LANG, LC_ALL, SYSTEMROOT, SSL_CERT_FILE, SSL_CERT_DIR]
+deny_patterns:
+  email:
+    reason: email address
+    target: value
+    pattern: '[^\s@]+@[^\s@]+'
+  phone:
+    reason: phone-like number
+    target: value
+    pattern: '(?:\+?\d[ .()\-]*){7,}'
+  person_name_field:
+    reason: contact or person-name field
+    target: key
+    pattern: '^(?:.*[_-])?(?:name|contact|email|e-mail|phone|telephone|mobile)(?:[_-].*)?$|^(?:first|last|full|person|contact|inquirer|customer)(?:name|email|phone)$'

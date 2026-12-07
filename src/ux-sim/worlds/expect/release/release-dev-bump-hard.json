@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-DEV-BUMP-HARD": {
+      "expect": "green",
+      "reason": "A pr land --hold exit 1 leaves the release hard-stopped after cleanup, without a finished event, and wakes REL.",
+      "greenSince": "2026-12-07 RELEASE-DEV-BUMP-HARD"
+    }
+  }
+}

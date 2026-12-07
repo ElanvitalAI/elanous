@@ -6,86 +6,82 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decideAcquire, fileLeaseStore, parseLease, serializeLease, sshLeaseStore, type SshRunner } from './lease.js';
 import { hqLease } from './hq.js';
-import { returnInstallScript, returnSnapshotScript, TIER1_PATHS, transferHq, type TransferDeps } from './transfer.js';
+import { returnInstallScript, returnSnapshotScript, sshServiceController, TIER1_PATHS, transferHq, transferHostRunner, type TransferDeps } from './transfer.js';
+
+test('planned transfer uses local execution only for its own host', () => {
+  const calls: string[] = [];
+  const local: SshRunner = (host, command) => { calls.push(`local:${host}:${command}`); return { status: 0, stdout: 'halted', stderr: '' }; };
+  const ssh: SshRunner = (host, command) => { calls.push(`ssh:${host}:${command}`); return { status: 255, stdout: '', stderr: 'Permission denied (publickey)' }; };
+  const run = transferHostRunner('gcp1', local, ssh);
+  expect(run('gcp1', 'halt').status).toBe(0);
+  expect(run('mshq', 'halt').status).toBe(255);
+  expect(calls).toEqual(['local:gcp1:halt', 'ssh:mshq:halt']);
+});
 
 // HQ-LEASE-DRIVES-SERVICES evidence run (2026-12-01 msb1): each drill spawns real bun fence subprocesses — promote+handback took >5 s
 // under load and bun's default 5 s timeout killed them mid-transfer (halt «msb1: exit=null»). The evidence-run allow-list refuses
 // `--timeout`, so the budget lives here.
 setDefaultTimeout(30_000); // 출처: src/hq/lease-drives-services.test.ts:219 — same 30 s budget for the same subprocess drills
 
-function drill() {
-  const dir = mkdtempSync(join(tmpdir(), 'hq-transfer-'));
-  let now = 100;
-  const store = fileLeaseStore(join(dir, 'arbiter', 'lease.json'), () => now);
-  store.cas(null, serializeLease({ holder: 'MacBookProM5', generation: 7, acquiredAt: now, renewedAt: now, ttlSeconds: 1500 }));
-  const calls: string[] = [];
-  const fenceOutputs: { host: string; stdout: string; stderr: string }[] = [];
-  const helper = join(dir, 'fence.ts');
-  writeFileSync(helper, `import { hqFenceRun } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, 'hq.ts')).href)};
-import { fileLeaseStore } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, 'lease.ts')).href)};
-import { join } from 'node:path';
-const root = process.env.HQ_TEST_ROOT!;
-const host = process.env.HQ_TEST_HOST!;
-if (process.argv[2] !== 'hq' || process.argv[3] !== 'fence' || process.argv[4] !== '--role' || process.argv[5] !== 'cron' || process.argv[6] !== '--') process.exit(90);
-process.exit(hqFenceRun('cron', process.argv.slice(7), {
-  config: { arbiter: 'local' }, store: fileLeaseStore(join(root, 'arbiter', 'lease.json'), () => 100),
-  hostPath: join(root, host + '.host'), localPath: join(root, host + '.local'),
-  seenPath: join(root, host + '.seen'), now: () => 100, log: () => {},
-}));
-`);
-  const hosts = [['mbp', 'MacBookProM5'], ['msb1', 'MacStudioB1']] as const;
-  const legacyHome = hosts[0][0]; // this drill keeps the pre-11-11 home alias; production defaults to the current HQ
-  for (const [host, name] of hosts) writeFileSync(join(dir, `${host}.host`), `${name}\n`);
-  const shim = join(dir, 'elanous');
-  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${helper}" "$@"\n`);
-  chmodSync(shim, 0o700);
-  const run: SshRunner = (host, script) => {
-    calls.push(`${host} ${script}`);
-    const name = host === 'mbp' ? 'MacBookProM5' : 'MacStudioB1';
-    const current = store.read();
-    const record = parseLease(current.raw);
-    if (script.includes('python3 -')) return { status: 0, stdout: `${name}\n`, stderr: '' };
-    if (script.includes('fence-audit --json')) return { status: 0, stdout: `*/10 * * * * elanous hq heartbeat\n* * * * * elanous hq fence --role cron -- echo ok\n---HQ-AUDIT---\n[]\n`, stderr: '' };
-    if (script.startsWith('elanous hq fence --role cron --')) {
-      const result = spawnSync('bash', ['-c', script], {
-        encoding: 'utf8', cwd: dir,
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, HQ_TEST_ROOT: dir, HQ_TEST_HOST: host, ELANOUS_HQ_GENERATION: 'outer-stale' },
-      });
-      const output = { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-      fenceOutputs.push({ host, stdout: output.stdout, stderr: output.stderr });
-      return output;
-    }
-    if (script.includes('lease release')) {
-      const match = script.match(/--expected-holder '([^']+)' --expected-generation (\d+)/);
-      if (!match) return { status: 2, stdout: '', stderr: 'missing release expectation' };
-      const released = hqLease('release', {
-        config: { hostName: name }, store,
-        hostPath: join(dir, `${host}.host`), localPath: join(dir, `${host}.local`), seenPath: join(dir, `${host}.seen`), log: () => {},
-      }, { expectedHolder: match[1], expectedGeneration: Number(match[2]) });
-      return released.ok
-        ? { status: 0, stdout: JSON.stringify(released), stderr: '' }
-        : { status: 2, stdout: '', stderr: released.reason };
-    }
-    if (script.includes('lease acquire')) {
-      const decision = decideAcquire(record, name, now);
-      if (!decision.ok || !store.cas(current.raw, serializeLease(decision.next))) return { status: 2, stdout: '', stderr: 'refused' };
-      return { status: 0, stdout: JSON.stringify({ ok: true, record: decision.next }), stderr: '' };
-    }
-    throw new Error(`unexpected: ${script}`);
-  };
-  const returnSyncs: Array<[string, string, string]> = [];
-  let confirmations = 0;
-  let promotions = 0;
-  const deps: TransferDeps = {
-    store, run, journalDir: join(dir, 'journal'), home: legacyHome, standby: hosts[1][0],
-    mirrorCheck: () => ({ ok: true, measurement: 'mirror tag=t age=60s≤1800s dbs=5/5 lint=0' }),
-    reallocatePools: () => 0,
-    returnSync: (from, to) => { { const held = parseLease(store.read().raw); returnSyncs.push([from, to, held && held.renewedAt !== 0 ? held.holder : 'released']); } return { ok: true, measurement: 'return-snapshot=t dbs=2 paths=1 → return-sync=t dbs=2 paths=1' }; },
-    confirm: () => { confirmations++; return true; },
-    promote: (host) => { promotions++; return { ok: true, host, apply: true, lines: [{ step: '⑤ nexus health', status: 'done', measurement: 'health=200', command: 'nexus' }] }; },
-  };
-  return { dir, store, calls, fenceOutputs, deps, returnSyncs, get confirmations() { return confirmations; }, get promotions() { return promotions; }, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
-}
+import { drill } from '../../test/hq-fixtures/transfer-fixture.js';
+
+test('simulated planned transfer routes source locally without publickey failure', () => {
+  const f = drill();
+  try {
+    const localCalls: string[] = [];
+    const sshCalls: string[] = [];
+    const run = transferHostRunner('mbp', (host, command, input) => {
+      localCalls.push(host);
+      return f.deps.run(host, command, input);
+    }, (host, command, input) => {
+      sshCalls.push(host);
+      if (host === 'mbp') return { status: 255, stdout: '', stderr: 'Permission denied (publickey)' };
+      return f.deps.run(host, command, input);
+    });
+    const result = transferHq('promote', false, { ...f.deps, run });
+    expect(localCalls.length).toBeGreaterThan(0);
+    expect(sshCalls).toContain('msb1');
+    expect(sshCalls).not.toContain('mbp');
+    expect(result.steps.find(step => step.step === '② host identities')).toMatchObject({ status: 'done' });
+    expect(result.steps.some(step => step.step === 'halt' && step.status === 'failed')).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('Permission denied (publickey)');
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  } finally { f.cleanup(); }
+});
+
+test('applied gcp1 to mshq simulated transfer boots out source without self SSH', () => {
+  const f = drill([['gcp1', 'gcp1'], ['mshq', 'mshq']]);
+  try {
+    const localCommands: string[] = [];
+    const sshHosts: string[] = [];
+    const stopped = new Set<string>();
+    const started = new Set<string>();
+    const simulate = (host: string, command: string, input?: string) => {
+      const label = command.match(/com\.elanous\.[\w-]+/)?.[0];
+      if (label && command.includes('systemctl --user stop')) { stopped.add(label); return { status: 0, stdout: '', stderr: '' }; }
+      if (label && command.includes('systemctl --user start')) { started.add(label); return { status: 0, stdout: '', stderr: '' }; }
+      if (label && command.includes('systemctl --user is-active')) return { status: (host === 'gcp1' ? !stopped.has(label) : started.has(label)) ? 0 : 1, stdout: '', stderr: '' };
+      if (command.includes('systemctl --user') || command.includes('test -f "$HOME/.config/systemd/user/')) return { status: 0, stdout: '', stderr: '' };
+      return f.deps.run(host, command, input);
+    };
+    const run = transferHostRunner('gcp1', (host, command, input) => {
+      localCommands.push(command);
+      return simulate(host, command, input);
+    }, (host, command, input) => {
+      sshHosts.push(host);
+      if (host === 'gcp1') return { status: 255, stdout: '', stderr: 'Permission denied (publickey)' };
+      return simulate(host, command, input);
+    });
+    const result = transferHq('promote', true, { ...f.deps, home: 'gcp1', standby: 'mshq', run, services: sshServiceController(run) });
+    expect(result.ok, JSON.stringify(result.steps)).toBe(true);
+    expect(result.steps.find(step => step.step === '⑤b bootout source services')).toMatchObject({ status: 'done' });
+    expect(localCommands.some(command => command.includes('systemctl --user stop'))).toBe(true);
+    expect(sshHosts).not.toContain('gcp1');
+    expect(sshHosts).toContain('mshq');
+    expect(JSON.stringify(result)).not.toContain('Permission denied (publickey)');
+    expect(result.ok, JSON.stringify(result.steps)).toBe(true);
+  } finally { f.cleanup(); }
+});
 
 test('one promote and one handback move lease, increase generation and switch cron fence with durable step records', () => {
   const f = drill();

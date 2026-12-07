@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeHarvest, nodeRoute, readLedger, takeLock, type ConductorPorts } from './graph-nodes.js';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeRoute, readLedger, takeLock, type ConductorPorts } from './graph-nodes.js';
 import { classifyEnvelope } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -99,6 +99,13 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
       expect(l.goals.G1).toMatchObject({ status: 'verified', attempts: 1, cls: 'infra', infraRequeues: 1 });
       expect(l.goals.G3).toMatchObject({ status: 'verified', attempts: 2, cls: 'infra', infraRequeues: 1 });
       expect(Object.keys(l.hostHolds ?? {}).sort()).toEqual(['mbp', 'spot-gone']);
+      const launches: string[][] = [];
+      const placePorts = { ...ports, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
+        accountPin: () => ({ account: null, why: 'test' }),
+        launch: (_host: string, _batch: string, goals: Array<{ id: string }>) => { launches.push(goals.map(g => g.id)); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
+      expect(nodePlace({ now: NOW, dir, runId: 'r2', policy, ports: placePorts }).outcome).toBe('placed');
+      expect(launches).toEqual([['G1']]);
+
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -368,6 +368,14 @@ test('lsof exit 1 with an error never starts nexus, even if socket bind would su
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// The health fixtures emulate the listener through lsof. Keep the Python bind
+// probe real, but let the OS select a free port so the test can run beside HQ.
+function isolateHealthBind(script: string): string {
+  const bind = 's.bind(("127.0.0.1", 31416))';
+  expect(script).toContain(bind);
+  return script.replaceAll(bind, 's.bind(("127.0.0.1", 0))');
+}
+
 test('unhealthy response and timeout terminate the new nexus and release the port', () => {
   const { runner } = hostRunner();
   let script = '';
@@ -385,7 +393,7 @@ test('unhealthy response and timeout terminate the new nexus and release the por
       writeFileSync(join(dir, 'curl'), response === 'timeout' ? '#!/bin/sh\nexit 28\n' : '#!/bin/sh\necho 503\n');
       writeFileSync(join(dir, 'sleep'), '#!/bin/sh\n/usr/bin/sleep 0.01\n');
       for (const name of ['lsof', 'elanous', 'curl', 'sleep']) chmodSync(join(dir, name), 0o700);
-      const actual = spawnSync('bash', ['-c', script], { encoding: 'utf8', timeout: 20_000,
+      const actual = spawnSync('bash', ['-c', isolateHealthBind(script)], { encoding: 'utf8', timeout: 20_000,
         env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
       expect(actual.status, actual.stderr).toBe(1);
       expect(actual.stderr).toContain('nexus stopped port=31416 released');
@@ -410,7 +418,7 @@ test('a surviving new process cannot claim an existing process health=200 after 
     for (const file of [lsof, elanous, curl]) chmodSync(file, 0o700);
     const capture: PromoteRunner = { ...runner, run(host, command) {
       if (command.includes('nexus run')) {
-        const res = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` }, timeout: 40_000 });
+        const res = spawnSync('bash', ['-c', isolateHealthBind(command)], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` }, timeout: 40_000 });
         return { status: res.status, stdout: res.stdout, stderr: res.stderr };
       }
       return runner.run(host, command);
@@ -436,7 +444,7 @@ test('nexus health accepts only a 200 from the spawned listener PID', () => {
     for (const file of [lsof, elanous, curl]) chmodSync(file, 0o700);
     const capture: PromoteRunner = { ...runner, run(host, command) {
       if (command.includes('nexus run')) {
-        const res = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` }, timeout: 40_000 });
+        const res = spawnSync('bash', ['-c', isolateHealthBind(command)], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` }, timeout: 40_000 });
         return { status: res.status, stdout: res.stdout, stderr: res.stderr };
       }
       return runner.run(host, command);
@@ -571,7 +579,7 @@ test('a failed health check also stops grandchildren of the new nexus', () => {
     writeFileSync(join(dir, 'curl'), '#!/bin/sh\necho 503\n');
     writeFileSync(join(dir, 'sleep'), '#!/bin/sh\n/bin/sleep 0.05\n');
     for (const name of ['lsof', 'elanous', 'curl', 'sleep']) chmodSync(join(dir, name), 0o700);
-    const actual = spawnSync('bash', ['-c', script], { encoding: 'utf8', timeout: 20_000,
+    const actual = spawnSync('bash', ['-c', isolateHealthBind(script)], { encoding: 'utf8', timeout: 20_000,
       env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
     expect(actual.status, actual.stderr).toBe(1);
     grandchild = Number(readFileSync(join(dir, 'grandchild-pid'), 'utf8').trim());
@@ -611,4 +619,47 @@ test('promoteServices rotates the GUARDIAN-delegated signer after a successful p
   expect(failed.ok).toBe(false);
   expect(failed.measurement).toContain('signer-rotate-guardian:failed');
   expect(failed.measurement).toContain('ECONNREFUSED');
+});
+
+test('12-05 promotion keeps every local secret name and the sealed vault', () => {
+  const home = mirrorHome();
+  try {
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(join(target, 'vault'), { recursive: true });
+    const names = ['FAKE_BOT_TOKEN', 'FAKE_OTHER_TOKEN'];
+    writeFileSync(join(target, 'secrets.json'), JSON.stringify({
+      version: 1, syncGeneration: 7, secrets: Object.fromEntries(names.map(name => [name, 'fake-canary'])),
+    }), { mode: 0o600 });
+    writeFileSync(join(target, 'secret-sync.generation'), '7\n');
+    writeFileSync(join(target, 'vault', 'sealed'), 'test-envelope');
+    writeFileSync(join(home.mirror, 'secrets.json'), '{"version":1,"secrets":{"STALE":"fake-stale"}}');
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok).toBe(true);
+    expect(Object.keys(JSON.parse(readFileSync(join(target, 'secrets.json'), 'utf8')).secrets)).toEqual(names);
+    expect(existsSync(join(target, 'vault', 'sealed'))).toBe(true);
+    expect(readFileSync(join(target, 'secret-sync.generation'), 'utf8').trim()).toBe('7');
+    expect(statSync(join(target, 'secrets.json')).mode & 0o777).toBe(0o600);
+    expect(formatPromote(result)).not.toContain('fake-canary');
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('promotion during sync stops before the swap and refuses a stale store after the lock clears', () => {
+  const home = mirrorHome();
+  try {
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    const lock = join(target, 'secrets.json.lock');
+    writeFileSync(lock, String(process.pid));
+    writeFileSync(join(target, 'secret-sync.generation'), '8\n');
+    writeFileSync(join(target, 'secrets.json'), '{"version":1,"syncGeneration":7,"secrets":{"FAKE_BOT_TOKEN":"fake-canary"}}');
+    const busy = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(busy.lines.at(-1)?.measurement).toContain('secret store is busy');
+    expect(existsSync(lock)).toBe(true);
+    unlinkSync(lock);
+    const stale = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(stale.lines.at(-1)?.measurement).toContain('final sync required');
+    expect(existsSync(join(target, 'secrets.json'))).toBe(true);
+    expect(existsSync(join(target, 'release'))).toBe(false);
+    expect(existsSync(lock)).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });

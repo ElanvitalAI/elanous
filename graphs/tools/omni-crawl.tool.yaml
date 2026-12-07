@@ -1,0 +1,36 @@
+# For single-URL scraping or crawling, use the firecrawl plugin aiTool firecrawl.
+apiVersion: elanous/tool@1
+id: omni-crawl
+locate:
+  - env: ELANOUS_SKILL_OMNI_CRAWL_DIR
+  - path: ~/.claude/skills/omni-crawl
+probe:
+  - {id: bun, cmd: [bun, --version]}
+  - {id: main, file: scripts/main.ts}
+secrets: [FIRECRAWL_API_KEY, TAVILY_API_KEY]
+secret_env: {TAVILY_API_KEY: TAVILY_KEY}
+input:
+  schema:
+    type: object
+    additionalProperties: false
+    required: [company, axis]
+    properties:
+      company: {type: string, minLength: 1, maxLength: 160, pattern: '\S'}
+      domain: {type: string, maxLength: 253, pattern: '^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$'}
+      axis: {type: string, enum: [overview, site, news, finance]}
+  deny_patterns: [email, phone, person_name_field]
+query_templates:
+  overview: '{{company}} {{domain}} company overview products industry'
+  site: '{{company}} {{domain}} official website products services'
+  news: '{{company}} {{domain}} latest news announcements'
+  finance: '{{company}} {{domain}} financial results revenue investor relations'
+steps:
+  - id: search
+    env: {ELANOUS_KEEP_ENV_KEYS: "1"}
+    cmd: [bun, --no-env-file, scripts/main.ts, --json, --no-save, --, '{{query}}']
+    timeout_s: 120
+output:
+  kind: json
+  to: '{{folder}}/research/{{axis}}.json'
+  begin: '---BEGIN_OMNI_CRAWL_JSON---'
+  end: '---END_OMNI_CRAWL_JSON---'

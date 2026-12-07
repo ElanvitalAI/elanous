@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import type { ToolRuntime } from '../../tool-runtime/types.js';
 import { ALL_OPS_LEDGER_RUNTIMES } from '../../tool-runtime/ops-ledger-runtimes.js';
 import { openMsgStore } from '../../msg/msg-store.js';
-import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
+import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, HQ_ACCOUNT_PACE_MEMO_MS, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
 import { hqChecklistCells } from '../../tui/seat-work-pull.js';
 import { runHqToolDoor } from './hq-tool-door.js';
 import { remoteHandCliForward } from './cli-forward.js';
@@ -286,4 +286,37 @@ test('HQ account pace uses framed remote response and rejects failures', () => {
     return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: pace }), stderr: '' };
   })).toEqual(pace);
   expect(() => hqAccountPaceSync('/hq/eln', () => ({ status: 1, stdout: '', stderr: 'unreachable' }))).toThrow('HQ account pace unavailable');
+});
+
+test('ACCOUNT-PACE-REMOTE-MEMO: one HQ call per memo window — an answer and a failure both keep for the window', () => {
+  const pace = { team: { pace: 1.2, state: 'ok', why: 'on budget' } };
+  let t = 1_000;
+  const clock = () => t;
+  let calls = 0;
+  const ok = () => { calls++; return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: pace }), stderr: '' }; };
+  expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
+  t = 1_000 + HQ_ACCOUNT_PACE_MEMO_MS - 1;
+  expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
+  expect(calls).toBe(1);
+  t = 1_000 + HQ_ACCOUNT_PACE_MEMO_MS;
+  expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
+  expect(calls).toBe(2);
+  expect(hqAccountPaceSync('/other/eln', ok, clock)).toEqual(pace);
+  expect(calls).toBe(3);
+});
+
+test('ACCOUNT-PACE-REMOTE-MEMO: a slow failure keeps the full window from when it came back · a throwing run is a failure', () => {
+  let t = 0;
+  const clock = () => t;
+  let down = 0;
+  const slowFail = () => { down++; t += 20_000; return { status: null, stdout: '', stderr: 'no answer in 20 s' }; };
+  expect(() => hqAccountPaceSync('/hq/eln', slowFail, clock)).toThrow('HQ account pace unavailable');
+  t = 20_000 + HQ_ACCOUNT_PACE_MEMO_MS - 1;
+  expect(() => hqAccountPaceSync('/hq/eln', slowFail, clock)).toThrow('HQ account pace unavailable');
+  expect(down).toBe(1);
+  let thrown = 0;
+  const boom = () => { thrown++; throw new Error('spawn failed'); };
+  expect(() => hqAccountPaceSync('/hq/eln', boom, clock)).toThrow('HQ account pace unavailable');
+  expect(() => hqAccountPaceSync('/hq/eln', boom, clock)).toThrow('HQ account pace unavailable');
+  expect(thrown).toBe(1);
 });

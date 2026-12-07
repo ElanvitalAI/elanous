@@ -149,16 +149,22 @@ describe('pipeline check — pure parts', () => {
     expect(checkSeverity({ measure: 'x', atLeast: 6 }, null)).toBeNull();
   });
 
-  test('refusal fold: cls first · numbers folded · intake-skip children counted · window bound', () => {
+  test('refusal fold: cls first · numbers folded · intake refusals counted and deferrals excluded · window bound', () => {
     const rows = [
       { at: iso(5), event: 'refused', cls: 'merge-conflict' }, { at: iso(6), event: 'refused', cls: 'merge-conflict' },
-      { at: iso(7), event: 'train.intake-skip', skipped: [{ pr: 1, why: 'review fail on #42966 head abc1234' }] },
+      { at: iso(7), event: 'train.intake-skip', skipped: [
+        { pr: 1, why: 'review fail on #42966 head abc1234' },
+        { pr: 2, kind: 'defer', reason: 'busy-files', why: 'files overlap an in-flight train' },
+        { pr: 3, kind: 'defer', reason: 'busy-files', why: 'files overlap an in-flight train' },
+        { pr: 4, kind: 'defer', reason: 'busy-files', why: 'files overlap an in-flight train' },
+      ] },
       { at: iso(200), event: 'refused', cls: 'old' }, { at: iso(3), event: 'train.compose' },
     ];
     const f = foldRefusals(rows, NOW.getTime() - 60 * 60_000, policy.refusals);
-    expect(f.top[0]).toEqual({ reason: 'merge-conflict', n: 2 });
-    expect(f.top[1]!.reason).toBe('review fail on #N head SHA');
-    expect(f.top.some(t => t.reason === 'old')).toBe(false);
+    expect(f.top).toEqual([
+      { reason: 'merge-conflict', n: 2 },
+      { reason: 'review fail on #N head SHA', n: 1 },
+    ]);
   });
 
   test('judge ties go upstream (pipeline order)', () => {

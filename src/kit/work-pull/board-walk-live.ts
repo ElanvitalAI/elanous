@@ -15,7 +15,8 @@ import type { CellLanes, WaitFacts } from '../../steward/space/cell-wait.js';
 import type { ParkFacts, ParkPr } from './autopark.js';
 import { localParkHeads, readLocalOpenPrs } from './autopark-live.js';
 import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
-import type { BoardCell } from '../../steward/space/work-next.js';
+import { liveWorkNextDisk } from './host-disk.js';
+import type { BoardCell, WorkNextDiskSnapshot } from '../../steward/space/work-next.js';
 import { liveBlockView } from './block-view.js';
 import { boardOfCell, cellLookupBoards, workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
@@ -37,6 +38,7 @@ const cli = (): WorkNextCli => require('../../steward/space/work-next-cli.js') a
  */
 export interface WorkNextContext {
   readonly now: number;
+  readonly hostDisk?: () => WorkNextDiskSnapshot;
   readonly ladder: ReturnType<typeof loadFederationLadder>;
   readonly roles: ReturnType<typeof loadDeclaredSeatRoles>;
   readonly pull: ReturnType<typeof livePullPolicy>;
@@ -154,7 +156,9 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
     }
     return crossStatus;
   };
+  let disk: WorkNextDiskSnapshot | undefined;
   return {
+    hostDisk: () => (disk ??= liveWorkNextDisk(now)),
     now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,

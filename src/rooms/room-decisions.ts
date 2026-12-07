@@ -11,7 +11,7 @@ const find = (ledger: Pick<DecisionLedger, 'list'>, ref: string): DecisionEntry 
 };
 const viaOf = (entry: DecisionEntry): string => (entry.decidedBy?.kind === 'human' ? entry.decidedBy.via ?? 'another surface' : 'another surface');
 
-export function roomsDecisions(ledger: Pick<DecisionLedger, 'list' | 'decide'>): RoomsDecisions {
+export function roomsDecisions(ledger: Pick<DecisionLedger, 'list' | 'decide'>, via: 'pwa' | 'telegram' = 'pwa'): RoomsDecisions {
   return {
     decide(card, option, by) {
       const ref = card.decisionRef;
@@ -25,7 +25,7 @@ export function roomsDecisions(ledger: Pick<DecisionLedger, 'list' | 'decide'>):
       const target = entry.options.find((o) => o.key === option.key) ?? entry.options.find((o) => o.label.toLowerCase() === option.label.toLowerCase());
       if (!target) return { status: 400, error: 'bad-choice', message: `decision ${ref} has no option «${option.label}»` };
       try {
-        ledger.decide(ref, target.key, { kind: 'human', via: 'pwa' }, `room card answer by ${by.name ?? by.address}`);
+        ledger.decide(ref, target.key, { kind: 'human', via }, `room card answer by ${by.name ?? by.address}`);
         debug.log('rooms.card', 'decided', { decision: ref, choice: target.key });
         return null;
       } catch (error) {

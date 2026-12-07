@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PR-WATCHERS-RETIRE-TO-EVENTS-MIRROR": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The mirror tick records PR ref additions, updates and removals from a local upstream, with no repeats on an unchanged fetch."
+    }
+  }
+}

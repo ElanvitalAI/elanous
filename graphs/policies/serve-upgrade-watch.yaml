@@ -1,0 +1,46 @@
+# SERVE-UPGRADE-SELF-RESTART — a long-lived eln service notices a new install and restarts itself on it.
+# 12-07 11:0x: `eln land train serve` (launchd com.elanous.land-train-serve) ran the 12-06 23:29 code for 12 h; #43181
+# (review settle → retry at once) and #43641 (review asked at intake) were landed and installed but never ran. The rail swaps
+# `<prefix>/current` and restarts nexus · telegram only (11-23: the els server ran 1.5 days of old code the same way).
+# Read by src/kit/serve-upgrade-watch: at a tick boundary (never inside a land · push · repair) the service compares the install
+# it booted from with `<prefix>/current/install.json`; once the new one has stayed the same for settle_sec it stops taking new
+# work, waits for in-flight work to finish, writes one `upgrade-restart from→to` ledger row and exits with exit_code — launchd
+# KeepAlive / systemd Restart=on-failure starts it again on the new code. A checkout (test universe) never restarts itself.
+version: 1
+enabled: true
+# how often the install identity is read (one small file read · realpath)
+check_every_sec: 60
+# the new install must read the same for this long before the drain starts (an install mid-swap is not a target)
+settle_sec: 30
+# a drain still waiting after this many seconds writes one `upgrade-drain-slow` row (observation only — in-flight work is never cut)
+drain_warn_sec: 1800
+# 75 = EX_TEMPFAIL: restarted by KeepAlive=true and by systemd Restart=on-failure alike
+exit_code: 75
+
+# Long-lived eln services (12-07 survey on mshq). wired = the watch runs inside it. The rest are follow-ups of the cell
+# SERVE-UPGRADE-SELF-RESTART — each needs its own tick boundary (a turn · a request · a send) before it may call the kit.
+services:
+  - name: land-train-serve
+    command: eln land train serve
+    unit: com.elanous.land-train-serve
+    wired: true
+  - name: postoffice
+    command: eln msg serve --sse --port 17890
+    unit: com.elanous.postoffice
+    wired: false
+  - name: els
+    command: elanous side serve
+    unit: dev.elanous.els
+    wired: false
+  - name: nexus
+    command: eln nexus run
+    unit: com.elanous.nexus
+    wired: false   # the rail restarts it today
+  - name: telegram
+    command: eln telegram run
+    unit: com.elanous.telegram
+    wired: false   # the rail restarts it today
+  - name: brain-relay
+    command: eln brain relay serve
+    unit: com.elanous.brain-relay
+    wired: false

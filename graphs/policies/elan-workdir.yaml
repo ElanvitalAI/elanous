@@ -47,6 +47,12 @@ env:
     # mirror (guardian host-baseline sets it in ~/.zshenv), a body without it refreshes the mirrored token itself → Codex API 401.
     # 12-06 msb1 live (WORKER-HETERO H-6): 3/3 fleet-batch document capsules «the maker wrote no document» in 3 s — eln agent 401.
     - ELANOUS_REMOTE_CODEX_ACCESS_ONLY
+    - ELANOUS_SIM_UNIVERSE
+    - ELANOUS_REMOTE_UNIVERSE
+    - ELANOUS_UNIVERSE_HEAD_SHA
+    - ELANOUS_UNIVERSE_BASE_SHA
+    - ELANOUS_UNIVERSE_PATCH_HASH
+    - ELANOUS_UNIVERSE_CONFIG_ID
     # SPOT-IMPLEMENT-ROLE: the brain a fleet placement chose for this host (fleet-conductor placement.account.preemptible) — a provider
     # name and a model id, never a credential (the key is an `eln secret lease`). An organ's own brain still overwrites the model.
     - ELANOUS_LLM_PROVIDER

@@ -24,8 +24,8 @@ export interface LessonLoopReceipt { readonly universe: 'test'; readonly at: str
 
 const PROXY = '[Claude OP 대행]';
 const OP_EVAL_FIRST = 'op-eval 합성 첫 줄';
-/** The graph that declares the hourly retro node (op-pulse absorbed op-retro) — its id, read from the declaration. */
-const RETRO_GRAPH = new URL('../../graphs/triggers/op-pulse.yaml', import.meta.url);
+/** The graph that declares the hourly retro node (op-hourly-retro) — its id, read from the declaration. */
+const RETRO_GRAPH = new URL('../../graphs/triggers/op-hourly-retro.yaml', import.meta.url);
 function retroGraphId(): string {
   const doc = parseYaml(readFileSync(RETRO_GRAPH, 'utf8')) as { graph_id?: unknown; nodes?: { recipe?: unknown }[] } | null;
   if (typeof doc?.graph_id !== 'string' || !Array.isArray(doc.nodes) || !doc.nodes.some(n => n?.recipe === 'cmd:trigger-retro-draft'))

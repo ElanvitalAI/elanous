@@ -13,7 +13,7 @@ import { buildDashboardSlashRegistry } from '../src/dashboard/slash-runtime/dash
 import * as oldEntry from '../src/dashboard/slash-runtime/index.js';
 import { SlashCommandRegistry } from '../src/dashboard/slash-runtime/registry.js';
 import { handleTermSlash, registerTermSlash, type TermSlashContext } from '../src/tui/slash/term.js';
-import { createDashboardTermSlashRuntime } from '../src/dashboard/term-slash-runtime.js';
+import { createDashboardTermSlashRuntime } from '../src/term-slash-runtime.js';
 
 describe('/term 등록 (src/tui/slash/term.ts)', () => {
   test('production showDashboard dispatch reaches registerTermSlash and handleTermSlash', () => {

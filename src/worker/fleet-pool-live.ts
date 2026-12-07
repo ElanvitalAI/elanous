@@ -17,10 +17,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { debug } from '../debug/log.js';
+import { probeCliBodies, runCliBody, type CliProbeFact } from './fleet-pool-cli-body.js';
 import { parse as parseYaml } from 'yaml';
 import {
-  BodyLostError, bodyFactFromYaml, createFleetPool, loadFleetPoolPolicy, type AccountGate, type AttemptContext, type BodyFact,
-  type FleetPool, type FleetPoolPolicy, type FleetPoolSnapshot, type PoolEnvelope, type PoolNotification, type TaskResult, type WorkShape,
+  BodyLostError, bodyFactFromYaml, createFleetPool, loadFleetPoolPolicy, shapeOrder, type AccountGate, type AttemptContext, type BodyFact,
+  type FleetPool, type FleetPoolPolicy, type FleetPoolSnapshot, type PoolEnvelope, type PoolEvent, type PoolNotification, type TaskResult, type WorkShape,
 } from './fleet-pool.js';
 
 // ---------- going-away facts (GUARDIAN-SPOT-WORKERS writes · the pool reads) ----------
@@ -66,7 +68,17 @@ export function parseHostProbe(text: string): HostProbe | null {
   return { ramTotalMb: Math.round(n[0]! / 1024), ramFreeMb: Math.round(n[1]! / 1024), cpus: n[2]!, load1: n[3]! };
 }
 
-const PROBE = "awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t, a}' /proc/meminfo; nproc; cut -d' ' -f1 /proc/loadavg";
+const PROBE = `
+if [ "$(uname -s)" = Darwin ]; then
+  sysctl -n hw.memsize | awk '{ print $1 / 1024 }'
+  vm_stat | awk '/page size/ { page = $(NF - 1) } /Pages (free|inactive|speculative|purgeable):/ { sum += $NF } END { print sum * page / 1024 }'
+  sysctl -n hw.logicalcpu
+  sysctl -n vm.loadavg | awk '{ print $2 }'
+else
+  awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t, a}' /proc/meminfo
+  nproc
+  cut -d' ' -f1 /proc/loadavg
+fi`;
 
 export function probeHost(host: string, timeoutMs = 15_000): Promise<HostProbe | null> {
   return new Promise((resolve) => {
@@ -95,12 +107,14 @@ export function createLiveWorld(opts: {
   readonly joinFile?: string;
   readonly goingAwayDir: string;
   readonly local?: { readonly host: string; readonly ramTotalMb: number; readonly ramFreeMb: number; readonly cpus: number; readonly load1?: number } | null;
+  readonly cliProbe?: (host: string, local: boolean) => Promise<readonly CliProbeFact[]>;
   readonly probe?: (host: string) => Promise<HostProbe | null>;
   readonly now?: () => number;
 }): LiveWorld {
   const probe = opts.probe ?? probeHost;
   const now = opts.now ?? Date.now;
   const facts = new Map<string, HostProbe | null>();
+  const cliFacts = new Map<string, { at: number; rows: readonly CliProbeFact[] }>();
   let joins: BodyFact[] = [];
   let away: ReadonlyMap<string, GoingAwayFact> = new Map();
   const readJoins = (): BodyFact[] => {
@@ -109,8 +123,11 @@ export function createLiveWorld(opts: {
       try {
         const doc = parseYaml(readFileSync(opts.joinFile, 'utf8')) as unknown;
         const list = Array.isArray(doc) ? doc : (doc && typeof doc === 'object' && Array.isArray((doc as { join?: unknown }).join) ? (doc as { join: unknown[] }).join : []);
-        const errors: string[] = [];
-        list.forEach((r, i) => { const f = bodyFactFromYaml(r, `join[${i}]`, errors); if (f.id && f.host) rows.push(f); });
+        list.forEach((r, i) => {
+          const errors: string[] = [];
+          const body = bodyFactFromYaml(r, `join[${i}]`, errors);
+          if (errors.length === 0) rows.push(body);
+        });
       } catch { /* a half-written join file = no new rows this tick */ }
     }
     return rows;
@@ -121,22 +138,46 @@ export function createLiveWorld(opts: {
       if (opts.local) out.push({ id: `${opts.local.host}/in-process`, kind: 'in-process', host: opts.local.host, universe: opts.universe, online: true,
         ramTotalMb: opts.local.ramTotalMb, ramFreeMb: opts.local.ramFreeMb, cpus: opts.local.cpus, load1: opts.local.load1 ?? 0 });
       for (const h of opts.hosts) {
-        const f = facts.get(h);
+        const f = h === opts.local?.host ? opts.local : facts.get(h);
         out.push({ id: `${h}/child-harness`, kind: 'child-harness', host: h, universe: opts.universe, online: f !== null && f !== undefined, ...(f ? f : {}) });
       }
       for (const j of joins) if (!out.some((b) => b.id === j.id)) {
+        if (j.kind === 'hetero-cli') continue; // CLI readiness is established by the probe on its execution host.
         const f = j.kind === 'child-harness' && j.ramFreeMb === undefined ? facts.get(j.host) : undefined;
         out.push({ ...j, ...(f ? f : {}), online: j.online && f !== null });
+      }
+      const hosts = new Map(out.filter((b) => b.online && b.universe === opts.universe && b.ramFreeMb !== undefined && b.cpus !== undefined)
+        .map((b) => [b.host, b]));
+      if (opts.local) hosts.set(opts.local.host, { ...opts.local, id: `${opts.local.host}/in-process`, kind: 'in-process', universe: opts.universe, online: true });
+      for (const [host, probe] of cliFacts) {
+        const base = hosts.get(host);
+        if (!base) continue;
+        for (const { cli, payer, reason } of probe.rows) {
+          const id = `${host}/hetero-cli/${cli}`;
+          const { ramTotalMb, ramFreeMb, cpus, load1 } = base;
+          out.push({ id, kind: 'hetero-cli', host, universe: opts.universe, online: reason === undefined,
+            cli, payer, cliProbe: { at: probe.at, reason }, ramTotalMb, ramFreeMb, cpus, load1 });
+        }
       }
       return out.map((b) => (away.has(shortHost(b.host)) ? { ...b, goingAway: true } : b));
     },
     async refresh(held) {
       joins = readJoins();
       away = readGoingAwayFacts(opts.goingAwayDir, now());
-      const hosts = [...new Set([...opts.hosts, ...joins.filter((j) => j.kind === 'child-harness' && j.ramFreeMb === undefined).map((j) => j.host)])];
+      const hosts = [...new Set([...opts.hosts, ...joins.map((j) => j.host)])].filter((host) => host !== opts.local?.host);
       // a host that runs our attempts keeps its first reading (its free RAM already counts our children — never counted twice);
       // a host whose probe failed is re-probed every refresh (it may be back)
       await Promise.all(hosts.filter((h) => !facts.has(h) || facts.get(h) === null || !held.has(h)).map(async (h) => { facts.set(h, await probe(h)); }));
+      const cliProbe = opts.cliProbe ?? probeCliBodies;
+      const online = new Set(hosts.filter((host) => facts.get(host)));
+      for (const row of joins) if (row.online && row.universe === opts.universe && row.ramFreeMb !== undefined && row.cpus !== undefined) online.add(row.host);
+      if (opts.local) online.add(opts.local.host);
+      for (const host of cliFacts.keys()) if (!online.has(host)) cliFacts.delete(host);
+      await Promise.all([...online].map(async (host) => {
+        const at = now();
+        const rows = await cliProbe(host, host === opts.local?.host);
+        cliFacts.set(host, { at, rows });
+      }));
     },
   };
 }
@@ -164,6 +205,17 @@ export interface StepTask {
   readonly payer?: string | null;
   readonly universe?: string;
 }
+
+export interface CliTask {
+  readonly id: string;
+  readonly shape?: WorkShape;
+  readonly prompt: string;
+  readonly workKind: string;
+  readonly payer?: string | null;
+  readonly universe?: string;
+}
+
+export type LivePoolTask = StepTask | CliTask;
 
 /** Pure: the remote shell for one step task — prints its PID, one CHECKPOINT per node from the resume point, then RESULT. */
 export function remoteStepScript(t: StepTask, resumeIndex: number): string {
@@ -231,12 +283,13 @@ export interface LiveRunReport {
   readonly snapshot: FleetPoolSnapshot;
   readonly perTask: readonly { taskId: string; body: string; ranOn: string; attempts: number; resumedFrom: string | null; ok: boolean }[];
   readonly oldCapWallSec: number;
+  readonly events: readonly PoolEvent[];
   readonly pids: readonly { taskId: string; host: string; pid: number }[];
 }
 
 /** Run step tasks through one pool over the live world until every task is answered. */
 export async function runFleetPool(input: {
-  readonly tasks: readonly StepTask[];
+  readonly tasks: readonly LivePoolTask[];
   readonly hosts: readonly string[];
   readonly universe?: string;
   readonly joinFile?: string;
@@ -244,35 +297,53 @@ export async function runFleetPool(input: {
   readonly local?: boolean;
   readonly onEvent?: (line: string) => void;
 }): Promise<LiveRunReport> {
+  if (new Set(input.tasks.map((task) => task.id)).size !== input.tasks.length) throw new Error('Fleet task IDs must be unique');
   const policy = loadFleetPoolPolicy();
   const { seatStateRoot } = await import('../seat/seat-identity.js');
   const { liveBatchHost } = await import('./fleet-batch.js');
   const h = liveBatchHost();
+  const localHost = input.local === false ? null : shortHost(hostname());
+  const cliTasks = input.tasks.filter((t) => 'prompt' in t);
+  const stepTasks = input.tasks.filter((t) => 'steps' in t);
   const world = createLiveWorld({
     hosts: input.hosts, universe: input.universe ?? 'prod', policy, joinFile: input.joinFile ?? (policy.joinFile ? join(seatStateRoot(), policy.joinFile) : undefined),
     goingAwayDir: input.goingAwayDir ?? join(seatStateRoot(), policy.goingAwayDir),
-    local: input.local === false ? null : { host: shortHost(hostname()), ramTotalMb: h.totalRamMb, ramFreeMb: h.freeRamMb, cpus: h.cpus, load1: h.load1 ?? 0 },
+    ...(cliTasks.length ? {} : { cliProbe: async () => [] }),
+    local: localHost === null ? null : { host: localHost, ramTotalMb: h.totalRamMb ?? h.freeRamMb, ramFreeMb: h.freeRamMb, cpus: h.cpus, load1: h.load1 ?? 0 },
   });
   const say = input.onEvent ?? (() => {});
-  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const byId = new Map(stepTasks.map((t) => [t.id, t]));
   const pids: { taskId: string; host: string; pid: number }[] = [];
   const notes: PoolNotification[] = [];
+  const events: PoolEvent[] = [];
   const store = new Map<string, string>();
   await world.refresh(new Set());
+  const runStep = liveStepRunner(byId, (taskId, host, pid) => { pids.push({ taskId, host, pid }); say(`pid ${taskId} ${host} ${pid}`); });
   const pool: FleetPool = createFleetPool({
     captain: `fleet-pool-${process.pid}`, policy,
-    deliver: (n) => { notes.push(n); say(`done ${n.taskId} ok=${n.ok} body=${n.body} ranOn=${n.ranOn} attempts=${n.attempts}${n.resumedFrom ? ` resumedFrom=${n.resumedFrom}` : ''}`); },
+    deliver: (n) => { notes.push(n); say(`done ${n.taskId} ok=${n.ok} body=${n.body} ranOn=${n.ranOn} attempts=${n.attempts}${n.resumedFrom ? ` resumedFrom=${n.resumedFrom}` : ''}${n.workspace ? ` workspace=${JSON.stringify(n.workspace)}` : ''}`); },
     ports: {
       bodies: () => world.bodies(),
       account: liveAccountGate(policy),
-      run: liveStepRunner(byId, (taskId, host, pid) => { pids.push({ taskId, host, pid }); say(`pid ${taskId} ${host} ${pid}`); }),
+      run: (env, body, ctx) => body.kind === 'hetero-cli'
+        ? runCliBody(env, body, ctx, policy.cliCommands, body.host === localHost, Math.min(policy.tickS, policy.leaseTtlS / 2) * 1000)
+        : runStep(env, body, ctx),
+      event: (event) => {
+        events.push(event);
+        debug.log('fleet-pool', event.kind, { ...event });
+        say(`${event.kind} ${event.taskId} ${event.bodyId ?? ''} ${event.reason}`);
+      },
       store: (key, content) => { store.set(key, content); return `mem://${key}`; },
       now: Date.now,
     },
   });
   const t0 = Date.now();
   for (const t of input.tasks) {
-    const a = pool.launch({ taskId: t.id, description: t.id, prompt: t.id, payer: t.payer ?? null, universe: t.universe ?? input.universe ?? 'prod', ...(t.shape ? { shape: t.shape } : {}) });
+    const env: PoolEnvelope = { taskId: t.id, description: t.id, prompt: 'prompt' in t ? t.prompt : t.id,
+      payer: t.payer ?? null, universe: t.universe ?? input.universe ?? 'prod', ...(t.shape ? { shape: t.shape } : {}) };
+    const a = pool.launch('prompt' in t
+      ? { ...env, workKind: t.workKind, bodies: ['hetero-cli'] }
+      : { ...env, bodies: shapeOrder(env, policy).filter((kind) => kind !== 'hetero-cli') });
     say(`launch ${t.id} ${a.accepted ? (a.placement.kind === 'run' ? `→ ${a.placement.body.id}` : `waits: ${a.placement.reason}`) : `refused: ${a.reason}`}`);
   }
   while (notes.length < input.tasks.length) {
@@ -285,9 +356,9 @@ export async function runFleetPool(input: {
   }
   const s = pool.snapshot();
   const wallSec = Math.round((Date.now() - t0) / 1000);
-  const total = input.tasks.reduce((n, t) => n + t.steps * t.stepSec, 0);
+  const total = stepTasks.reduce((n, t) => n + t.steps * t.stepSec, 0);
   return {
-    tasks: input.tasks.length, wallSec, notes, snapshot: s, pids,
+    tasks: input.tasks.length, wallSec, notes, snapshot: s, pids, events,
     perTask: notes.map((n) => ({ taskId: n.taskId, body: n.body, ranOn: n.ranOn, attempts: n.attempts, resumedFrom: n.resumedFrom, ok: n.ok })),
     // the old fixed 11 at best: the same work spread over 11 slots with no idle slot (a lower bound of its wall clock)
     oldCapWallSec: Math.ceil(total / 11),

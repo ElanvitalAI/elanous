@@ -53,7 +53,7 @@ for (const scene of scenarios) test(scene.name, async () => {
     const ports = {
       hosts: () => hosts,
       preemptible: () => scene.spot,
-      missionAvailable: () => true,
+      missionAvailable: () => ({ door: scene.spot ? 'none' : 'native', why: 'simulated capabilities' }),
       accountPin: () => ({ account: null, why: '' }),
       launch: (_host: string, _batch: string, rows: unknown[]) => { capsule += rows.length; return { ok: true, detail: '' }; },
       launchMission: () => { mission++; return { ok: true, id: 'mission-id' }; },

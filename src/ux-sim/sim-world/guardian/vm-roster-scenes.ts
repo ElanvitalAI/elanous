@@ -17,6 +17,7 @@ const REPO = resolve(import.meta.dir, '../../../..');
 const BASE_NOW = new Date('2026-12-01T00:00:00.000Z'); // 12-01 09:00 KST
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const pickInt = (r: () => number, lo: number, hi: number): number => lo + Math.floor(r() * (hi - lo + 1));
+const rosterGraphId = () => (parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
 const at = (min: number) => new Date(BASE_NOW.getTime() + min * 60_000);
 
 const PROTECTED = { host: 'dream', name: 'elanous-dream', type: 'n2-standard-4' };
@@ -25,7 +26,7 @@ interface FakeCloud { stops: string[]; signals: string[]; incidents: Array<{ key
 function world(ctx: SimWorldScenarioContext, host: string, busy: boolean) {
   const seatState = join(ctx.universeRoot, 'seat-state');
   const root = resRoot(seatState); mkdirSync(root, { recursive: true });
-  const graphId = (parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+  const graphId = rosterGraphId();
   const cloud: FakeCloud = { stops: [], signals: [], incidents: [] };
   const running = new Set([host, PROTECTED.host]);
   const map = [
@@ -64,6 +65,78 @@ function world(ctx: SimWorldScenarioContext, host: string, busy: boolean) {
 const protectedTouched = (c: FakeCloud) => c.stops.includes(PROTECTED.host) || c.signals.includes(PROTECTED.host);
 
 export const vmRosterScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'VM-ROSTER-GCP-MISSING',
+    title: 'A cloud lookup failure raises a Guardian incident while confirmed VMs remain eligible for automatic stop',
+    async run(ctx) {
+      const seatState = join(ctx.universeRoot, 'seat-state');
+      const root = resRoot(seatState);
+      const graphId = rosterGraphId();
+      const policy = loadVmRosterPolicy(vmRosterPolicyPath(REPO));
+      const missing = ['sim-missing-a', 'sim-missing-b'];
+      const confirmed = 'sim-confirmed';
+      const incidents: Array<{ key: string; owner: string; detail: string }> = [];
+      const stops: string[] = [];
+      const resolved: string[] = [];
+      let probe: 'interrupted' | 'degraded' | 'recovered' = 'interrupted';
+      const now = at(0);
+      const deps = {
+        now: () => now,
+        incident: { raise: (i: typeof incidents[number]) => { incidents.push(i); return 'raised'; }, resolve: (key: string) => { resolved.push(key); return 'resolved'; } },
+        actuate(step: string, host: string) {
+          const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' });
+          if (step === 'map') return ok([
+            ...missing.map(h => [h, 'gcp', h, '-', 'sim-type', 'linux', '-'].join('\t')),
+            [confirmed, 'aws', confirmed, '-', 'sim-type', 'linux', '-'].join('\t'),
+          ].join('\n'));
+          if (step === 'roster') {
+            const partialRow = `gcp\t${missing[0]}\trunning\tsim-type`;
+            if (probe === 'interrupted') return { status: null, stdout: partialRow, stderr: 'Synthetic timeout' };
+            if (probe === 'degraded') return ok(`${partialRow}\n#probe-failed\tgcp\naws\t${confirmed}\trunning\tsim-type`);
+            return ok(missing.map(host => `gcp\t${host}\trunning\tsim-type`).join('\n'));
+          }
+          if (step === 'signal') return ok('0.00 0.00 0.00 1/100 1\n1\n');
+          if (step === 'roster-stop') { stops.push(host); return ok('stopped'); }
+          throw new Error(`Unexpected actuator step ${step}`);
+        },
+      };
+      saveLeases(root, [...missing, confirmed].map(host => ({
+        id: `lease-${host}`, host, ttlMin: 60, budgetUsd: null, requester: policy.incident.coordinator, reason: 'sim',
+        state: 'active', requestedAt: at(-120).toISOString(), startedAt: at(-120).toISOString(), endsAt: at(-60).toISOString(),
+      })));
+      const run = (command: string) => runNode(command, {
+        graphId, runId: ctx.scenarioId,
+        input: { stage: 'live', vars: { seatState, stateRoot: join(ctx.universeRoot, 'state') } }, nodeInput: { root },
+      }, deps);
+      const interrupted = run('roster-collect');
+      probe = 'degraded';
+      const collected = run('roster-collect');
+      const judged = run('roster-judge');
+      if (judged.outcome === 'stop') run('roster-stop');
+      const degradedStops = [...stops];
+      const resolvedWhileDegraded = resolved.includes('vm-roster-probe:gcp');
+      probe = 'recovered';
+      const recovered = run('roster-collect');
+      if (run('roster-judge').outcome === 'stop') run('roster-stop');
+      ctx.recorder.event('vm-roster:provider-lookup-failed', { interrupted, collected, judged, recovered, incidents, resolved, stops });
+      const probeIncidents = incidents.filter(i => i.key === 'vm-roster-probe:gcp');
+      if (probeIncidents.length !== 1 || probeIncidents[0].owner !== policy.incident.owner
+        || !missing.every(host => probeIncidents[0].detail.includes(host))) {
+        return fail('missing-provider-incident', JSON.stringify(incidents));
+      }
+      if (interrupted.outcome !== 'fail' || !incidents.some(i => i.key === 'vm-roster-probe')) {
+        return fail('missing-actuator-incident', JSON.stringify({ interrupted, incidents }));
+      }
+      if (collected.outcome !== 'ok' || degradedStops.join(',') !== confirmed || resolvedWhileDegraded) {
+        return fail('incorrect-partial-roster-decisions', JSON.stringify({ collected, degradedStops, resolvedWhileDegraded }));
+      }
+      if (recovered.outcome !== 'ok' || !resolved.includes('vm-roster-probe:gcp')
+        || stops.join(',') !== [confirmed, ...missing].join(',')) {
+        return fail('provider-recovery-not-observed', JSON.stringify({ recovered, resolved, stops }));
+      }
+      return { ok: true };
+    },
+  },
   {
     id: 'VM-ROSTER-OWNERLESS',
     title: 'running VM with no lease and no work → wait before ownerless_min → stopped at ownerless_min with one guardian incident · protected VM untouched',

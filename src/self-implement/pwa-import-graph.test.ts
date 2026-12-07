@@ -43,7 +43,7 @@ for (const [name, importer, roots] of [
 test('reverseImportAffectedRoots: outside gate sources and asset literals do not force full mode', () => {
   const result = reverseImportAffectedRoots('/fixture', new Set(['src/a.ts']), reverseFixture({
     'src/a.ts': 'export const a = 1;',
-    'src/other.ts': "import '../../apps/pwa/src/entry.js';\nimport './theme.css';",
+    'src/other.ts': "import '../../apps/pwa/src/entry.js';\nimport './theme.css';\nimport './fixture.yaml';",
   }));
   expect(result.failure).toBeUndefined();
   expect([...(result.roots ?? [])]).toEqual(['src/a.ts']);

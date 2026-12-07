@@ -75,13 +75,13 @@ stages:
     owner: DSP                  # liaison-map: 배정 · 노는 손 0 (the fleet conductor's KPI owner)
     fail_closed: true           # its primary measure unreadable → the whole run is «unknown» and acts nothing
     checks:
-      - { measure: conductor_queue, at_least: 6 }          # Source: fleet-conductor.yaml placement.batch_goals_max — one batch ready
+      - { measure: conductor_queue, at_least: 6 }          # Independent queue threshold (host batch sizes are slot-based)
       - { measure: idle_hosts, at_most: 0 }                # Source: liaison-map kpi_tree 배정 idle_hands at_most 0
   - stage: implement
     owner: RUN-DOCTOR           # liaison-map: 구현 · 손 정지 A
     fail_closed: false
     checks:
-      - { measure: capsules, at_least: 6 }                 # Source: one batch (batch_goals_max) in flight at least
+      - { measure: capsules, at_least: 6 }                 # Independent minimum in-flight capsule threshold
       - { measure: op_branches_new, at_least: 15 }         # Source: land_target_per_hour × 30/60 — a check's worth of new PR branches
   - stage: gate
     owner: GATE-DESK            # liaison-map: pregate 단계 A
@@ -118,7 +118,7 @@ act:
   cooldown_min: 60              # one prescription per (stage · owner · top reason) per this window — the dedupe key bucket
   max_mails_per_run: 1          # 대표 «ONE bundled message per run max»
   supply:
-    goals_per_dispatch: 6       # Source: fleet-conductor.yaml placement.batch_goals_max — one batch into the conductor queue
+    goals_per_dispatch: 6       # Independent pipeline-check dispatch size
     version: 0.4.7              # the board the goal files belong to (fleet-goals-0.4.7)
 
 brain:

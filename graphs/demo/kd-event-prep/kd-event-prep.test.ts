@@ -11,6 +11,10 @@ import { parseGraphTemplateYaml } from '../../../src/self-implement/graph-yaml.j
 import { parseOrganSpec, organTick, emptyBoard } from '../../../src/kit/elan-organ/index.js';
 import { createKdHandlers, RunLog, writeWorkbook, consistencyChecks, groundRequirements, type Bag, type Requirements } from '../../../scripts/demo-kd-event-prep/handlers.js';
 
+import { bindKdVerbHandlers, kdVerbCodeHandlers } from '../../../scripts/demo-kd-event-prep/verb-handlers.js';
+
+import { propHandlers } from '../../../scripts/demo-kd-event-prep/booth-prop.js';
+
 const dir = resolve(import.meta.dir);
 const graphText = readFileSync(join(dir, 'kd-event-prep.yaml'), 'utf8');
 const rfp = readFileSync(join(dir, 'fixtures', 'rfp-nurion-living-fair-2027.md'), 'utf8');
@@ -27,23 +31,25 @@ test('graph: every work node names its department need, lane and step kind; LLM 
   expect(parsed.errors).toEqual([]);
   const doc = parseYaml(graphText) as { nodes: Array<{ node_id: string; kind: string; recipe: string; input?: { lane?: string; need?: string; step?: string } }> };
   const work = doc.nodes.filter((n) => n.input?.lane);
-  expect(work.length).toBe(17);
+  expect(work.length).toBe(19);
   expect(work.every((n) => typeof n.input?.need === 'string' && n.input.need.length > 4)).toBe(true);
   expect([...new Set(work.map((n) => n.input!.lane))].sort()).toEqual(['admin', 'captain', 'design', 'mice', 'promo']);
   const steps = (s: string) => work.filter((n) => n.input!.step === s).map((n) => n.node_id);
-  expect(steps('code')).toEqual(['rfp-crosscheck', 'workbook-write', 'booth-3d-render', 'package-build', 'publish']);
-  expect(steps('code').every((id) => doc.nodes.find((n) => n.node_id === id)!.recipe === `cmd:${id}`)).toBe(true);
+  expect(steps('code')).toEqual(['watch-rfp', 'rfp-crosscheck', 'workbook-write', 'booth-3d-render', 'package-build', 'publish', 'remember-lessons']);
+  expect(steps('code').every((id) => doc.nodes.some(n => n.node_id === id && (n.kind === 'subgraph' || n.recipe === `cmd:${id}`)))).toBe(true);
   expect(steps('human')).toEqual(['edit-request']);
   expect(doc.nodes.find((n) => n.node_id === 'edit-request')!.kind).toBe('hitl');
   expect(steps('judge')).toEqual(['consistency']);
-  expect(doc.nodes.find((n) => n.node_id === 'consistency')!.kind).toBe('judge');
+  expect(doc.nodes.find((n) => n.node_id === 'consistency')!.kind).toBe('subgraph');
   const recipes = parseYaml(readFileSync(join(dir, 'recipes.yaml'), 'utf8')) as Record<string, { command?: string; approval?: string }>;
-  for (const id of steps('code')) expect(recipes[id]!.command).toContain(`code-steps.ts" ${id}`);
+  for (const id of steps('code').filter(id => doc.nodes.some(n => n.node_id === id && n.kind === 'agent'))) {
+    expect(recipes[id]!.command).toContain(`code-steps.ts" ${id}`);
+  }
   expect(typeof recipes['edit-request']!.approval).toBe('string');
   const t = parsed.template!;
   expect(t.edges.find((e) => e.from === 'rfp-crosscheck')!.join).toBe('gather-1');
   expect(t.edges.find((e) => e.from === 'booth-image-edit')!.join).toBe('gather-2');
-  expect(t.edges.find((e) => e.from === 'consistency')!.map).toEqual({ ok: 'cover-note', conflict: 'resolve-conflicts', fail: 'failed', error: 'failed' });
+  expect(t.edges.find((e) => e.from === 'consistency')!.map).toEqual({ done: 'cover-note', rework: 'resolve-conflicts', 'needs-human': 'failed', failed: 'failed' });
 });
 
 test('organ: forms on the RFP units, captain = convener, one Elan per department lane', async () => {
@@ -170,7 +176,7 @@ test('the graph finishes the 3D layout and packages a failed concept image as no
     record('design/booth-3d/booth-3d.png', 'recorded screenshot placeholder');
 
     const graphPath = join(dir, 'kd-event-prep.yaml');
-    const options = { input: bag.input, quiet: true, deps: { root, inProcessHandlers: createKdHandlers(bag) } };
+    const options = { input: bag.input, quiet: true, deps: { root, inProcessHandlers: bindKdVerbHandlers({ ...createKdHandlers(bag), ...kdVerbCodeHandlers(bag), ...propHandlers() }) } };
     const waiting = await runGraph(graphPath, options);
     const branch = (state: typeof waiting, node: string) =>
       Object.values(state.fanOuts ?? {}).find((fanOut) => node in fanOut.branches)?.branches[node];
@@ -194,3 +200,12 @@ test('the graph finishes the 3D layout and packages a failed concept image as no
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('KD-DEMO-VERB-UNITS: the instructor graph calls each catalog verb', () => {
+  const graph = parseGraphTemplateYaml(graphText, 'kd-event-prep.yaml').template!;
+  const calls = new Set(graph.nodes.filter(node => node.kind === 'subgraph').map(node => node.call));
+  expect([...calls].sort()).toEqual([
+    'verb-decide@1', 'verb-execute@1', 'verb-make@1', 'verb-remember@1',
+    'verb-research@1', 'verb-verify@1', 'verb-watch@1',
+  ]);
+});

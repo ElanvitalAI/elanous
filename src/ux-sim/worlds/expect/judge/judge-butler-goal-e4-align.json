@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-BUTLER-GOAL-E4-ALIGN": {
+      "expect": "green",
+      "greenSince": "JUDGE-BUTLER-GOAL-E4-ALIGN",
+      "reason": "The goal card matches the signing rule for a baseline cell and a cell requiring synthetic evidence."
+    }
+  }
+}

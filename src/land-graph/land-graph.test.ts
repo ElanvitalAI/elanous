@@ -68,7 +68,7 @@ describe('decide · JUD-RELAX land rule (CEO 11-26)', () => {
     const sec = { ...pr, files: ['src/oauth/refresh.ts'] };
     const none = decide(facts({ pr: sec }));
     expect([none.action, none.cls, none.card?.to]).toEqual(['wait', 'review-required', ['TC']]);
-    expect(none.card?.body).toContain('`elanous self review 40001` (graphs/policies/review-mix.yaml picks terra | claude-acp)');
+    expect(none.card?.body).toContain('the review loop reviews this PR-own diff once (graphs/policies/review-mix.yaml picks terra | claude-acp)'); // LAND-NO-SPIN (d)
     expect(decide(facts({ pr: sec, terra: { verdict: 'pass', securityFindings: [] } })).action).toBe('land');
     expect(decide(facts({ pr: sec, terra: { verdict: 'WARN', securityFindings: [] } })).action).toBe('land');
     expect(decide(facts({ pr: sec, terra: { verdict: 'fail', securityFindings: [] } })).cls).toBe('review-required');

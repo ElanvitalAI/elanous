@@ -4,6 +4,7 @@
 //   up      apply the declaration idempotently: services → loop bodies (⊕ view tabs) → seat tabs (OP → coordinators → the rest) → empty spaces
 //           (--dry-run = the plan only) · one line per step ⊕ <state>/federation/up.jsonl
 //   lint    drift between federation.yaml and org-map · seat-roles.yaml · addresses.yaml · graphs/loop-agents ⊕ the liaison map (exit 1 on an error)
+import { lintFlowTick } from '../federation/flow-kpi.js';
 import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -217,7 +218,8 @@ export function registerFederationCommands(program: Command): void {
     .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
     .option('--json', 'JSON rows')
     .action(async (opts: { file?: string; json?: boolean }) => {
-      const findings = await federationLintLive(opts.file);
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      const findings = [...await federationLintLive(opts.file), ...coordinatorTickLint(effectiveInstanceRoot())];
       if (opts.json) console.log(JSON.stringify(findings, null, 2));
       else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); const stages = stageLedgerSummaryLine(); if (stages) console.log(stages); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
       if (findings.some(f => f.level === 'error')) process.exitCode = 1;
@@ -256,6 +258,22 @@ export async function federationLintLive(file?: string): Promise<import('../fede
     ...liaisonLint(org, book),
     ...opInboundBudgetLint(),
   ];
+}
+
+function coordinatorTickLint(stateRoot: string): import('../federation/lint.js').LintFinding[] {
+  const { loadLiaisonMap, readLoopAgentFacts } = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+  const map = loadLiaisonMap();
+  const agents = readLoopAgentFacts(REPO).flatMap(agent => {
+    const expected = map?.actors.get(agent.address)?.primaryKpi ??
+      (agent.id === 'tc-super-agent' ? agent.declaredKpis?.[0]?.name : undefined);
+    return expected ? [{ id: agent.id, address: agent.address, expected }] : [];
+  });
+  agents.push({ id: 'fleet-conductor', address: 'fleet-conductor', expected: 'fleet_goals_to_pr_ratio' });
+  return agents.flatMap(({ id, address, expected }) => {
+    let tick: unknown;
+    try { tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', id, 'last-tick.json'), 'utf8')); } catch { /* missing or unreadable */ }
+    return lintFlowTick(address, expected, tick);
+  });
 }
 
 /** COS-LOOP-V4 PR-3: graphs/policies/op-inbound-budget.yaml — refused table · expired guard · an exceptions kind decision-routing lacks. */

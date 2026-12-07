@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-COEVOLVE-FEEDBACK
+    module: src/ux-sim/sim-world/desktop/browser-coevolve-feedback.ts

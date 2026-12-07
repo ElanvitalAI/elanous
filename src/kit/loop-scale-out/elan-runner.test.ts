@@ -7,6 +7,7 @@ import type { CapsuleDoorInvocation, CapsuleDoorOutcome, CapsuleDoorRunner } fro
 import type { LeasedCapsule } from './index.js';
 import { capsuleElanGoal, elanCapsuleRunner, liveElanCapsulePorts, placedInvocation, pregateEvidence, reviewEvidence, type CapsuleElanStart, type ElanCapsulePorts } from './elan-runner.js';
 import { lintAgentDir } from '../../loop-agent/v3/agent-yaml.js';
+import { capsuleHealth } from '../pipeline/index.js';
 
 const HEAD = 'abcdef0123456789abcdef0123456789abcdef01';
 const T0 = 1_765_000_000_000; // a fixed clock (ms)
@@ -186,5 +187,44 @@ describe('agent.yaml scale.elan', () => {
     expect(rl.compiled?.scale?.elan).toEqual({ template: 'scale-capsule-task', kinds: ['security-review'] });
     const t = lintAgentDir(join(import.meta.dir, '../../../graphs/loop-agents/_templates/scale-capsule-task'), {});
     expect([t.ok, t.errors]).toEqual([true, []]);
+  });
+});
+
+describe('REVIEW-LOOP-SCALE-ORGANS-BUDGET (Terra #43807 r1 · door ran vs never ran)', () => {
+  test('«budget: organs 0 ≥ 1» (no organ ever ran the door) is an infra wait, not this item\'s failure', async () => {
+    const w = world();
+    w.done = async () => ({ id: 'elan-scale-capsule-task-56', verdict: 'failed', reason: 'budget: organs 0 ≥ 1' });
+    const o = await run(w, lease('security-review', 42), reviewInv);
+    expect([o.ok, o.reason, o.outcomeClass]).toEqual([false, 'elan-failed', 'infra']);
+  });
+
+  test('«budget: organs 1 ≥ 1» (an organ ran the door · unit unfinished: no review result / door crash) stays a counted failure', async () => {
+    for (const reason of ['budget: organs 1 ≥ 1', 'budget: organs 2 ≥ 2']) {
+      const w = world();
+      w.done = async () => ({ id: 'e', verdict: 'failed', reason });
+      const o = await run(w, lease('security-review', 42), reviewInv);
+      expect([o.ok, o.reason, o.outcomeClass]).toEqual([false, 'elan-failed', undefined]);
+    }
+  });
+
+  test('capsuleHealth: 20 door-never-ran refusals leave the window · 20 door-ran-unfinished ones open it (failStreak 20 · ratio 0)', async () => {
+    const okRow = { doorOutcome: { ok: true, summary: 'reviewed' } };
+    const outcome = async (reason: string) => { const w = world(); w.done = async () => ({ id: 'e', verdict: 'failed', reason }); return run(w, lease('security-review', 42), reviewInv); };
+    const neverRan = await outcome('budget: organs 0 ≥ 1');
+    const ranUnfinished = await outcome('budget: organs 1 ≥ 1');
+    const okWindow = Array.from({ length: 20 }, () => okRow);
+    const h0 = capsuleHealth([...okWindow, ...Array.from({ length: 20 }, () => ({ doorOutcome: neverRan }))], 20);
+    expect([h0.failStreak, h0.successRatio]).toEqual([0, 1]);
+    const h1 = capsuleHealth([...okWindow, ...Array.from({ length: 20 }, () => ({ doorOutcome: ranUnfinished }))], 20);
+    expect([h1.failStreak, h1.successRatio]).toEqual([20, 0]);
+  });
+
+  test('other Elan failures (wall · ticks budget · self-destruct) stay counted failures', async () => {
+    for (const reason of ['budget: wall 30 min', 'budget: ticks 40 ≥ 40', 'self-destruct']) {
+      const w = world();
+      w.done = async () => ({ id: 'e', verdict: 'failed', reason });
+      const o = await run(w, lease('security-review', 42), reviewInv);
+      expect(o.outcomeClass).toBeUndefined();
+    }
   });
 });

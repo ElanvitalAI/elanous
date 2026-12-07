@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PR-WATCHERS-RETIRE-TO-EVENTS-MIRROR
+    module: src/ux-sim/sim-world/ops/pr-watchers-retire-to-events.ts

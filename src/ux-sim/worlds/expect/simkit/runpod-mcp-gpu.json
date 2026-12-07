@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/RUNPOD-MCP-GPU-COMPLETE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RUNPOD-MCP-GPU",
+      "reason": "Approved Booth image yields a GLB reference and per-second execution estimate after the worker drains."
+    },
+    "simkit/RUNPOD-MCP-GPU-SECRET": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RUNPOD-MCP-GPU",
+      "reason": "An unreadable secret fails before provider calls and stays out of the trace."
+    },
+    "simkit/RUNPOD-MCP-GPU-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RUNPOD-MCP-GPU",
+      "reason": "Guardian cancellation reaches the job and verifies the worker drained."
+    },
+    "simkit/RUNPOD-MCP-GPU-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RUNPOD-MCP-GPU",
+      "reason": "An unavailable approval prevents job submission."
+    },
+    "simkit/RUNPOD-MCP-GPU-UNCONFIRMED": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RUNPOD-MCP-GPU",
+      "reason": "Failed cancellation retains the unconfirmed state for operator reconciliation."
+    }
+  }
+}

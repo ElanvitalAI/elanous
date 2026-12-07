@@ -7,6 +7,8 @@ scenarios:
     module: src/ux-sim/sim-world/land/land-train-v2.ts
   - id: LAND-TRAIN-V2-SECURITY-REVIEW
     module: src/ux-sim/sim-world/land/land-train-v2.ts
+  - id: LAND-TRAIN-REVIEW-CWD
+    module: src/ux-sim/sim-world/land/land-train-v2.ts
   - id: LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED
     module: src/ux-sim/sim-world/land/land-train-v2.ts
   - id: LAND-TRAIN-V2-ARG-SHRINK

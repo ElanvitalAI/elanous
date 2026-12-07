@@ -1,0 +1,4 @@
+schema: 1
+world: agent
+scenarios:
+  - { id: ELN-AGENT-DEBUG-LOG-IN-WORKDIR, module: src/ux-sim/sim-world/agent/debug-log-placement.ts }

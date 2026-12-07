@@ -1,0 +1,8 @@
+allowed_timezones: [Asia/Seoul]
+allowed_actions: [organ, prompt]
+max_title_chars: 120
+max_prompt_chars: 2000
+max_mission_chars: 500
+next_runs: 3
+min_hour: 6
+max_hour: 22

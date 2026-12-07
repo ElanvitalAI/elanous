@@ -48,13 +48,14 @@ export interface SimKitReceipt {
     readonly metrics: Readonly<Record<string, number>>;
   };
   /** green = ≥ 1 passing run · 0 failing runs (xfail is reported, never counted as a pass) · with --pr every scene has ≥ minSeeds
-   *  passing seeds. */
-  readonly verdict: 'green' | 'red';
+   *  passing seeds.
+   *  expected-red = a complete --cell run with only registered xfails and no PR passing-seed requirement. */
+  readonly verdict: 'green' | 'expected-red' | 'red';
   readonly why: readonly string[];
   readonly events: readonly string[];
   /** sha256 over the deterministic part (scenes · seeds · verdicts · metrics) — same inputs ⇒ same digest. */
   readonly digest: string;
-  /** «E4 sim 층 — … · 칸 <cell> · … · rc 0» — only on a green receipt with --cell (judge-butler done-when simEvidenceLine). */
+  /** «E4 sim 층 — … · 칸 <cell> · … · rc 0» — on green and expected-red receipts with --cell (judge-butler done-when simEvidenceLine). */
   readonly e4: string | null;
 }
 
@@ -105,7 +106,9 @@ export function buildSimKitReceipt(input: {
   for (const run of input.runs) if (run.status === 'fail') why.push(`${run.scene} seed ${run.seed}: ${run.firstDiff ?? (Object.entries(run.verdicts).map(([e, v]) => `${e}=${v}`).join(' ') || 'not measured')}`);
   const passing = input.runs.filter((run) => run.status === 'pass').length;
   const xfails = input.runs.filter((run) => run.status === 'xfail').length;
-  if (input.runs.length > 0 && passing === 0) why.push(`no passing run${xfails ? ` (${xfails} xfail — a registered red scene is not a pass)` : ''}`);
+  const expectedRed = Boolean(input.cell) && input.minSeeds === null
+    && xfails > 0 && xfails === input.runs.length && xfails === input.scenes.length * input.seeds.length;
+  if (!expectedRed && input.runs.length > 0 && passing === 0) why.push(`no passing run${xfails ? ` (${xfails} xfail — a registered red scene is not a pass)` : ''}`);
   if (input.minSeeds !== null) {
     for (const scene of input.scenes) {
       const seedsOk = new Set(input.runs.filter((run) => run.scene === scene && run.ok).map((run) => run.seed)).size;
@@ -118,13 +121,14 @@ export function buildSimKitReceipt(input: {
   const totals = { runs: input.runs.length, pass: passing, xfail: xfails,
     failures: input.runs.filter((run) => run.status === 'fail').length,
     wallMs: input.runs.reduce((sum, run) => sum + run.wallMs, 0), metrics };
-  const verdict = why.length === 0 ? 'green' as const : 'red' as const;
+  const verdict = why.length > 0 ? 'red' : expectedRed ? 'expected-red' : 'green';
   const stable = { world: input.world, scenes: input.scenes, seeds: input.seeds, engine: input.engine,
     runs: input.runs.map((run) => ({ seed: run.seed, scene: run.scene, status: run.status, verdicts: run.verdicts, metrics: run.metrics })) };
   const digest = createHash('sha256').update(canonicalJson(stable)).digest('hex');
   const head12 = input.sourceHead ? input.sourceHead.slice(0, 12) : 'unknown';
-  const e4 = verdict === 'green' && input.cell
-    ? `E4 sim 층 — runId ${input.runs[0]?.runId ?? 'none'} · head ${head12} · 칸 ${input.cell} · eln sim run ${input.ref} · ${input.scenes.length} scene × ${input.seeds.length} seed · pass ${totals.pass}/${totals.runs} · digest ${digest.slice(0, 12)} · rc 0`
+  const e4Status = expectedRed ? ` · expected-red ${totals.xfail} · unexpected ${totals.failures}` : '';
+  const e4 = verdict !== 'red' && input.cell
+    ? `E4 sim 층 — runId ${input.runs[0]?.runId ?? 'none'} · head ${head12} · 칸 ${input.cell} · eln sim run ${input.ref} · ${input.scenes.length} scene × ${input.seeds.length} seed · pass ${totals.pass}/${totals.runs}${e4Status} · digest ${digest.slice(0, 12)} · rc 0`
     : null;
   return { schema: 'simkit-receipt@1', ref: input.ref, world: input.world, scenes: input.scenes, seeds: input.seeds, engine: input.engine, sandbox: input.sandbox ?? 'sandbox',
     sourceHead: input.sourceHead, pr: input.pr, cell: input.cell, runs: input.runs, totals, verdict, why, events: input.events ?? [], digest, e4 };
@@ -133,7 +137,7 @@ export function buildSimKitReceipt(input: {
 /** Human line per receipt (CLI default output). */
 export function formatSimKitReceipt(receipt: SimKitReceipt): string {
   const metricText = Object.entries(receipt.totals.metrics).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${Number(v.toFixed(4))}`).join(' ');
-  return [`${receipt.verdict === 'green' ? 'GREEN' : 'RED'} ${receipt.world}:${receipt.ref} · ${receipt.scenes.length} scene × ${receipt.seeds.length} seed (${receipt.engine})`
+  return [`${receipt.verdict.toUpperCase()} ${receipt.world}:${receipt.ref} · ${receipt.scenes.length} scene × ${receipt.seeds.length} seed (${receipt.engine})`
     + ` · pass ${receipt.totals.pass}/${receipt.totals.runs}${receipt.totals.xfail ? ` · xfail ${receipt.totals.xfail}` : ''} · ${receipt.totals.wallMs}ms${metricText ? ` · ${metricText}` : ''} · digest ${receipt.digest.slice(0, 12)}`,
   ...receipt.why.map((line) => `  ✗ ${line}`), ...receipt.events.map((line) => `  ! ${line}`), ...(receipt.e4 ? [`  ${receipt.e4}`] : [])].join('\n');
 }

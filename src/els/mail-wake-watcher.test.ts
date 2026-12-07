@@ -147,6 +147,33 @@ describe('ELS-CODEX-SEAT-MAIL-WAKE', () => {
     watcher.stop();
   });
 
+  test('EXT-CLI-HAND-NO-WAKE: fresh assignment mail wakes the next idle turn while earlier mail remains unread', async () => {
+    const f = fakeCore([{ pane: 'hand-pane', seat: 'SYNTHETIC-HAND' }]);
+    let unread = { count: 1, maxId: 10 };
+    const watcher = startMailWakeWatcher(f.core, depsWith(() => unread.count, {
+      unreadBadge: () => unread,
+    }));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(f.sends).toHaveLength(1);
+
+      f.setIdle(false);
+      unread = { count: 2, maxId: 11 };
+      await watcher.check();
+      expect(f.sends).toHaveLength(1);
+
+      f.setIdle(true);
+      f.emitOutput('hand-pane', 'prompt ready');
+      const deadline = Date.now() + 3_000;
+      while (f.sends.length < 2 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      expect(f.sends).toHaveLength(2);
+      await watcher.check();
+      expect(f.sends).toHaveLength(2);
+    } finally { watcher.stop(); }
+  });
+
   test('경합 회귀(JUD-B #39648 must ①): 턴 종료 출력이 status 반환보다 먼저 지나가도 구독이 잡아 후속 회차로 노크한다', async () => {
     let unread = 1;
     const f = fakeCore([{ pane: 'wJUD:p2', seat: 'JUD' }], { deferStatusMs: 120, idle: false });   // 시작 회차: status await(120ms) 중 busy

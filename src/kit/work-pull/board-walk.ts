@@ -72,7 +72,8 @@ export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
 /**
  * `eln work next` over the pull boards: an active own cell on any walked board first (WIP 1 across the walk), then the
  * first board — in order — with a claim; a board is skipped only when it answers 0 claimable. All boards empty = exit 3
- * naming every board. One board = exactly {@link workNext}. `peek` = the same walk without a single write.
+ * naming every board. Each board uses the hand-pull contract of {@link workNext}.
+ * `peek` = the same walk without a single write.
  */
 export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, opts: { scope?: string; peek?: boolean } = {}): BoardWorkNextResult {
   const versions = [...new Set(boards.versions)];
@@ -92,7 +93,7 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
     }
     return d;
   };
-  const scope = opts.scope ? { scope: opts.scope } : {};
+  const pullOptions = { ...(opts.scope ? { scope: opts.scope } : {}), handPull: true };
   const tag = (r: WorkNextResult, i: number): BoardWorkNextResult => {
     const d = depsAt(i);
     return { ...r, version: versions[i]!, ...(d.versionReason ? { versionReason: d.versionReason } : {}), ...(i === 0 && d.versionLine ? { versionLine: d.versionLine } : {}), tried: versions.slice(0, i + 1) };
@@ -101,15 +102,15 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
   if (versions.length > 1) {
     // WIP 1 across the walk — the own active cell on the earliest walked board is continued before anything new.
     for (let i = 0; i < versions.length; i++) {
-      const probe = workNext(seatRaw, opts.peek ? depsAt(i) : peekDeps(depsAt(i)), scope);
-      if (probe.code === 4) return tag(opts.peek ? probe : workNext(seatRaw, depsAt(i), scope), i);
+      const probe = workNext(seatRaw, opts.peek ? depsAt(i) : peekDeps(depsAt(i)), pullOptions);
+      if (probe.code === 4) return tag(opts.peek ? probe : workNext(seatRaw, depsAt(i), pullOptions), i);
       probes.push(probe);
     }
   }
   let first: WorkNextResult | undefined;
   for (let i = 0; i < versions.length; i++) {
-    const r = opts.peek && probes[i] ? probes[i]! : workNext(seatRaw, depsAt(i), scope);
-    if (r.code !== 3) return tag(r, i);
+    const r = opts.peek && probes[i] ? probes[i]! : workNext(seatRaw, depsAt(i), pullOptions);
+    if (r.code !== 3 || r.blocked === 'host-disk') return tag(r, i);
     first ??= r;
   }
   if (versions.length === 1) return tag(first!, 0);

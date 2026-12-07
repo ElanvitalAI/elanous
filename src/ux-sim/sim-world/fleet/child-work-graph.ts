@@ -21,16 +21,30 @@ import { receiveHandoff } from '../../../worker/child-work-graph.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Mode = 'done' | 'hang';
-interface Trial { argv: string[]; gitCalls: number; end: { state: string; reason: string; reply: string } | null; handoff: HandoffReference | null; spawnError: string | null }
+interface Launch {
+  command: string[];
+  entrance: string | undefined;
+}
+interface Trial { launches: Launch[]; output: string[]; argv: string[]; gitCalls: number; end: { state: string; reason: string; reply: string } | null; handoff: HandoffReference | null; spawnError: string | null }
 
 async function trial(name: string, params: Record<string, unknown>, mode: Mode, stop?: string, invalidTarget?: boolean): Promise<Trial> {
   const dir = mkdtempSync(join(tmpdir(), `child-work-graph-${name}-`));
   const plain = join(dir, 'plain'); mkdirSync(plain);
   let argv: string[] = []; let gitCalls = 0;
+  const launches: Launch[] = [];
+  const output: string[] = [];
+  const code = params.deliverable === 'code';
   const host: ChildHarnessHost = {
-    git() { gitCalls += 1; throw new Error('no git here (plain folder)'); },
+    git(_cwd, args) {
+      gitCalls += 1;
+      if (!code) throw new Error('no git here (plain folder)');
+      if (args[0] === 'rev-parse') return 'synthetic-base';
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
+      return '';
+    },
     start(a, _cwd, env) {
       argv = [...a];
+      launches.push({ command: argv.slice(workdir.eln.argv.length), entrance: env.ELANOUS_HARNESS_ENTRANCE });
       const out = env.ELANOUS_ELAN_ARTIFACTS!;
       mkdirSync(out, { recursive: true });
       writeFileSync(join(out, 'report.brief.md'), '# Brief\n3 organs\n');
@@ -40,7 +54,10 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
       if (mode === 'done') setTimeout(() => {
         writeFileSync(join(out, 'report.brief.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'report.brief', kind: 'doc', title: 'brief',
           path: invalidTarget ? 'missing.md' : 'report.brief.md', producedBy: { elan: 'sim', template: 'sim', role: 'writer' }, version: 1, facts: { headline_value: 3 } }));
-        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] })}\n`));
+        const end = code
+          ? { runId: 'r-sim', stage: 'no-changes', ok: true, engine: 'graph' }
+          : { runId: 'r-sim', status: 'done', path: ['make-doc', 'verify', 'done'] };
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify(end)}\n`));
         child.emit('close', 0);
       }, 2);
       return child as unknown as ChildProcess;
@@ -55,13 +72,15 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
   }, loadElanWorkdirPolicy());
   try {
     let ref: string;
-    try { ref = (await driver.spawn({ goal: 'Write a one-page brief', owner: 'sim', params: { repo: plain, workdir, ...params } }, policy, () => {})).ref; }
-    catch (e) { return { argv, gitCalls, end: null, handoff: null, spawnError: e instanceof Error ? e.message : String(e) }; }
+    try { ref = (await driver.spawn({ goal: 'Write a one-page brief', owner: 'sim', params: { repo: plain, workdir, ...params } }, policy, (event) => {
+      if (event.kind === 'output') output.push(event.text);
+    })).ref; }
+    catch (e) { return { launches, output, argv, gitCalls, end: null, handoff: null, spawnError: e instanceof Error ? e.message : String(e) }; }
     if (stop) { await new Promise((r) => setTimeout(r, 5)); await driver.stop!(ref, stop); }
     await driver.cleanup!(ref, policy);
     const end = driver.end(ref);
     const handoff = driver.handoff(ref);
-    return { argv, gitCalls, end: end ? { state: end.state, reason: end.reason, reply: end.reply } : null, handoff, spawnError: null };
+    return { launches, output, argv, gitCalls, end: end ? { state: end.state, reason: end.reason, reply: end.reply } : null, handoff, spawnError: null };
   } finally {
     // the run dir is kept only while the scene reads it — the caller copies what it needs before this returns
     setTimeout(() => { rmSync(workdir.runDir, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); }, 0);
@@ -82,6 +101,29 @@ export async function childWorkGraph(): Promise<{ ok: boolean; reason?: string; 
   if (t.gitCalls) return { ok: false, reason: `git was called ${t.gitCalls}× in a plain folder`, observed };
   if (!t.handoff || received?.outcome !== 'ready') return { ok: false, reason: `no trusted handoff: ${JSON.stringify(received)}`, observed };
   return { ok: true, observed };
+}
+
+export async function childCompletionGraphRouting() {
+  const observed: Record<string, unknown> = {};
+  const completions = { code: 'code-pr', document: 'content', data: 'artifact', media: 'artifact' };
+  const failures: string[] = [];
+  for (const [deliverable, completion] of Object.entries(completions)) {
+    const t = await trial(`routing-${deliverable}`, { deliverable, completion }, 'done');
+    const [launch] = t.launches;
+    const door = launch?.command.slice(0, 2);
+    const expectedDoor = deliverable === 'code' ? 'self implement' : 'graph run';
+    const graphStarts = t.output.filter((line) => line.startsWith('child harness graph run started (')).length;
+    const agentTurns = t.output.filter((line) => line.startsWith('child harness turn ')).length;
+    const standaloneStarts = t.launches.filter(({ command }) => command.includes('agent')).length;
+    observed[deliverable] = {
+      completion, door, entrance: launch?.entrance, starts: t.launches.length, graphStarts, agentTurns,
+      standaloneStarts, state: t.end?.state, spawnError: t.spawnError,
+    };
+    if (door?.join(' ') !== expectedDoor || launch?.entrance !== 'fleet-child-harness'
+      || t.launches.length !== 1 || graphStarts !== 1 || agentTurns !== 0 || standaloneStarts !== 0
+      || t.end?.state !== 'done') failures.push(deliverable);
+  }
+  return { ok: failures.length === 0, reason: `Unexpected child graph routing for ${failures.join(', ')}`, observed };
 }
 
 export async function childWorkGraphPublicationRefusal(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
@@ -130,6 +172,7 @@ const scene = (id: string, title: string, fn: () => Promise<{ ok: boolean; reaso
 });
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  scene('HETERO-M1-VERBS-DEFAULT-5', 'Code, document, data and media child completions all enter the fleet graph launch path', childCompletionGraphRouting),
   scene('CHILD-WORK-GRAPH', 'A document body walks its work graph in a plain folder and hands its files over with sha256', childWorkGraph),
   scene('CHILD-WORK-GRAPH-HASH-MISMATCH', 'A handed-over file changed after the maker finished — the receiver sends it back for rework', handoffHashMismatch),
   scene('CHILD-WORK-GRAPH-TIMEOUT-PARTIAL', 'A goal timeout keeps a partial handoff · a supervisor stop keeps none · unknown and code work are refused', timeoutPartialHandoff),

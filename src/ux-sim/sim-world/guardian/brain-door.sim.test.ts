@@ -10,7 +10,7 @@ import { brainDoorScenarios } from './brain-door-scenes.js';
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
-const IDS = ['BRAIN-DOOR-AGY-SIGNIN', 'BRAIN-DOOR-CLAUDE-QUOTA', 'BRAIN-DOOR-PAID-IN-BUDGET', 'BRAIN-DOOR-OVERLOAD-REROUTE', 'BRAIN-DOOR-BUDGET-OUT-CARD'];
+const IDS = ['BRAIN-DOOR-AGY-SIGNIN', 'BRAIN-DOOR-CLAUDE-QUOTA', 'BRAIN-DOOR-PAID-IN-BUDGET', 'BRAIN-DOOR-OVERLOAD-REROUTE', 'BRAIN-DOOR-BUDGET-OUT-CARD', 'BRAIN-DOOR-PERMANENT-CAPSULE-SCOPE'];
 
 describe('GUARDIAN-BRAIN-ROUTER sim scenes', () => {
   test('the scene list is literal', () => {

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DESKTOP_MENU_TREE, isDesktopUserAgent, loadDesktopMenuTree } from './desktop-menu-tree';
-import { SIDEBAR_NAV_ITEMS } from '@/components/shell/sidebar-nav-items';
+import { DESKTOP_RAIL_EXTRA_ITEMS, NAV_GROUPS, SIDEBAR_NAV_ITEMS } from '@/components/shell/sidebar-nav-items';
 
 // DESKTOP-MENU-TREE-V1 — the PWA side: the policy loads from the text webpack hands over, the desktop window is told
 // apart from a browser tab, and no sidebar route goes missing from the desktop tree by accident.
@@ -17,6 +17,31 @@ test('only the Electron window is the desktop shell', () => {
   expect(isDesktopUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) @elanous/desktop/0.4.4 Chrome/138.0.7204.97 Electron/37.2.0 Safari/537.36')).toBe(true);
   expect(isDesktopUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36')).toBe(false);
   expect(isDesktopUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148')).toBe(false);
+});
+
+test('sidebar and mobile tab labels are English', () => {
+  expect(NAV_GROUPS.map(({ label }) => label)).toEqual(['Chat', 'Rooms', 'Runs', 'Build', 'Files', 'Settings']);
+  for (const { label } of [...SIDEBAR_NAV_ITEMS, ...DESKTOP_RAIL_EXTRA_ITEMS]) {
+    expect(label).toMatch(/^[A-Za-z0-9 &+.,'’()/:–—-]+$/);
+  }
+});
+
+test('desktop policy menu, rail, chrome and chat labels are English', () => {
+  const labels = [
+    ...DESKTOP_MENU_TREE.rail.map(({ label }) => label),
+    ...DESKTOP_MENU_TREE.menu.map(({ label }) => label),
+    ...DESKTOP_MENU_TREE.chrome.map(({ label }) => label),
+    DESKTOP_MENU_TREE.chats.noProjectLabel,
+    DESKTOP_MENU_TREE.chats.appsSlot.label,
+    DESKTOP_MENU_TREE.chats.operational.label,
+  ];
+  expect(labels).toEqual([
+    'Overview', 'Home', 'Search', 'Chat', 'Rooms', 'Work', 'Copilot', 'Runs', 'Board',
+    'Terminal', 'Graph', 'Apps', 'Design direction', 'Notes', 'Voice notes', 'Credentials', 'Settings',
+    'Overview', 'Chat', 'Space', 'Terminal', 'Agents', 'Project', 'Copilot',
+    'Live sessions', 'Share capture', 'Voice', 'Pending approvals',
+    'No project', 'Apps', 'Operational sessions',
+  ]);
 });
 
 test('every sidebar route has a desktop rail entry (a new screen is a decision, not a silent drop)', () => {

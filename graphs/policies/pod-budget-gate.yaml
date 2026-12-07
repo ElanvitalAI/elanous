@@ -1,0 +1,2 @@
+# OP #93793 sets the weekly ceiling for Codex planning in task-agent pods.
+planning_codex_weekly_ceiling_percent: 80

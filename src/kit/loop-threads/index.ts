@@ -26,6 +26,13 @@ export interface ThreadSpec {
   readonly trigger: string | null;
   readonly what: string;
 }
+/** Independent main-tick heartbeat for agents whose workers have their own lifecycle. */
+export interface LoopStallWatch {
+  readonly file: string;
+  readonly stallAfterMin: number;
+  readonly incidentOwner: string;
+}
+
 export interface LoopThreadsDecl {
   readonly threads: readonly ThreadSpec[];
   readonly stallAfterMin: number;
@@ -99,27 +106,43 @@ export function threadBacklog(agent: string, decl: LoopThreadsDecl, stats: reado
   return { next, incidents, over };
 }
 
+function tickTime(stateRoot: string, agentId: string, file: string, field: string): number {
+  try {
+    const value = (JSON.parse(readFileSync(join(stateRoot, 'loop-agents', agentId, file), 'utf8')) as Record<string, unknown>)[field];
+    return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  } catch { return Number.NaN; }
+}
+
 /** A loop agent's last tick age (state.json lastTickAt ⊕ last-tick.json at · the newer) · null = never / unreadable. */
 export function loopTickAgeMs(stateRoot: string, agentId: string, nowMs: number): number | null {
-  const at = (file: string, field: string): number => {
-    try { const v = (JSON.parse(readFileSync(join(stateRoot, 'loop-agents', agentId, file), 'utf8')) as Record<string, unknown>)[field]; return typeof v === 'string' ? Date.parse(v) : Number.NaN; }
-    catch { return Number.NaN; }
-  };
-  const last = Math.max(...[at('state.json', 'lastTickAt'), at('last-tick.json', 'at')].filter(Number.isFinite), Number.NEGATIVE_INFINITY);
+  const last = Math.max(...[tickTime(stateRoot, agentId, 'state.json', 'lastTickAt'), tickTime(stateRoot, agentId, 'last-tick.json', 'at')].filter(Number.isFinite), Number.NEGATIVE_INFINITY);
   return Number.isFinite(last) ? Math.max(0, nowMs - last) : null;
 }
 
-/** Every agent under `defsRoot` that declares threads, and whether its main tick stopped (no tick for stall_after_min). */
+function parseStallWatch(doc: unknown): LoopStallWatch | null {
+  if (!isObj(doc) || !isObj(doc.stall_watch)) return null;
+  const { file, stall_after_min: stallAfterMin, incident_owner: incidentOwner } = doc.stall_watch;
+  if (typeof file !== 'string' || !/^[a-z][a-z0-9-]*\.json$/u.test(file)) return null;
+  if (typeof stallAfterMin !== 'number' || !Number.isFinite(stallAfterMin) || stallAfterMin < 1) return null;
+  if (typeof incidentOwner !== 'string' || !SEAT.test(incidentOwner)) return null;
+  return { file, stallAfterMin, incidentOwner };
+}
+
+/** Agents whose declared main-tick heartbeat has stopped. */
 export interface LoopStall { readonly agent: string; readonly ageMin: number | null; readonly stallAfterMin: number; readonly owner: string }
 export function stalledLoopAgents(stateRoot: string, defsRoot: string, nowMs: number, ageOf: (agent: string) => number | null = a => loopTickAgeMs(stateRoot, a, nowMs)): LoopStall[] {
   let ids: string[] = [];
   try { ids = readdirSync(defsRoot, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('_')).map(d => d.name).sort(); } catch { return []; }
   const out: LoopStall[] = [];
   for (const agent of ids) {
-    const decl = readLoopThreads(agent, defsRoot);
+    let doc: unknown;
+    try { doc = parse(readFileSync(join(defsRoot, agent, 'agent.yaml'), 'utf8')); } catch { continue; }
+    const watch = parseStallWatch(doc);
+    const decl = watch ?? parseLoopThreads(doc).decl;
     if (!decl) continue;
-    const ms = ageOf(agent);
-    // never ticked = not deployed here (no state) — the fleet audit owns «never»; a stop is a tick that was and is no more
+    const at = watch ? tickTime(stateRoot, agent, watch.file, 'at') : Number.NaN;
+    const ms = watch ? (Number.isFinite(at) ? Math.max(0, nowMs - at) : null) : ageOf(agent);
+    // A missing heartbeat can also mean the agent has never been deployed here.
     if (ms === null || ms < decl.stallAfterMin * 60_000) continue;
     out.push({ agent, ageMin: Math.round(ms / 60_000), stallAfterMin: decl.stallAfterMin, owner: decl.incidentOwner });
   }
@@ -129,5 +152,5 @@ export function stalledLoopAgents(stateRoot: string, defsRoot: string, nowMs: nu
 /** The run doctor's incident for one stall (key = the fault: the agent's main tick stopped). */
 export function stallIncident(s: LoopStall): ThreadIncident {
   return { key: `loop-stalled:${s.agent}`, owner: s.owner, severity: 'P1', refs: [`loop:${s.agent}`],
-    detail: `루프 에이전트 ${s.agent} 메인 틱 정지 ${s.ageMin ?? '?'}분(기준 ${s.stallAfterMin}분) — 틱 재기동 확인 · 그 사이 문은 일급(대표 원문 포함)만 OP 직행(나머지는 대기 · 유실 0)` };
+    detail: `${s.agent} main tick stalled for ${s.ageMin ?? '?'} min (threshold ${s.stallAfterMin} min). Check whether the tick has restarted.` };
 }

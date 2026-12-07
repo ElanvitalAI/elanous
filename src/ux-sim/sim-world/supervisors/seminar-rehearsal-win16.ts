@@ -22,7 +22,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 
 const PROFILE_STEP = { os: 'windows', ramGb: 16, subscriptions: 1 };
 
-const SIM_STEPS: readonly unknown[] = [
+export const SIM_STEPS: readonly unknown[] = [
   PROFILE_STEP,
   { terminalOpened: true, conpty: true, projectFolder: 'C:\\Projects\\beta' },
   { failedCommandCaptured: true, suggestionText: 'pnpm 설치가 실패했습니다. node_modules를 지우고 다시 시도하세요.' },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/AGY-REVIEW-BUDGET": {
+      "expect": "green",
+      "greenSince": "AGY-REVIEW-BUDGET",
+      "reason": "agy defaults to a 600-second prompt deadline. Authentication, handshake timeout, prompt timeout, and success remain distinguishable. The reviewer observes 183 distinct tool calls with zero permission grants."
+    }
+  }
+}

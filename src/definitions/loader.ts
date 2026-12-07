@@ -11,7 +11,9 @@ import { FEDERATION_API_VERSION, lintFederation } from './federation.js';
 export type DefinitionKind = 'agent' | 'graph' | 'policy' | 'federation' | 'ops-policy';
 export interface DefinitionIssue { line: number; message: string }
 export interface DefinitionResult { kind?: DefinitionKind; value?: unknown; errors: DefinitionIssue[] }
-export const AGENT_ROOT_KEYS = ['apiVersion', 'manifest', 'identity', 'supervisor', 'goal', 'policies', 'kpis', 'done_when', 'never_auto', 'soul', 'wake', 'body', 'voice', 'memory', 'subs', 'budget', 'levels', 'hooks', 'actions'] as const;
+export const AGENT_ROOT_KEYS = ['apiVersion', 'manifest', 'identity', 'supervisor', 'goal', 'policies', 'kpis', 'done_when', 'never_auto', 'soul', 'wake', 'body', 'voice', 'memory', 'subs', 'budget', 'levels', 'hooks', 'actions',
+  // ORG-FROM-REGISTRY (#43394): org authority profile (coordinator|super|supervisor|hand) — values are checked by lintAgentYaml (isOrgAuthority).
+  'authority'] as const;
 const agentKeys = new Set<string>(AGENT_ROOT_KEYS);
 
 /** A deliberately fail-closed entry point: unsupported definition types never pass as generic YAML. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-BLOCKED-BANNER-STALE": {
+      "expect": "green",
+      "reason": "ELN-BLOCKED-BANNER-STALE: the stale «⏸ Blocked … a person is needed» banner clears on the next successful turn after its own cause resolves (unrelated-cause banners and plain notices stay); a failed cause revalidation is never recorded as a successful turn.",
+      "greenSince": "2026-12-07 ELN-BLOCKED-BANNER-STALE"
+    }
+  }
+}

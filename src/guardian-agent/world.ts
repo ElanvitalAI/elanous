@@ -34,7 +34,7 @@ export function diffWorld(prev: readonly WorldEntry[], next: readonly WorldEntry
 /** The pulse's last aggregate — the agent's own result file (like last-tick.json · the trigger goal), overwritten each pulse.
  *  Not a ledger: the resource SSOT is the Nexus lease ledger; status changes are guardian memory cases. */
 export const pulseSnapshotPath = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian', 'last-pulse.json');
-export interface PulseSnapshot { readonly at: string; readonly world: WorldEntry[]; readonly kpi: import('./subagents.js').KpiRow[] }
+export interface PulseSnapshot { readonly at: string; readonly world: WorldEntry[]; readonly kpi: import('./subagents.js').KpiRow[]; readonly hqLoad?: import('../hq/load-receipt.js').HqLoadReceipt }
 export function readPulseSnapshot(stateRoot: string): PulseSnapshot | null {
   try { return JSON.parse(readFileSync(pulseSnapshotPath(stateRoot), 'utf8')) as PulseSnapshot; } catch { return null; }
 }

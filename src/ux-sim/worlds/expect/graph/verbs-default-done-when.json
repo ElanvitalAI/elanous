@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HETERO-M1-VERBS-DEFAULT-8": {
+      "expect": "green",
+      "reason": "The PR evidence matches a GREEN pack and seven distinct synthetic child runs, and stale evidence is rejected.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

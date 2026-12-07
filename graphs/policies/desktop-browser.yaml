@@ -34,6 +34,10 @@ agent:
   request_timeout_ms: 20000
   # «Agent driving» banner stays this long after the last agent action.
   banner_hold_ms: 3000
+  # DESKTOP-SIMPLE-MODE (대표 12-06 18:1x «브라우저 화면은 명시 클릭했을 때만») — false = the agent's browser work shows as a card in
+  # the chat and the side browser opens only when the person clicks it (or opens it themselves); a sign-in wall marks the card
+  # «Open browser to continue» instead of opening it. true = the old behaviour (the pane opens on the agent's first page).
+  auto_expand: false
   # Accessibility snapshot: at most this many lines, each line at most this many characters.
   snapshot_max_lines: 400
   snapshot_line_chars: 160
@@ -59,6 +63,11 @@ pick:
   source_ancestor_depth: 8
 # DESKTOP-BROWSER-SPACES-HANDOFF (0.4.5) — the person's tab and the agent's tab, and handing the agent's tab to the person.
 spaces:
+  # Maximum simultaneous agent tabs. The person’s tabs have their own limit.
+  max: 8
+  thumbnail_height_px: 56
+  thumbnail_width_px: 96
+  thumbnail_refresh_ms: 1000
   # A coloured frame around the page while the agent drives it, and (another colour) while it waits for the person.
   frame_px: 3
   agent_frame_color: "#f2c744"
@@ -191,13 +200,29 @@ session_import:
   consent_wait_ms: 60000
   # The daemon waits this long for an import (the consent question + the keychain question + the read).
   request_timeout_ms: 150000
+# DESKTOP-BROWSER-PASSKEY (0.4.8) — offer the person's browser after a page asks for unsupported sign-in.
+passkeyFallback:
+  label: Sign in with your browser
+  signals: [platform-authenticator-unavailable, fedcm-unavailable]
+  # Exact HTTPS hosts. After an import, look for a configured session cookie for the current site.
+  sites:
+    accounts.google.com:
+      session_cookie_names: [__Secure-1PSID]
+      sign_in_path_prefixes: [/v3/signin, /signin, /ServiceLogin]
+    github.com:
+      session_cookie_names: [user_session]
+      sign_in_path_prefixes: [/login, /session]
+  # Bound verification after import; the import itself uses the session_import limits above.
+  verify_timeout_ms: 5000
+  verify_poll_ms: 250
+  measurement_url: https://webauthn.io/
 # ELANOUS-BROWSER-OTP-AUTOFILL (0.4.6 · 대표 12-04 17:38 «Safari·Aside 는 문자 인증 코드를 자동으로 가져와 웹폼에 채운다») — a code texted
 # to the person (iPhone Text Message Forwarding → this Mac's Messages) fills the page's one-time-code field: a chip under the
 # field for the person («Fill 123456 from Messages»), desktop_browser_fill_otp for the agent. The app fills; the agent, the
 # bridge and logs get «filled · N digits · from Messages», never the digits. Consent first (stored once), and macOS Full Disk
 # Access for the Elanous app — when Messages cannot be opened a one-time card opens that settings page.
 otp_autofill:
-  # Where Messages is read. Elsewhere (Windows · Linux) the feature is off — the phone relay is ELANOUS-BROWSER-OTP-PHONE-RELAY.
+  # Where the local Messages source is read. The member relay is available independently of platform.
   # ELANOUS_DESKTOP_MESSAGES_DB=<path> names another database (test universe · fixtures) on any platform.
   platforms: [darwin]
   # Under the home folder. Opened read-only with the SQLite command line (macOS ships /usr/bin/sqlite3).
@@ -226,6 +251,7 @@ otp_autofill:
   field_excludes: [zip, postal, coupon, promo, gift, voucher, country, area, phone, card, cvc, cvv, captcha, discount, referral, invite, 우편, 쿠폰, 할인, 추천]
   # «Allow» lives in ~/.elanous/desktop/<this> (0600). Delete it to be asked again.
   consent_file: browser-otp-consent.json
+  relay_consent_file: browser-otp-relay-consent.json
   # The consent question closes itself (= not now) after this long.
   consent_wait_ms: 60000
   # System Settings › Privacy & Security › Full Disk Access.

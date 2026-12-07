@@ -73,7 +73,7 @@ describe('global cooldown', () => {
     const exec = () => { spawned++; return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(LIMIT) }; };
     expect(governGhRun(gov(root, 'HAND-A', () => now), ['pr', 'list'], exec).status).toBe(1);
     expect(spawned).toBe(1);
-    expect(JSON.parse(readFileSync(cooldownPath(root), 'utf8'))).toMatchObject({ durationSec: 120, seat: 'HAND-A', label: 'pr list', hits: 1, until: T0 + 120_000 });
+    expect(JSON.parse(readFileSync(cooldownPath(root), 'utf8'))).toMatchObject({ durationSec: 120, firstHitBy: 'HAND-A', label: 'pr list', hits: 1, until: T0 + 120_000 });
     now = T0 + 30_000;
     const other = governGhRun(gov(root, 'JUD', () => now), ['pr', 'ready', '40001'], exec);
     expect([other.status, other.refused, spawned]).toEqual([75, 'cooldown', 1]);
@@ -82,6 +82,23 @@ describe('global cooldown', () => {
     expect(governGhRun(gov(root, 'JUD', () => now), ['pr', 'view', '1'], () => ok('{}')).status).toBe(0);
     const rows = readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').map(l => JSON.parse(l).o);
     expect(rows).toEqual(['rate-limited', 'cooldown', 'ok']);
+  });
+  test('records the first observer and shows the gap between quota consumption and the ledger', () => {
+    const root = tmp();
+    const rateWindow = { at: T0, core: null, graphql: { remaining: 4600, reset: T0 / 1000 + 1800, limit: 5000 } }; // source: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129`, synthetic quota sample for the secondary-limit incident
+    const observer = {
+      ...gov(root, 'observer', () => T0),
+      rateWindow: () => rateWindow,
+    };
+    governGhRun(observer, ['pr', 'view', '1'], () => ok('{}'));
+    governGhRun(observer, ['pr', 'list'], () => ({
+      status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('You have exceeded a secondary rate limit.'),
+    }));
+    noteRateLimit(gov(root, 'late-observer', () => T0 + 1), { secondary: true, text: 'late hit' }, 'pr ready');
+    const saved = JSON.parse(readFileSync(cooldownPath(root), 'utf8'));
+    expect(saved).toMatchObject({ firstHitBy: 'observer', label: 'pr list', hits: 2 });
+    expect(saved.seat).toBeUndefined();
+    expect(saved.reason).toContain('possible raw-gh bypass gap: 398 (ledger sum 2, remaining 4600/5000)');
   });
   test('Retry-After wins · a repeat hit within the window doubles · capped at max', () => {
     const root = tmp(); let now = T0;

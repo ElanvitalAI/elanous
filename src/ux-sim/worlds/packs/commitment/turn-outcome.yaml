@@ -1,0 +1,5 @@
+schema: 1
+world: commitment
+scenarios:
+  - id: CLASSIC-DEL-SHIMS-COMMITMENT-2
+    module: src/ux-sim/sim-world/commitment/turn-outcome.ts

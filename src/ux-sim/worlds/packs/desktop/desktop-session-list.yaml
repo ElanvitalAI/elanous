@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: DESKTOP-SESSION-LIST
     module: src/ux-sim/sim-world/desktop/desktop-session-list.ts
+  - id: DESKTOP-SESSION-LIST-READ-RECOVERY
+    module: src/ux-sim/sim-world/desktop/desktop-session-list.ts

@@ -13,7 +13,7 @@ recipes:
     rung: child-harness
 verbs: {}
 capabilities: []
-tools: []
+tools: [omni-crawl]
 judges:
   artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1", envelopes: true }
 examples: []

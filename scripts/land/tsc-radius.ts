@@ -15,7 +15,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
-import { buildOverlay, compilerLabel, ensureDts, git, withFileLock, type Judge } from './tsc-dts-overlay.js';
+import { buildOverlay } from './tsc-dts-overlay.js';
+import { ensureDts } from './tsc-dts-cache.js';
+import { compilerLabel, git, withFileLock, type Judge } from './tsc-radius-process.js';
 import { buildGraph, closureBits, naiveShards, planShards, rankChainCuts, reverseLayers, type ImportGraph } from '../../src/kit/tsc-radius/graph.js';
 import {
   baseCacheKey, newDiagnostics, normalizeDiagnostics, planRadius, radiusTsconfig, readBaseCache, writeBaseCacheOk,
@@ -100,17 +102,19 @@ function rawErrorsFor(keys: readonly string[], out: string, trees: readonly stri
 function check(args: string[]): number {
   const cwd = process.cwd();
   const main = arg(args, '--main'); const head = arg(args, '--head') ?? 'HEAD';
-  const src = arg(args, '--src') ?? join(process.env.HOME ?? '', 'source/elanous-agent');
+  const candidates = process.env.ELN_LAND_SRC_DIRS ?? '';
+  const src = arg(args, '--src') ?? candidates.split(':').filter(Boolean).map(d => join(process.env.HOME ?? '', d)).find(d => { try { return statSync(d).isDirectory(); } catch { return false; } }) ?? '';
   const say = (line: string) => console.log(line);
-  const unm = (reason: string) => { say(`TSC_PREFLIGHT result=unmeasured main=${main} head=${head} reason=${reason}`); return 2; };
+  const unm = (reason: string) => { say(`TSC_PREFLIGHT result=unmeasured main=${main} head=${head} reason=${reason}${src ? ` src=${src}` : ''}`); return 2; };
   if (!main || !/^[0-9a-f]{40}$/.test(main)) return unm('bad-args');
+  if (!src || !existsSync(src) || !statSync(src).isDirectory()) return unm(`no-source-tree:${candidates}`);
   const policy = loadTscRadiusPolicy();
   const integ = git(cwd, ['rev-parse', 'HEAD']).trim();
   let plan: RadiusPlan;
   try { plan = planInTree(cwd, main, policy); }
   catch (cause) { plan = { mode: 'full', reason: `plan-failed:${String(cause).slice(0, 80)}`, changed: -1 }; }
   say(`TSC_RADIUS mode=${plan.mode} changed=${plan.changed} roots=${plan.mode === 'affected' ? plan.roots.length : plan.mode === 'full' ? plan.roots ?? 'all' : 0} reason=${plan.reason}`);
-  const tail = `main=${main} head=${head} integ=${integ} radius=${plan.mode}`;
+  const tail = `main=${main} head=${head} integ=${integ} radius=${plan.mode} src=${src}`;
   if (plan.mode === 'skip') { say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 reason=${plan.reason} baseCache=none`); return 0; }
   const kind: SlotKind = plan.mode === 'affected' ? 'affected' : 'land-full';
   const primary = resolveCompiler(cwd, policy);

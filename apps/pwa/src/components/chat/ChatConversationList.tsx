@@ -32,6 +32,7 @@ import {
   writeCollapsedGroups,
 } from '@/lib/project-chat-list';
 import {
+  layoutWithNewPane,
   loadPaneLayout,
   paneLeaves,
   projectTerminalRows,
@@ -42,15 +43,18 @@ import {
   TERMINAL_PANES_EVENT,
   type PaneLiveness,
 } from '@/lib/terminal-pane-tree';
+import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
+import { newSplitTerminalId } from '@/components/terminal/pane-split-state';
 import { cellLayoutPolicy, requestOpenTerminal } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { useSessions } from '@/lib/use-sessions';
+import { useSessionListError, useSessions } from '@/lib/use-sessions';
 import { getSessionsService, type SessionSummary } from '@/lib/sessions-service';
 import { SessionsStoreApi, type SessionStoreCard } from '@/lib/sessions-store-api';
 import { SessionDeleteConfirm } from './SessionDeleteConfirm';
 import { NewProjectButton } from './NewProjectButton';
 import { moveChatToProject } from '@/lib/new-project';
 import { moveTargets } from '../../../../../src/maturity/desktop-new-project';
+import { DESKTOP_MODE_QUERY, NEW_CHAT_EVENT, NEW_CHAT_QUERY, type DesktopSpace } from '@/lib/desktop-space';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectStatus } from '@/lib/desktop-home';
 import { StatusDot } from '@/components/home/StatusDot';
@@ -84,9 +88,10 @@ function chatStorage(): Storage | null {
   try { return typeof window === 'undefined' ? null : window.localStorage ?? null; } catch { return null; }
 }
 
-export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
+export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () => void; desktopMode?: DesktopSpace }) {
   const daemon = useDaemon();
   const sessions = useSessions({ activePoll: true });
+  const sessionListError = useSessionListError();
   // DESKTOP-SIMPLE-MODE · Running — conversations with a turn in flight, on top with a dot; gone when the turn ends.
   const running = useRunningChats();
   const [titles, setTitles] = useState<Record<string, string>>({});
@@ -212,11 +217,34 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     const terminalId = layout ? paneLeaves(layout.root).find((leaf) => leaf.id === paneId)?.terminalId ?? null : null;
     if (terminalId) requestOpenTerminal(storage, cellLayoutPolicy(), projectId, terminalId);
     onSelect?.();
-    window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
+    const url = new URL('/app/chat/', window.location.href);
+    if (projectId) url.searchParams.set('project', projectId);
+    if (desktopMode === 'terminal') url.searchParams.set(DESKTOP_MODE_QUERY, 'terminal');
+    window.location.assign(url);
   };
   const newTerminal = () => {
     window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'new' } }));
     onSelect?.();
+  };
+  /**
+   * DESKTOP-PROJECT-SESSION-LIST (DESKTOP-SHELL-REDESIGN §3a «New terminal here»): a new pane on the agent picker in that
+   * project's folder — in place on its own page, else its remembered layout gains a picker pane and its page opens there.
+   */
+  const newTerminalIn = (projectId: string | null) => {
+    if (projectId === currentProject) { newTerminal(); return; }
+    const policy = terminalLaunchers();
+    const storage = chatStorage();
+    const mint = {
+      pane: () => `pane-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`,
+      terminal: () => newSplitTerminalId(Date.now(), Math.random()),
+    };
+    const layout = layoutWithNewPane(loadPaneLayout(storage, policy, projectId), mint, policy.panes.maxPanes);
+    if (layout) savePaneLayout(storage, policy, projectId, layout);
+    const center = centerTerminalPolicy();
+    const state = loadCenterTerminalState(storage, center, projectId);
+    saveCenterTerminalState(storage, center, projectId, { ...state, open: true, terminalId: state.terminalId ?? (layout ? paneLeaves(layout.root)[0]?.terminalId ?? null : null) });
+    onSelect?.();
+    window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
   };
   const toggleGroup = (key: string) => setCollapsed((current) => {
     const next = toggleCollapsedGroup(current, key);
@@ -224,12 +252,16 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     return next;
   });
   /** Open `sessionId` of `projectId` (null = «No project»): the same project switches in place, another loads its page. */
-  const openIn = (projectId: string | null, sessionId: string) => {
+  const openIn = (projectId: string | null, sessionId: string, newChat = false) => {
+    if (newChat && projectId === currentProject) window.dispatchEvent(new Event(NEW_CHAT_EVENT));
     const move = chatSwitchFor(currentProject, projectId, sessionId);
     if (move.kind === 'switch') { daemon.setSessionId(move.sessionId); onSelect?.(); return; }
     try { chatStorage()?.setItem(move.slotKey, move.sessionId); } catch { /* the target page opens its remembered chat */ }
     onSelect?.();
-    window.location.assign(move.url);
+    const url = new URL(move.url, window.location.href);
+    if (newChat) url.searchParams.set(NEW_CHAT_QUERY, '');
+    else if (desktopMode === 'terminal') url.searchParams.set(DESKTOP_MODE_QUERY, 'terminal');
+    window.location.assign(url);
   };
   const showOperational = !shell.desktop || desktopEntryShown(DESKTOP_MENU_TREE.chats.operational, { advanced: shell.advanced });
 
@@ -240,6 +272,7 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     .sort((a, b) => Date.parse(b.lastTurnAt) - Date.parse(a.lastTurnAt));
 
   const start = () => {
+    window.dispatchEvent(new Event(NEW_CHAT_EVENT));
     daemon.setSessionId(forkSession());
     onSelect?.();
   };
@@ -293,7 +326,7 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
       setNotice(result?.deleted === false ? 'Already deleted · the list is refreshed' : null);
       // The open conversation was deleted: continue in a new, empty one. Checked when the answer arrives — a switch
       // made meanwhile is kept, and a switch onto the deleted one is moved off it.
-      if (activeRef.current === deleting.id) daemon.setSessionId(forkSession());
+      if (activeRef.current === deleting.id) start();
       setDeleting(null);
       setMenuFor(null);
       void getSessionsService(daemon.client).forceRefresh();
@@ -390,17 +423,19 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const openProjectChat = (projectId: string) => {
     // A full load: the project conversation binds from the address (/chat?project=<id>), read once on arrival.
     if (projectId === currentProject) return;
-    window.location.assign(`/app/chat/?project=${encodeURIComponent(projectId)}`);
+    const params = new URLSearchParams({ project: projectId });
+    if (desktopMode === 'terminal') params.set(DESKTOP_MODE_QUERY, 'terminal');
+    window.location.assign(`/app/chat/?${params}`);
   };
   const currentKey = chatGroupKey(currentProject);
 
   return (
-    <nav aria-label="Chats" className="flex h-full min-h-0 flex-col bg-background">
+    <nav aria-label={desktopMode === 'terminal' ? 'Sessions' : 'Chats'} className="flex h-full min-h-0 flex-col bg-background">
       <div className="shrink-0 space-y-3 border-b border-border p-3">
         <button type="button" onClick={start} className="flex w-full items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">
           <Plus className="h-4 w-4" aria-hidden="true" /> New chat
         </button>
-        {shell.desktop && (
+        {shell.desktop && desktopMode !== 'chat' && (
           <button type="button" onClick={newTerminal} title="New terminal (⌘T) — pick Claude Code, Codex, Antigravity, Elanous or a shell"
             className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted">
             <SquareTerminal className="h-4 w-4" aria-hidden="true" /> New terminal <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
@@ -437,8 +472,13 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
             </ul>
           </section>
         )}
+        {shell.desktop && sessionListError && (
+          <p role="alert" className="px-2 py-3 text-sm text-destructive">
+            Could not load chats. <button type="button" className="underline" onClick={() => void getSessionsService(daemon.client).forceRefresh()}>Retry</button>
+          </p>
+        )}
         {personal.length === 0 && !(groups && groups.length > 0) ? (
-          <p className="px-2 py-8 text-center text-sm text-muted-foreground">No chats yet</p>
+          !shell.desktop || !sessionListError ? <p className="px-2 py-8 text-center text-sm text-muted-foreground">No chats yet</p> : null
         ) : groups && groups.length > 0 ? (
           <div className="space-y-3" data-elanous-chat-groups>
             {groups.map((group) => {
@@ -472,14 +512,21 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
                     <div className="flex-1 px-1 py-1.5 text-xs font-semibold text-muted-foreground">{group.label}</div>
                   )}
                   {group.project && (
-                    <Link href={projectScreenRoute(group.project.id) as never} data-elanous-project-details=""
-                      aria-label={`Project details: ${group.label}`} title={`Project details — conversations, context files, outputs, organs`}
-                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
-                      <Folder className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Link>
+                    <>
+                      <button type="button" onClick={() => newTerminalIn(group.project!.id)} data-elanous-project-new-terminal={group.project.id}
+                        aria-label={`New terminal in ${group.label}`} title={`New terminal in ${group.label} — pick Claude Code, Codex, Antigravity, Elanous or a shell`}
+                        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                        <SquareTerminal className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <Link href={projectScreenRoute(group.project.id) as never} data-elanous-project-details=""
+                        aria-label={`Project details: ${group.label}`} title={`Project details — conversations, context files, outputs, organs`}
+                        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                        <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    </>
                   )}
                   {group.project && (
-                    <button type="button" onClick={() => openIn(group.project!.id, generateSessionId())}
+                    <button type="button" onClick={() => openIn(group.project!.id, generateSessionId(), true)}
                       aria-label={`New chat in ${group.label}`} title={`New chat in ${group.label}`}
                       className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -488,6 +535,9 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
                 </div>
                 {open && (() => {
                   const projectId = group.project?.id ?? null;
+                  if (desktopMode === 'chat') {
+                    return <ul className="mt-1 space-y-0.5">{group.sessions.map((session) => renderSession(session, projectId))}</ul>;
+                  }
                   const terminals = !projectId && unassignedTerminals ? unassignedTerminals : terminalRowsFor(projectId);
                   const rows = projectSessionRows(group.sessions, terminals.rows, runningChatIds);
                   if (rows.length === 0 && terminals.ended === 0) return null;

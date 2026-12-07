@@ -212,7 +212,14 @@ export function attachWait(store: RequirementStore, id: string, wait: WaitFor, a
 
 // ── seed ───────────────────────────────────────────────────────────────────────────────
 
+/** Observed facts for existing P0 requirements, scoped to the versioned board and its repository. */
+export interface P0ClosureFacts {
+  cells: ReadonlyArray<{ version: string; id: string; status: string; pr?: number }>;
+  mergedPrs: ReadonlySet<number>;
+}
+
 export interface SeedInput {
+  p0ClosureFacts?: P0ClosureFacts;
   /** User turns whose structured source is a person (`from.kind === 'human'`) in the OP session. */
   directives?: ReadonlyArray<{ turnId: string; text: string; refs?: readonly string[]; kind?: string | null; announce?: boolean;
     /** R ⓐ — the line's structured source is a person in the seat (typed · Telegram TG-OP); false = a crown-flagged relayed mail. */
@@ -221,6 +228,21 @@ export interface SeedInput {
   p0Cells?: ReadonlyArray<{ version: string; id: string; title: string; status: string; owner?: string }>;
   /** OP's open follow-up commitments bound to a waker (MsgPost request/decision follow-up). */
   delegated?: ReadonlyArray<{ commitmentId: string; msgId: string; text: string; status: string; doneEvidence?: string; wait?: WaitFor; peer?: string }>;
+}
+
+/** Apply facts before deciding whether to continue or route a blocked requirement. */
+export function reconcileP0Closures(store: RequirementStore, facts: P0ClosureFacts, at: string): void {
+  const cells = new Map(facts.cells.map(cell => [JSON.stringify([cell.version, cell.id]), cell]));
+  for (const r of store.requirements) {
+    if (r.source.kind !== 'p0-cell' || isFinal(r)) continue;
+    const cell = cells.get(JSON.stringify([r.source.version, r.source.cellId]));
+    if (!cell) continue;
+    if (cell.status === 'green' || cell.status === 'done') {
+      closeRequirement(store, r.id, { kind: 'checklist', cellId: cell.id, status: cell.status }, at);
+    } else if (cell.pr !== undefined && facts.mergedPrs.has(cell.pr)) {
+      closeRequirement(store, r.id, { kind: 'pr', number: cell.pr }, at);
+    }
+  }
 }
 
 const DIRECTIVE_CLOSE = 'evidence that the directive is done: a PR number, a checklist status green/done, or a measured number';

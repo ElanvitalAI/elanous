@@ -1,13 +1,12 @@
 // kit/review-host-caps — the guardian's action behind the KPI review_slot_wait_p50 (GUARDIAN-KPI-ACT · 12-03).
 // S: the guardian pane read «review_slot_wait_p50 18 (목표 ≤ 2) 위반» every pulse and did nothing — the KPI was declared
 //    (graphs/loop-agents/guardian/agent.yaml kpis:) but no sub detector read it, so no action was ever planned.
-// C: the review stage cap (kit/stage-slots) is bounded by the per-host heavy-slot review caps (RES POOL-CAPS.json review_cap →
-//    caps-sync.py → each host's heavy-slot-review-cap.txt) — those were set by hand on 11-18/11-20 and never moved with the queue.
+// C: per-host budgets in RES POOL-CAPS.json can constrain pregate capacity.
 // Q: within which bounds may the guardian raise them by itself, and on which hosts first?
 // A: pure plan below — wait over target → +step on the idlest routable hosts (load1/ncpu ascending, idle first), each host never
 //    past min(max_cap, ⌊ncpu ÷ cores_per_slot⌋, ⌊ramGiB ÷ ram_gib_per_slot⌋) · busy / unmeasured / unknown-size hosts never.
 //    The guardian's lease sub runs it as rows (`review-host` · `review-rebalance`) through the shared resource-check kind:
-//    act `review-cap-raise` (live port = POOL-CAPS write + caps-sync for that host) · one status card per window (bus).
+//    act `review-cap-raise` (live port = POOL-CAPS write) · one status card per window (bus).
 // 세 얼굴: 관측 = rows facts (cap · bound · load/ncpu) ⊕ the lease KPI line / 판단 근거 = graphs/policies/review-host-caps.yaml ⊕
 //          guardian policies (target · cooldown · status window) / 수복과 인계 = the raise act (case ladder) · stuck (no host
 //          below its bound) stays an open case that escalates on the ladder's SLA.
@@ -18,8 +17,6 @@ import { parseStageSlotsPolicy } from '../stage-slots/index.js';
 
 export interface ReviewHostCapsPolicy {
   readonly poolCapsFile: string;
-  readonly syncTool: string;
-  readonly syncTimeoutSec: number;
   readonly routePurpose: string;
   readonly minCap: number;
   readonly maxCap: number;
@@ -53,7 +50,7 @@ export function parseReviewHostCapsPolicy(doc: unknown, gateRange?: { readonly m
   const rawMin = num(b.min_cap, 'bounds.min_cap', 1);
   const rawMax = num(b.max_cap, 'bounds.max_cap', 1);
   const p: ReviewHostCapsPolicy = {
-    poolCapsFile: str(d.pool_caps_file, 'pool_caps_file'), syncTool: str(d.sync_tool, 'sync_tool'), syncTimeoutSec: num(d.sync_timeout_sec, 'sync_timeout_sec', 1),
+    poolCapsFile: str(d.pool_caps_file, 'pool_caps_file'),
     routePurpose: str(d.route_purpose, 'route_purpose'),
     minCap: gateRange ? Math.max(rawMin, gateRange.min) : rawMin,
     maxCap: gateRange ? Math.min(rawMax, gateRange.max) : rawMax,

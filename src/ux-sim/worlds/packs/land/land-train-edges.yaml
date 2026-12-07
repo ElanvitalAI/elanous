@@ -1,6 +1,8 @@
 schema: 1
 world: land
 scenarios:
+  - id: LAND-PREGATE-CARRY-CANDIDATES
+    module: src/ux-sim/sim-world/land/land-train-edges.ts
   - id: LAND-TRAIN-EDGE-MAIN-MOVES
     module: src/ux-sim/sim-world/land/land-train-edges.ts
   - id: LAND-TRAIN-EDGE-LOCK-HELD

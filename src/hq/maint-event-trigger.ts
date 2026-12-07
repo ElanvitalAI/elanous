@@ -245,6 +245,7 @@ function dryRunMovePorts(): HqMovePorts {
     leaseSwitch: (ctx) => ({ ok: true, measurement: `dry-run: lease-switch -> ${ctx.to}` }),
     promoteServices: (ctx) => ({ ok: true, measurement: `dry-run: promote-services -> ${ctx.to}` }),
     verify: (ctx) => ({ ok: true, measurement: `dry-run: verify -> ${ctx.to}` }),
+    reconcileDevices: (ctx) => ({ ok: true, measurement: `Would reconcile temporary devices on ${ctx.to}` }),
     rollback: (ctx) => ({ ok: true, measurement: `dry-run: rollback ${ctx.to}` }),
   };
 }

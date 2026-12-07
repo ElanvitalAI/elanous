@@ -31,7 +31,8 @@ test('only Microsoft-signed Windows tools act on Windows; Linux packages are ins
 
 test('the resume after the restart re-downloads the kit at sign-in, with no script file on disk', () => {
   expect(kit).toContain("irm '$kitUrl' | iex");
-  expect(kit).toContain('-NoExit -EncodedCommand $encoded');
+  expect(kit).toContain('-NonInteractive -WindowStyle Hidden -EncodedCommand $encoded');
+  expect(kit).not.toContain('-NoExit');
   expect(kit).toContain('New-ScheduledTaskTrigger -AtLogOn -User $user');
   expect(kit).toContain(`'${url}'`);
   // Unregistering the running task kills its window (12-02 bare VM): the task run only disables it.
@@ -71,3 +72,24 @@ test('Ubuntu is a work place too: official Codex CLI and agy installers, Windows
   expect(kit).toContain("printf '%s' \"$e\" | grep -q 'openai-codex'");
   expect(kit).toContain('echo "agy skipped on $(uname -m) (Windows on ARM)"');
 });
+
+test('Windows setup suppresses welcome, never starts a distro shell, and requires consent to restart', () => {
+  expect(kit).toContain("-Name 'OOBEComplete' -Value 1 -PropertyType DWord");
+  expect(kit.indexOf("-Name 'OOBEComplete'")).toBeLessThan(kit.indexOf("Run 'wsl.exe' @('--install'"));
+  expect(kit).toContain("Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch', '--web-download')");
+  expect(kit).not.toContain('Microsoft\\WindowsApps');
+  expect(kit).toContain("'Elanous Setup', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly'");
+  expect(kit).toContain("return ($answer -eq 'Yes')");
+  expect(kit).toMatch(/-or -not \(Confirm-Restart\)\) \{[^}]*return\s*\}[\s\S]*Run 'shutdown.exe'/);
+  expect(kit.match(/Run 'shutdown\.exe'/g)).toHaveLength(1);
+});
+
+const powershell = Bun.which('pwsh') ?? Bun.which('powershell.exe');
+test.skipIf(!powershell)('actual PowerShell restart path registers resume and schedules shutdown only after consent', () => {
+  const result = Bun.spawnSync([
+    powershell!, '-NoProfile', '-NonInteractive', '-File', join(import.meta.dir, 'windows-setup-restart.test.ps1'),
+    '-KitPath', join(import.meta.dir, 'windows-setup.ps1'),
+  ]);
+  expect(result.stderr.toString()).toBe('');
+  expect(result.exitCode).toBe(0);
+}, 20_000);

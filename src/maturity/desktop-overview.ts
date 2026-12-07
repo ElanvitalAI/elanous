@@ -72,12 +72,16 @@ export function parseDesktopOverviewPolicy(raw: unknown): DesktopOverviewPolicy 
     const row = map(value, `picker.launchers[${i}]`);
     const providers = row.providers;
     if (!Array.isArray(providers) || providers.some((p) => typeof p !== 'string')) fail(`picker.launchers[${i}].providers`, 'must be a list of names');
-    if (typeof row.command !== 'string') fail(`picker.launchers[${i}].command`, 'must be a string (empty = a plain shell)');
+    if (row.body !== undefined && (row.body !== 'agy' || row.id !== row.body || row.command !== undefined)) {
+      fail(`picker.launchers[${i}].body`, 'must be agy, match the launcher id, and replace command');
+    }
+    const command = row.body ?? row.command;
+    if (typeof command !== 'string') fail(`picker.launchers[${i}].command`, 'must be a string (empty = a plain shell)');
     const resume: unknown = row.resume === undefined ? '' : row.resume;
     if (typeof resume !== 'string' || !/^[\w .=-]*$/.test(resume)) return fail(`picker.launchers[${i}].resume`, 'must be plain words (letters, digits, - . =)');
     if (row.prompt_arg !== undefined && typeof row.prompt_arg !== 'boolean') fail(`picker.launchers[${i}].prompt_arg`, 'must be true or false');
     return {
-      id: word(row.id, `picker.launchers[${i}].id`), label: word(row.label, `picker.launchers[${i}].label`), command: row.command as string, providers: providers as string[],
+      id: word(row.id, `picker.launchers[${i}].id`), label: word(row.label, `picker.launchers[${i}].label`), command: command as string, providers: providers as string[],
       resume: resume.trim(), promptArg: row.prompt_arg === true,
     };
   });
@@ -108,12 +112,13 @@ export function shellQuote(text: string): string {
  * The line typed into a new pane's shell: the launcher's command, plus its resume words (continue the last session in the
  * folder) or a first prompt (one line, shell-quoted) when the CLI takes one. A plain shell types nothing.
  */
-export function launchLine(launcher: OverviewLauncher, opts: { resume?: boolean; prompt?: string } = {}): string {
-  if (!launcher.command) return '';
-  if (opts.resume && launcher.resume) return `${launcher.command} ${launcher.resume}`;
+export function launchLine(launcher: OverviewLauncher, opts: { resume?: boolean; prompt?: string; resolvedPath?: string } = {}): string {
+  const command = launcher.id === 'agy' ? (opts.resolvedPath ? shellQuote(opts.resolvedPath) : '') : launcher.command;
+  if (!command) return '';
+  if (opts.resume && launcher.resume) return `${command} ${launcher.resume}`;
   const prompt = (opts.prompt ?? '').replace(/[\r\n]+/g, ' ').trim();
-  if (prompt && launcher.promptArg) return `${launcher.command} ${shellQuote(prompt.slice(0, 2000))}`;
-  return launcher.command;
+  if (prompt && launcher.promptArg) return `${command} ${shellQuote(prompt.slice(0, 2000))}`;
+  return command;
 }
 
 export interface ContinueCard {

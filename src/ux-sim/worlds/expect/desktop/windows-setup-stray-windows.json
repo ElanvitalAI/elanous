@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SETUP-STRAY-WINDOWS": {
+      "expect": "green",
+      "reason": "Synthetic Windows process exit and sign-in exercise the desktop restart-pending and resume paths for both restart outcomes.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

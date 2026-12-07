@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-WORK-TAB-ORGAN-EMPTY
+    module: src/ux-sim/sim-world/desktop/win-work-tab-organ-empty.ts

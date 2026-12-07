@@ -41,6 +41,14 @@ test('policy values: literal · fact (read now) · fact default when absent (war
   expect([b.ok, b.compiled?.policies.slots, b.warnings.some(w => w.includes('fact res.slots not available here — default 2'))]).toEqual([true, 2, true]);
 });
 
+test('an agent authority profile is compiled independently of its execution safeguards', () => {
+  const dir = soulDir();
+  expect(lintAgentYaml(minimal('authority: super'), dir)).toMatchObject({
+    ok: true, compiled: { authorityProfile: 'super', authority: null },
+  });
+  expect(lintAgentYaml(minimal('authority: owner'), dir).errors).toContain('authority must be coordinator, super, supervisor or hand');
+});
+
 test('brain is an optional grade or route id, not an ignored key', () => {
   const dir = soulDir();
   expect(lintAgentYaml(minimal(), dir).compiled?.brain).toBeNull();

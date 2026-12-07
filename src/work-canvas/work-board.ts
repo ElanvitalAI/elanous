@@ -150,6 +150,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
         break;
       case 'organ.formed': {
         title = str(e.title) ?? title;
+        captain = str(e.captain) ?? captain;
         const depts = e.depts && typeof e.depts === 'object' ? (e.depts as Record<string, OrganDept>) : {};
         Object.assign(deptsRaw, depts);
         for (const decl of Array.isArray(e.nodes) ? (e.nodes as OrganNodeDecl[]) : []) {

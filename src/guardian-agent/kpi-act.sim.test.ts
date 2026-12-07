@@ -25,7 +25,7 @@ const T0 = new Date('2026-12-03T06:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 
 // 출처: #42191 fixture policy literals (graphs/policies/review-host-caps.yaml shape · not read from the product file)
-const POLICY: ReviewHostCapsPolicy = { poolCapsFile: '/nonexistent', syncTool: '/nonexistent', syncTimeoutSec: 5, routePurpose: 'pregate', minCap: 1, maxCap: 16, coresPerSlot: 2, ramGiBPerSlot: 8, step: 1, hostsPerTickMax: 2, idleLoadPerCpuMax: 0.5, busyLoadPerCpuMin: 1.0 };
+const POLICY: ReviewHostCapsPolicy = { poolCapsFile: '/nonexistent', routePurpose: 'pregate', minCap: 1, maxCap: 16, coresPerSlot: 2, ramGiBPerSlot: 8, step: 1, hostsPerTickMax: 2, idleLoadPerCpuMax: 0.5, busyLoadPerCpuMin: 1.0 };
 // hosts.pregate order · msb1 32c/512G load 4 · minim5 18c/64G load 2 · mbp 18c/128G load 12.6 · minih 14c/16G · aws1 RAM unknown · gcp1 busy
 const HOSTS: ReviewHostIn[] = [
   { host: 'msb1', ncpu: 32, ramGiB: 512, load1: 4, cap: 8 }, // 출처: #42191 fixture (POOL-CAPS review_cap msb1)
@@ -65,17 +65,17 @@ describe('(a) review_slot_wait_p50 violation → per-host review cap rebalance',
     expect([p.stuck, p.raises.length]).toEqual([true, 0]);
   });
 
-  test('live port: POOL-CAPS compare-and-swap then sync · a failed sync puts the old value back', () => {
+  test('live port: POOL-CAPS compare-and-swap preserves unrelated budget fields', () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-caps-'));
     const file = join(dir, 'POOL-CAPS.json');
     writeFileSync(file, JSON.stringify({ review_cap: { minim5: 6, msb1: 8 }, pod_slots: { msb1: 3 } }));
     const pol = { ...POLICY, poolCapsFile: file };
-    const ok = liveSetReviewHostCap('minim5', 6, 7, pol, { sync: () => ({ rc: 0, line: 'minim5 cap=7 result=updated' }) });
-    expect(ok).toEqual({ ok: true, line: 'minim5 리뷰 상한 6→7 (minim5 cap=7 result=updated)' });
+    const ok = liveSetReviewHostCap('minim5', 6, 7, pol);
+    expect(ok).toEqual({ ok: true, line: 'minim5 리뷰 상한 6→7 (POOL-CAPS)' });
     expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8'))).toEqual({ review_cap: { minim5: 7, msb1: 8 }, pod_slots: { msb1: 3 } });
-    const stale = liveSetReviewHostCap('minim5', 6, 7, pol, { sync: () => ({ rc: 0, line: '' }) });
+    const stale = liveSetReviewHostCap('minim5', 6, 7, pol);
     expect(stale.ok).toBe(false);
-    const bad = liveSetReviewHostCap('msb1', 8, 9, pol, { sync: () => ({ rc: 1, line: 'unreachable_or_error' }) });
+    const bad = liveSetReviewHostCap('msb1', 8, 9, pol);
     expect(bad.ok).toBe(false);
     expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8')).review_cap).toEqual({ minim5: 7, msb1: 8 });
   });
@@ -114,7 +114,7 @@ describe('(a) review_slot_wait_p50 violation → per-host review cap rebalance',
     expect(real.maxCap).toBeLessThanOrEqual(reviewStage!.ceiling);
     expect(reviewHostBound({ ncpu: 18, ramGiB: 128 }, real)).toBe(8);
     const clamped = parseReviewHostCapsPolicy({
-      pool_caps_file: '/tmp/POOL-CAPS.json', sync_tool: '/tmp/caps-sync.py', sync_timeout_sec: 10, route_purpose: 'pregate',
+      pool_caps_file: '/tmp/POOL-CAPS.json', route_purpose: 'pregate',
       bounds: { min_cap: 1, max_cap: 16, cores_per_slot: 2, ram_gib_per_slot: 8 },
       step: 1, hosts_per_tick_max: 2, idle_load_per_cpu_max: 0.5, busy_load_per_cpu_min: 1.0,
     }, { min: reviewStage!.floor, max: reviewStage!.ceiling });
@@ -126,7 +126,7 @@ describe('(a) review_slot_wait_p50 violation → per-host review cap rebalance',
     const dir = mkdtempSync(join(tmpdir(), 'review-caps-gate-'));
     const file = join(dir, 'POOL-CAPS.json');
     writeFileSync(file, JSON.stringify({ review_cap: { mbp: 8 } }));
-    const blocked = liveSetReviewHostCap('mbp', 8, 9, { ...real, poolCapsFile: file }, { sync: () => ({ rc: 0, line: 'should not sync' }) });
+    const blocked = liveSetReviewHostCap('mbp', 8, 9, { ...real, poolCapsFile: file });
     expect(blocked.ok).toBe(false);
     expect(JSON.parse(readFileSync(file, 'utf8')).review_cap).toEqual({ mbp: 8 });
   });

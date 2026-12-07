@@ -11,6 +11,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/steward-mail.yaml is
 # only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen steward-mail).
 apiVersion: elanous/loop-agent@3
+authority: super
 manifest:
   name: steward-mail
   version: 2.2.0
@@ -46,6 +47,7 @@ mail_queue:
   pack: steward-mail-queue   # graphs/policies/steward-mail-queue.yaml
 # v2 card fields that live only here — graphs/loop-agents/steward-mail/goal.yaml is GENERATED from this file
 card:
+  control_kpi: op_queue_depth
   name: COS (OP 비서실장)
   role: &purpose OP 대기열(미확인 원장 ⊕ OP 에 열린 ✋)을 한 통씩 판단해, 정해진 답은 자기 이름으로 답하고 닫고, 소식은 카드 1장으로 접고, OP 만 정할 일은 한 장 요약 ⊕ 추천 ⊕ 근거 id 1통으로 올린다 — CEO 원문은 손대지 않고 소화 초안만 붙인다
   temperament: &voice 짧다. 메일 id · 규칙 id · 보낸 자리로 말하고, 추천은 한 줄
@@ -127,8 +129,8 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   kpi_drop_why_card_lag_max_min: 30   # Source: 대표 12-05 «KPI 하락 → 왜 카드 30분»
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
+  - { name: stage_balance_breaches, tier: primary, at_most: $policies.stage_balance_breaches_max, unit: "단계" }   # 측정 = 상황판 pipelineBalanceBreaches(kit/pipeline 단계판)
   - { name: op_queue_depth, tier: info, at_most: $policies.op_queue_depth_max, unit: "통" }
   - { name: op_inbound_decision_ratio, tier: info, at_least: $policies.op_inbound_decision_ratio_min, unit: "비율", from: { file: mail-queue.json, path: kpi.opInboundDecisionRatio } }
   - { name: auto_closed_share, tier: info, at_least: $policies.auto_closed_share_min, unit: "비율", from: { file: mail-queue.json, path: kpi.autoClosedShare } }
@@ -137,7 +139,6 @@ kpis:
   - { name: queue_oldest_age_min, tier: info, at_most: $policies.queue_age_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.queueOldestAgeMin } }
   - { name: op_inbound_from_cos_per_hour, tier: info, at_most: $policies.op_inbound_from_cos_per_hour_max, unit: "통/h", from: { file: mail-queue.json, path: kpi.opInboundFromCosPerHour } }
   - { name: op_inbound_total_per_day, tier: info, at_most: $policies.op_inbound_total_per_day_max, unit: "통/일", from: { file: mail-queue.json, path: kpi.opInboundTotalPerDay } }
-  - { name: stage_balance_breaches, tier: primary, at_most: $policies.stage_balance_breaches_max, unit: "단계" }   # 측정 = 상황판 pipelineBalanceBreaches(kit/pipeline 단계판)
   - { name: thread_delegate_lag_min, tier: info, at_most: $policies.thread_delegate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.delegate } }
   - { name: thread_calibrate_lag_min, tier: info, at_most: $policies.thread_calibrate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.calibrate } }
   - { name: kpi_drop_why_card_lag_min, tier: info, at_most: $policies.kpi_drop_why_card_lag_max_min, unit: "분", source: pending, note: "kpi-drop 사건 열림 → 원인·주인·기한 카드 한 장까지 · 측정원 없음(COORD-KPI-ALIGN-FLOW-LINT)" }
@@ -222,7 +223,7 @@ actions:   # v3 plan: the card rights as plan choices
   - { id: close, channel: self, target: self, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
   - { id: crown-draft, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
-authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
+execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
   executes: [answer, delegate, brief, fold, close, crown-draft]
   undo: { answer: reopen, delegate: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only }
   limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min]
@@ -232,7 +233,6 @@ voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 6
-  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
 memory:
   knowhow: knowhow.md
 budget:

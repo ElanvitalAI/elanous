@@ -15,6 +15,7 @@
 // 세 얼굴: 관측 = the snapshot itself (+ `unmeasured` names every source that could not be read) · 판단 근거 = each anomaly
 // carries its rule id and the facts behind it · 수복과 인계 = the anomaly block rides OP's pulse digest (≤1.5k chars).
 
+import { countIdleHands, LAND_SOURCE, type KpiHand } from './kpi-definitions.js';
 import { detectWaitingOnMissing, WAITING_MISSING_RULE, type WaitIn, type WaitingFinding } from '../fed-state/waiting-missing.js';
 import type { MailAddressBook } from '../kit/mail-door/addresses.js';
 import { openBlocksLine, type OpenBlockCounts } from '../fed-state/block-clock.js';
@@ -75,9 +76,9 @@ export interface FedSources {
   readonly commitments: { readonly seat: string; readonly open: number; readonly overdue: number; readonly action: number } | null;
   readonly land: { readonly lastAt: string | null; readonly landedToday: number; readonly pending: number; readonly mode: string } | null;
   readonly judge: { readonly queue: number; readonly medianWaitMin: number | null } | null;
-  readonly loops: { readonly windowMin: number; readonly ok: number; readonly goalNotMet: number; readonly failed: number; readonly stale: number; readonly running: number; readonly failing: readonly string[] } | null;
+  readonly loops: { readonly windowMin: number; readonly ok: number; readonly goalNotMet: number; readonly failed: number; readonly stale: number; readonly memoSkipped?: number; readonly running: number; readonly failing: readonly string[] } | null;
   readonly release: { readonly version: string; readonly green: number; readonly yellow: number; readonly total: number } | null;
-  readonly kpi: { readonly landedPerHour: number; readonly opInboundPerHour: number; readonly idleWithWork: readonly string[] } | null;
+  readonly kpi: { readonly landedPerHour: number | null; readonly opInboundPerHour: number; readonly idleWithWork: readonly string[] | null } | null;
   /** WORLD-REGISTRY one-liner from the lease ledger (absent/null = unread). */
   readonly world?: FedWorld | null;
   /** FEATURE-OVERLAP-MAP: open cases of the feature-overlap ledger — strong pairs being serialized · features handed off as
@@ -147,9 +148,9 @@ export interface Anomaly { readonly rule: string; readonly seat?: string; readon
 
 export interface FedSnapshot {
   readonly at: string;
-  /** FED-SNAPSHOT-SINGLE-FLIGHT — light (default · no git) or advanced (`--advanced` · git ⊕ board walk). Absent = before the split. */
+  /** FED-SNAPSHOT-SINGLE-FLIGHT — light or advanced (`--advanced` refreshes judge and pool enrichment). Absent = before the split. */
   readonly mode?: 'light' | 'advanced';
-  /** light: age (min) of the advanced run its git-derived fields came from · null = none fresh (those fields unmeasured). */
+  /** light: age (min) of the advanced judge and pool enrichment · null = none fresh (those fields unmeasured). */
   readonly advancedAgeMin?: number | null;
   readonly installedSha: string | null;
   readonly seats: readonly SeatRow[];
@@ -343,9 +344,16 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
   const order: Record<SeatRole, number> = { coordinator: 0, hand: 1, loop: 2, other: 3 };
   rows.sort((a, b) => order[a.role] - order[b.role] || a.seat.localeCompare(b.seat));
 
-  const hands = src.pool ? {
+  const handCounts = countIdleHands(src.panes && rows.flatMap<KpiHand>(row => {
+    if (row.pane === 'NO-PANE' || row.pane === 'EXITED') {
+      return row.hand ? [{ seat: row.seat, state: 'no-pane' }] : [];
+    }
+    const idle = row.pane === 'IDLE' && !row.stalled && row.hand?.state !== 'working';
+    return [{ seat: row.seat, state: idle ? 'idle' : 'working' }];
+  }), src.kpi?.idleWithWork ?? null);
+  const hands = src.pool && handCounts.noPane !== null ? {
     idle: rows.filter(r => r.hand?.state === 'idle').length, holding: rows.filter(r => r.hand?.holding).length,
-    working: rows.filter(r => r.hand?.state === 'working').length, noPane: rows.filter(r => r.hand?.state === 'no-pane').length,
+    working: rows.filter(r => r.hand?.state === 'working').length, noPane: handCounts.noPane,
   } : null;
   const groups = src.blocks ? blockedOn(src.blocks, now, src.holdLedger) : null;
   const activeHolds = src.holdLedger ? src.holdLedger.filter(h => h.state === 'active' && Date.parse(h.expiresAt) > now.getTime()) : null;
@@ -361,7 +369,8 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
     totals: { seats: rows.length - loopAgentRows, hands, ...(src.loopAgents !== undefined ? { loopAgents: src.loopAgents ? src.loopAgents.length : null } : {}) },
     handsRaised: src.hands ? src.hands.slice().sort((a, b) => b.waitedMs - a.waitedMs) : null,
     holds: { landingFreeze: src.landingFreeze, landHolds: src.landHolds, blockedOn: groups, ledger: activeHolds ? { active: activeHolds.length, ids: activeHolds.map(h => h.id) } : null },
-    commitments: src.commitments, land: src.land, judge: src.judge, loops: src.loops, release: src.release, kpi: src.kpi,
+    commitments: src.commitments, land: src.land, judge: src.judge, loops: src.loops, release: src.release,
+    kpi: src.kpi ? { ...src.kpi, idleWithWork: handCounts.idleWithWork } : null,
     ...(src.world !== undefined ? { world: src.world } : {}),
     ...(src.overlap !== undefined ? { overlap: src.overlap } : {}),
     ...(src.budget !== undefined ? { budget: src.budget } : {}),
@@ -431,7 +440,7 @@ export function detectAnomalies(s: Omit<FedSnapshot, 'anomalies'>, now: Date): A
     if (r.loop && r.loop.level === 'live' && (r.loop.state === 'stalled' || r.loop.state === 'never')) out.push({ rule: 'loop-stalled', seat: r.seat, severity: 'yellow',
       why: `${r.seat} loop agent ${r.loop.state === 'never' ? 'never ticked' : `last tick ${humanAge(r.loop.lastTickAgeMin)} ago`} (L0 ${r.loop.l0} · space ${r.loop.space}) — eln loop view ${r.loop.agent}` });
   }
-  if (s.kpi && s.kpi.idleWithWork.length) out.push({ rule: 'idle-with-work', severity: 'yellow', why: `${s.kpi.idleWithWork.length} hand(s) idle with READY work: ${s.kpi.idleWithWork.slice(0, 5).join(',')}` });
+  for (const seat of s.kpi?.idleWithWork ?? []) out.push({ rule: 'idle-with-work', seat, severity: 'yellow', why: `${seat} idle with READY work` });
   if (s.land) {
     const a = ageMin(s.land.lastAt, now);
     if (a === null || a >= LAND_STALE_MIN) out.push({ rule: 'land-stale', severity: 'yellow', why: `land graph last row ${a === null ? 'never' : `${humanAge(a)} ago`} (≥${LAND_STALE_MIN}m) · pending ${s.land.pending} · mode ${s.land.mode}` });
@@ -471,9 +480,9 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
   // OP-OBSERVE-LANDED neighbour (11-27 22:39): «hands idle 0» here vs «idle-with-work 11» in `fed kpi` read as a contradiction.
   // They are two measures: the pool's FREE hands (no cell claimed, pane idle) and the KPI's hands whose pane went idle while
   // work was ready (a hand idle on its own claimed cell counts there, «working» here). Both are named on the head line.
-  const iww = s.kpi ? String(s.kpi.idleWithWork.length) : '?';
+  const iww = s.kpi?.idleWithWork?.length ?? '?';
   const la = s.totals.loopAgents;
-  out.push(`fed snapshot ${s.at}${s.mode === 'light' ? ` · light (git-derived from --advanced ${s.advancedAgeMin === null || s.advancedAgeMin === undefined ? 'none' : `${s.advancedAgeMin}m ago`})` : s.mode === 'advanced' ? ' · advanced' : ''} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${la === undefined ? '' : ` · loop agents ${la ?? '?'}`}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
+  out.push(`fed snapshot ${s.at}${s.mode === 'light' ? ` · light (judge/pool enrichment from --advanced ${s.advancedAgeMin === null || s.advancedAgeMin === undefined ? 'none' : `${s.advancedAgeMin}m ago`})` : s.mode === 'advanced' ? ' · advanced' : ''} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${la === undefined ? '' : ` · loop agents ${la ?? '?'}`}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
   out.push(`${pad('SEAT', 14)}${pad('ROLE', 6)}${pad('SPACE', 6)}${pad('HOST', 8)}${pad('PANE', 8)}${pad('BUILD', 9)}${pad('Q', 3)}${pad('LAST TURN', 16)}${pad('ERR f/c/o', 9)}${pad('MAIL', 10)}HAND`);
   const hidden = opts.all ? 0 : s.seats.filter(r => r.pane === 'NO-PANE' && r.role === 'hand').length;
   // LOOP-TAB-PARITY ②: with loop agent rows the «↻ LOOPS (n)» tab line says nothing more (--all keeps it)
@@ -505,9 +514,9 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
   out.push(`commitments ${s.commitments ? `${s.commitments.seat} open ${s.commitments.open} · overdue ${s.commitments.overdue} · action ${s.commitments.action}` : '?'}` +
     ` · land ${s.land ? `${s.land.mode} last ${s.land.lastAt ? clockOf(s.land.lastAt) : 'never'} · today ${s.land.landedToday} · pending ${s.land.pending}` : '?'}` +
     ` · judge ${s.judge ? `${s.judge.queue} (median ${s.judge.medianWaitMin === null ? '?' : `${Math.round(s.judge.medianWaitMin)}m`})` : '?'}`);
-  out.push(`loops ${s.loops ? `${humanAge(s.loops.windowMin)}: ok ${s.loops.ok} · goal-not-met ${s.loops.goalNotMet} · failed ${s.loops.failed} · running ${s.loops.running}` : '?'}` +
+  out.push(`loops ${s.loops ? `${humanAge(s.loops.windowMin)}: ok ${s.loops.ok} · memo-skipped ${s.loops.memoSkipped ?? 0} · goal-not-met ${s.loops.goalNotMet} · failed ${s.loops.failed} · running ${s.loops.running}` : '?'}` +
     ` · release ${s.release ? `${s.release.version} green ${s.release.green} · yellow ${s.release.yellow} / ${s.release.total}` : '?'}` +
-    ` · landed/h ${u(s.kpi?.landedPerHour)} · OP inbound/h ${u(s.kpi?.opInboundPerHour)}`);
+    ` · landed/h ${s.kpi?.landedPerHour ?? 'unknown'} (source: ${LAND_SOURCE}) · OP inbound/h ${u(s.kpi?.opInboundPerHour)}`);
   if (s.world !== undefined) out.push(s.world ? s.world.line : '세계: ? (lease ledger unread)');
   if (s.overlap !== undefined) out.push(s.overlap ? `기능 겹침: 강한 겹침 ${s.overlap.strong} 쌍 · 이탈 처리 ${s.overlap.abandon} (eln land overlap)` : '기능 겹침: ? (feature-overlap ledger unread)');
   if (s.budget) out.push(s.budget);

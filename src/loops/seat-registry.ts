@@ -1,5 +1,6 @@
 import { readFileSync as readFileSyncFs, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { isOrgAuthority, type OrgAuthority } from '../org/org-contract.js';
 
 export const registryFileRead: { read: (path: string) => string } = {
   read: path => readFileSyncFs(path, 'utf8'),
@@ -23,6 +24,7 @@ export interface SeatRegistryEntry {
   readonly replyBody: SeatRegistryReplyBody;
   /** Human panes must opt in explicitly. This flag is the single registry source for that choice. */
   readonly optIn: boolean;
+  readonly authority?: OrgAuthority;
   /** Optional: the agent body in the pane. Absent = not declared (old files stay valid). */
   readonly runtime?: SeatAgentRuntime;
   /** HAND-NAME-GENERAL — the seat's old names (renamed rows). Mail · cell owners · live panes under an old name resolve here. */
@@ -40,6 +42,12 @@ const HOST = /^(?:local|[A-Za-z0-9][A-Za-z0-9.-]{0,252})$/;
 const TARGET = /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/;
 const ELS_TARGET = /^els:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const TMUX_TARGET = /^seat-[A-Z][A-Z0-9_-]{0,63}$/;
+
+function seatAuthority(value: unknown, index: number): { authority?: OrgAuthority } {
+  if (value === undefined) return {};
+  if (!isOrgAuthority(value)) throw new Error(`seats[${index}].authority must be coordinator, super, supervisor or hand`);
+  return { authority: value };
+}
 
 function parseRegistry(raw: unknown): SeatRegistry {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected an object');
@@ -70,7 +78,7 @@ function parseRegistry(raw: unknown): SeatRegistry {
       aliases = (entry.aliases as string[]).map((a) => a.trim().toUpperCase());
     }
     return { address, host, ...(target ? { target } : {}), wake: entry.wake, replyBody: entry.replyBody, optIn: entry.optIn,
-      ...(entry.runtime === undefined ? {} : { runtime: entry.runtime as SeatAgentRuntime }), ...(aliases?.length ? { aliases } : {}) };
+      ...(entry.runtime === undefined ? {} : { runtime: entry.runtime as SeatAgentRuntime }), ...(aliases?.length ? { aliases } : {}), ...seatAuthority(entry.authority, index) };
   });
   // One name, one seat: an alias is never another row's address nor another row's alias.
   const owner = new Map<string, string>();
@@ -137,6 +145,7 @@ export interface SeatRegistryEntryV2 {
   readonly session?: string;
   readonly replyBody: SeatRegistryReplyBody;
   readonly optIn: boolean;
+  readonly authority?: OrgAuthority;
 }
 
 export interface SeatRegistryV2 { readonly version: 2; readonly seats: readonly SeatRegistryEntryV2[] }
@@ -161,10 +170,10 @@ export function normalizeSeatRegistryV1Entry(entry: SeatRegistryEntry): SeatRegi
     return {
       // A declared eln body keeps its pane as the adapter session (the 60s fallback knocks there) but is runtime eln.
       address: entry.address, host: entry.host, runtime: entry.runtime === 'eln' ? 'eln' : 'external-cli', delivery: 'adapter',
-      ...(entry.target ? { session: entry.target } : {}), replyBody: entry.replyBody, optIn: entry.optIn,
+      ...(entry.target ? { session: entry.target } : {}), replyBody: entry.replyBody, optIn: entry.optIn, ...(entry.authority ? { authority: entry.authority } : {}),
     };
   }
-  return { address: entry.address, host: entry.host, runtime: 'eln', delivery: 'queue', replyBody: entry.replyBody, optIn: entry.optIn };
+  return { address: entry.address, host: entry.host, runtime: 'eln', delivery: 'queue', replyBody: entry.replyBody, optIn: entry.optIn, ...(entry.authority ? { authority: entry.authority } : {}) };
 }
 
 function parseV2Seat(value: unknown, index: number, seen: Set<string>): SeatRegistryEntryV2 {
@@ -192,7 +201,7 @@ function parseV2Seat(value: unknown, index: number, seen: Set<string>): SeatRegi
   // queue is no-inject for an agent seat. Only adapter (needs a session) and parked/none (human) are special.
   if (runtime === 'eln' && delivery !== 'queue' && delivery !== 'adapter') throw new Error(`seats[${index}]: eln requires delivery=queue or adapter`);
   return {
-    address, host, runtime, delivery, ...(session ? { session } : {}), replyBody: entry.replyBody, optIn: entry.optIn,
+    address, host, runtime, delivery, ...(session ? { session } : {}), replyBody: entry.replyBody, optIn: entry.optIn, ...seatAuthority(entry.authority, index),
   };
 }
 

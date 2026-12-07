@@ -42,7 +42,7 @@ export interface OrganEventStore {
   wait(organ: string, after: number, waitMs: number, signal?: AbortSignal): Promise<OrganEventPage | null>;
   all(organ: string): readonly OrganEvent[] | null;
   meta(organ: string): OrganMeta | null;
-  list(): OrganSummary[];
+  list(opts?: { prefix?: string; strict?: boolean }): OrganSummary[];
   // Optional so a store written before the organs-list long-poll (or a test double) still type-checks; without them the
   // list is answered at once with version 0 (a plain poll), which the stage treats as «look again later».
   /** Appends since this daemon started (any organ) — the organs list's long-poll cursor (DESKTOP-ELAN-STAGE). */
@@ -76,10 +76,14 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
   };
 
   /** The organ's lines, refreshed from the file when it grew (only the new bytes are parsed). */
-  const load = (organ: string): OrganEvent[] | null => {
+  const load = (organ: string, strict = false): OrganEvent[] | null => {
     const file = fileOf(organ);
     let size: number;
-    try { size = statSync(file).size; } catch { cache.delete(organ); return null; }
+    try { size = statSync(file).size; } catch (error) {
+      cache.delete(organ);
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return null;
+    }
     let c = cache.get(organ);
     if (c && c.size === size) return c.events;
     let from = 0;
@@ -211,12 +215,17 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
     },
     all(organ) { return ORGAN_ID.test(organ) ? load(organ) : null; },
     meta(organ) { return ORGAN_ID.test(organ) ? readMeta(organ) : null; },
-    list() {
+    list(options) {
       let names: string[];
-      try { names = readdirSync(dir).filter((n) => ORGAN_ID.test(n)); } catch { return []; }
+      try { names = readdirSync(dir).filter((n) => ORGAN_ID.test(n) && n.startsWith(options?.prefix ?? '')); }
+      catch (error) {
+        if (options?.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return [];
+      }
       const out: OrganSummary[] = [];
       for (const organ of names) {
-        const events = load(organ);
+        const events = load(organ, options?.strict);
+        if (!events?.length && options?.strict) continue;
         if (!events) continue;
         const meta = readMeta(organ) ?? { organ, root: null, project: null, title: null, updatedAt: '' };
         const gen = events.reduce((g, e) => Math.max(g, e.gen ?? 1), 0) || 1;

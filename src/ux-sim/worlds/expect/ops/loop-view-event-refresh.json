@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-VIEW-EVENT-REFRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic ELS attach and file events verify idle hidden views, immediate catch-up, and refresh while attached. The scene records paints rather than host CPU."
+    }
+  }
+}

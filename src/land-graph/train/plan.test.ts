@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { carClass, carRisk, composeTrain, isolateRed, parseLandTrainPolicy, trainKpis, trainSkipsIsolation, type Car } from './plan.js';
 
 const POLICY_SRC = `schema: 1
+freshness: { max_behind: 10, max_base_age_h: 1, pretsc_behind: 2, pretsc_hosts: '', pretsc_timeout_sec: 3, stale_action: refresh }
 train: { max_cars: 4, target_green: 0.8, receipt_max_age_min: 90 }
 risk: { base_green: 0.98, floor: 0.3, ceil: 0.99, per_100_changed_lines: 0.01, hub_touch: 0.15, per_prior_refusal: 0.05, per_path_refusal: 0.04, hub_paths: [package.json], hub_suffixes: [.d.ts] }
 isolate: { max_ejects: 2 }
@@ -27,7 +28,7 @@ describe('policy', () => {
     expect(p.classes.hub.pattern.test('src/graph-runner/runner.ts')).toBe(true);
   });
   test('a missing number is refused by name', () => {
-    expect(() => parseLandTrainPolicy('schema: 1\ntrain: {}\n')).toThrow('train.max_cars');
+    expect(() => parseLandTrainPolicy(POLICY_SRC.replace('max_cars: 4', 'max_cars: null'))).toThrow('train.max_cars');
   });
 });
 

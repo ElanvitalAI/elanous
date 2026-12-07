@@ -1,4 +1,4 @@
-import type { MergedPrRunner, MergedPrRunResult } from '../release-loop/landed-but-yellow.js';
+import type { MergedPrRunner, MergedPrRunResult } from '../release-loop/merged-pr-runner-contract.js';
 import { createHash } from 'node:crypto';
 import type { TempGitRemote } from './temp-git-remote.js';
 

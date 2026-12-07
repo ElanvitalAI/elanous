@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
-import { sandboxedRunnerCommand } from '../world.js';
+import { sandboxedRunnerCommand, sandboxIsolationEvents } from '../world.js';
 import { compareDeviceResponseShapes, deviceFidelityStatus } from '../device-fidelity.js';
 import { classifySimWorldOutcome, judgeSimWorldScenario, resolveSimWorldExpectation, SIM_WORLD_RED_VERDICTS } from './expect.js';
 import { readSimWorldExpectTable } from './expect-load.js';
@@ -262,19 +262,26 @@ async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run
 /** Same JSON request through the network-zero runner (scripts/sim-world-runner.ts). */
 function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
   const runner = join(REPO_ROOT, 'scripts/sim-world-runner.ts');
-  const { command, args } = sandboxedRunnerCommand(stateRoot, process.cwd());
+  const sandbox = sandboxedRunnerCommand(stateRoot, process.cwd());
+  const { command, args } = sandbox;
   return new Promise((resolveRun, reject) => {
     const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...extraEnv, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
+      env: { ...process.env, ...(sandbox.env ?? {}), ...extraEnv, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
     child.once('error', reject);
     child.once('close', (code) => {
-      if (code !== 0) return reject(new Error(`sandbox runner exited ${code}: ${firstLine(stderr || stdout)}`));
-      try { resolveRun(JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as { rows: Row[]; events: SimWorldKernelEvent[] }); }
-      catch { reject(new Error(`sandbox runner returned invalid JSON: ${firstLine(stdout)}`)); }
+      const isoTail = sandboxIsolationEvents(sandbox).map((e) => ` [${e.kind}: ${e.detail}]`).join('');
+      if (code !== 0) return reject(new Error(`sandbox runner exited ${code}: ${firstLine(stderr || stdout)}${isoTail}`));
+      try {
+        const out = JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as { rows: Row[]; events: SimWorldKernelEvent[] };
+        // SIM-ISOLATION-AUTO-UNBLOCK: the summary says how this measurement was isolated (and what lifted / would restore it)
+        for (const e of sandboxIsolationEvents(sandbox)) kernelEvent(out.events, e.kind, request.world, e.detail);
+        resolveRun(out);
+      }
+      catch { reject(new Error(`sandbox runner returned invalid JSON: ${firstLine(stdout)}${isoTail}`)); }
     });
   });
 }

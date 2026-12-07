@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-STALE-LEASE": {
+      "expect": "green",
+      "reason": "A confirmed dead fleet-batch holder releases its legacy sub-cell lease so the same goal can relaunch.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GH-QUOTA-BURN-1204-2": {
+      "expect": "green",
+      "reason": "Git probes the exact remote ref and fetches only when changed, returning the fetched tip.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

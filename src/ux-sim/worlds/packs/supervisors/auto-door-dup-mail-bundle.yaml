@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: AUTO-DOOR-DUP-MAIL-BUNDLE
+    module: src/ux-sim/sim-world/supervisors/auto-door-dup-mail-bundle.ts

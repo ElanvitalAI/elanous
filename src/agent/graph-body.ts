@@ -3,19 +3,20 @@
 //    choices it makes (keep going · stop · is it done) live in code and leave no run ledger.
 // C: the graph runner has LLM · decision · verify nodes and a run ledger, but a subagent never used them.
 // A: a STRUCTURED task (numbered steps ≥ min_step_lines, or declared outputs — graphs/policies/subagent-graph-body.yaml)
-//    runs as the body graph graphs/subagent/subagent-body.yaml through runGraph: `work` = the subagent's own LLM + tool calls
-//    (one runOnce per visit) · `route` = a rule decision node (continue · verify · finish · stop) · `verify` = the declared
+//    runs as the body graph graphs/subagent/subagent-body.yaml through runGraph: `work` = the subagent's own LLM
+//    (the loop suspends at each tool batch, which the `tools` code handler dispatches) · `route` = a rule decision node (continue · verify · finish · stop) · `verify` = the declared
 //    outputs are in the answer (rework up to max_reworks). A plain question keeps the tool loop.
 // 세 얼굴: 관측 = the graph run (`eln graph runs` · graph-run event ledger) ⊕ debug agent.body picked / graph-run / fallback ·
 //          판단 근거 = the policy YAML + the decision node's rules in the graph YAML ·
-//          수복과 인계 = a graph that cannot start falls back to the tool loop (nothing ran twice); a graph that stops or fails
-//          after work began returns the last answer under «[subagent incomplete · reason: …]».
+//          수복과 인계 = a missing template falls back to the tool loop; a graph that stops or fails
+//          returns the last answer under «[subagent incomplete · reason: …]».
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../debug/log.js';
-import type { InProcessHandlerContext, InProcessHandlerResult } from '../graph-runner/in-process-registry.js';
+import type { StreamWithToolsHandlers } from '../llm.js';
+import type { InProcessHandlerResult } from '../graph-runner/in-process-registry.js';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SUBAGENT_GRAPH_BODY_POLICY_PATH = join(REPO, 'graphs', 'policies', 'subagent-graph-body.yaml');
@@ -104,8 +105,10 @@ export type SubagentExit = 'done' | 'abnormal' | 'incomplete' | 'preface' | 'sam
 export interface SubagentGraphBodyDeps {
   readonly taskId: string;
   readonly agent: string;
-  /** One step of the subagent's own tool loop (its LLM and tools) — returns the step's answer. */
-  runOnce(): Promise<string>;
+  readonly parentTaskId?: string;
+  readonly parentSessionId?: string;
+  /** Runs the existing tool loop and exposes its tool batch boundary to the graph. */
+  runOnce(toolBatch?: StreamWithToolsHandlers['toolBatch'], signal?: AbortSignal): Promise<string>;
   /** Append a user turn before the next step. */
   pushUser(text: string): void;
   /** Tool calls so far (a step with none that only announces is a preface). */
@@ -136,6 +139,9 @@ export interface SubagentGraphBodyResult {
 
 export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPick, policy: SubagentGraphBodyPolicy,
   deps: SubagentGraphBodyDeps): Promise<SubagentGraphBodyResult> {
+  if (!deps.runGraph && !existsSync(policy.template)) {
+    throw new SubagentGraphBodyNotStarted(`graph template missing: ${policy.template}`);
+  }
   let calls = 0;
   let continues = 0;
   let reworks = 0;
@@ -144,17 +150,61 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
   let next: { kind: 'continue' | 'preface' | 'rework'; missing?: readonly string[] } | undefined;
   let stopWhy = '';
   const seen = new Set<string>();
-  const work = async (_ctx: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
-    if (calls > 0) {
+  const stoppedStep = new AbortController();
+  const stepSignal = deps.signal ? AbortSignal.any([deps.signal, stoppedStep.signal]) : stoppedStep.signal;
+  let step: Promise<string> | undefined;
+  let beforeTools = 0;
+  // Each rendezvous suspends the existing loop until runGraph arrives at the node
+  // that owns the next effect. The model can resume once the code node is recorded.
+  let waitingForTools = Promise.withResolvers<void>();
+  let beginTools = Promise.withResolvers<void>();
+  let toolsFinished = Promise.withResolvers<void>();
+  let resumeLLM = Promise.withResolvers<void>();
+  let suspended: 'before-tools' | 'after-tools' | undefined;
+  const toolBatch = {
+    before() {
+      stepSignal.throwIfAborted();
+      suspended = 'before-tools';
+      waitingForTools.resolve();
+      return beginTools.promise;
+    },
+    after() {
+      suspended = 'after-tools';
+      toolsFinished.resolve();
+      return resumeLLM.promise;
+    },
+  };
+  const runTools = async (): Promise<InProcessHandlerResult> => {
+    if (suspended !== 'before-tools' || !step) throw new Error('No pending tool batch');
+    const toolCount = deps.toolCount();
+    beginTools.resolve();
+    await Promise.race([toolsFinished.promise, step]);
+    return { ok: true, outcome: 'ok', result: { tools: deps.toolCount() - toolCount } };
+  };
+  const work = async (): Promise<InProcessHandlerResult> => {
+    if (!step && calls > 0) {
       if (next?.kind === 'rework') deps.pushUser(`Your answer is missing declared outputs: ${next.missing!.join(', ')}. Produce them now, then give the final answer.`);
       else deps.pushUser(next?.kind === 'preface' ? deps.prefacePrompt : deps.continuePrompt);
       if (next?.kind !== 'rework') continues++;
     }
-    const before = deps.toolCount();
-    const text = await deps.runOnce();
+    if (!step) {
+      beforeTools = deps.toolCount();
+      step = deps.runOnce(toolBatch, stepSignal);
+    } else if (suspended === 'after-tools') {
+      const previousResume = resumeLLM;
+      waitingForTools = Promise.withResolvers<void>();
+      beginTools = Promise.withResolvers<void>();
+      toolsFinished = Promise.withResolvers<void>();
+      resumeLLM = Promise.withResolvers<void>();
+      suspended = undefined;
+      previousResume.resolve();
+    }
+    const text = await Promise.race([step, waitingForTools.promise]);
+    if (text === undefined) return { ok: true, outcome: 'tools', result: {} };
+    step = undefined;
     calls++;
     const key = text.trim();
-    lastExit = seen.has(key) ? 'same-reply' : deps.classify(text, deps.toolCount() - before);
+    lastExit = seen.has(key) ? 'same-reply' : deps.classify(text, deps.toolCount() - beforeTools);
     seen.add(key);
     lastText = text;
     next = lastExit === 'preface' ? { kind: 'preface' } : { kind: 'continue' };
@@ -181,15 +231,22 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
   debug.log('agent.body', 'graph-run', { taskId: deps.taskId, agent: deps.agent, template: policy.template, reason: pick.reason });
   let state: Awaited<ReturnType<typeof run>>;
   try {
-    state = await run(policy.template, { quiet: true, input: { task: deps.taskId, agent: deps.agent, steps: pick.steps, outputs: pick.outputs.length },
-      deps: { ...(deps.root ? { root: deps.root } : {}), inProcessHandlers: { 'subagent-work': work, 'subagent-verify': verify } } } as Parameters<typeof run>[1]);
+    state = await run(policy.template, { quiet: true, requireEventLedger: true, signal: deps.signal, input: { task: deps.taskId, agent: deps.agent, steps: pick.steps, outputs: pick.outputs.length,
+      ...(deps.parentTaskId ? { parentTask: deps.parentTaskId } : {}),
+      ...(deps.parentSessionId ? { parentSession: deps.parentSessionId } : {}) },
+      deps: { ...(deps.root ? { root: deps.root } : {}), inProcessHandlers: { 'subagent-work': work, 'subagent-tools': runTools, 'subagent-verify': verify } } });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (calls === 0) throw new SubagentGraphBodyNotStarted(message);
     debug.log('agent.body', 'graph-error', { taskId: deps.taskId, calls, error: message }, { level: 'warn' });
     return { text: `${deps.incompleteLine(`graph body error: ${message.slice(0, 160)}`, continues)}\n${lastText}`, status: 'error', terminal: undefined, path: [], runId: undefined };
+  } finally {
+    if (step) {
+      stoppedStep.abort();
+      if (suspended === 'before-tools') beginTools.reject(stoppedStep.signal.reason);
+      if (suspended === 'after-tools') resumeLLM.reject(stoppedStep.signal.reason);
+      await step.catch(() => {});
+    }
   }
-  if (calls === 0) throw new SubagentGraphBodyNotStarted(`graph ended ${state.status} before the work node ran`);
   const stopped = state.path.includes('stopped');
   const terminal = stopped ? 'stopped' : state.path.at(-1);
   debug.log('agent.body', 'graph-done', { taskId: deps.taskId, runId: state.runId, status: state.status, terminal, steps: calls, continues, reworks, exit: lastExit });

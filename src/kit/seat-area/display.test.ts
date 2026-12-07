@@ -8,7 +8,7 @@ const base = 'version: 1\nnaming:\n  hand: { prefix: HAND, digits: 2 }\n  judge:
 describe('seat display names (shipped seat-roles.yaml)', () => {
   const policy = loadSeatRoles();
   test('a local hand · a remote hand · a remote non-hand seat · a local non-hand seat', () => {
-    expect(seatDisplayName('HAND-07', undefined, policy)).toBe('🖐️ HAND-07');
+    expect(seatDisplayName('HAND-07', undefined, policy)).toBe('HAND-07');
     expect(seatDisplayName('hand-21', 'hosta', policy)).toBe('🛰️ HAND-21 · hosta');
     expect(seatDisplayName('HAND-25', 'HOSTB', policy)).toBe('🛰️ HAND-25 · hostb');
     expect(seatDisplayName('TC-H-REMOTE-1', 'hostb', policy)).toBe('TC-H-REMOTE-1 · hostb');

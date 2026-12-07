@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PERSONAL-APP-SPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "Multi-slot personal app spaces per member enforced by apps.max and routed to HTTP 200 per <app>--<user>.elanous.app URL."
+    }
+  }
+}

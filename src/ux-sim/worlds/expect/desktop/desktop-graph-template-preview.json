@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-GRAPH-TEMPLATE-PREVIEW": {
+      "expect": "green",
+      "reason": "Synthetic single-machine memory sample and local graph YAML preview, clone, and save through the graph API.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

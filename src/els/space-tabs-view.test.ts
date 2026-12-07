@@ -196,6 +196,10 @@ test('ELS-REMOTE-MARKER: a space of stale (host down) panes reads «✕» in the
   const live = { pane: 'msb1:wa/tb/p1', wsId: 'msb1:wa', workspace: '⇄msb1 wa', title: 'gate', state: 'working', remote: 'msb1' };
   const stale = [{ ...live, stale: true }, { ...live, pane: 'msb1:wa/tb/p2', title: 'review', state: 'blocked', stale: true }];
   expect(trim(buildSpaceList(stale, 'msb1:wa/tb/p1', 28, 2))).toEqual([' ✕ ⇄MSB1 WA', ' new · menu']);
+  for (const capsuleGhost of ['hidden', 'stalled'] as const) {
+    const capsule = { ...stale[0]!, capsuleWorkerId: 'remote-worker', capsuleGhost };
+    expect(trim(buildSpaceList([capsule], capsule.pane, 28, 2))).toEqual([' ✕ ⇄MSB1 WA', ' new · menu']);
+  }
   expect(buildTabRow(stale, 'msb1:wa/tb/p1', 60).line?.trimEnd()).toBe(`${A}  ⇄msb1 GATE ✕  ${O}  ${I}  ⇄msb1 REVIEW ✕  ${O}  +`);
   expect(trim(buildSpaceList([live], 'msb1:wa/tb/p1', 28, 1))).toEqual([' ⇄MSB1 WA']);  // 출처: OP #134203 — 살아있는 스페이스 줄에는 상태 마크가 없다; 사망(✕)만 예외
 });

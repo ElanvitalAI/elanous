@@ -19,9 +19,10 @@
 //          lease-held · no-worker · backend-failed) · 판단 근거 = worker-fleet.yaml profile.assign_order ⊕ assign.* (rules,
 //          no LLM) · 수복과 인계 = a stale lease (holder gone · idle past holder_idle_min) is closed by the door before it offers
 //          cells · a backend that fails releases the lease it took (the cell is offered again, never stranded) · a census
-//          read error never releases a «gone» holder.
+//          read error never releases a holder based on census absence.
 
 import { existsSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { parse as parseYaml } from 'yaml';
 import {
   acquireLease, activeLease, foldLeases, releaseLease,
@@ -144,23 +145,55 @@ export interface CensusView {
   readonly sourceErrors: readonly string[];
 }
 
+export interface FleetBatchLiveness {
+  /** Local short hostname, matching the fleet-batch claim seat. */
+  readonly host: string;
+  /** True only when the local OS confirms that this PID no longer exists. */
+  readonly isGone: (pid: number) => boolean;
+}
+
+export function localFleetBatchLiveness(): FleetBatchLiveness {
+  return {
+    host: hostname().split('.')[0]!,
+    isGone(pid) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    },
+  };
+}
+
 export interface StaleLease { readonly lease: CellWriterLease; readonly why: 'holder-gone' | 'holder-idle' }
 
 /**
  * Live leases whose holder no longer works the cell:
- *  · holder-gone — the census knows the holder as ended (no pane · done · failed), or a door-written row (it names a worker)
+ *  · fleet-batch — the local OS confirms the claim-seat PID is gone. This also covers legacy
+ *    rows without assignment metadata, and works independently of census availability.
+ *  · holder-gone (other seats) — the census knows the holder as ended (no pane · done · failed), or a door-written row (it names a worker)
  *    whose worker the census does not list at all · only when every census source answered and release_gone_holder is on.
  *    A row without `assignment` whose seat the census does not know (a coordinator's own claim) is never «gone» · a lease
  *    younger than gone_grace_min is never «gone» (a just-opened worker the census does not list yet).
  *  · holder-idle — the holder is a live worker, idle, on no cell, and the lease saw no start/receipt for holder_idle_min.
  */
-export function staleLeases(rows: readonly CellWriterLease[], census: CensusView | null, nowMs: number, policy: Pick<AssignPolicy, 'holderIdleMin' | 'releaseGoneHolder' | 'goneGraceMin'>): StaleLease[] {
-  if (!census) return [];
-  const byId = new Map(census.profiles.map((p) => [up(p.id), p] as const));
-  const censusWhole = census.sourceErrors.length === 0;
+export function staleLeases(rows: readonly CellWriterLease[], census: CensusView | null, nowMs: number, policy: Pick<AssignPolicy, 'holderIdleMin' | 'releaseGoneHolder' | 'goneGraceMin'>, batch?: FleetBatchLiveness): StaleLease[] {
+  const byId = new Map(census?.profiles.map((p) => [up(p.id), p] as const));
+  const censusWhole = census?.sourceErrors.length === 0;
   const out: StaleLease[] = [];
   for (const lease of foldLeases(rows).values()) {
     if (lease.endedAt) continue;
+    const batchSeat = /^FLEET-BATCH@([^#]+)#([0-9]+)$/.exec(up(lease.seat));
+    if (batchSeat) {
+      const pid = Number(batchSeat[2]);
+      // Node's process.kill takes a signed 32-bit PID. Only a positive, representable PID identifies one process.
+      if (policy.releaseGoneHolder && batch && batchSeat[1] === up(batch.host)
+        && pid > 0 && pid <= 0x7fff_ffff && batch.isGone(pid)) {
+        out.push({ lease, why: 'holder-gone' });
+      }
+      continue;
+    }
     const p = byId.get(up(lease.assignment?.worker ?? lease.seat)) ?? byId.get(up(lease.seat));
     const basis = Date.parse(lease.lastReceiptAt ?? lease.startedAt);
     const goneOk = policy.releaseGoneHolder && censusWhole && Number.isFinite(basis) && nowMs - basis > policy.goneGraceMin * MIN;
@@ -178,8 +211,8 @@ export function staleLeases(rows: readonly CellWriterLease[], census: CensusView
 }
 
 /** Close the stale leases (the same release verb the seat uses) — returns the closed rows. */
-export function releaseStale(store: LeaseStore, census: CensusView | null, nowMs: number, policy: AssignPolicy): StaleLease[] {
-  const stale = staleLeases(store.read(), census, nowMs, policy);
+export function releaseStale(store: LeaseStore, census: CensusView | null, nowMs: number, policy: AssignPolicy, batch = localFleetBatchLiveness()): StaleLease[] {
+  const stale = staleLeases(store.read(), census, nowMs, policy, batch);
   const closed: StaleLease[] = [];
   for (const s of stale) {
     const row = releaseLease(store, { version: s.lease.version, cell: s.lease.cell, seat: s.lease.seat, nowMs });

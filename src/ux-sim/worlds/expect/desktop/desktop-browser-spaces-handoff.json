@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "Desktop browser pane separates spaces and hands login and 2FA back on the same tab.",
       "greenSince": "2026-12-04"
+    },
+    "desktop/ELANOUS-BROWSER-MULTI-SPACES": {
+      "expect": "green",
+      "reason": "Concurrent agent views remain independent through handoff and takeover, refresh their thumbnails, and respect the policy limit.",
+      "greenSince": "2026-12-07"
     }
   }
 }

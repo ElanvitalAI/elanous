@@ -45,7 +45,7 @@ capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
 # Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
 axes:
   role:
-    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els]
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser]
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
@@ -74,6 +74,18 @@ purpose_tags:
 
 # Topics: one consumer per row · its selector · what the tag does there. A retire/rm makes the host leave every topic at once.
 topics:
+  browser-fleet:
+    select: 'role:browser'
+    consumer: src/nexus/worker-registry/browser-fleet.ts
+    effect: offers this host to browser fleet visits.
+  gate-desk:
+    select: 'state:active health:ready|health:degraded'
+    consumer: src/kit/gate-desk/live.ts (host_registry kinds)
+    effect: narrows lane room to eligible world registry hosts.
+  rail-global-pin:
+    select: 'os:linux role:hq'
+    consumer: eln rail run (src/cli/rail-ledger-cli.ts)
+    effect: allows a partial rail targeting an eligible Linux headquarters to advance the global desired SHA.
   codex-mirror:
     select: 'role:codex-mirror'
     consumer: graphs/triggers/codex-mirror.yaml (graphs/loop-agents/guardian/nodes/codex-mirror.ts)
@@ -116,6 +128,9 @@ reconcile:
   ignore_names: [elanous-dream, elanous-members, relay-edge-seoul-1]
   # A cloud instance named <prefix><host> is that registry host (AWS Name tags read «elanous-<host>») · a `cloud-name:` tag wins.
   name_prefixes: ['elanous-']
+  # A registry row with no `cloud:` tag whose host name starts with one of these is that provider's VM (spot rows are
+  # registered by name only) — reconcile judges it «missing» against that provider's census (GUARDIAN-CLOUD-STATE-RECONCILE).
+  provider_host_prefixes: { 'spot-aws-': aws, 'spot-gcp-': gcp }
   # Registry rows matched by `cloud:<provider>` only; a row without a cloud tag is never called «missing in the cloud».
   # Self-heal (the reconcile graph applies these as GUARDIAN · everything else stays a proposal):
   #   cloud-unregistered → add the row with health onboarding and only its cloud tag (no role tag = no consumer picks it)

@@ -41,7 +41,8 @@ export interface HandSpawnPolicy {
     /** The hand's own CODEX_HOME (in its seat folder) and the account-home entries linked into it. */
     readonly seatHome: string; readonly seatHomeLinks: readonly string[] };
   readonly claude: { readonly stripEnv: readonly string[]; readonly authMethods: readonly string[]; readonly apiProviders: readonly string[]; readonly subscriptions: readonly string[]; readonly homeDefault: string; readonly homeNamed: string };
-  readonly agy: { readonly bin: string; readonly model: string; readonly args: readonly string[]; readonly guiSession: boolean; readonly trustFile: string };
+  /** binFrom = where the binary is picked: `body-login` = the one agy resolver's candidates (AGY-BIN-GATEKEEPER) — never a path here. */
+  readonly agy: { readonly binFrom: 'body-login'; readonly model: string; readonly args: readonly string[]; readonly guiSession: boolean; readonly trustFile: string };
   readonly eln: { readonly stripEnv: readonly string[] };
   /** HAND-ENV-VIA-ELN-SECRET: vault items supplied to the host from HQ before launch (eln secret supply · values never printed). */
   readonly secrets: { readonly ttl: string; readonly items: Readonly<Record<SpawnRuntime, readonly string[]>> };
@@ -53,6 +54,13 @@ export interface HandSpawnPolicy {
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** runtimes.agy: no binary path in this file — the host probe walks the one agy resolver's candidates (AGY-TAB-BIN-RESOLVER). */
+function agyBinFrom(ag: Record<string, unknown>): 'body-login' {
+  if ('bin' in ag) throw new Error('hand-spawn policy: runtimes.agy.bin is retired — say bin_from: body-login (the resolver picks the vendor build first, skips Gatekeeper-held copies)');
+  if (ag.bin_from !== 'body-login') throw new Error('hand-spawn policy: runtimes.agy.bin_from must be body-login');
+  return 'body-login';
+}
 
 /** Parse graphs/policies/hand-spawn.yaml. A missing or invalid value throws with its key — no invented numbers. */
 export function parseHandSpawnPolicy(doc: unknown): HandSpawnPolicy {
@@ -107,7 +115,7 @@ export function parseHandSpawnPolicy(doc: unknown): HandSpawnPolicy {
       homeDefault: str(homes, 'default', 'runtimes.codex.homes'), homeNamed: str(homes, 'named', 'runtimes.codex.homes'), args: strs(cx, 'args', 'runtimes.codex'), seatHome, seatHomeLinks },
     claude: { stripEnv: strs(cl, 'strip_env', 'runtimes.claude', true), authMethods: strs(cl, 'auth_methods', 'runtimes.claude'), apiProviders: strs(cl, 'api_providers', 'runtimes.claude'),
       subscriptions: strs(cl, 'subscriptions', 'runtimes.claude'), homeDefault: str(clHomes, 'default', 'runtimes.claude.homes'), homeNamed: str(clHomes, 'named', 'runtimes.claude.homes') },
-    agy: { bin: str(ag, 'bin', 'runtimes.agy'), model: str(ag, 'model', 'runtimes.agy'), args: strs(ag, 'args', 'runtimes.agy'), guiSession: ag.gui_session === true, trustFile: str(ag, 'trust_file', 'runtimes.agy') },
+    agy: { binFrom: agyBinFrom(ag), model: str(ag, 'model', 'runtimes.agy'), args: strs(ag, 'args', 'runtimes.agy'), guiSession: ag.gui_session === true, trustFile: str(ag, 'trust_file', 'runtimes.agy') },
     eln: { stripEnv: strs(el, 'strip_env', 'runtimes.eln', true) },
     secrets: (() => {
       const sc = isObj(doc.secrets) ? doc.secrets : { ttl: '12h', items: {} };
@@ -252,7 +260,9 @@ export interface ProbeFacts {
     /** Per candidate account: its home has a ChatGPT login (tokens) · its auth.json carries an API key. */
     readonly accounts: Readonly<Record<string, { readonly home: boolean; readonly tokens: boolean; readonly apiKey: boolean }>>;
   };
-  readonly agy?: { readonly bin: boolean; readonly guiSession: boolean };
+  /** bin = a candidate answered · path = the one picked (body-login bin_candidates order) · held = candidates that did not answer
+   *  within the launch timeout (Gatekeeper first launch) — skipped, never launched. */
+  readonly agy?: { readonly bin: boolean; readonly path?: string | null; readonly held?: readonly string[]; readonly guiSession: boolean };
 }
 
 /** Parse the probe's marked JSON line. Anything malformed = null (never trusted as «ok»). */
@@ -317,24 +327,9 @@ export interface PreflightVerdict {
   readonly cap?: HostCapVerdict;
 }
 
-export function stripEnvOf(runtime: SpawnRuntime, policy: HandSpawnPolicy): readonly string[] {
-  return runtime === 'codex' ? policy.codex.stripEnv : runtime === 'claude' ? policy.claude.stripEnv : runtime === 'eln' ? policy.eln.stripEnv : [];
-}
-
 /** Every key-variable name the probe looks for (the union of the strip lists — a name in any list is a key somewhere). */
 export function keyEnvNames(policy: HandSpawnPolicy): string[] {
   return [...new Set([...policy.codex.stripEnv, ...policy.claude.stripEnv, ...policy.eln.stripEnv])].sort();
-}
-
-/** The key names that would still reach a hand of this runtime after its strip list (agy: only the names it bills by). */
-export function residualKeyEnv(runtime: SpawnRuntime, facts: ProbeFacts, policy: HandSpawnPolicy): string[] {
-  const strip = new Set(stripEnvOf(runtime, policy));
-  const own = runtime === 'codex' ? policy.codex.stripEnv : runtime === 'claude' ? policy.claude.stripEnv : [];
-  // A runtime is billed by its own key names; a name of another runtime does not change who pays (codex ignores ANTHROPIC_*).
-  const relevant = new Set(runtime === 'eln' ? keyEnvNames(policy) : own);
-  const out = facts.shellKeyEnv.filter((k) => relevant.has(k) && !strip.has(k));
-  if (runtime === 'claude' && facts.claude) out.push(...facts.claude.settingsKeyEnv.map((k) => `${k} (claude settings.json env)`));
-  return [...new Set(out)];
 }
 
 /** Pure: may this hand start on this host? Every refusal is one line with its fix; nothing is opened when ok is false. */
@@ -350,16 +345,13 @@ export function preflight(input: PreflightInput, policy: HandSpawnPolicy): Prefl
   const cap = hostCap(input.host, facts, input.hands, plan.runtime, policy);
   if (!cap.ok) refusals.push(`host cap: ${cap.line}`);
   else notes.push(`host cap ok · ${cap.line}`);
-  const strip = stripEnvOf(plan.runtime, policy);
-  const stripped = facts.shellKeyEnv.filter((k) => strip.includes(k));
-  if (stripped.length) notes.push(`login env has ${stripped.join(' · ')} — removed at launch (env -u)`);
-  const residual = residualKeyEnv(plan.runtime, facts, policy);
-  if (residual.length) refusals.push(`key env would reach the hand: ${residual.join(' · ')} — it would bill the API, not the subscription (add to runtimes.${plan.runtime}.strip_env or remove it on the host)`);
+  if (facts.shellKeyEnv.length) notes.push(`login env has ${facts.shellKeyEnv.join(' · ')} — removed at launch (env -i)`);
   let account: string | undefined;
   if (plan.runtime === 'claude') {
     const c = facts.claude;
     if (!c?.bin) refusals.push(`host ${input.host}: no claude CLI on PATH`);
     else {
+      for (const key of c.settingsKeyEnv) refusals.push(`${key} (claude settings.json env) — remove the configured API key to use the subscription`);
       if (c.apiKeyHelper) refusals.push('claude settings.json apiKeyHelper is set — it bills an API key, not the subscription · remove it');
       if (c.loggedIn === false) refusals.push(`claude is not logged in on ${input.host} — /login in that host's GUI session`);
       if (c.authMethod !== null && !policy.claude.authMethods.includes(c.authMethod)) refusals.push(`claude auth method ${c.authMethod} — a subscription login (${policy.claude.authMethods.join(' · ')}) only`);
@@ -391,7 +383,11 @@ export function preflight(input: PreflightInput, policy: HandSpawnPolicy): Prefl
     else account = a;
   }
   if (plan.runtime === 'agy') {
-    if (!facts.agy?.bin) refusals.push(`host ${input.host}: no agy at ${policy.agy.bin}`);
+    const held = facts.agy?.held ?? [];
+    if (!facts.agy?.bin || !facts.agy.path) refusals.push(held.length
+      ? `host ${input.host}: every agy copy there is Gatekeeper-held (${held.join(' · ')} did not answer --version) — approve it on ${input.host} or install the vendor build (~/.local/bin/agy · body-login.yaml vendor_install)`
+      : `host ${input.host}: no agy among the body-login candidates — install the vendor build (~/.local/bin/agy · body-login.yaml vendor_install)`);
+    else if (held.length) notes.push(`agy ${facts.agy.path} (skipped Gatekeeper-held ${held.join(' · ')})`);
     if (policy.agy.guiSession && !facts.agy?.guiSession) refusals.push(`host ${input.host}: no logged-in GUI session — agy drives a GUI app (log in on the host's screen first)`);
   }
   return { ok: refusals.length === 0, refusals, notes, ...(account ? { account } : {}), cap };
@@ -416,6 +412,11 @@ export interface LaunchInput {
   readonly account?: string;
   /** claude: hands.yaml claude_code.launch. */
   readonly claude?: HandsModels['claude'];
+  /** agy: the binary the host probe picked (facts.agy.path) — required for an agy launch. */
+  readonly agyBin?: string;
+  /** HEAVY-OFFLOAD: the host is the HQ — this shim dir goes first after .hq-bin and ELANOUS_HOST_ROLE=hq is set, so the hand's
+   *  heavy commands (bun test · tsc …) run on a remote host (graphs/policies/heavy-offload.yaml · bin/offload-shim). */
+  readonly offloadShimDir?: string;
 }
 
 /** codex: the account home on the host (mirror/<default|named>). */
@@ -443,7 +444,10 @@ export function agentArgv(input: LaunchInput, policy: HandSpawnPolicy): { env: s
     const cfg = claudeConfigDir(input.home, input.account, policy);
     return { env: cfg ? [`CLAUDE_CONFIG_DIR=${cfg}`] : [], argv: [c.command, ...c.args, ...(plan.modelId ? ['--model', plan.modelId] : []), prompt] };
   }
-  if (plan.runtime === 'agy') return { env: [], argv: [policy.agy.bin, ...policy.agy.args, '--model', plan.modelId, '-i', prompt] };
+  if (plan.runtime === 'agy') {
+    if (!input.agyBin) throw new Error('hand-spawn: an agy launch needs the binary the host probe picked (facts.agy.path)');
+    return { env: [], argv: [input.agyBin, ...policy.agy.args, '--model', plan.modelId, '-i', prompt] };
+  }
   // eln on the codex subscription: an explicit account pins it (ELANOUS_CODEX_ACCOUNT ⊕ its mirrored home) · none = eln's own pick (mix.yaml pace).
   const pin = plan.provider === CODEX_PROVIDER && input.account ? [`ELANOUS_CODEX_ACCOUNT=${input.account}`, `ELANOUS_CODEX_ACCOUNT_HOME=${codexHome(input.home, input.account, policy)}`] : [];
   return { env: pin, argv: ['eln', '--provider', plan.provider ?? '', '--model', plan.modelId] };
@@ -455,22 +459,24 @@ export function agentArgv(input: LaunchInput, policy: HandSpawnPolicy): { env: s
 export function launchScript(input: LaunchInput, policy: HandSpawnPolicy): string {
   const { dir, seat, plan } = input;
   if (/[\s'"$`\\]/.test(dir)) throw new Error(`hand spawn: unsafe seat path ${dir}`);
-  const strip = stripEnvOf(plan.runtime, policy);
-  const unset = strip.map((k) => `-u ${k}`).join(' ');
+  if (input.offloadShimDir && /[\s'"$`\\:]/.test(input.offloadShimDir)) throw new Error(`hand spawn: unsafe offload shim path ${input.offloadShimDir}`);
   const { env, argv } = agentArgv(input, policy);
   const gate = gateFile(dir);
+  const q = (a: string) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(a) ? a : shq(a));
+  const path = [`${dir}/.hq-bin`, ...(input.offloadShimDir ? [input.offloadShimDir] : []), `${input.home}/.local/share/elanous/bin`, `${input.home}/.local/bin`,
+    ...(input.platform === 'darwin' ? ['/opt/homebrew/bin'] : []), `${input.home}/.bun/bin`, '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+  const fixedEnv = [`HOME=${input.home}`, `PATH=${path.join(':')}`, `ELANOUS_TRACK=${seat}`, `ELANOUS_HQ_ELN=${dir}/.hq-bin/eln`, ...(input.offloadShimDir ? ['ELANOUS_HOST_ROLE=hq'] : [])];
   const lines = [
     input.platform === 'linux' ? '#!/bin/bash -l' : '#!/bin/zsh -l',
     `# HAND-SPAWN-CLI — written by \`eln hand spawn\` (src/kit/hand-spawn) · ${seat}@${input.host} · ${plan.word}${input.account ? ` · ${input.account}` : ''}`,
-    `export PATH=${dir}/.hq-bin:$HOME/.local/share/elanous/bin:$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH ELANOUS_TRACK=${seat} ELANOUS_HQ_ELN=${dir}/.hq-bin/eln`,
+    `clean_env=(/usr/bin/env -i ${fixedEnv.map(q).join(' ')} "TERM=\${TERM:-dumb}")`,
     `cd ${dir} || exit 1`,
     `GATE=${gate}`,
   ];
   if (plan.runtime === 'claude') {
-    const cfg = claudeConfigDir(input.home, input.account, policy);
     const subs = policy.claude.subscriptions.map((s) => s.replace(/[^a-z0-9_-]/gi, '')).join('|');
     lines.push(
-      `s=$(env ${unset}${cfg ? ` CLAUDE_CONFIG_DIR=${cfg}` : ''} ${input.claude?.command ?? 'claude'} auth status --json 2>/dev/null | tr -d '\\n')`,
+      `s=$("\${clean_env[@]}" ${[...env, input.claude?.command ?? 'claude'].map(q).join(' ')} auth status --json 2>/dev/null | /usr/bin/tr -d '\\n')`,
       `if ! printf '%s' "$s" | grep -Eq '"subscriptionType" *: *"(${subs})"'; then`,
       `  printf 'refused claude login on this host is not a subscription (subscriptionType %s) — usage credits would bill · /login here in the GUI session\\n' "$(printf '%s' "$s" | sed -n 's/.*"subscriptionType" *: *\\([^,}]*\\).*/\\1/p')" > "$GATE"`,
       '  exit 78',
@@ -478,8 +484,7 @@ export function launchScript(input: LaunchInput, policy: HandSpawnPolicy): strin
     );
   }
   lines.push(`printf 'ok %s\\n' "$(date +%s)" > "$GATE"`);
-  const q = (a: string) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(a) ? a : shq(a));
-  lines.push(`exec env${unset ? ` ${unset}` : ''}${env.map((e) => ` ${q(e)}`).join('')} ${argv.map(q).join(' ')}`);
+  lines.push(`exec "\${clean_env[@]}" ${[...env, ...argv].map(q).join(' ')}`);
   return `${lines.join('\n')}\n`;
 }
 

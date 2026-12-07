@@ -10,8 +10,7 @@
  *   bun scripts/review-runner-guard.ts clear <pr> --head <sha>   (remove a terminal record; records also expire)
  *   bun scripts/review-runner-guard.ts reclaim
  *
- * Common: --ledger-root <dir> (default HQ OP/review-acp-slots) · --cap-file <file> (default
- * K-EAST heavy-slot-review-cap.txt, read only). Output is one JSON line. Exit codes:
+ * Common: --ledger-root <dir> (default HQ OP/review-acp-slots). Output is one JSON line. Exit codes:
  * 0 ok · 3 needs-clean-branch/terminal · 4 cap-full · 5 already-reviewing · 6 ledger busy/unavailable ·
  * 7 identity changed during review · 2 usage.
  * It never starts a reviewer: the caller admits Terra/Claude only after `preflight` 0 and `begin` 0.
@@ -23,7 +22,6 @@ import {
   compareFrozenIdentity, postFreezeMarker, preflightMergeHistory, readPrIdentity, releaseFreezeMarker,
   ReviewSlotLedger, type FrozenIdentity, type GhRunner, type GitRunner, type LedgerDeps,
 } from '../src/agent-substrate/review-runner-guard.js';
-import { liveReviewSlots } from '../src/kit/stage-slots/live.js';
 
 export interface GuardCliDeps {
   gh: GhRunner;
@@ -34,7 +32,6 @@ export interface GuardCliDeps {
   pidAlive(pid: number): boolean;
   print(line: string): void;
   home: string;
-  /** STAGE-SLOTS-AUTO ③: the guardian's review cap (fresh snapshot) · used only when no --cap-file / ELANOUS_REVIEW_CAP_FILE is given. */
   capOverride?(): number | null;
   token?(): string;
 }
@@ -46,7 +43,7 @@ function flag(argv: string[], name: string): string | undefined {
 
 export function runReviewRunnerGuardCli(argv: string[], deps: GuardCliDeps): number {
   const [command, ...rest] = argv;
-  const valueFlags = new Set(['--head', '--base-ref', '--repo', '--seat', '--engine', '--token', '--outcome', '--ledger-root', '--cap-file']);
+  const valueFlags = new Set(['--head', '--base-ref', '--repo', '--seat', '--engine', '--token', '--outcome', '--ledger-root']);
   const positional: string[] = [];
   for (let index = 0; index < rest.length; index += 1) {
     if (valueFlags.has(rest[index]!)) { index += 1; continue; }
@@ -55,8 +52,7 @@ export function runReviewRunnerGuardCli(argv: string[], deps: GuardCliDeps): num
   const pr = positional[0]?.replace(/^#/, '');
   const ledgerDeps: LedgerDeps = {
     root: flag(rest, '--ledger-root') ?? process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(deps.home, 'elanous-hq/seat-state/OP/review-acp-slots'),
-    capFile: flag(rest, '--cap-file') ?? process.env.ELANOUS_REVIEW_CAP_FILE ?? join(deps.home, 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt'),
-    ...(deps.capOverride && !flag(rest, '--cap-file') && !process.env.ELANOUS_REVIEW_CAP_FILE ? { capOverride: deps.capOverride } : {}),
+    capOverride: deps.capOverride,
     now: deps.now, host: deps.host, pid: deps.pid, pidAlive: deps.pidAlive,
     ...(deps.token ? { token: deps.token } : {}),
   };
@@ -152,6 +148,5 @@ if (import.meta.main) {
     gh: run('gh'), git: run('git'), now: () => Date.now(), host: hostname(), pid: process.pid,
     pidAlive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     print: (line) => process.stdout.write(`${line}\n`), home: homedir(),
-    capOverride: () => liveReviewSlots()?.cap ?? null,
   });
 }

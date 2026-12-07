@@ -1,27 +1,24 @@
-import type { GraphEdgeAdditionApi, GraphSubgraphAppendProposal, GraphSubscriptionDispatch } from './graph-subscriptions.js';
+import type { GraphEdgeAdditionApi, GraphSubscriptionDispatch } from './graph-subscriptions.js';
 import type { GraphEvent, GraphEventBus } from './graph-events.js';
 import type { GraphNodeSpec } from '../self-implement/graph-yaml.js';
 import type { GraphV2ExtensionLedger } from '../graph-v2/lower.js';
 import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import type { ResearchEdgeDecisionRegistry } from '../research/edge-decision.js';
 import type { WorkflowDeps } from '../workflow-runtime/types.js';
-import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect, GraphGrowth, GrowthCommand } from './graph-grow.js';
+import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect } from './graph-grow.js';
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
 import type { InProcessHandlerRegistry } from './in-process-registry.js';
 import type { GraphCapabilityProviders } from './capabilities.js';
 import type { LoopRelationsRegistryContext } from './loop-relations.js';
-import type { ReleaseStageState } from '../release-loop/stage-mail.js';
-import type { AcceptedRegression, GateExecutorOverride, GatePodPoolOverride, GateShardRerouteOverride } from '../../scripts/release-loop/resume-types.js';
-import type { AdaptiveGateHealAppendNodeRequest, AdaptiveGateHealRerunGateRequest } from '../../scripts/release-loop/adaptive-gate-heal-adapter.js';
-import type { AppBuildArgAppendNodeRequest, AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
-import type { ReleaseOpEvent } from '../release-loop/op-channel.js';
-import type { MsgStore } from '../msg/msg-store.js';
+import type { AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
 import type { GraphMemoryIdentity } from './graph-memory.js';
 import type { GraphMemoryBinding } from './graph-memory-port.js';
 import type { ResumeBlockedSummary, ResumePrecheckOptions, ResumePrecheckRecord } from './resume-precheck.js';
 import type { GraphToolNodeDeps } from './tool-node.js';
 import type { KgsPackBindingDeps, KgsPackBindingReceipt } from './kgs-pack-binding.js';
 import type { AppliedNodeCorrectionRecord } from './node-corrections.js';
+import type { GraphRunAdaptiveState } from './runner-adaptive-types.js';
+import type { GraphRunReleaseDeps, GraphRunReleaseOptions, GraphRunReleaseState } from './runner-release-types.js';
 
 export type GraphGrowthScope = 'harness' | 'task-agent';
 /** Authenticated host policy; this is never read from graph input or model output. */
@@ -36,7 +33,7 @@ type BashRun = WorkflowDeps['runBash'];
 /** Parent graph budgets inherited by child unit runs. Internal runGraph handoff only. */
 export interface GraphLoopBudgetScope { readonly graphId: string; readonly runId: string; readonly llmCalls: number }
 
-export interface GraphRunState {
+export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseState {
   graphId: string;
   runId: string;
   /** Frozen effective capability ceiling; resume may only lower it. */
@@ -111,36 +108,6 @@ export interface GraphRunState {
   entryNodeId?: string;
   /** Monotonic graph event sequence; carried across resume for subscriber dedupe. */
   graphEventSequence?: number;
-  /** Auditable dispositions for event-driven scheduler actions. */
-  subscriptionActions?: Array<{ eventId: string; subscriberId: string; nodeId: string;
-    action: GraphSubscriptionDispatch['action']; outcome: 'queued' | 'handled' | 'rejected'; reason?: string; at: string }>;
-  /** Durable undispatched actions and wake continuation, restored after interruption/resume. */
-  pendingSubscriptionActions?: Array<{ subscriberId: string; nodeId: string; action: GraphSubscriptionDispatch['action']; event: GraphEvent;
-    returnTo?: string; failureTo?: string; errorTo?: string; recoveryTo?: string; appendNodeIds?: string[] }>;
-  wakeContinuation?: { nodeId: string; returnTo?: string; failureTo?: string; errorTo?: string; recoveryTo?: string; appendNodeIds?: string[] };
-  /** Validated append-only subgraphs installed by a subscriber and restored on resume. */
-  subscriptionGraphAppends?: Array<{ proposal: GraphSubgraphAppendProposal; eventId: string; subscriberId: string }>;
-  /** Subscriber-proposed event vocabulary and direct edges, durable across run resume. */
-  adaptiveGraphVocabulary?: string[];
-  adaptiveGraphEdges?: Array<{ from: string; to: string; triggerEvent: string; rationale: string; eventId: string; subscriberId: string }>;
-  /** ARG-EFFECT-SKIP-REWIRE (cap L2 · run-scoped): skipped nodes with rationale and impact scope. */
-  adaptiveSkippedNodes?: Array<{ nodeId: string; bypassTo: string; rationale: string; impactScope: string[]; eventId: string; subscriberId: string }>;
-  /** ARG-EFFECT-SKIP-REWIRE (cap L2 · run-scoped): rewired edge target replacements. */
-  adaptiveRewiredEdges?: Array<{ from: string; on: string; previousTo: string; to: string; rationale: string; eventId: string; subscriberId: string }>;
-  /** Durable MRTR handoff emitted by a high-risk ARG open proposal. */
-  argInputRequests?: Array<{ eventId: string; resultType: 'input_required';
-    requestState: Readonly<Record<string, string | number>>;
-    inputRequests: readonly { readonly kind: 'approval'; readonly prompt: string }[] }>;
-  /** Release ARG append receipts keyed by the originating bus event identity. */
-  adaptiveGateNodeAppends?: Array<{ eventId: string; request: AdaptiveGateHealAppendNodeRequest; graphRevision: number }>;
-  /** App-build ARG append receipts keyed by the originating bus event identity. */
-  adaptiveAppBuildNodeAppends?: Array<{ eventId: string; request: AppBuildArgAppendNodeRequest; graphRevision: number }>;
-  /** Same-run host-to-Pod reruns are idempotent per gate failure event. */
-  adaptiveGateReruns?: Array<{ eventId: string; request: AdaptiveGateHealRerunGateRequest }>;
-  /** Monotonic revision for run-local graph appends; starts at 1 for the loaded graph. */
-  graphRevision?: number;
-  /** Failed event envelopes remain byte-for-byte retryable so successful subscribers dedupe. */
-  pendingGraphEvents?: GraphEvent[];
   unitCalls?: Array<{ node: string; unit: string; version: number; hash: string; shapeHash?: string; childRunId: string; exit: string; steps: number; entry?: string; visit?: number; enteredAtMs?: number; exitedAtMs?: number; durationMs?: number }>;
   /** Persisted fan-out child identities and terminal results; successful branches are immutable on resume. */
   fanOuts?: Record<string, { from: string; join: string; branches: Record<string, {
@@ -152,13 +119,6 @@ export interface GraphRunState {
   /** Highest visit number handed to each unit in this run; not rewound by a restart, so
    *  a resumed run never reuses a (runId, unit, visit) span. */
   unitVisitSeq?: Record<string, number>;
-  growth?: GraphGrowth[];
-  growthRejections?: Array<{ from: string; outcome: string; reason: string }>;
-  growthAttempts?: number;
-  /** `rejected` can represent a cap refusal before proposer invocation; `proposal` means the proposer was actually called.
-   * Legacy parked states without this field resume append-only, so their first recorded event may be applied/rejected. */
-  growthEvents?: Array<{ phase: 'proposal' | 'parked' | 'applied' | 'rejected' | 'undo-available'; from: string; outcome: string; at: string; nodeId?: string; kind?: string; reason?: string; undo?: GraphGrowth['undo'] }>;
-  growthPark?: { from: string; outcome: string; reason: string; decisionId: string; decisionRef: string; growth: GraphGrowth; command?: GrowthCommand; approval?: string };
   /** An in-flight declared repair/detour survives a process restart before its rejoin. */
   healPending?: { edgeRef: string; from: string; via: string; to: string; exhaustedTo: string };
   /** GRAPH-WHEN-EVAL — for each completed visit of a node with `when` edges: the chosen edge and every
@@ -185,8 +145,6 @@ export interface GraphRunState {
     outcome: 'refused' | 'applied'; escalation?: 'needs-human'; reason?: string;
     proposal?: { nodeId: string; kind: string };
     edition?: { beforeGraphHash?: string; afterGraphHash: string; addedNode: string; kind: string } }>;
-  /** GATE-HOST-EXECUTOR — every explicit input change a resume made (what was set and what it replaced), oldest first. */
-  inputOverrides?: Array<GateExecutorOverride | GatePodPoolOverride | GateShardRerouteOverride>;
   /** GRAPH-KGS-PACK-RUNNER-BINDING-FU — run-level receipt of every KGS pack binding evaluation (selected & excluded provenance). */
   packBindings?: KgsPackBindingReceipt[];
   /** GRAPH-NODE-CORRECTIONS — durable log of corrections drained from corrections.jsonl or supplied on resume. */
@@ -196,7 +154,7 @@ export interface GraphRunState {
   statePath: string;
 }
 
-export interface GraphRunOptions {
+export interface GraphRunOptions extends GraphRunReleaseOptions {
   /** Event envelope clock for deterministic simulation; defaults to the wall clock. */
   eventNow?: () => Date;
   input?: unknown;
@@ -227,6 +185,8 @@ export interface GraphRunOptions {
   runId?: string;
   /** Optional structured event sink for actual node lifecycle events and declared subscriptions. */
   eventBus?: GraphEventBus;
+  /** Fail the run if its durable lifecycle event append fails. Subscriber delivery remains best effort. */
+  requireEventLedger?: boolean;
   /** Root containing graph declarations with triggers.event: { from, on }. */
   graphEventTriggerRoot?: string;
   /** Internal dispatch runs disable routing to keep one event delivery from recursively fanning out. */
@@ -238,25 +198,10 @@ export interface GraphRunOptions {
   fromVisitId?: string;
   /** Embedded runs (a classify verdict inside self-implement) keep the per-node `[graph]` stderr lines off the caller's terminal; debug.log still records every node. */
   quiet?: boolean;
-  /** Release-only: accept the recorded failed node without executing it, and expose its regression to known-issues. */
-  releaseWaiver?: { nodeId: string; reason: string; requestedRegressions: AcceptedRegression[]; acceptedRegressions: AcceptedRegression[]; approvedBy?: string; introducedIds?: string[]; ownerWaived?: boolean; unmeasured?: string; carriedSweep?: { runId: string; version: string; cut: string; tip: string; commits: string[]; priorWaiverReason: string; priorWaiverAt?: string; source: string } };
-  releasePwaFanOutWaiver?: { reason: string };
-  /** Release-only: durable authorization ledger from which a waived graph transition must be consumed. */
-  waiverLedgerRoot?: string;
-  /** Release-only: add accepted issues independently of a waiver at a restart boundary. */
-  releaseAcceptedRegressions?: { requested: AcceptedRegression[]; acceptedRegressions: AcceptedRegression[] };
-  /** Release-only (GATE-HOST-EXECUTOR): run the restarted gate on this executor — recorded in `inputOverrides`, never a waiver. */
-  releaseGateExecutor?: { executor: string; host?: string };
-  /** Release-only (RESUME-GATE-POOL-OVERRIDE): replace the saved gate pool for this resumed gate. */
-  releaseGatePodPool?: string;
   /** CAPSULE-A1-GRAPH-AXIS-FU: optional session correlation id bound onto the graph-axis turn-life:capsule-policy row. */
   capsulePolicySessionId?: string;
   /** CAPSULE-A1-GRAPH-AXIS-FU: optional scenario-scoped turn config ({ syncCapMs }) matching runCoreTurn injection. */
   capsulePolicyTurnConfig?: Record<string, unknown>;
-  /** Release-only: remeasure a shard after the same-commit resume preflight. */
-  releaseGateShardReroute?: { shard: string; host?: string; os?: 'darwin' | 'linux' };
-  /** Release-only: explicit, reasoned restart after the graph's execution budget stopped the run. */
-  releaseBudgetExceededResume?: { reason: string };
   useCurrentGraph?: boolean;
   /** Internal unit invocation context, propagated only by runGraph. */
   unitContext?: { parentRunId: string; ancestors: readonly string[]; remainingSteps: number; entryNodeId?: string };
@@ -270,23 +215,13 @@ export interface GraphRunOptions {
    * its own universe and lands in the tree-derived test universe while the run ledger is prod.
    */
   pinChildUniverse?: boolean;
-  /** Release resume: command checkout and cut tip, checked before every Bash dispatch. */
-  releaseCommandSource?: { root: string; cutTip: string; git?: (args: string[]) => string };
-  /** Internal fan-out child: the parent release ledger's verified cut tip. */
-  branchCutTip?: string;
-  /** Internal fan-out child: the original release graph snapshot (its entry-only graph is synthetic). */
-  branchGraphSnapshot?: { graphSha: string; recipesSha: string };
-  /** Parent outputs visible to a fan-out child, before its branch-local outputs. */
-  branchParentOutputs?: Readonly<Record<string, unknown>>;
-  /** Internal fan-out proof: parent revalidated the signed T6 post-gate route. */
-  branchWaiverParentRunId?: string;
   /** Optional per-run Bloom edge policy hook. */
   researchEdgeDecisionRegistry?: ResearchEdgeDecisionRegistry;
   /** RUN-RESUME-PRECHECK — board/release edition pinned at run start for pre-resume drift verification. */
   boardEdition?: { version?: string; commit?: string };
   /** RUN-RESUME-PRECHECK — pre-resume external event ledger, board drift, and prerequisite policy options. */
   resumePrecheck?: ResumePrecheckOptions;
-  deps?: {
+  deps?: GraphRunReleaseDeps & {
     root?: string;
     /** Trusted caller's ARG feedback universe; release operations default to prod. */
     argFeedbackUniverse?: 'test' | 'prod';
@@ -295,12 +230,6 @@ export interface GraphRunOptions {
     resolveGraphSecret?: (name: string) => Promise<string | undefined>;
     callLLM?: (prompt: string) => Promise<string>;
     log?: (event: string, data: Record<string, unknown>) => void;
-    releaseStageMail?: (input: { runId: string; nodeId: string; state: ReleaseStageState }) => unknown;
-    releaseOpEventWriter?: (store: MsgStore, event: ReleaseOpEvent) => unknown;
-    releaseOpChannel?: boolean;
-    releaseOpMode?: 'shadow' | 'operational' | (() => 'shadow' | 'operational');
-    releaseOpDecisionObserver?: (event: { nodeId: string; decision: 'go' | 'no-go'; mode: 'shadow' | 'operational' }) => void;
-    releaseGraphEventAdapters?: boolean;
     /** Optional supervisor override for app-build ARG append proposals (tests / simulations). */
     appBuildArgPropose?: (event: GraphEvent, planned: AppBuildArgPlan) => AppBuildArgPlan | Promise<AppBuildArgPlan>;
     dispatchGraphSubscription?: (dispatch: GraphSubscriptionDispatch) => void | Promise<void>;

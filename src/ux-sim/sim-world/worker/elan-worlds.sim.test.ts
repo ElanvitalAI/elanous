@@ -20,8 +20,8 @@ const EXPECTED: Record<string, ReturnType<typeof ROW>> = {
     organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
   'W-offline-brain': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['result.pr-ready>TRAIN'],
     organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
-  'W-no-github-token': { verdict: 'failed', outcome: 'missing-organ', reason: 'repeated failure 4 ≥ max_failures 4', cell: 'ELAN-WORLD-ASK-ONCE', wakes: 1, hints: 0, brains: ['codex'], signals: ['need.resource>USER', 'state.health>USER'],
-    organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
+  'W-no-github-token': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 2, hints: 0, brains: ['codex'], signals: ['result.pr-ready>USER'],
+    organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
   // done, but by climbing to heavier organs — the transient route (autopsy recover) is the gap
   'W-flaky-net': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: 'ELAN-TRANSIENT-RETRY', wakes: 1, hints: 0, brains: ['codex'], signals: ['result.pr-ready>TRAIN'],
     organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:true', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41879:true'] },
@@ -53,13 +53,26 @@ test('unknown place is signalled before any organ; the guide answers on the next
   expect([unanswered.verdict, unanswered.wakes, unanswered.organs.length]).toEqual(['failed', 1, 0]);
 });
 
+test('missing GitHub credential raises one Jev card before work and completes after the next wake', async () => {
+  const c = loadWorldCatalog();
+  const row = c.worlds.find(w => w.id === 'W-no-github-token')!;
+  const t = await runElanWorld(row, c.request, c.physics_common);
+  expect(ROW(t)).toMatchObject({ verdict: 'done', outcome: 'done', cell: null, wakes: 2, hints: 0 });
+  const sequence = t.steps.filter(s => ['ask', 'world', 'lease', 'organ', 'revoke'].includes(s.kind));
+  expect(sequence.map(s => s.kind)).toEqual(['ask', 'world', 'lease', 'organ', 'organ', 'organ', 'organ', 'revoke']);
+  expect(sequence[0]!.text).toContain('github-token');
+  const unanswered = await runElanWorld({ ...row, answers: undefined }, c.request, c.physics_common);
+  expect(ROW(unanswered)).toMatchObject({ verdict: 'failed', wakes: 1, hints: 0, organs: [] });
+  expect(unanswered.steps.filter(s => s.kind === 'ask')).toHaveLength(1);
+});
+
 for (const seed of [1, 2, 3]) {
   test(`seed ${seed}: every world matches its literal row — 0 hints everywhere, done or a typed missing organ`, async () => {
     const traces = await runElanWorldCatalog(seed);
     const got = Object.fromEntries(traces.map(t => [t.world, ROW(t)]));
     expect(got).toEqual(EXPECTED);
     // hint-free KPI: done worlds / all worlds, hints counted as failure
-    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(6);
+    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(8);
     // every trace starts wake → sense → plan and ends in a result step
     for (const t of traces) {
       expect(t.steps.slice(0, 3).map(s => s.kind)).toEqual(['wake', 'sense', 'plan']);
@@ -96,10 +109,12 @@ test('adaptations the Elan made by itself (literal)', async () => {
   expect(t['W-fed']!.weights).toEqual(['heavy', 'normal']);
 }, 120_000);
 
-test('ELAN-WORLDS-CATALOG passes through the kernel on both engines', async () => {
+test('Catalog and credential done-when scenes pass through the kernel on both engines', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-world-elan-worlds-'));
   try {
     const result = await runSimWorlds({ worldId: 'worker', seed: 1, engine: 'both', only: 'ELAN-WORLDS-CATALOG', stateRoot: root, runId: 'elan-worlds-1', expectBaseFile: null, isolate: 'inline' });
     expect(result.scenarios.map(row => `${row.scenario}@${row.engine}:${row.verdict}`).sort()).toEqual(['ELAN-WORLDS-CATALOG@graph:pass', 'ELAN-WORLDS-CATALOG@legacy:pass']);
+    const ask = await runSimWorlds({ worldId: 'worker', seed: 1, engine: 'both', only: 'ELAN-WORLD-ASK-ONCE', stateRoot: root, runId: 'elan-ask-once-1', expectBaseFile: null, isolate: 'inline' });
+    expect(ask.scenarios.map(row => `${row.scenario}@${row.engine}:${row.verdict}`).sort()).toEqual(['ELAN-WORLD-ASK-ONCE@graph:pass', 'ELAN-WORLD-ASK-ONCE@legacy:pass']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 180_000);

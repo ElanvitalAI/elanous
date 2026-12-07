@@ -63,7 +63,8 @@ export interface PatrolState {
   readonly lastCardAt?: string;
   readonly lastCardTo?: string;
   /** Federation Board row source: the last tick's findings, mode and time. */
-  readonly lastTick?: { readonly at: string; readonly mode: string; readonly findings: readonly PatrolFinding[]; readonly forcedShadow?: string };
+  readonly lastTick?: { readonly at: string; readonly mode: string; readonly findings: readonly PatrolFinding[]; readonly forcedShadow?: string;
+    readonly vm?: readonly { readonly host: string; readonly action: string; readonly detail: string; readonly executed: boolean }[] };
 }
 
 export const EMPTY_PATROL_STATE: PatrolState = { active: {}, idleSince: {} };

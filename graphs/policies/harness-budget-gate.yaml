@@ -1,0 +1,3 @@
+# Default minimum percentage of budget headroom required by the harness.
+version: 1
+minHeadroomPercent: 15

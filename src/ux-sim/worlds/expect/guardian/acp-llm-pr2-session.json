@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ACP-LLM-PR2-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ACP-LLM-PR2-SESSION",
+      "reason": "Synthetic ACP peers exercise same-session reuse, resume, load, fork, transcript recovery, urgent input, and session goals through the production LLM provider."
+    }
+  }
+}

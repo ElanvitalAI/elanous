@@ -34,6 +34,17 @@ export function useSessions(
   return list;
 }
 
+/** A failed list read is not the same as an empty list. */
+export function useSessionListError(): boolean {
+  const { client } = useDaemon();
+  const svc = getSessionsService(client);
+  return useSyncExternalStore(
+    (notify) => svc.subscribe(notify),
+    () => svc.hasListError(),
+    () => false,
+  );
+}
+
 /** picker 가 처음 열릴 때 force refresh 후 list 반환. */
 export function useSessionsActive(): readonly SessionSummary[] {
   const { client } = useDaemon();

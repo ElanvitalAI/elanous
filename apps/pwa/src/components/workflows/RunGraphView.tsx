@@ -85,6 +85,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   const client = useNexusClient();
   const queries = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [yaml, setYaml] = useState<string | null>(null);
   const [nodeId, setNodeId] = useState('note');
@@ -112,6 +113,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   const selectedKind = palette.some((entry) => entry.kind === kind) ? kind : (palette[0]?.kind ?? kind);
   const selected = selectedId ?? list.data?.graphs.find((graph) => graph.id === initialGraphId)?.id ?? list.data?.graphs[0]?.id ?? null;
   const summary = list.data?.graphs.find((graph) => graph.id === selected);
+  const previewOpen = selected !== null && selected === previewId && summary?.source === 'core';
   const detail = useQuery({
     queryKey: ['run-graph', selected],
     queryFn: () => client.getRunGraph(selected!),
@@ -125,9 +127,9 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   });
   const flatSupported = typeof client.getRunGraphFlat === 'function';
   const raw = useQuery({
-    queryKey: ['run-graph-yaml', editable ? selected : null],
+    queryKey: ['run-graph-yaml', editable || previewOpen ? selected : null],
     queryFn: () => client.getRunGraphYaml(selected!),
-    enabled: editable && selected !== null,
+    enabled: (editable && selected !== null) || previewOpen,
   });
   const currentYaml = !editable ? null : draftId === selected ? yaml : raw.data?.id === selected && raw.data.source === 'mine' && raw.data.editable ? raw.data.yaml : null;
   const displayGraph = editable ? detail.data : flatSupported && flat.data?.id === selected ? flat.data : undefined;
@@ -217,6 +219,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
             <button type="button" onClick={() => {
               if (graph.id !== selected) {
                 history.reset();
+                setPreviewId(null);
                 setDraftId(null);
                 setYaml(null);
               }
@@ -246,9 +249,14 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
           <button type="button" data-testid="showcase-toggle" onClick={() => setShowcase(true)}
             className="rounded border border-border px-2 py-1 text-xs">쇼케이스</button>
+          {summary?.source === 'core' && (
+            <button type="button" aria-label="Preview template YAML" aria-expanded={previewOpen}
+              onClick={() => setPreviewId(previewOpen ? null : selected)}
+              className="rounded border border-border px-2 py-1 text-xs">{previewOpen ? 'Hide YAML' : 'Preview YAML'}</button>
+          )}
           {summary && !summary.editable && (
             <button type="button" onClick={() => clone.mutate()} disabled={clone.isPending}
-              className="rounded border border-border px-2 py-1 text-xs">복제해서 고치기</button>
+              className="rounded border border-border px-2 py-1 text-xs">Edit a copy</button>
           )}
           {editable && onOpenInCanvas && selected && currentYaml !== null && (
             <button type="button" onClick={() => onOpenInCanvas(selected, currentYaml)}
@@ -317,6 +325,11 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         {!sharedPalette && kinds.isError && <p role="status" className="px-3 py-1 text-xs text-warning">어휘 목록을 불러오지 못해 코어 팔레트를 표시합니다.</p>}
         {(validationError || saveError) && <p role="alert" className="px-3 py-1 text-xs text-error">{validationError || saveError}</p>}
         {ignoredKeys.length > 0 && <p role="status" className="px-3 py-1 text-xs text-warning">무시되는 키: {ignoredKeys.join(' · ')}</p>}
+        {previewOpen && <section aria-label="Template YAML" className="max-h-64 shrink-0 overflow-auto border-b border-border px-3 py-2 text-xs">
+          {raw.isPending && <p role="status">Loading template YAML…</p>}
+          {raw.isError && <p role="alert">Could not load template YAML. <button type="button" onClick={() => { void raw.refetch(); }}>Retry</button></p>}
+          {raw.data?.id === selected && raw.data.source === 'core' && <pre>{raw.data.yaml}</pre>}
+        </section>}
         {clone.isError && <p role="alert" className="px-3 py-1 text-xs text-error">{errorText(clone.error)}</p>}
         {detail.isError && <p role="alert" className="p-4 text-xs text-error">그래프를 불러오지 못했습니다.</p>}
         {detail.isLoading && <p className="p-4 text-xs text-text-tertiary">불러오는 중…</p>}

@@ -118,6 +118,11 @@ export function moduleOf(path: string): string {
   return parts[0] ?? path;
 }
 
+/** An author names the invariant that makes the module changes inseparable. */
+export function declaredAtomicInvariant(document: string): string | undefined {
+  return /^Atomic change:[ \t]*(\S[^\r\n]*)$/imu.exec(document)?.[1]?.trim();
+}
+
 const PATH_TOKEN = /(?:src|scripts|docs|graphs|test|apps)\/[\w./@-]+/gu;
 
 /** Target paths a decomposer piece names (its «대상 경로:» line, else any path tokens). */
@@ -178,13 +183,15 @@ export function scoreGoalRubric(input: RubricInput, rubric: GoalRubric = loadGoa
 
   // (2) blast radius — modules · hot files · security-4.
   const modules = [...new Set(targetPaths.map(moduleOf))];
+  const atomicInvariant = behaviors === 1 ? declaredAtomicInvariant(document) : undefined;
+  const moduleLimitExceeded = modules.length > rubric.blastRadius.maxModules && !atomicInvariant;
   const churnByPath = new Map(targetPaths.map((p) => [p, input.churn ? input.churn(p) : undefined] as const));
   const hot = targetPaths.filter((p) => (churnByPath.get(p) ?? 0) >= rubric.blastRadius.hotFileCommits7d);
   const churnUnmeasured = targetPaths.filter((p) => churnByPath.get(p) === undefined);
   const sec4 = security4Hits(targetPaths);
-  const blast = modules.length > rubric.blastRadius.maxModules ? 2 : (modules.length > 1 || hot.length > 0) ? 1 : 0;
+  const blast = moduleLimitExceeded ? 2 : (modules.length > 1 || hot.length > 0) ? 1 : 0;
   axes.push({ id: 'blast_radius', score: (sec4.length ? 2 : blast) as 0 | 1 | 2,
-    evidence: `모듈 ${modules.length}(${modules.join(' · ') || '없음'})${hot.length ? ` · 핫파일 ${hot.join(' · ')}` : ''}${churnUnmeasured.length ? ` · 핫파일 미측정 ${churnUnmeasured.length}` : ''}${sec4.length ? ` · 보안 4종 ${sec4.join(' · ')}` : ''}` });
+    evidence: `모듈 ${modules.length}(${modules.join(' · ') || '없음'})${hot.length ? ` · 핫파일 ${hot.join(' · ')}` : ''}${churnUnmeasured.length ? ` · 핫파일 미측정 ${churnUnmeasured.length}` : ''}${atomicInvariant ? ` · Atomic invariant: ${atomicInvariant}` : ''}${sec4.length ? ` · 보안 4종 ${sec4.join(' · ')}` : ''}` });
 
   // (3) uncertainty.
   const unsure = hit(document, rubric.uncertainty.markers);
@@ -228,7 +235,7 @@ export function scoreGoalRubric(input: RubricInput, rubric: GoalRubric = loadGoa
     hand: sec4.length ? `보안 4종 경로(${sec4.join(' · ')}) — 손·Terra` : open.length ? `선행 열림(${open.join(' · ')}) — 기다린다` : null,
     'probe-first': unsure.length ? `원인·설계 미정(${unsure.join(' · ')}) — 탐색 칸 먼저` : null,
     split: behaviors > rubric.behaviors.maxCore ? `행동 ${behaviors} > ${rubric.behaviors.maxCore} — CORE 하나만 발사`
-      : modules.length > rubric.blastRadius.maxModules ? `모듈 ${modules.length} > ${rubric.blastRadius.maxModules} — CORE 먼저`
+      : moduleLimitExceeded ? `모듈 ${modules.length} > ${rubric.blastRadius.maxModules} — CORE 먼저`
       : sizeScore === 2 ? `크기 초과(대상 ${targetPaths.length} · 신설 ${newFiles}) — CORE 먼저` : null,
     launch: '한 행동 · 반경 안 · 원인 알려짐',
   };

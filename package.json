@@ -1,7 +1,7 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
@@ -91,6 +91,7 @@
     "search:eval": "bun run src/tool-search-eval.ts",
     "check:tool-wiring": "bun run scripts/check-native-tool-wiring.ts",
     "check:plugin-yaml": "bun scripts/plugins/generate-plugin-json.ts --check --plugin-root plugins",
+    "test": "bun scripts/test-npm.ts",
     "test:deterministic": "bun run scripts/test-deterministic.ts --dots",
     "test:install:nightly": "ELANOUS_INSTALL_TEST_TIER=nightly bun test scripts/install.test.ts",
     "test:pod40-control-inbox": "bun run scripts/test-pod40-control-inbox-isolation.ts",
@@ -127,6 +128,7 @@
     "@smithy/hash-node": "4.2.14",
     "@smithy/signature-v4": "5.3.14",
     "@xterm/headless": "^6.0.0",
+    "ajv": "^8.18.0",
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
     "diff": "^9.0.0",
@@ -167,6 +169,7 @@
   },
   "devDependencies": {
     "@copilotkit/aimock": "1.45.1",
+    "@getpaseo/relay": "0.19.3",
     "@types/bun": "^1.2.0",
     "@types/diff": "^8.0.0",
     "@types/jsdom": "21.1.7",

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/TSC-OVERLAY-GRAPHS-TS": {
+      "expect": "green",
+      "reason": "The tsc gate overlay preserves graphs/ sources without adding unimported graphs/ files as program entries, resulting in zero false-red rejections while catching real type errors in imported graphs/ modules.",
+      "greenSince": "2026-12-06 TSC-OVERLAY-GRAPHS-TS (#42913)"
+    }
+  }
+}

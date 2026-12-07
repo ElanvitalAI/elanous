@@ -4,7 +4,7 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
   captureDashboardState, renderDashboardStateForSystemPrompt,
 } from '../src/dashboard/runtime/state-snapshot';
-import { resolveTerminalInteractionPolicy } from '../src/dashboard/terminal-exposure';
+import { resolveTerminalInteractionPolicy } from '../src/terminal/tui-policy';
 import {
   setPtyAdapterForTesting, resetForTesting, startPty,
 } from '../src/pty-shell/registry';

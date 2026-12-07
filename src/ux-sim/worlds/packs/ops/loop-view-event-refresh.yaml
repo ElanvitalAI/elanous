@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOOP-VIEW-EVENT-REFRESH
+    module: src/ux-sim/sim-world/ops/loop-view-event-refresh.ts

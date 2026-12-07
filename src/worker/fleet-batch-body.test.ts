@@ -1,8 +1,9 @@
 // FLEET-BATCH-GOAL-DELIVERABLE — a batch goal names what it delivers; the capsule params carry it. Expected values are literals.
 import { expect, test } from 'bun:test';
 import { parseGoalsText } from '../cli/fleet-cli.js';
-import { loadBatchBodyKinds, resolveBatchGoalBody, runFleetBatch, type BatchBodyKinds, type RunFleetBatchInput } from './fleet-batch.js';
+import { loadBatchBodyKinds, resolveBatchGoalBody, batchSlots, runFleetBatch, type BatchBodyKinds, type RunFleetBatchInput } from './fleet-batch.js';
 import { decomposeBatchGoals } from './fleet-decompose-batch.js';
+import { loadFleetDecomposePolicy } from './fleet-decompose.js';
 
 // a fixture shaped like the live policies (task-hand COMPLETION_KINDS · hetero-body.yaml · worker-fleet.yaml deliverable_runtime)
 const KINDS: BatchBodyKinds = {
@@ -53,7 +54,7 @@ test('parseGoalsText reads deliverable and completion', () => {
 });
 
 // 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · same fixture as fleet-batch.test.ts
-const POLICY = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true };
+const POLICY = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true };
 const HOST = { hostname: 'laptop', totalRamMb: 32768, freeRamMb: 32768, cpus: 16, load1: 0 };
 
 test('runFleetBatch: the body params ride the spawn · a refused goal never spawns', async () => {
@@ -82,4 +83,42 @@ test('decompose: a goal asIs answers true for is launched without a walk', async
   expect((await split.launch).map((g) => g.goal)).toEqual(['brief', 'fix']);
   expect(walked).toEqual(['fix']);
   expect((await split.done).handled).toEqual([]);
+});
+
+test('routes an explicit-path goal at the policy file limit to a capsule without decomposition', async () => {
+  expect(loadFleetDecomposePolicy().size.asIsMaxListedFiles).toBe(3);
+  const walked: string[] = [];
+  const spawned: string[] = [];
+  const split = decomposeBatchGoals([{ id: 'boundary', goal: 'Fix src/a.ts, src/b.ts, and src/c.ts', files: ['src/a.ts', 'src/b.ts', 'src/c.ts'] }], async (g) => {
+    walked.push(g.goal);
+    return { goal: g.id, terminal: 'decomposed', runId: 'r', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'split' };
+  });
+  const fleet: RunFleetBatchInput['fleet'] = {
+    async spawn(req) { spawned.push(req.goal ?? ''); return { ok: true, workerId: 'w1', driver: 'child-harness', selection: null }; },
+    async collect(id) { return { workerId: id, state: 'done', final: true, result: { ok: true, summary: 'done' }, tail: null, cleanup: { salvaged: [], removed: [], left: [] } }; },
+    async stop() { return { ok: true, detail: 'stopped' }; },
+  };
+  await runFleetBatch({ goals: await split.launch, kind: 'child-harness', fleet, host: HOST, policy: POLICY, bodyKinds: KINDS });
+  expect(spawned).toEqual(['Fix src/a.ts, src/b.ts, and src/c.ts']);
+  expect(walked).toEqual([]);
+  expect((await split.done).handled).toEqual([]);
+});
+
+test('decompose keeps walking unlisted, oversized and decision-bearing goals', async () => {
+  const walked: string[] = [];
+  const split = decomposeBatchGoals([
+    { goal: 'unlisted' },
+    { goal: 'oversized', files: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'] },
+    { goal: 'Decision needed: choose a design', files: ['src/a.ts'] },
+    { goal: 'Done-when: first; second; third', files: ['src/a.ts'] },
+  ], async (g) => {
+    walked.push(g.goal);
+    return { goal: g.id, terminal: 'launch', runId: 'r', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'walked' };
+  });
+  await split.done;
+  expect(walked).toEqual(['unlisted', 'oversized', 'Decision needed: choose a design', 'Done-when: first; second; third']);
+});
+
+test('large host capacity is not capped at eight', () => {
+  expect(batchSlots({ hostname: 'large', totalRamMb: 131072, freeRamMb: 120000, cpus: 32, load1: 10 }, POLICY).slots).toBe(22);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-GRAPH-PREGATEHOST-FALLBACK": {
+      "expect": "green",
+      "reason": "The live graph starts pregate on an admitted host and sends one card naming the fallback when its configured preference is absent.",
+      "greenSince": "2026-12-07 RELEASE-GRAPH-PREGATEHOST-FALLBACK"
+    }
+  }
+}

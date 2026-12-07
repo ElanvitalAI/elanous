@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-CONDUCTOR-352650": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The production overlap recorder emits a seven-day receipt from 19.27 to 0.849 for synthetic feature pairs after the conductor roadmap split."
+    }
+  }
+}

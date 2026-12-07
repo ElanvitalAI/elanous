@@ -48,6 +48,8 @@ export interface ScaleDispatchDeps {
   readonly nowMs: number;
   /** waiting work now (the queue snapshot of the agent's own body) — items already queued / leased / committed coalesce */
   incoming(): readonly ScaleWorkItem[] | null;
+  /** Current board owner, read when considering a queued item for a lease. */
+  cellOwner?(cell: string): string | null;
   /** SCALE-POISON-PARK: reconcile the persisted queue with incoming() (only when it returned a snapshot, not null) */
   readonly reconcile?: boolean;
   /** SCALE-POISON-PARK breaker: max new capsules this wake (null = closed) — the live dep reads capsule_success_ratio_min */
@@ -107,6 +109,13 @@ export interface ScaleDispatchExecuteResult extends ScaleDispatchResult {
   readonly renewals: number;
 }
 
+/** Apply the board boundary to new and persisted queued items before acquiring leases. */
+function dispatchKeep(d: ScaleDispatchDeps): ((item: ScaleWorkItem) => boolean) | null {
+  const keep = d.keepItem?.() ?? null;
+  if (d.agent.policies.scope_assignments !== 1) return keep;
+  return item => Boolean(d.agent.space) && (keep?.(item) ?? true) && d.cellOwner?.(item.cell) === d.agent.space;
+}
+
 /** One dispatch wake: load state → register hosts → enqueue → reap ⊕ lease → cards → save. */
 export function scaleDispatchOnce(d: ScaleDispatchDeps): ScaleDispatchResult {
   const ex = createAgentScaleOutExecutor(d.agent, { registry: d.registry, now: () => d.nowMs });
@@ -117,7 +126,7 @@ export function scaleDispatchOnce(d: ScaleDispatchDeps): ScaleDispatchResult {
   for (const h of hosts) if (!d.registry.getHost(h.name)) { d.registry.upsertHost({ name: h.name }); hostsRegistered.push(h.name); }
   ex.setLanes(d.supplyLanes());
   for (const [k, n] of Object.entries(d.kindCaps())) ex.setKindCap(k as ScaleWorkKind, n ?? null);
-  const leased = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: d.nowMs, ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: d.keepItem?.() ?? null }).length;
+  const leased = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: d.nowMs, ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: dispatchKeep(d) }).length;
   const cards = ex.drainL0Cards();
   for (const c of cards) d.postCard(c);
   saveScaleState(d.registry, d.agent.id, ex.exportState(), new Date(d.nowMs));
@@ -138,7 +147,7 @@ export async function scaleDispatchAndExecute(d: ScaleDispatchExecuteDeps): Prom
   const lanes = d.supplyLanes();
   ex.setLanes(lanes);
   for (const [k, n] of Object.entries(d.kindCaps())) ex.setKindCap(k as ScaleWorkKind, n ?? null);
-  const leasedCapsules = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: clock(), ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: d.keepItem?.() ?? null });
+  const leasedCapsules = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: clock(), ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: dispatchKeep(d) });
   const cards = ex.drainL0Cards();
   for (const c of cards) d.postCard(c);
   // Persist active leases before launching remote doors so concurrent wakes observe the leased shards.
@@ -275,11 +284,15 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       doorOpts: { ...(pregateToolPath ? { pregateToolPath } : {}) },
       ledgerPath: join(home, 'capsule-receipts.jsonl'),
       reconcile: true,
+      cellOwner: (cell) => {
+        const board = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+        return board.details(cell)?.owner ?? null;
+      },
       keepItem: () => (item: ScaleWorkItem) =>
         // Reconciliation coalesces by shard, so a signable row could otherwise retain an old evidence run for that shard.
         (id !== 'judge-butler' || item.kind !== 'e4-run' || allowedEvidenceRuns.has(item.id))
         && gateOpenPrHeads([item], openHeads).kept.length === 1,
-      breakerProbe: () => capsuleBreakerProbe(join(home, 'capsule-receipts.jsonl'), compiled.policies.capsule_success_ratio_min),
+      breakerProbe: () => capsuleBreakerProbe(join(home, 'capsule-receipts.jsonl'), compiled.policies.capsule_success_ratio_min, compiled.policies.scale_park_min, nowMs), // cool-down = the park window
       // SCALE-HEAD-GATE: only PR@head rows whose PR is still open at that head (shared snapshot · 0 GitHub calls)
       incoming: () => headGate((() => {
         try {
@@ -381,7 +394,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
  * runs ONE probe capsule instead of the full fan-out (half-open). The first success closes it. The incident to the run doctor
  * (capsuleHealthLive · capsule-failing:<agent>) stays the one row the owner reads. null = closed / no contract / no min.
  */
-export function capsuleBreakerProbe(ledgerPath: string, minRatio: number | undefined): number | null {
+export function capsuleBreakerProbe(ledgerPath: string, minRatio: number | undefined, coolDownMin?: number, nowMs = Date.now()): number | null {
   if (typeof minRatio !== 'number' || !(minRatio > 0)) return null;
   try {
     const pl = require('../../kit/pipeline/live.js') as typeof import('../../kit/pipeline/live.js');
@@ -389,15 +402,28 @@ export function capsuleBreakerProbe(ledgerPath: string, minRatio: number | undef
     const c = pl.loadPipelineContract();
     if (!c) return null;
     const { readCapsuleReceipts } = require('../../kit/loop-scale-out/capsule-executor.js') as typeof import('../../kit/loop-scale-out/capsule-executor.js');
-    const h = pk.capsuleHealth(readCapsuleReceipts(ledgerPath, c.capsule.successWindow) as unknown as Parameters<typeof pk.capsuleHealth>[0], c.capsule.successWindow);
-    return breakerProbeFor(h, c.capsule.successWindow, minRatio);
+    // the ledger tail (not just `successWindow` rows): infra rows are skipped by capsuleHealth, so a window-sized read behind a
+    // run of infra rows would never fill the counted window (Terra #43807 r2).
+    const rows = readCapsuleReceipts(ledgerPath) as unknown as ReadonlyArray<{ finishedAt?: unknown; doorOutcome?: { ok?: unknown; summary?: unknown; outcomeClass?: unknown } | null }>;
+    const h = pk.capsuleHealth(rows, c.capsule.successWindow);
+    const lastCounted = [...rows].reverse().find(r => r.doorOutcome?.outcomeClass !== 'infra');
+    const lastAtMs = typeof lastCounted?.finishedAt === 'string' ? Date.parse(lastCounted.finishedAt) : NaN;
+    return breakerProbeFor(h, c.capsule.successWindow, minRatio, coolDownMin === undefined ? undefined : { lastAtMs: Number.isFinite(lastAtMs) ? lastAtMs : null, nowMs, coolDownMin });
   } catch { return null; }
 }
 
-/** Pure: open (probe 1) when the window is full, ratio < min and the latest capsule failed. */
-export function breakerProbeFor(h: { successRatio: number | null; window: number; failStreak: number }, window: number, minRatio: number): number | null {
+/**
+ * Pure: open (probe 1) when the window is full, ratio < min and the latest capsule failed.
+ * REVIEW-LOOP-SCALE-ORGANS-BUDGET: the window only moves when capsules run, so a window of old failures kept the breaker open
+ * forever (12-06 18:36Z failStreak 20 · nothing since). After `coolDownMin` with no counted capsule the old window is no longer
+ * evidence about today's door — the breaker closes and the planner fans out again; the next failures re-open it.
+ */
+export function breakerProbeFor(h: { successRatio: number | null; window: number; failStreak: number }, window: number, minRatio: number,
+  cool?: { readonly lastAtMs: number | null; readonly nowMs: number; readonly coolDownMin: number }): number | null {
   if (h.successRatio === null || h.window < window) return null;
-  return h.successRatio < minRatio && h.failStreak > 0 ? 1 : null;
+  if (!(h.successRatio < minRatio && h.failStreak > 0)) return null;
+  if (cool && cool.lastAtMs !== null && cool.coolDownMin > 0 && cool.nowMs - cool.lastAtMs >= cool.coolDownMin * 60_000) return null; // not-policy: unit conversion
+  return 1;
 }
 
 /**
@@ -463,12 +489,7 @@ export function capsuleHealthLive(id: string, stateRoot: string, ledgerPath: str
   } catch { return null; }
 }
 
-/** loop dump line: «scale capsules 3/8 · hosts a:2 b:1 · queue 5 · oldest 4.2m / 10m». */
-export function scaleLine(s: Pick<ScaleOutStatus, 'capsules' | 'maxParallel' | 'byHost' | 'queued' | 'oldestQueueAgeMin' | 'targetMin' | 'cardsOwed'> | null): string | null {
-  if (!s) return null;
-  const hosts = Object.entries(s.byHost).map(([h, n]) => `${h}:${n}`).join(' ') || '—';
-  return `scale capsules ${s.capsules}/${s.maxParallel} · hosts ${hosts} · queue ${s.queued} · oldest ${s.oldestQueueAgeMin}m / ${s.targetMin}m${s.cardsOwed ? ` · cards ${s.cardsOwed}` : ''}`;
-}
+export { scaleLine } from './scale-status-line.js';
 
 /** ELAN-CAPSULE-TASK: wrap the door runner for the kinds `scale.elan` names (null = the plain door). Evidence dirs = RES pregate
  *  receipts (seat state) ⊕ the instance's review results — the same files the plain door's consumers read. */

@@ -80,15 +80,10 @@ export function readSituationReviewQueueLive(stateRoot: string, cap: number | nu
 }
 
 /** Live ReviewSlotLedger port for direct `eln self review` calls when slot enforcement is configured. */
-export function liveReviewSlotPort(opts: { slotRoot?: string; capFile?: string } = {}): ReviewSlotPort {
+export function liveReviewSlotPort(opts: { slotRoot?: string; capOverride?: () => number | null } = {}): ReviewSlotPort {
   const { ReviewSlotLedger } = require('../../agent-substrate/review-runner-guard.js') as typeof import('../../agent-substrate/review-runner-guard.js');
   const root = opts.slotRoot ?? process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(homedir(), 'elanous-hq/seat-state/OP/review-acp-slots');
-  const capFile = opts.capFile ?? process.env.ELANOUS_REVIEW_CAP_FILE ?? join(homedir(), 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt');
-  const guardianCap = (): number | null => {
-    try { return (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveReviewSlots()?.cap ?? null; }
-    catch { return null; }
-  };
-  const ledger = () => new ReviewSlotLedger({ root, capFile, capOverride: guardianCap, now: () => Date.now(), host: hostname(), pid: process.pid, pidAlive });
+  const ledger = () => new ReviewSlotLedger({ root, capOverride: opts.capOverride, now: () => Date.now(), host: hostname(), pid: process.pid, pidAlive });
   return {
     acquire: (input) => ledger().acquire(input),
     release: (token, outcome) => { ledger().release(token, outcome); },

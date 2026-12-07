@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-MAINT-WINDOW-APPLY": {
+      "expect": "green",
+      "greenSince": "2026-12-07 GUARDIAN-MAINT-WINDOW-APPLY",
+      "reason": "Two-hour activation, one completed rotation, zero legacy launchd labels after readback, and evidence for both injected I/O failures."
+    }
+  }
+}

@@ -21,3 +21,4 @@ scenarios:
   - { id: TA-DR2, module: src/ux-sim/sim-world/ta/dev-review-scenarios.ts }
   - { id: TA-DR3, module: src/ux-sim/sim-world/ta/dev-review-scenarios.ts }
   - { id: TA-DR4, module: src/ux-sim/sim-world/ta/dev-review-scenarios.ts }
+  - { id: TA-FINISH-RATE-CWD, module: src/ux-sim/sim-world/ta/finish-rate-cwd-scenarios.ts }

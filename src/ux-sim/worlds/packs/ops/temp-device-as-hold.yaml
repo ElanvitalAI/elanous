@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-TEMP-DEVICE-AS-HOLD
+    module: src/ux-sim/sim-world/ops/temp-device-as-hold.ts

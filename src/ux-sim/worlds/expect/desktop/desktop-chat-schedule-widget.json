@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/chat-schedule-widget": {
+      "expect": "green",
+      "greenSince": "2026-12-07 DESKTOP-CHAT-SCHEDULE-WIDGET",
+      "reason": "The real core tool returns a card model without registration; confirm uses the schedule door and the registry gains one row."
+    },
+    "desktop/chat-schedule-widget-edge": {
+      "expect": "green",
+      "greenSince": "2026-12-07 DESKTOP-CHAT-SCHEDULE-WIDGET",
+      "reason": "Concurrent confirm is idempotent; invalid rule and action are rejected; UTC host preview still shows Monday 08:00 KST."
+    }
+  }
+}

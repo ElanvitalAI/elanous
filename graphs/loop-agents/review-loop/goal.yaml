@@ -44,15 +44,17 @@ heartbeat_every_min: 5
 voice:
   per_hour_max: 4
   role: coordinator
-  model: luna-openrouter
 escalate_after_min: 60
 policies:
   overload_streak_max: 2
   overload_cool_min: 30
   no_result_min: 15
   retry_max: 1
+  retry_expire_min: 60
   review_waiting_max: 0
   train_request_max_age_min: 720
+  priority_p0_first: 1
+  priority_train_asks_first: 1
   max_per_tick: 8
   cooldown_min: 1
   escalate_after_min: 60

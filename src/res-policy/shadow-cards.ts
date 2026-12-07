@@ -73,11 +73,14 @@ export function guardianBoardLine(state: PatrolState, now: Date): string | null 
   const stale = ageMin > 15 ? ` · STALE ${ageMin}m` : '';
   const forced = tick.forcedShadow ? ` · forced shadow (${tick.forcedShadow})` : '';
   const card = state.lastCardAt ? ` · last card ${state.lastCardAt.slice(11, 16)}Z→${state.lastCardTo ?? '?'}` : '';
+  const vm = (tick.vm ?? []).slice(0, 3).map((entry) => `${entry.action} ${entry.host}: ${entry.detail} (${entry.executed ? 'executed' : 'not executed'})`).join(' · ');
+  const spend = state.vmSpentTodayUsd === undefined ? 'unknown' : `$${state.vmSpentTodayUsd.toFixed(2)}`;
+  const vmInfo = vm ? ` · VM ${vm} · spend estimate ${spend}` : '';
   const alerting = tick.findings.filter((finding) => finding.severity !== 'info');
-  if (alerting.length === 0) return `🛡 Guardian (${tick.mode}) — clear · tick ${ageMin}m ago${forced}${stale}${card}`;
+  if (alerting.length === 0) return `🛡 Guardian (${tick.mode}) — clear · tick ${ageMin}m ago${forced}${stale}${card}${vmInfo}`;
   const critical = alerting.filter((finding) => finding.severity === 'critical');
   const shown = [...critical, ...alerting.filter((finding) => finding.severity !== 'critical')].slice(0, 4)
     .map((finding) => `${finding.rule} ${finding.subject}`).join(' · ');
   const more = alerting.length > 4 ? ` +${alerting.length - 4}` : '';
-  return `🛡 Guardian (${tick.mode}) — ${critical.length} critical · ${alerting.length - critical.length} warn: ${shown}${more}${forced}${stale}${card}`;
+  return `🛡 Guardian (${tick.mode}) — ${critical.length} critical · ${alerting.length - critical.length} warn: ${shown}${more}${forced}${stale}${card}${vmInfo}`;
 }

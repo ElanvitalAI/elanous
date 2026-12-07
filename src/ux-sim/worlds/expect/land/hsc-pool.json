@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HSC-POOL-PLAN": { "expect": "green", "reason": "Three needs-merge cars: stem target 3, three smart-merge differentiations on fleet cells, the HQ cell refused, and the repair edge records plan + cold-fallback per car while the cold child still runs.", "greenSince": "2026-12-07" },
+    "land/HSC-POOL-POLICY-BROKEN": { "expect": "green", "reason": "A broken policy records elan.stem.plan-error and the cold smart-merge child still runs.", "greenSince": "2026-12-07" },
+    "land/HSC-POOL-IDLE-SHRINK": { "expect": "green", "reason": "No demand for idle_zero_minutes shrinks stem to its min and heavy lineages to 0; busy cells stay.", "greenSince": "2026-12-07" },
+    "land/HSC-POOL-RUNAWAY": { "expect": "green", "reason": "One PR re-sent with new heads past runaway_max in the window is refused with elan.stem.runaway and the cold child is not run again.", "greenSince": "2026-12-07" }
+  }
+}

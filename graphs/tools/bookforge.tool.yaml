@@ -1,0 +1,16 @@
+apiVersion: elanous/tool@1
+id: bookforge
+adapter: {aiTool: bookforge_pdf}
+input:
+  schema:
+    type: object
+    additionalProperties: false
+    required: [manuscript, style]
+    properties:
+      manuscript: {type: string}
+      style: {type: string, enum: [business, practical, insight]}
+      title: {type: string}
+      subtitle: {type: string}
+      author: {type: string}
+      series: {type: string}
+      date: {type: string}

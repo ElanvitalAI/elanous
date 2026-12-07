@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GH-QUOTA-BURN-1204-1": {
+      "expect": "green",
+      "reason": "Fake GitHub calls verify duplicate suppression, batching, mutation invalidation and caller attribution; sim run ops/GH-QUOTA-BURN-1204-1 --cell GH-QUOTA-BURN-1204-1: pass 5/5.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

@@ -10,14 +10,16 @@
 // ⛔ 재시작은 글의 성패를 바꾸지 않는다 — 어떤 실패도 결과 값으로만 돌아온다(fail-open).
 // ⛔ 시험 우주에서는 실제 프로세스를 띄우지 않는다 — `ELANOUS_MSG_SSE_LIVE=1` 로만 연다(격리 실물 시험용).
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
-import { withFileLockSync } from '../storage/file-lock.js';
+import { acquireLockAsync, withFileLockSync } from '../storage/file-lock.js';
 
 const RESOURCE_ID = 'instance:msg-sse';
 const STANDALONE_OWNER = 'msg-sse';
@@ -27,6 +29,16 @@ const RESOURCE_TTL_MS = 5 * 60_000;
 const RESOURCE_REFRESH_MS = 60_000;
 const refreshTimers = new Map<string, ReturnType<typeof setInterval>>();
 const standaloneRefreshTimers = new Map<string, { pid: number; port: number; timer: ReturnType<typeof setInterval> }>();
+
+let timings: { health: number; slowHealth: number; startupGrace: number } | undefined;
+function postOfficeTimings() {
+  if (timings) return timings;
+  const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/msg-post-office.yaml'), 'utf8'));
+  const { health_timeout_ms: health, slow_health_timeout_ms: slowHealth, startup_grace_ms: startupGrace } = policy ?? {};
+  if (![health, slowHealth, startupGrace].every(value => Number.isSafeInteger(value) && value > 0)
+    || slowHealth < 2_000 || slowHealth <= health) throw new Error('Invalid msg post office timing policy');
+  return timings = { health, slowHealth, startupGrace };
+}
 
 export interface PostOfficeInfo {
   /** Loopback port the SSE service answers on. */
@@ -40,6 +52,7 @@ export type PostOfficeEnsure =
   | { state: 'absent' }
   | { state: 'skipped'; reason: string }
   | { state: 'listening'; port: number }
+  | { state: 'slow'; port: number }
   | { state: 'restarted'; port: number };
 
 /** `<상태 루트>/msg/sse.json` — the ledger directory `msg serve` and `msg post` already share. */
@@ -79,7 +92,14 @@ export function livePostOffice(stateRoot: string): PostOfficeInfo | null {
 }
 
 /** Called by `msg serve --sse` right after the service binds its port. */
-export function writePostOffice(stateRoot: string, info: { port: number; pid?: number; refreshMs?: number }): PostOfficeInfo {
+export function writePostOffice(stateRoot: string, info: {
+  port: number;
+  pid?: number;
+  refreshMs?: number;
+  onObsolete?: () => void;
+  entry?: string;
+  replacingPid?: number;
+}): PostOfficeInfo {
   const path = postOfficeFile(stateRoot);
   mkdirSync(dirname(path), { recursive: true });
   const value: PostOfficeInfo = { port: info.port, pid: info.pid ?? process.pid, url: `http://127.0.0.1:${info.port}` };
@@ -89,11 +109,10 @@ export function writePostOffice(stateRoot: string, info: { port: number; pid?: n
     endpoint: value.url, attrs: { port: value.port, pid: value.pid, resident: false }, observedAt: Date.now(), ttlMs: RESOURCE_TTL_MS,
   }, owner);
   const registered = withFileLockSync(join(stateRoot, 'msg', 'sse-registration.lock'), () => {
-    let current: ReturnType<typeof controlPostOffice>;
-    try { current = controlPostOffice(stateRoot); }
-    catch { current = null; }
-    if (current && (current.info.pid !== value.pid || current.info.port !== value.port) && pidAlive(current.info.pid)) {
-      return current.info;
+    const current = readPostOffice(stateRoot);
+    const replacing = current?.pid === info.replacingPid && current?.port === value.port;
+    if (current && !replacing && (current.pid !== value.pid || current.port !== value.port) && pidAlive(current.pid)) {
+      return current;
     }
     try {
       const ledger = new ResourceLedger(stateRoot);
@@ -111,25 +130,47 @@ export function writePostOffice(stateRoot: string, info: { port: number; pid?: n
     writeFileSync(path, `${JSON.stringify(value)}\n`);
     return value;
   }, { breakDeadHolder: true });
-  if (registered.port !== value.port || registered.pid !== value.pid) return registered;
   if (value.pid === process.pid) {
     const old = standaloneRefreshTimers.get(stateRoot);
     if (old) clearInterval(old.timer);
+    const isObsolete = obsoleteInstallCheck(info.entry ?? process.argv[1]);
     const timer = setInterval(() => {
-      try {
-        const current = controlPostOffice(stateRoot, true);
-        if (current?.owner !== STANDALONE_OWNER || current.info.pid !== value.pid || current.info.port !== value.port) {
+      const current = readPostOffice(stateRoot);
+      if (current?.pid !== value.pid || current.port !== value.port) {
+        if (isObsolete() && info.onObsolete) {
           clearInterval(timer);
           standaloneRefreshTimers.delete(stateRoot);
-          return;
+          info.onObsolete();
         }
-        new ResourceLedger(stateRoot).heartbeat(RESOURCE_ID, STANDALONE_OWNER);
-      } catch { /* A transient ledger failure retries on the next tick. */ }
+        return;
+      }
+      try {
+        const registered = controlPostOffice(stateRoot, true);
+        if (registered?.owner === STANDALONE_OWNER && registered.info.pid === value.pid && registered.info.port === value.port)
+          new ResourceLedger(stateRoot).heartbeat(RESOURCE_ID, STANDALONE_OWNER);
+      }
+      catch { /* A transient ledger failure retries on the next tick. */ }
     }, info.refreshMs ?? RESOURCE_REFRESH_MS);
     timer.unref();
     standaloneRefreshTimers.set(stateRoot, { pid: value.pid, port: value.port, timer });
   }
   return registered;
+}
+
+/** Capture the physical version at startup, before the installer moves the current symlink. */
+function obsoleteInstallCheck(entry: string | undefined): () => boolean {
+  if (!entry) return () => false;
+  try {
+    // <prefix>/versions/<version>/node_modules/elanous/bin/elanous.mjs
+    const version = dirname(dirname(dirname(dirname(realpathSync(entry)))));
+    const versions = dirname(version);
+    if (basename(versions) !== 'versions') return () => false;
+    const current = join(dirname(versions), 'current');
+    return () => {
+      try { return realpathSync(current) !== version; }
+      catch { return false; } // No confirmed successor.
+    };
+  } catch { return () => false; }
 }
 
 /** Publish a Nexus resident under the ledger's own lock, fencing older writer heartbeats during handoff. */
@@ -191,13 +232,14 @@ export function clearPostOffice(stateRoot: string, pid: number = process.pid, po
 }
 
 function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
 /** Only the resident SSE service's health signature counts; another listener on the port is not discovery. */
-async function probePostOffice(url: string): Promise<boolean> {
+async function probePostOffice(url: string, timeoutMs = postOfficeTimings().health): Promise<boolean> {
   try {
-    const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(500) });
+    const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) });
     try { await response.body?.cancel(); } catch { /* body already closed */ }
     return response.status === 204 && response.headers.get('x-elanous-service') === 'msg-sse';
   } catch { return false; }
@@ -215,36 +257,85 @@ function liveUniverse(): boolean {
 }
 
 /** Restart the same installed CLI entry that is running this command — `eln msg serve --sse --port <p>`. */
-function spawnPostOffice({ port }: { port: number }): void {
+function spawnPostOffice({ port, pid }: PostOfficeInfo): void {
   const entry = process.argv[1];
   if (!entry) throw new Error('post office restart needs the running CLI entry (process.argv[1])');
   const child = Bun.spawn([process.execPath, entry, 'msg', 'serve', '--sse', '--port', String(port)], {
-    detached: true, stdio: ['ignore', 'ignore', 'ignore'], env: process.env,
+    detached: true, stdio: ['ignore', 'ignore', 'ignore'], env: { ...process.env, ELANOUS_MSG_SSE_REPLACING_PID: String(pid) },
   });
   (child as unknown as { unref?: () => void }).unref?.();
 }
 
+/** A TCP refusal establishes vacancy without waiting for the server's event loop. */
+function portVacant(port: number, timeoutMs: number): Promise<boolean> {
+  if (port === 0) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const socket = createConnection({ host: '127.0.0.1', port });
+    const finish = (vacant: boolean) => { socket.destroy(); resolve(vacant); };
+    socket.once('connect', () => finish(false));
+    socket.once('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED'));
+    socket.setTimeout(timeoutMs, () => finish(false));
+  });
+}
+
+/** Confirm a refused connection with an exclusive bind, including when the listen backlog is full. */
+function canBindPort(port: number): Promise<boolean> {
+  if (port === 0) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const server = createServer(socket => socket.destroy());
+    server.once('error', () => resolve(false));
+    server.listen({ host: '127.0.0.1', port, exclusive: true }, () => server.close(error => resolve(!error)));
+  });
+}
+
 export interface EnsurePostOfficeInput {
-  /** State root that holds `msg/sse.json`. */
   stateRoot: string;
-  /** Test seam — liveness of the recorded pid (default: signal 0). */
   alive?: (pid: number) => boolean;
-  /** Test seam — does the recorded service answer on its port? (default: one HTTP probe). */
-  probe?: (url: string) => Promise<boolean>;
-  /** Test seam / fake-bin — start a new service on the recorded port. */
+  probe?: (url: string, timeoutMs: number) => Promise<boolean>;
+  vacant?: (port: number) => Promise<boolean>;
   launch?: (input: { port: number }) => void;
 }
 
-/**
- * Restart a registered post office that no longer answers. Absent registration and a live service are no-ops,
- * so a plain `msg post` keeps its current behavior.
- */
+/** Supervise the listener after the durable post, using TCP vacancy as the restart condition. */
 export async function ensurePostOffice(input: EnsurePostOfficeInput): Promise<PostOfficeEnsure> {
   const info = readPostOffice(input.stateRoot);
   if (info === null) return { state: 'absent' };
   const alive = (input.alive ?? pidAlive)(info.pid);
-  if (alive && await (input.probe ?? probePostOffice)(info.url)) return { state: 'listening', port: info.port };
+  const probe = input.probe ?? probePostOffice;
+  const { health, slowHealth, startupGrace } = postOfficeTimings();
+  const vacant = input.vacant ?? ((port: number) => portVacant(port, health));
+  const { port } = info;
+  if (alive && await probe(info.url, health)) return { state: 'listening', port };
+  if (!await vacant(port)) {
+    if (!alive) return { state: 'skipped', reason: 'port-in-use' };
+    await probe(info.url, slowHealth);
+    return { state: 'slow', port };
+  }
   if (input.launch === undefined && !liveUniverse()) return { state: 'skipped', reason: 'test-universe' };
-  (input.launch ?? spawnPostOffice)({ port: info.port });
-  return { state: 'restarted', port: info.port };
+
+  const dir = dirname(postOfficeFile(input.stateRoot));
+  mkdirSync(dir, { recursive: true });
+  const lock = await acquireLockAsync(join(dir, 'sse-restart.lock'), { breakDeadHolder: true });
+  try {
+    const current = readPostOffice(input.stateRoot);
+    if (current?.pid !== info.pid || current.port !== port)
+      return { state: 'skipped', reason: 'registration-changed' };
+    const pending = join(dir, 'sse-restart.json');
+    let previous: { pid?: number; port?: number; at?: number } | null = null;
+    try { previous = JSON.parse(readFileSync(pending, 'utf8')); } catch { /* No readable reservation. */ }
+    if (previous?.pid === info.pid && previous.port === port && Date.now() - (previous.at ?? 0) < startupGrace)
+      return { state: 'skipped', reason: 'restart-pending' };
+    if (!await (input.vacant ?? canBindPort)(port))
+      return alive ? { state: 'slow', port } : { state: 'skipped', reason: 'port-in-use' };
+    if (!lock.stillHeld()) return { state: 'skipped', reason: 'lock-lost' };
+    writeFileSync(pending, JSON.stringify({ pid: info.pid, port, at: Date.now() }));
+    try {
+      if (input.launch) input.launch({ port });
+      else spawnPostOffice(info);
+    } catch (error) {
+      rmSync(pending, { force: true });
+      throw error;
+    }
+    return { state: 'restarted', port };
+  } finally { lock.release(); }
 }

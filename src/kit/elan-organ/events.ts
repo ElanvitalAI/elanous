@@ -17,6 +17,13 @@ import type { OrganSpec } from './spec.js';
 export const ORGAN_EVENT_API = 'elanous/organ-event@1';
 export interface OrganEventLine { readonly v: 1; readonly seq: number; readonly at: string; readonly organ: string; readonly gen: number; readonly type: string; readonly say?: string; readonly [k: string]: unknown }
 
+/** A raised decision carries the ledger keys the board must submit and the labels it must display. */
+export interface RaisedOrganDecision {
+  readonly id: string;
+  readonly options: readonly { readonly key: string; readonly label: string }[];
+  readonly default?: string;
+}
+
 export interface OrganEventContext {
   readonly spec: OrganSpec;
   readonly gen: number;
@@ -66,6 +73,9 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
           `The captain hands ${(m.units ?? []).join(', ')} to the ${role ?? 'task'} Elan.`);
         break;
       }
+      case 'unit.retry-deferred': case 'unit.blocked':
+        push(m.kind, { unit: m.units?.[0], slot: m.slot, reason: m.why }, m.why);
+        break;
       case 'stage':
         push(/failed/u.test(m.why) ? 'node.failed' : 'node.progress', { node: m.verb, dept: m.slot ? ctx.slotRole(m.slot) : null, slot: m.slot, note: m.why });
         break;
@@ -90,7 +100,7 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
 export type ElanFact =
   | { readonly kind: 'started'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
   | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string }
-  | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: { readonly id: string; readonly kind: string; readonly title: string; readonly path: string; readonly version?: number } }
+  | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: import('./artifact.js').ArtifactEnvelope }
   | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string; /** the role's current Elan (null = none yet → the slot) */ readonly to?: string | null }
   | { readonly kind: 'memory'; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
 
@@ -107,7 +117,7 @@ export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventConte
     } else if (f.kind === 'ended') {
       for (const u of f.units) push(f.verdict === 'done' ? 'node.done' : 'node.failed', { node: u, dept: f.role, elan: f.elan, slot: f.slot, note: f.reason });
     } else if (f.kind === 'artifact') {
-      push('artifact.produced', { node: f.node, dept: f.role, artifact: { id: f.artifact.id, kind: f.artifact.kind, title: f.artifact.title, sub: f.artifact.path, url: f.artifact.path, ...(f.artifact.version ? { version: f.artifact.version } : {}) } });
+      push('artifact.produced', { node: f.node, dept: f.role, slot: f.slot, envelope: f.artifact, artifact: { id: f.artifact.id, kind: f.artifact.kind, title: f.artifact.title, sub: f.artifact.path, url: f.artifact.path, ...(f.artifact.version ? { version: f.artifact.version } : {}) } });
     } else if (f.kind === 'refused') {
       // to = a tile: the role's current Elan, else the refused slot itself (a role name has no tile · #43099 §8a)
       push('signal.sent', { from: f.by, to: f.to ?? f.slot, dept: f.role, kind: `${f.by}-refused`, slot: f.slot, text: f.why });

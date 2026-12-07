@@ -71,10 +71,15 @@ export async function applyHandPoolPlan(tick: PoolTick, doors: HandPoolDoors, op
       catch (e) { lines.push(`닫기 ${seat}: ${short(e)}`); }
     }
   }
-  // ④ one incident mail per anomaly per window → the cell's coordinator (working-without-cell → who it last worked for).
+  // Working-without-cell feeds the stall ladder. Multi-writer incidents still go to the coordinator.
   const last = lastIncidentAt(tick.facts);
-  for (const a of tick.usage.anomalies.filter((x) => x.to && x.to !== '?' && now - (last.get(x.key) ?? 0) >= tick.policy.incidentEveryMin * 60_000)) {
+  for (const a of tick.usage.anomalies.filter((x) => (x.rule === 'working-without-cell' || (x.to && x.to !== '?')) && now - (last.get(x.key) ?? 0) >= tick.policy.incidentEveryMin * 60_000)) {
     try {
+      if (a.rule === 'working-without-cell') {
+        if (rec({ type: 'hand', seat: a.hands[0] ?? '', state: 'incident', kind: a.rule, ref: a.key, result: new Date(a.since ?? now).toISOString() }))
+          lines.push(`Stall reported: ${a.hands[0]} is working without a claimed cell`);
+        continue;
+      }
       const id = doors.postIncident(a.to, `[수호자 · 손 풀] ${a.rule}: ${a.why} (eln seat pool)`);
       rec({ type: 'hand', seat: a.hands[0] ?? '', ...(a.cell ? { cell: a.cell } : {}), state: 'incident', ref: a.key, to: a.to, kind: a.rule });
       lines.push(`사건 #${id} → ${a.to}: ${a.rule}${a.cell ? ` ${a.cell}` : ''}`);

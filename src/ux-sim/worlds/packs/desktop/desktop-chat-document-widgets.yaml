@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CHAT-DECISION-WIDGET
+    module: src/ux-sim/sim-world/desktop/desktop-chat-document-widgets.ts
+  - id: DESKTOP-CHAT-PDF-CARD
+    module: src/ux-sim/sim-world/desktop/desktop-chat-document-widgets.ts

@@ -233,6 +233,16 @@ export function registerScheduleCommands(program: Command): void {
   const scheduleCmd = program.command('schedule')
     .description('스케줄/크론 CRUD (registry·crontab·기억 정합). --json 으로 프로그래매틱 소비.');
 
+scheduleCmd.command('verify-leftover-retirement <evidence-file> <approved-scopes-file>')
+  .description('Verify OP approval, removal receipts, and a fresh schedule time map for the leftover retirement')
+  .action(async (file: string, approvedScopesFile: string) => {
+    const { verifyLeftoverScheduleRetirement } = await import('../loops/leftover-schedule-retirement.js');
+    const [evidence, scopes] = await Promise.all([readFile(file, 'utf8'), readFile(approvedScopesFile, 'utf8')]);
+    const result = verifyLeftoverScheduleRetirement(JSON.parse(evidence), JSON.parse(scopes));
+    await writeStdoutJson(JSON.stringify(result) + '\n');
+    if (!result.ok) process.exitCode = 1;
+  });
+
 scheduleCmd.command('list').description('전체 크론 조회(category 필터)')
   .option('--category <cat>', 'ingest|monitor|report|alert|digest|maintenance')
   .option('--json', 'JSON 출력(프로그래매틱)')

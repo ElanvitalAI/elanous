@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { appendClause, type KnowhowClause } from '../knowhow/clauses.js';
+import { CHECK_RUNGS, type CheckAssessment, type CheckRung } from './promotion-ladder.js';
 import { debug } from '../debug/log.js';
 
 export type LessonStatus = 'open' | 'enforced' | 'candidate' | 'promoted';
@@ -20,7 +21,7 @@ export interface LessonRow {
   occurrence_count: number;
 }
 export interface LessonOccurrence { lesson_id: string; at: string; source: string; note: string }
-export interface LessonHistory { lesson_id: string; at: string; by: string; event: 'add' | 'recur' | 'enforce' | 'promote'; detail: string }
+export interface LessonHistory { lesson_id: string; at: string; by: string; event: 'add' | 'recur' | 'enforce' | 'promote' | 'rule-out-check'; detail: string }
 export interface LessonDetail extends LessonRow { occurrences: LessonOccurrence[]; history: LessonHistory[] }
 export interface LessonLedgerOptions { stateDir?: string; now?: () => Date }
 export interface LessonAddInput { id: string; incident: string; cause: string; remedy: string; owner: string; source: string; enforcedBy?: string; disproof?: string; by?: string }
@@ -182,13 +183,35 @@ export class LessonLedger {
     }));
   }
 
-  /**
-   * ★ 같은 꼴 실패 반복(기본 3회) → 노하우 승화(자동 · MEM-LESSON-TO-KNOWHOW-PROMOTION).
-   * disproof 문서가 없어도 **관측 자체**(occurrence_count ≥ threshold)가 승격 근거다.
-   * 조항은 팩 조항 id 결정 원장(knowhow/clauses.json · 내용 해시 id)에 기록되고,
-   * history 'promote' detail 이 `knowhow:<조항id>` 를 가리킨다. 재호출·재스윕 모두
-   * 같은 id 로 중복 판정되어 조항·행 모두 중복이 생기지 않는다(중복 0).
-   */
+  private nextCheck(db: Database, id: string): CheckRung | undefined {
+    const ruledOut = db.query("SELECT count(*) AS total FROM history WHERE lesson_id = ? AND event = 'rule-out-check'")
+      .get(id) as { total: number };
+    return CHECK_RUNGS[ruledOut.total];
+  }
+
+  nextPromotionCheck(id: string): CheckRung | undefined {
+    return this.using(db => {
+      this.row(db, id);
+      return this.nextCheck(db, id);
+    });
+  }
+
+  ruleOutPromotionCheck(id: string, input: CheckAssessment & { by: string }): void {
+    const reason = required(input.reason, 'reason');
+    const by = required(input.by, 'by');
+    this.using(db => this.transaction(db, () => {
+      const row = this.row(db, id);
+      if (row.status !== 'candidate') throw new LessonInputError('Only recurring lesson candidates can be assessed');
+      const next = this.nextCheck(db, id);
+      if (!next || input.rung !== next) {
+        throw new LessonInputError(next ? `Assess ${next} first` : 'All checks have been ruled out');
+      }
+      this.record(db, id, this.now().toISOString(), by, 'rule-out-check', JSON.stringify({ rung: next, reason }));
+      this.log('rule-out-check', row);
+    }));
+  }
+
+  /** Write pack advice after the recurrence threshold and all stronger checks have been considered. */
   promoteToKnowhow(id: string, input: { by: string; threshold?: number }): {
     row: LessonRow; clause: KnowhowClause; duplicate: boolean;
   } {
@@ -199,6 +222,8 @@ export class LessonLedger {
       if (previous.occurrence_count < threshold) {
         throw new LessonInputError(`recurrence threshold not reached: ${previous.occurrence_count} < ${threshold}`);
       }
+      const check = this.nextCheck(db, id);
+      if (check) throw new LessonInputError(`Assess ${check} before publishing pack advice`);
       const appended = appendClause(this.stateDir, {
         lessonId: previous.id, owner: previous.owner,
         incident: previous.incident, cause: previous.cause, remedy: previous.remedy,

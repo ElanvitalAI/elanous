@@ -45,7 +45,7 @@ describe('SUBAGENT-GRAPH-BODY — an eln subagent runs a structured task as a gr
     const runs = bodyRuns();
     expect(runs.length).toBe(before + 1);
     const run = runs.find((r) => (r.input as { task?: string } | undefined)?.task === task.id)!;
-    expect(run.path).toEqual(['work', 'route', 'work', 'route', 'verify', 'done']);
+    expect(run.path).toEqual(['work', 'tools', 'work', 'route', 'work', 'tools', 'work', 'route', 'verify', 'done']);
     expect(run.nodes.filter((n) => n.nodeId === 'route').map((n) => JSON.parse(String(n.output ?? '{}')).choice)).toEqual(['continue', 'verify']);
   });
 

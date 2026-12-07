@@ -6,6 +6,7 @@
 // - Renders a 1-page Korean workshop onboarding guide (signup code -> market install -> BYOK -> Desktop app tab -> bucket share).
 
 import { Database } from 'bun:sqlite';
+import { ensureOrgsSchema } from './org-schema';
 import { createHash } from 'node:crypto';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 
@@ -51,16 +52,8 @@ const CODE_RE = /^[A-Z0-9][A-Z0-9-]{3,47}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/;
 
 export function ensureEnterpriseProvisionSchema(db: Database): void {
+  ensureOrgsSchema(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS orgs (
-      org_id TEXT PRIMARY KEY,
-      slug TEXT UNIQUE NOT NULL,
-      name TEXT NOT NULL,
-      plan TEXT NOT NULL,
-      trial_ends_at TEXT NOT NULL,
-      quota_bytes INTEGER NOT NULL,
-      created_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS org_signup_codes (
       code TEXT PRIMARY KEY,
       org_id TEXT NOT NULL,
@@ -154,11 +147,11 @@ export function provisionEnterpriseWorkshopSpace(
 
   ensureEnterpriseProvisionSchema(db);
 
-  const existingOrg = db.prepare('SELECT org_id FROM orgs WHERE org_id = ?').get(input.orgId) as { org_id: string } | null;
+  const existingOrg = db.prepare('SELECT id FROM orgs WHERE id = ?').get(input.orgId) as { id: string } | null;
   let orgCreated = false;
   if (!existingOrg) {
     db.prepare(
-      'INSERT INTO orgs (org_id, slug, name, plan, trial_ends_at, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, quota_bytes, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       input.orgId,
       input.orgSlug,
@@ -166,6 +159,8 @@ export function provisionEnterpriseWorkshopSpace(
       input.planKey,
       input.trialEndsAtIso,
       input.quotaBytes,
+      '',
+      input.nowIso,
       input.nowIso,
     );
     orgCreated = true;

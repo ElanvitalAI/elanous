@@ -197,13 +197,13 @@ let live: HqMailStreamServer | undefined;
 /** The nexus's one stream server (loaded on the first `/hq/mail/stream` request — nothing at daemon boot). */
 export function liveHqMailStream(): HqMailStreamServer {
   if (live) return live;
-  const { readSeatMailMessagesForSeat } = require('../../tui/seat-message-receipts.js') as typeof import('../../tui/seat-message-receipts.js');
+  const { readHqSeatMail } = require('./hq-mail-rest.js') as typeof import('./hq-mail-rest.js');
   const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
   const { seatBellDir } = require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js');
   const { liveHqMailPolicy } = require('./hq-mail-policy.js') as typeof import('./hq-mail-policy.js');
   const hub = createSharedBellHub(seatBellDir(defaultMsgStorePath()));
   live = createHqMailStreamServer({
-    read: (seat) => readSeatMailMessagesForSeat(seat, 0),
+    read: (seat) => readHqSeatMail(seat, 0),
     watchBell: (seat, onRing) => hub.subscribe(seat, onRing),
     watchBus: (seat, onItems) => {
       const { watchBus } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');

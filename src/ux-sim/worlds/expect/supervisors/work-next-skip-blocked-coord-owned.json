@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-SKIP-BLOCKED-COORD-OWNED": {
+      "expect": "green",
+      "reason": "The hand claims the ready pool cell and leaves the blocked and coordinator-owned cells untouched.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

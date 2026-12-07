@@ -65,5 +65,5 @@ test('sim: 5 goals · 2 share a file · 16 GiB → 3 at once · hot lane in orde
   expect(worktrees.size).toBe(0);
   expect(r.worktreesLeft).toBe(0);
   expect(fleet.kpi({ landings: 0 })).toMatchObject({ capsulesEnded: 5, worktreesLeft: 0 });
-  expect(r.summary).toBe('batch child-harness · goals 5 · slots 3 (ram) · lanes 4 (serial 1) · max concurrent 3 · done 5 · worktrees left 0 · local one-laptop');
+  expect(r.summary).toBe('batch child-harness · goals 5 · slots 3 (ram) · lanes 4 (serial 1) · max concurrent 3 · done 5 · GB·h/PR unmeasured · idle RSS 0.0 MiB · worktrees left 0 · local one-laptop · cost table unmeasured');
 });

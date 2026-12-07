@@ -43,8 +43,8 @@ loop:
   voice: LAND-GRAPH
   trigger:
     condition:
-      # TRAIN-MANAGER v4: the gate desk rings {stateRoot}/gate-desk/done/land-graph.bell when a land-run job ends → the next tick collects it
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }] }
+      # TRAIN-MANAGER v4: the desk rings the requester bell after a land-run or finisher job ends
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }] }
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire

@@ -1,6 +1,8 @@
 import { decisionListSince } from './decision-list-since.js';
 
-export type LightCliRoute = 'msg' | 'decisions' | 'release' | 'release-set' | 'release-landed' | 'tasks' | 'tasks-read' | 'tasks-advance' | 'pr-land' | 'pty' | 'logs' | 'config' | 'q' | 'side' | 'work' | 'gateway' | 'loop-dump' | 'loop-agent' | 'hq-fence' | 'fed' | 'usage';
+import { cliLightPolicy, type LightCliRoute } from './light-cli-policy.js';
+
+export type { LightCliRoute } from './light-cli-policy.js';
 
 const VALUE_FLAGS = new Set(['--config-dir', '--test-state-dir']);
 const HOT_ROOTS = new Set(['msg', 'decisions', 'pty', 'logs', 'tasks']);
@@ -74,48 +76,43 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
     command.push(token);
   }
 
-  if ((command[0] === 'q' || command[0] === 'shell-init')
-    && args.slice(index + 1).every(token => !token.startsWith('-') || ['--', '--raw', '-h', '--help'].includes(token))) return 'q';
+  if (args.includes('--help-all')) return undefined;
 
-  // These operational roots are the hot router. Keep all root flags and
-  // every leading-option form on the full entry so its isolation/bootstrap
-  // parser remains the sole owner of those semantics.
+  // Existing hot roots keep their original ownership of root flags.
   if (HOT_ROOTS.has(command[0] ?? '') && (args[0] !== command[0] || args.some(isRootGlobalFlag))) return undefined;
 
-  if (command[0] === 'msg' && ['list', 'post', 'ack', 'watch'].includes(command[1] ?? '')) return 'msg';
-  if (command[0] === 'decisions' && command[1] === 'list') return hasValidDecisionsSince(args) ? 'decisions' : undefined;
-  // --reveal has an audit-log contract owned by the full CLI.
-  if (command[0] === 'config' && command[1] === 'get' && !args.some(arg => arg === '--reveal' || arg.startsWith('--reveal='))) return 'config';
-  if (command[0] === 'release' && command[1] === 'checklist' && command[2] === 'set') return 'release-set';
-  if (command[0] === 'release' && command[1] === 'checklist' && command[2] === 'landed-but-yellow') return 'release-landed';
-  if (command[0] === 'release' && command[1] === 'checklist'
-    && (command[2] === 'status' || command[2] === 'list' || command[2] === 'load')) return 'release';
-  // CLI-ENTRY-LAZY — list·show 는 그 둘만 등록한다(tasks-read-cli.ts · board·shadow·mission 클러스터 0).
-  if (command[0] === 'tasks' && command[1] === 'advance') return 'tasks-advance';
-  if (command[0] === 'tasks' && (command[1] === 'list' || command[1] === 'show')) return 'tasks-read';
-  // 하위 목록 도움말은 전체 등록부가 그린다 — 무거운 모듈은 그 등록부 안에서 실행 때만 싣는다.
-  if (command[0] === 'tasks' && ((command[1] === 'hand' && args.includes('--help'))
-    || (command.length === 1 && args.length === 2 && (args[1] === '--help' || args[1] === '-h')))) return 'tasks';
-  if (command[0] === 'pr' && command[1] === 'land') return 'pr-land';
-  if (command[0] === 'pty' && ['list', 'snapshot', 'text', 'state'].includes(command[1] ?? '')) return 'pty';
-  if (command[0] === 'side' && ['serve', 'ls', 'new', 'read', 'send', 'where', 'side'].includes(command[1] ?? '')) return 'side';
-  if (command[0] === 'logs' && isSupportedLogsShape(args)) return 'logs';
-  // CLI-LAZY-IMPORT — every `work …` subcommand is a dynamic-import action on its own registrar (src/cli/work-cli.ts).
-  // Bare `work` / `work --help` too: its help lists only the work group. Positional options: a flag after `work`
-  // (`--version <v>` · `--json`) belongs to the work subcommand, so only the argv[0] form routes here.
-  if (command[0] === 'work' && args[0] === 'work' && !args.some(arg => arg === '--help-all')) return 'work';
-  // COORD-PROBE-30M — `loop dump` / `loop probe` read ledgers only (the 30-min homeostasis probe runs on this lane) · argv[0] form only.
-  if (command[0] === 'loop' && (command[1] === 'dump' || command[1] === 'probe') && args[0] === 'loop' && !args.some(arg => arg === '--help-all')) return 'loop-dump';
-  // CLI-SPAWN-LIGHT — the HQ spawn mix (12-05 gcp1 sample): loop agent/body ticks fired by graph code nodes, the fenced crontab
-  // wrapper, fed-state reads/writes and the dashboard's usage probes each paid the full tree (~3,960 modules · ~2.5 CPU-s).
-  // argv[0] form only (a leading root flag keeps the full parser) · `--help-all` keeps the full tree.
-  if (args[0] === command[0] && !args.some(arg => arg === '--help-all')) {
-    if (command[0] === 'loop' && (command[1] === 'agent' || command[1] === 'body')) return 'loop-agent';
-    if (command[0] === 'hq' && command[1] === 'fence') return 'hq-fence';
-    if (command[0] === 'fed' && ['record', 'kpi', 'show', 'backfill'].includes(command[1] ?? '')) return 'fed';
-    if (command[0] === 'usage') return 'usage';
+  const route = cliLightPolicy()?.routes.find(row =>
+    row.argv.every((token, position) => token === command[position]
+      || (position === 0 && row.aliases?.includes(command[position] ?? '')))
+    && (!row.subs || row.subs.includes(command[row.argv.length] ?? '')));
+  if (!route) return undefined;
+  if (route.argv0 && args[0] !== command[0]) return undefined;
+  switch (route.id) {
+    case 'q':
+      if (!args.slice(index + 1).every(token => !token.startsWith('-') || ['--', '--raw', '-h', '--help'].includes(token))) return undefined;
+      break;
+    case 'decisions':
+      if (!hasValidDecisionsSince(args)) return undefined;
+      break;
+    case 'config':
+      // --reveal has an audit-log contract owned by the full CLI.
+      if (args.some(arg => arg === '--reveal' || arg.startsWith('--reveal='))) return undefined;
+      break;
+    case 'tasks':
+      if (!((command[1] === 'hand' && args.includes('--help'))
+        || (command.length === 1 && args.length === 2 && (args[1] === '--help' || args[1] === '-h')))) return undefined;
+      break;
+    case 'logs':
+      if (!isSupportedLogsShape(args)) return undefined;
+      break;
+    case 'loop-trigger-tick':
+      if (command.length !== route.argv.length
+        || args.slice(index + route.argv.length).some(arg => isRootGlobalFlag(arg) && arg !== '--config-dir' && !arg.startsWith('--config-dir='))) return undefined;
+      break;
+    default:
+      // New routes allow the isolation switch but leave other globals to index.
+      if (route.isolated && args.some(arg => isRootGlobalFlag(arg)
+        && arg !== '--test' && !arg.startsWith('--test='))) return undefined;
   }
-  // `git …` / `gh …` gateway: passthrough args (leading options belong to git/gh, not to the root) — only argv[0] form.
-  if ((command[0] === 'git' || command[0] === 'gh') && args[0] === command[0]) return 'gateway';
-  return undefined;
+  return route.id;
 }

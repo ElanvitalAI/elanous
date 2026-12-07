@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: REQ-AUTO-CLOSE-ON-FACT
+    module: src/ux-sim/sim-world/release/req-auto-close-on-fact.ts

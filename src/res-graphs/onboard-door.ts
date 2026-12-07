@@ -19,6 +19,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
+import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
+import { writeHost } from '../resource-ledger/host-registry.js';
 
 export type OnboardStep = 'detect' | 'sanitize' | 'catchup' | 'auth' | 'smoke' | 'register';
 
@@ -41,6 +43,9 @@ export interface OnboardDeps {
   /** The one machine seam: default scripts/res/res-actuator.sh (env ELANOUS_RES_ACTUATOR replaces it in tests). */
   actuate?: (step: string, host: string, leaseId: string) => ActResult;
   now?: () => Date;
+  sourceTree?: (host: string) => CloudVmCheckResult;
+  registryHealth?: (host: string, health: 'onboarding' | 'ready', reason: string) => void;
+  registryLedgerPath?: string;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -107,7 +112,7 @@ export function onboardHost(root: string, host: string, input: { requester: stri
     const r = spawnSync(readActuatorPath(), [step, hst, lease], { encoding: 'utf8', timeout: 600_000 });
     return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
   });
-  const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR);
+  const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR, deps);
   let next = steps.next();
   while (!next.done) next = steps.next(act(...next.value));
   return next.value;
@@ -115,15 +120,18 @@ export function onboardHost(root: string, host: string, input: { requester: stri
 
 /** The same door, with asynchronous machine calls and synchronous ledger registration. */
 export async function onboardHostAsync(root: string, host: string, input: { requester: string; reason: string },
-  opts: { actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>; now: Date; smokePr: string }): Promise<OnboardOutcome> {
-  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr);
+  opts: { actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>; now: Date; smokePr: string } & OnboardSafety): Promise<OnboardOutcome> {
+  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr, opts);
   let next = steps.next();
   while (!next.done) next = steps.next(await opts.actuate(...next.value));
   return next.value;
 }
 
+/** The spot source-tree seams (GUARDIAN-SANITIZE-SOURCE-TREE) both drivers pass through. */
+export type OnboardSafety = Pick<OnboardDeps, 'sourceTree' | 'registryHealth' | 'registryLedgerPath'>;
+
 function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
-  smokePr: string | undefined): Generator<[string, string, string], OnboardOutcome, ActResult> {
+  smokePr: string | undefined, deps: OnboardSafety = {}): Generator<[string, string, string], OnboardOutcome, ActResult> {
   if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
   const h = host.trim().toLowerCase();
   const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
@@ -136,6 +144,15 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'incident', requester: input.requester, reason: input.reason, step, rc, ...(detection ? { detection } : {}) });
     return { outcome: 'incident', host: h, step, rc, reason, ...(tail !== undefined ? { tail } : {}) };
   };
+  const spot = input.requester === 'guardian-spot';
+  const registryHealth = deps.registryHealth ?? ((host: string, health: 'onboarding' | 'ready', reason: string) => {
+    const result = writeHost({ op: health === 'onboarding' ? 'add' : 'set', host, kind: 'vm', by: 'GUARDIAN', health, reason }, { now, ledgerPath: deps.registryLedgerPath });
+    if (result.result !== 'applied' && result.result !== 'noop') throw new Error(result.why);
+  });
+  if (spot) {
+    try { registryHealth(h, 'onboarding', `source tree preparation ${runId}`); }
+    catch (e) { return incident('sanitize', 1, `registry onboarding failed: ${String(e)}`); }
+  }
   // 1. detect — one ssh round trip
   const dRes = yield ['detect', h, leaseId];
   if (dRes.status !== 0) return incident('detect', dRes.status ?? 1, dRes.stderr.trim() || dRes.stdout.trim().slice(0, 300) || 'detect failed', tailOf(dRes.stdout));
@@ -146,8 +163,17 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
   const sRes = yield ['sanitize', h, leaseId];
   if (sRes.status !== 0) return incident('sanitize', sRes.status ?? 1, sRes.stderr.trim() || tailOf(sRes.stdout) || 'sanitize failed', tailOf(sRes.stdout));
   steps.push({ step: 'sanitize', rc: 0, tail: tailOf(sRes.stdout) });
+  if (spot) {
+    if (!detection.os.toLowerCase().startsWith('linux')) return incident('sanitize', 1, 'spot source tree requires Linux');
+    try {
+      const check = (deps.sourceTree ?? ((host: string) => sanitizeSourceTree(host, 'linux')))(h);
+      if (!check.ok) return incident('sanitize', 1, `source_tree_fresh: ${check.detail}`);
+      receipt(root, { kind: 'onboard-source-tree', host: h, runId, remediated: check.remediated, detail: check.detail }, now);
+    } catch (e) { return incident('sanitize', 1, `source_tree_fresh: ${String(e)}`); }
+  }
   // 3. real work PASS — catchup (rail permit) → auth → smoke. A test universe may unset the smoke PR: the step
   //    is then recorded as skipped-in-test, not a silent pass (real runs always have a smoke PR via the actuator).
+  if (spot && !smokePr) return incident('smoke', 1, 'spot onboarding requires a real-work smoke target');
   for (const name of ['catchup', 'auth', 'smoke'] as const) {
     if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
     const r = yield [name, h, leaseId];
@@ -163,6 +189,7 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     registerBurstHost(root, synthetic, 2);
     receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
     appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
+    if (spot) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
   } catch (e) {
     return incident('register', 1, `ledger write failed: ${e instanceof Error ? e.message : String(e)}`);
   }

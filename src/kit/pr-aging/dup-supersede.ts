@@ -5,7 +5,7 @@
  *
  * TRIAGE-DUP-EVIDENCE (대표 12-03 «오판 이유 확인하고 근본 개선»): same cell/goal is NOT duplicate work. Seven distinct ACP
  * parity PRs under the umbrella cell ACP-PARITY were closed three times in one morning. An older PR is superseded only with
- * duplicate evidence (duplicateEvidence: the newer PR says `supersedes #N` · same branch · changed files overlap ≥ policy);
+ * duplicate evidence (duplicateEvidence: the newer PR says `supersedes #N` · changed files overlap ≥ policy);
  * PR creation never closes (the new PR's files are not known yet) and its note is not a supersede claim.
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,7 +44,7 @@ export interface DuplicateWorkGroup {
   readonly superseded: readonly number[];
   /** the duplicate evidence of each superseded PR: the newer PR it duplicates and why */
   readonly evidence: Readonly<Record<number, { readonly by: number; readonly why: string }>>;
-  /** older PRs of the same cell/goal with NO duplicate evidence — a stack under one cell, never closed */
+  /** older PRs of the same cell with no duplicate evidence — a stack under one cell, never closed */
   readonly stacked: readonly number[];
   readonly kept: readonly number[];
   readonly all: readonly number[];
@@ -68,14 +68,14 @@ export function fileOverlap(a: readonly string[] | undefined, b: readonly string
 
 /**
  * TRIAGE-DUP-EVIDENCE: why `older` is the same work as `newer` (same cell/goal is NOT enough — distinct changes under one
- * umbrella cell are a stack). Evidence = the newer PR's body says `supersedes #older` · both PRs are the same branch (a
- * re-push of the same work) · their changed files overlap ≥ minFileOverlap. null = no evidence.
+ * umbrella cell are a stack). Evidence = the newer PR's body says `supersedes #older` · their changed files
+ * overlap ≥ minFileOverlap. null = no evidence.
  */
 export function duplicateEvidence(older: FingerprintPrInput, newer: FingerprintPrInput, minFileOverlap: number): string | null {
   const o = prNoOf(older); const n = prNoOf(newer);
   if (o === null || n === null) return null;
-  if (new RegExp(`supersedes:?[ \\t]*#${o}(?![0-9])`, 'iu').test(newer.body ?? '')) return `#${n} says supersedes #${o}`;
-  if (older.headRef && newer.headRef && older.headRef === newer.headRef) return `same branch as #${n}`;
+  const declaration = new RegExp(String.raw`^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?supersedes(?::)?(?:\*\*)?[ \t]+#${o}\b`, 'imu');
+  if (declaration.test(newer.body ?? '')) return `#${n} says supersedes #${o}`;
   const ov = fileOverlap(older.files, newer.files);
   if (ov !== null && ov >= minFileOverlap) return `changed files overlap #${n} ${ov.toFixed(2)} ≥ ${minFileOverlap}`;
   return null;
@@ -207,7 +207,7 @@ function prNoOf(pr: FingerprintPrInput): number | null {
 }
 
 /**
- * Group open PRs by identical cell/goal fingerprint. For every group with >= 2 PRs the highest PR number is the winner;
+ * Group open PRs by identical cell fingerprint. For every group with >= 2 PRs the highest PR number is the winner;
  * an older non-kept PR is superseded only with duplicate evidence against a newer PR of the group (duplicateEvidence) —
  * the rest of the group is a stack (`stacked`) and stays open.
  */
@@ -224,7 +224,7 @@ export function findDuplicateWorkPrs(
     if (n === null || seenPr.has(n)) continue;
     seenPr.add(n);
     const fp = prWorkFingerprint(p, opts.knownCellIds);
-    if (!fp) continue;
+    if (fp?.kind !== 'cell') continue;
     const keep = Boolean(p.held) || (p.labels ?? []).some(l => keepSet.has(l));
     const entry = byKey.get(fp.key) ?? { fp, items: [] };
     entry.items.push({ pr: n, keep, p });

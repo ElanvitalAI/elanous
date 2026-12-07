@@ -45,6 +45,8 @@ scenarios:
   - { id: SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-LATEST-LOCAL-GIT-ONE-REFRESHER, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-GLOBAL-GRAPHQL-CAP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: AUTOPSY-LAND-GH-ERROR, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-FOUR-READY, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-BISECT, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-EXCLUDE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: PR-GUARD-HUNK-OVERLAP-STALE-BASE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

@@ -134,6 +134,7 @@ const EXPECTED: Record<RunStopClass, AutohealAction> = {
   'pr-guard-failed': 'reauthor-from-materialized',
   'gate-unmeasured': 'remeasure-gate',
   'no-review-provider': 'needs-owner',
+  'no-progress': 'needs-owner',
   unclassified: 'needs-owner',
 };
 

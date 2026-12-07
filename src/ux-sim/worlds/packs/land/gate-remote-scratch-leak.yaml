@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GATE-REMOTE-SCRATCH-LEAK
+    module: src/ux-sim/sim-world/land/gate-remote-scratch-leak.ts

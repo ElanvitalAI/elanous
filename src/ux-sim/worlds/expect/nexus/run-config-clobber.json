@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-RUN-CONFIG-CLOBBER": {
+      "expect": "green",
+      "reason": "Startup preserves and resolves member relay settings after a legacy environment migration and restart.",
+      "greenSince": "2026-12-07 NEXUS-RUN-CONFIG-CLOBBER"
+    }
+  }
+}

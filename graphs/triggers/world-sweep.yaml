@@ -18,7 +18,7 @@ loop:
   trigger:
     cron: '7,22,37,52 * * * *'
   goal:
-    kind: file-mtime
+    kind: world-sweep-proof
     path: '{stateRoot}/loop-agents/guardian/world-sweep.json'
   failure:
     goal_deadline_min: 12

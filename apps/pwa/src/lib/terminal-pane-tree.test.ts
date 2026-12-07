@@ -7,6 +7,7 @@ import {
   focusNeighbor,
   gridColumns,
   initialPaneLayout,
+  layoutWithNewPane,
   launcherForKey,
   launcherStartLine,
   loadPaneLayout,
@@ -242,4 +243,19 @@ test('page commands: new · focus <pane>; anything else is ignored', () => {
   expect(parseTerminalPanesCommand({ action: 'focus' })).toBeNull();
   expect(parseTerminalPanesCommand({ action: 'focus', paneId: '../x y' })).toBeNull();
   expect(parseTerminalPanesCommand('new')).toBeNull();
+});
+
+// DESKTOP-PROJECT-SESSION-LIST — «New terminal here» on another project's row.
+test('layoutWithNewPane: one new picker pane right of the focus · the limit or no layout leaves it as is', () => {
+  let n = 0;
+  const mint = { pane: () => `p${++n}`, terminal: () => `split-t${n}` };
+  expect(layoutWithNewPane(null, mint, 4)).toBeNull();
+  const one = chooseLauncher(initialPaneLayout(mint), 'p1', 'claude');
+  const two = layoutWithNewPane(one, mint, 4)!;
+  expect(paneLeaves(two.root).map((leaf) => leaf.launcher)).toEqual(['claude', null]);
+  expect(two.focus).toBe('p2');
+  let full = two;
+  for (let i = 0; i < 5; i++) full = layoutWithNewPane(full, mint, 4)!;
+  expect(paneLeaves(full.root)).toHaveLength(4);
+  expect(layoutWithNewPane(full, mint, 4)).toEqual(full);
 });

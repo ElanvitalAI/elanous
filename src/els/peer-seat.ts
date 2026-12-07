@@ -4,27 +4,34 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  isLinuxPeerPlatformSupported,
+  readLinuxProcessIdentity,
+  readLinuxProcessStartStamp,
+  readLinuxSoPeerCred,
+} from './linux-peer-cred.js';
 import { runtimeProcessIdentity, type RuntimeProcess } from './seat-runtime.js';
 
-export const peerIdentitySupported = (platform: string): boolean => platform === 'darwin';
+export const peerIdentitySupported = (platform: string): boolean => isLinuxPeerPlatformSupported(platform);
 export const validHerdrPane = (pane: string): boolean => /^w[A-Za-z0-9]+:p[0-9]+$(?![\s\S])/.test(pane);
 
 export function peerPid(socket: Socket): number | undefined {
   try {
     if (!peerIdentitySupported(process.platform)) return;
+    if (process.platform === 'linux') return readLinuxSoPeerCred(socket)?.pid;
     const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
     if (!Number.isInteger(fd) || fd! < 0) return;
     const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
-    const lib = dlopen(process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6', { getsockopt: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
+    const lib = dlopen('/usr/lib/libSystem.B.dylib', { getsockopt: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
     try {
-      const data = new Int32Array(process.platform === 'darwin' ? 1 : 3), len = new Uint32Array([data.byteLength]);
-      const rc = lib.symbols.getsockopt(fd!, process.platform === 'darwin' ? 0 : 1, process.platform === 'darwin' ? 2 : 17, ptr(data), ptr(len));
+      const data = new Int32Array(1), len = new Uint32Array([data.byteLength]);
+      const rc = lib.symbols.getsockopt(fd!, 0, 2, ptr(data), ptr(len));
       return rc === 0 && len[0] === data.byteLength && data[0]! > 0 ? data[0] : undefined;
     } finally { lib.close(); }
   } catch { return undefined; }
 }
 
-// Darwin proc_bsdinfo has a microsecond process birth time and controlling tty device.
+// Darwin proc_bsdinfo and Linux /proc/<pid>/stat provide process birth time and controlling tty device.
 // Unsupported kernels and short/unknown ABI results deny rather than guessing.
 export type ProcessIdentity = { pid: number; ppid: number; session: number; tty: number; start: string; startedMs: number };
 
@@ -33,7 +40,8 @@ export function baselineBeforePidLookup(identity: ProcessIdentity | undefined, p
   return identity && identity.pid === pid && Number.isSafeInteger(beforeMs) && identity.startedMs < beforeMs ? identity : undefined;
 }
 export function processIdentity(pid: number | undefined): ProcessIdentity | undefined {
-  if (process.platform !== 'darwin' || !Number.isSafeInteger(pid) || !pid || pid < 1) return;
+  if (!peerIdentitySupported(process.platform) || !Number.isSafeInteger(pid) || !pid || pid < 1) return;
+  if (process.platform === 'linux') return readLinuxProcessIdentity(pid);
   try {
     const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
     const lib = dlopen('/usr/lib/libSystem.B.dylib', {
@@ -52,10 +60,11 @@ export function processIdentity(pid: number | undefined): ProcessIdentity | unde
 }
 
 /** 보안 HOLD 수리(OP #129232): 데몬(제어 tty 없는 els 서버·홀더)의 시작 시각만 돌려준다 —
- *  processIdentity 의 tty/session 조건 없이 proc_pidinfo 의 시작 시각(sec:usec)을 그대로 쓴다.
+ *  processIdentity 의 tty/session 조건 없이 Darwin proc_pidinfo 또는 Linux /proc 시작 시각(sec:usec)을 그대로 쓴다.
  *  입양 신뢰 기록(홀더가 기록한 서버 pid+시작시각)의 시작시각 원천이다. */
 export function processStartStamp(pid: number | undefined): string | undefined {
-  if (process.platform !== 'darwin' || !Number.isSafeInteger(pid) || !pid || pid < 1) return;
+  if (!peerIdentitySupported(process.platform) || !Number.isSafeInteger(pid) || !pid || pid < 1) return;
+  if (process.platform === 'linux') return readLinuxProcessStartStamp(pid);
   try {
     const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
     const lib = dlopen('/usr/lib/libSystem.B.dylib', {

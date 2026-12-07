@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ROOMS-TG-FORUM-BRIDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ROOMS-TG-FORUM-BRIDGE",
+      "reason": "Synthetic Telegram events and real Rooms ledger prove topic isolation, agent attribution and first-answer approval."
+    }
+  }
+}

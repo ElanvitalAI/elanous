@@ -29,7 +29,7 @@ profile:
     - { id: elanous, argv: [elanous], describe: "설치본 elanous CLI(eln 과 같은 문)" }
     - { id: elanous-tree, argv: [bun, bin/elanous.mjs], describe: "저장소 트리 CLI(test 우주 · bun bin/elanous.mjs git … 상태변경 git)" }
     - { id: els, argv: [els], describe: "els CLI — loop open/close · baton · seat · status" }
-    - { id: graph-run, argv: [eln, graph, run], describe: "그래프 실행 — 저장소 graphs/ 아래 그래프만(수시 레일 graphs/ops/rail.yaml · codex 미러 graphs/ops/codex-mirror.yaml · 직권 착지 그래프·merge 노드는 거부 목록)",
+    - { id: graph-run, argv: [eln, graph, run], describe: "그래프 실행 — 저장소 graphs/ 아래 그래프만(수시 레일 graphs/ops/rail.yaml · codex 미러 graphs/ops/codex-mirror-ops.yaml · 직권 착지 그래프·merge 노드는 거부 목록)",
         args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
     - { id: trigger-register, argv: [eln, trigger, register], describe: "트리거 등록 — 저장소 graphs/ 아래 선언만", args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
     - { id: plugin-add, argv: [eln, plugin, add], describe: "플러그인 추가 — 저장소 plugins/·graphs/ 아래만", args_re: { 3: '^(?!.*\.\.)(plugins|graphs)/[A-Za-z0-9_./-]+$' } }

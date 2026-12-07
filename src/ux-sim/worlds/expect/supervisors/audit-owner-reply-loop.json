@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUD-OWNER-REPLY-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The audit graph receives and answers one request across two ticks, issues zero refires, and leaves the independent sign-off request with the judge."
+    }
+  }
+}

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { resetResourceFactsCache, resourceFacts } from '../kit/resource-facts/facts.js';
-import { hostsByTag, hostsFor } from '../kit/resource-facts/route.js';
+import { hostsByTag, hostsFor, pulseProbeHosts } from '../kit/resource-facts/route.js';
+import { hostEntries } from '../guardian-agent/world.js';
+import { worldEvents } from '../guardian-agent/subagents.js';
 import { mirrorTargets } from '../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
 import { trafficHostsFromRegistry } from '../res-graphs/release-traffic.js';
 import { detectDrift, hostProposals, reconcileClouds, writeHost, type HostWrite } from './host-registry.js';
@@ -134,6 +136,60 @@ describe('drift detection (GUARDIAN reconcile)', () => {
     expect(by['registry-missing:gone1']!.safe).toBe(true);
     expect(by['registry-missing:hqbox']!.safe).toBe(false); // the HQ is never retired by reconcile
     expect(by['retired-still-running:old1']!.safe).toBe(false);
+  });
+  test('apply retires an untagged census-missing safe spot host and excludes it from host-unreachable', async () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { spotx: { paid: true, paidApproved: true, preemptible: true, health: 'unhealthy' } } }));
+    const added = w({ op: 'add', host: 'spotx', kind: 'vm' });
+    expect(added.result).toBe('applied');
+    expect(added.after?.tags).toEqual([]);
+    const entries = () => hostEntries(pulseProbeHosts(facts().hosts).filter(host => host === 'spotx').map(host => ({ host, reachable: false, load1: null, ncpu: null })), now.toISOString());
+    expect(entries().filter(entry => entry.status === 'unreachable')).toHaveLength(1);
+    expect(worldEvents(entries()).has('host-unreachable')).toBe(true);
+    const report = await reconcileClouds({ schema, now, apply: true,
+      census: async () => ({ instances: [], measured: ['aws', 'gcp'], unavailable: [] }),
+      facts: () => ({ active: [...facts().hosts], retired: [...(facts().retiredHosts ?? [])] }),
+      write: x => writeHost(x, { ledgerPath: ledger, now, schema }) });
+    expect(report.applied).toEqual([expect.objectContaining({ host: 'spotx', kind: 'registry-missing', result: 'applied' })]);
+    expect(facts().retiredHosts?.map(h => h.host)).toContain('spotx');
+    expect(pulseProbeHosts(facts().hosts)).not.toContain('spotx');
+    expect(entries().filter(entry => entry.status === 'unreachable')).toHaveLength(0);
+    expect(worldEvents(entries()).has('host-unreachable')).toBe(false);
+  });
+  test('apply leaves an untagged missing spot active when a provider census is unavailable', async () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { spotx: { paid: true, paidApproved: true, preemptible: true, health: 'unhealthy' } } }));
+    expect(w({ op: 'add', host: 'spotx', kind: 'vm' }).result).toBe('applied');
+    const report = await reconcileClouds({ schema, now, apply: true,
+      census: async () => ({ instances: [], measured: ['aws'], unavailable: ['gcp'] }),
+      facts: () => ({ active: [...facts().hosts], retired: [...(facts().retiredHosts ?? [])] }),
+      write: x => writeHost(x, { ledgerPath: ledger, now, schema }) });
+    expect(report.applied).toEqual([]);
+    expect(facts().hosts.map(h => h.host)).toContain('spotx');
+    expect(facts().retiredHosts?.map(h => h.host) ?? []).not.toContain('spotx');
+    expect(pulseProbeHosts(facts().hosts)).toContain('spotx');
+  });
+  test('untagged spots require a complete census, and present, healthy, HQ and non-spot hosts are protected', () => {
+    const spot = host('spot', { tags: [], preemptible: true, health: 'unhealthy' });
+    const detect = (active: HostFact[], measured: string[], instances: Array<{ provider: string; id: string; name: string; state: string }> = []) =>
+      detectDrift({ active, retired: [], measured, instances, schema });
+    expect(detect([spot], ['aws'])).toEqual([]);
+    expect(detect([spot], ['aws', 'gcp'], [{ provider: 'gcp', id: '1', name: 'elanous-spot', state: 'stopped' }])).toEqual([]);
+    expect(detect([{ ...spot, host: 'elanous-dream' }], ['aws', 'gcp'], [{ provider: 'gcp', id: '2', name: 'elanous-dream', state: 'running' }])).toEqual([]);
+    expect(detect([spot, host('other', { tags: ['cloud-name:spot'] })], ['aws', 'gcp'], [{ provider: 'gcp', id: '3', name: 'spot', state: 'running' }]).some(d => d.kind === 'registry-missing' && d.host === 'spot')).toBe(false);
+    expect(detect([{ ...spot, preemptible: false }], ['aws', 'gcp'])).toEqual([]);
+    expect(detect([{ ...spot, paid: false }], ['aws', 'gcp'])).toEqual([]);
+    expect(detect([{ ...spot, health: 'healthy' }, { ...spot, host: 'hq', hq: true }], ['aws', 'gcp']).map(d => d.safe)).toEqual([false, false]);
+  });
+  test('a spot row named by the declared provider prefix (no cloud tag · not paid-flagged) is judged against that provider only', () => {
+    // 12-06 live: spot-aws-12061225-byc4 · -lv9f · -9xkm · -qnx2 absent in AWS · -5o2n terminated — rows had no tags, paid=false
+    const row = host('spot-aws-12061225-byc4', { tags: [], health: 'unhealthy' });
+    const detect = (measured: string[], instances: Array<{ provider: string; id: string; name: string; state: string }> = []) =>
+      detectDrift({ active: [row], retired: [], measured, instances, schema });
+    expect(detect(['aws'])).toEqual([expect.objectContaining({ kind: 'registry-missing', host: 'spot-aws-12061225-byc4', provider: 'aws', safe: true })]);
+    expect(detect(['aws'], [{ provider: 'aws', id: 'i-1', name: 'elanous-spot-aws-12061225-byc4', state: 'terminated' }]).map(d => d.kind)).toEqual(['registry-missing']);
+    expect(detect(['aws'], [{ provider: 'aws', id: 'i-1', name: 'elanous-spot-aws-12061225-byc4', state: 'running' }])).toEqual([]);
+    expect(detect(['gcp'])).toEqual([]);   // its provider was not measured → unknown, never missing
+    expect(detect(['aws']).map(d => d.safe)).toEqual([true]);
+    expect(detectDrift({ active: [{ ...row, health: 'healthy' }], retired: [], measured: ['aws'], instances: [], schema }).map(d => d.safe)).toEqual([false]);
   });
   test('an unmeasured provider judges nothing missing', () => {
     expect(detectDrift({ active: [host('aws7', { tags: ['cloud:aws'], health: 'unhealthy' })], retired: [], instances: [], measured: ['gcp'], schema })).toEqual([]);

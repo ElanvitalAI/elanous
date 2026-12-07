@@ -40,6 +40,7 @@ replication:
     - memory/knowledge.db
     - seat-state
     - federation.yaml
+    - hold-ledger/events.jsonl
   # Secrets mirror host-to-host through the keykeeper only — never in cloud survival copies.
   secrets_mirror_mode: keykeeper-host-to-host
   same_build_required: true

@@ -1,3 +1,4 @@
+import { HQ_MAIL_REST } from './hq-mail-rest-contract.js';
 // REMOTE-HAND-HQ-STATE (0.3.40 P0 · 11-30 06:1x live) — a remote hand's ledger tools run on HQ, never on its own host.
 //
 // S: a hand on another els host (src/kit/remote-hand) reaches HQ through its `.hq-bin/eln` ssh wrapper; #40911 made the idle
@@ -26,10 +27,34 @@ export const HQ_WORK_CELLS = 'work-cells';
 /** Read-only, computed account pacing from the HQ usage ledger. */
 export const HQ_ACCOUNT_PACE = 'account-pace';
 
-export function hqAccountPaceSync(hqEln: string, run: (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string } = liveSyncRun): unknown {
-  const r = run(hqToolArgv(hqEln, HQ_ACCOUNT_PACE, {}), 20_000);
-  const answer = r.status === 0 ? parseHqDoorAnswer(r.stdout) : null;
-  if (!answer || !answer.ok) throw new Error('HQ account pace unavailable');
+type HqSyncRun = (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
+
+/** ACCOUNT-PACE-REMOTE-MEMO (12-07) — every llm pick / decide / hand spawn on a remote hand called this with no memo: one ssh
+ *  plus one cold `eln work hq-tool account-pace` CLI on HQ per call (HQ CPU pinned by account-pace processes), and a slow HQ
+ *  blocked the caller up to 20 s each time. The local path already memoizes the same pacing for 30 s (llm-mix LIVE_MEMO_MS);
+ *  the remote answer — and a failure — now keep for the same window per (run, wrapper). */
+export const HQ_ACCOUNT_PACE_MEMO_MS = 30_000; // not-policy: same window as the local livePacing memo
+const paceMemo = new WeakMap<HqSyncRun, Map<string, { at: number; ok: boolean; value: unknown }>>();
+
+/** `clock` is read after the HQ call, so the window starts when the answer (or the failure) came back — a 20 s timeout still keeps
+ *  its failure for the full window. A run that throws is a failure too. */
+export function hqAccountPaceSync(hqEln: string, run: HqSyncRun = liveSyncRun, clock: () => number = Date.now): unknown {
+  let byHq = paceMemo.get(run);
+  if (!byHq) { byHq = new Map(); paceMemo.set(run, byHq); }
+  const now = clock();
+  const hit = byHq.get(hqEln);
+  if (hit && now >= hit.at && now - hit.at < HQ_ACCOUNT_PACE_MEMO_MS) {
+    if (!hit.ok) throw new Error('HQ account pace unavailable');
+    return hit.value;
+  }
+  let answer: ReturnType<typeof parseHqDoorAnswer> = null;
+  try {
+    const r = run(hqToolArgv(hqEln, HQ_ACCOUNT_PACE, {}), 20_000);
+    answer = r.status === 0 ? parseHqDoorAnswer(r.stdout) : null;
+  } catch { answer = null; }
+  const doneAt = clock();
+  if (!answer || !answer.ok) { byHq.set(hqEln, { at: doneAt, ok: false, value: undefined }); throw new Error('HQ account pace unavailable'); }
+  byHq.set(hqEln, { at: doneAt, ok: true, value: answer.result });
   return answer.result;
 }
 
@@ -178,7 +203,8 @@ export async function callHqTool(hqEln: string, runtimeId: string, args: unknown
   const log = deps.log ?? liveLog;
   const now = deps.now ?? Date.now;
   const started = now();
-  const write = isHqWrite(runtimeId);
+  const op = (args as { op?: string } | null)?.op;
+  const write = runtimeId === HQ_MAIL_REST ? op === 'sweep' || op === 'reset-done' || op === 'bus-ack' : isHqWrite(runtimeId);
   const key = `${runtimeId}:${JSON.stringify(args ?? {})}`;
   const requestId = write ? writeRequestId(key, started, deps.mintId ?? randomUUID) : undefined;
   const r = await (deps.run ?? liveDoorRun)(hqToolArgv(hqEln, runtimeId, args, ctx, requestId), hqCallTimeoutMs(runtimeId, args), ctx.signal);

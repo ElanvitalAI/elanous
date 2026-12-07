@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "seat-mail-roundtrip/MSG-WAKE-TRY-TYPING-FALSE-BLOCK": {
+      "expect": "green",
+      "reason": "First-screen guidance allows one verified mail wake. Agent questions, drafted input and approval menus prevent wake writes.",
+      "greenSince": "MSG-WAKE-TRY-TYPING-FALSE-BLOCK"
+    },
     "seat-mail-roundtrip/R1-urgent-band": {
       "expect": "red",
       "reason": "긴급 띠 탐색: 우편 알림 큐 배출이 FIFO라 urgent(alert)가 보통(info)을 앞서지 못한다 — 결함 확정 아님(탐색 관측)",

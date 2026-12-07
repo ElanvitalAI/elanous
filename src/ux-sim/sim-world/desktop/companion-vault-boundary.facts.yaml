@@ -1,0 +1,3 @@
+# Reserved synthetic sites. The fake browser never makes network requests to them.
+approved_url: https://approved.example.test/login
+denied_url: https://denied.example.test/login

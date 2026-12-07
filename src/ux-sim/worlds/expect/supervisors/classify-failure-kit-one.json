@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASSIFY-FAILURE-KIT-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The supervisor stop, run-doctor diagnosis, and autopsy agree on the same synthetic run."
+    }
+  }
+}

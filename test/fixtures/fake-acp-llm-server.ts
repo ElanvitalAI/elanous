@@ -6,6 +6,7 @@
 //   FAKE_ACP_LLM_HANG=1   initialize is never answered
 //   FAKE_ACP_LLM_STATE=<dir>  scratch dir for «die once» bookkeeping and persisted sessions (resume/load across processes)
 //   FAKE_ACP_LLM_SERVER_SUFFIX=<hex>  agy labels our MCP server `<name>_<hex>` (its rename on a name clash)
+//   FAKE_ACP_LLM_LOAD_ONLY=1  omit session/resume from the synthetic agy capabilities
 //   FAKE_ACP_LLM_FLAVOR=claude  initialize like claude-agent-acp 0.81.2 (mcp http · fork · steering · goal); default = agy 1.5.20
 //                               and, like claude-agent-acp 0.114 / Claude Code 2.1.333 (captured 12-04), read the session's MCP
 //                               tool list (initialize → tools/list) before answering session/new · session/resume
@@ -178,6 +179,10 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
   s.first ??= text0;
   const body = s.prompts > 1 ? `${s.first}\n${text0}` : text0;
   upd(sid, { sessionUpdate: 'usage_update', used: 0, size: 1048576 });
+  if (text0.includes('MARK:attach-wire')) {
+    text(sid, JSON.stringify(params.prompt));
+    return end(id);
+  }
   if (text0.includes('MARK:attach')) {
     text(sid, JSON.stringify({ text: text0, blocks: params.prompt.map((b) => (b.type === 'resource' ? `resource:${(b.resource as { mimeType: string }).mimeType}` : b.type === 'text' ? 'text' : `${b.type}:${b.mimeType}`)) }));
     return end(id);
@@ -306,7 +311,10 @@ process.stdin.on('data', (chunk: Buffer) => {
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: { image: true, audio: false, embeddedContext: true },
-            sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+            sessionCapabilities: {
+              ...(process.env.FAKE_ACP_LLM_LOAD_ONLY === '1' ? {} : { resume: {} }),
+              close: {}, load: {}, list: {},
+            },
             _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
           },
           agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },

@@ -7,6 +7,8 @@
 // WORKER-UNIFY: hands = the census. Which hands exist (seat · pane address · host) and which hosts did not answer come from
 //   ONE liveWorkerCensus() call (src/worker/census.ts) — the same set DSP and GUARDIAN read, VM hands bound only as seat-registry
 //   rows included. Each hand's status/activity facts come from the census' own pane listing (census.panes), looked up by address.
+import { zombieSince } from '../stall-elan/zombie.js';
+import { zombieObservations } from '../stall-elan/zombie-live.js';
 import { handsUnknown, type WorkerCensus } from '../../worker/census.js';
 import { extractAwaitedCell, extractAwaitedPr, readHandStallPolicy, type ApprovalRequest, type HandLedgerFacts, type HandView, type LedgerCellWhoFact, type LedgerReceiptFact } from './index.js';
 import { answersByBlock, answerOf, blockAnswersPath, readBlockAnswers, type BlockAnswerRow } from '../work-pull/block-answers.js';
@@ -34,7 +36,7 @@ export interface HandStallLive {
   /** The newest pending approval request per seat. */
   readonly approvals: ReadonlyMap<string, ApprovalRequest>;
   /** Hand seats bound to a host whose pane listing did not answer (census.unobserved) · null = unknown this tick. */
-  readonly unobserved: readonly { readonly seat: string; readonly host: string }[] | null;
+  readonly unobserved: readonly { readonly seat: string; readonly host: string; readonly heldCells?: readonly string[] }[] | null;
 }
 
 /** A hand the run doctor reads: a census hand with a live pane ⊕ that pane's row from the listing (status · activity facts). */
@@ -170,8 +172,13 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
       }
     }
   } catch { /* no pregate evidence lane */ }
+  const zombiePolicy = readHandStallPolicy().zombie;
+  const zombie = (() => { try { return zombieObservations(now, zombiePolicy.unackedMin); } catch { return null; } })();
   const cellIndex = new Map<string, { cell: string; version: string; status: string; owner: string | null; writer: string | null }>();
   const heldBySeat = new Map<string, string[]>();
+  const claimedBySeat = new Set<string>();
+  const p0 = new Set<string>();
+  let boardKnown = false;
   try {
     const { listChecklist } = await import('../../release-loop/checklist.js');
     const { liveScheduledVersions } = await import('../../kit/work-pull/board-walk-live.js');
@@ -180,6 +187,8 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         const idUp = item.id.toUpperCase();
         if (!cellIndex.has(idUp)) cellIndex.set(idUp, { cell: item.id, version, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null });
         if (item.status === 'yellow') {
+          if (item.writer?.seat) claimedBySeat.add(up(item.writer.seat));
+          if (item.priority === 'P0') p0.add(item.id);
           const holder = up(item.writer?.seat ?? item.owner);
           if (holder) {
             const list = heldBySeat.get(holder) ?? [];
@@ -189,7 +198,18 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         }
       }
     }
+    const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+    const { readPriorityOrder } = await import('../../steward/space/work-next-cli.js');
+    for (const [cell, hint] of Object.entries(readPriorityOrder(effectiveInstanceRoot()).hints ?? {})) {
+      if (Date.parse(hint.until) <= now || cellIndex.get(up(cell))?.status !== 'yellow') continue;
+      const seat = up(hint.seat);
+      const held = heldBySeat.get(seat) ?? [];
+      if (!held.includes(cell)) held.push(cell);
+      heldBySeat.set(seat, held);
+    }
+    boardKnown = true;
   } catch { /* no checklist snapshot */ }
+  for (const cells of heldBySeat.values()) cells.sort((a, b) => Number(p0.has(b)) - Number(p0.has(a)) || a.localeCompare(b));
   const views: HandView[] = [];
   try {
     await mapLimit(candidates, input.readConcurrency ?? 4, async ({ row, seat, address, host }) => {
@@ -231,10 +251,23 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
           } finally { store.close(); }
         }
         const held = heldBySeat.get(seat);
-        if (held && held.length) ledger.heldCells = [...held].sort();
+        if (held && held.length) ledger.heldCells = held;
       } catch { /* each ledger lane fails soft; classification retains structured pane state */ }
+      const working = up(status?.state) === 'WORKING' || up(row.activityState ?? row.state) === 'WORKING';
+      const lastProgress = Math.max(typeof row.lastEventAtMs === 'number' ? row.lastEventAtMs : -Infinity, zombie?.progress.get(seat) ?? -Infinity);
+      const paneSince = typeof status?.since === 'number' ? status.since : zombie?.pool.get(seat);
+      const onset = zombie && boardKnown && working && !approval && !zombie.quarantined.has(seat)
+        ? zombieSince({ now, workingSince: paneSince ?? now, unackedSince: zombie.mail.get(seat) ?? now, lastProgress,
+          withoutCellMin: zombie.policy.workingWithoutCellMin, unackedMin: zombiePolicy.unackedMin, claimed: claimedBySeat.has(seat) })
+        : undefined;
+      const reported = zombie?.pool.get(seat);
       views.push({
         seat, address, ...(host ? { host } : {}),
+        ...(onset === undefined ? {} : { zombieSince: onset }),
+        ...(zombie?.quarantined.has(seat) ? { quarantined: true } : {}),
+        ...(reported !== undefined && working && !approval && !hand && !block && !claimedBySeat.has(seat)
+          && lastProgress <= reported && (paneSince ?? reported) <= reported && !zombie?.quarantined.has(seat)
+          ? { poolZombie: true } : {}),
         ...(status && typeof status.state === 'string' ? { status: { state: status.state, ...(typeof status.reason === 'string' ? { reason: status.reason } : {}), ...(typeof status.detail === 'string' ? { detail: status.detail } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}) } } : {}),
         ...(typeof row.activityState === 'string' ? { activity: row.activityState } : typeof row.state === 'string' ? { activity: row.state } : {}),
         ...(typeof row.lastEventAtMs === 'number' ? { lastOutputAtMs: row.lastEventAtMs } : {}),
@@ -244,7 +277,9 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
       });
     });
   } catch { return { views: null, approvals, unobserved: picked.unobserved }; } // els not answering → unknown, not zero hands
-  return { views: views.sort((a, b) => a.seat.localeCompare(b.seat)), approvals, unobserved: picked.unobserved };
+  return { views: views.sort((a, b) => a.seat.localeCompare(b.seat)), approvals, unobserved: picked.unobserved?.filter(d => !zombie?.quarantined.has(d.seat)).map(d => ({
+    ...d, ...(boardKnown ? { heldCells: heldBySeat.get(d.seat) ?? [] } : {}),
+  })) ?? null };
 }
 
 /** Re-check right before the receipt: still pending (no OP decision) · still the seat's newest request · the seat still reports

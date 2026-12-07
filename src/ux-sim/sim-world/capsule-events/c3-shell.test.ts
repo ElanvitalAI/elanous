@@ -12,7 +12,8 @@ test('C3 shell axis passes against the green table row (no env switch)', async (
     const result = await runSimWorlds({ worldId: 'capsule-events', seed: 1, engine: 'legacy', only: 'C3',
       expectBaseFile: null, stateRoot: root, runId: 'c3-shell', isolate: 'inline' });
     expect(result.scenarios).toHaveLength(1);
-    expect(result.scenarios[0]).toMatchObject({ scenario: 'C3', actual: 'pass', verdict: 'pass' });
+    const [shell] = result.scenarios;
+    expect(shell).toMatchObject({ scenario: 'C3', actual: 'pass', verdict: 'pass', observedReason: null });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

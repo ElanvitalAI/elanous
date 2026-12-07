@@ -1,0 +1,34 @@
+# The graph ledger records replay verdicts and the policy threshold. Failures leave the current playbook in place.
+graph_id: playbook-coevolve
+version: 1
+entry_node: read-trajectory
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: read-trajectory, kind: observe, recipe: 'handler:playbook-read', max_visits: 1 }
+  - { node_id: distill, kind: prompt, recipe: 'prompt:playbook-distill', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:playbook-verify', max_visits: 2 }
+  - node_id: decide
+    kind: decision
+    recipe: none
+    max_visits: 2
+    decision:
+      mode: rule
+      choices: [review, promote, reject]
+      rules:
+        - { when: 'verify_eligible != true', choice: reject }
+        - { when: 'verify_corrected == true', choice: promote }
+        - { when: 'verify_eligible == true', choice: review }
+      default_choice: reject
+  - { node_id: human, kind: hitl, recipe: 'handler:playbook-review', max_visits: 1 }
+  - { node_id: promote, kind: agent, recipe: 'handler:playbook-promote', max_visits: 1 }
+  - { node_id: autopsy, kind: subgraph, recipe: 'handler:playbook-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: read-trajectory, on: outcome, map: { ok: distill, fail: autopsy } }
+  - { from: distill, on: outcome, map: { ok: verify, fail: autopsy } }
+  - { from: verify, on: outcome, map: { ok: decide, fail: autopsy } }
+  - { from: decide, on: outcome, map: { review: human, promote: promote, reject: autopsy, failed: autopsy, hitl: autopsy } }
+  - { from: human, on: outcome, map: { approved: promote, edited: verify, fail: autopsy } }
+  - { from: promote, on: outcome, map: { ok: done, fail: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed } }

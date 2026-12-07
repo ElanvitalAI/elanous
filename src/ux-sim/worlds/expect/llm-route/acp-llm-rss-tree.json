@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "llm-route/ACP-LLM-RSS-TREE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ACP-LLM-RSS-TREE",
+      "reason": "An ACP worker is replaced before reuse only when its own process tree exceeds the RSS cap."
+    }
+  }
+}

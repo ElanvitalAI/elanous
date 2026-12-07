@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/chat-convene-edge": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Dispatch the chat tool through the live organ runner and verify the run receipt, recorded stage events, and checked artifact."
+    }
+  }
+}

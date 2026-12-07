@@ -9,6 +9,7 @@ export type CliEngine = 'codex' | 'claude';
 export type WorkerSessionEvent = Extract<WorkerOwnEvent, { kind: 'state' | 'result' }>;
 export interface CliWorkerSession {
   readonly engine: CliEngine;
+  /** A turn's terminal state and result end that turn's event sequence. */
   onEvent(cb: (event: WorkerSessionEvent) => void): () => void;
   send(text: string): Promise<void>;
   steer(text: string): Promise<void>;
@@ -128,7 +129,12 @@ export function openClaudeStreamWorkerSession(io: { stdin: Writable; stdout: Rea
     if (record(parsed) && parsed.type === 'result') { running = false; terminal = true; }
     out.emit(result.events);
   });
-  rl.on('close', () => { if (!closed && !terminal) out.emit(failed()); });
+  rl.on('close', () => {
+    if (closed || terminal) return;
+    terminal = true;
+    running = false;
+    out.emit(failed());
+  });
   const user = (text: string) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
   return {
     engine: 'claude', onEvent: out.on,
@@ -139,7 +145,8 @@ export function openClaudeStreamWorkerSession(io: { stdin: Writable; stdout: Rea
       if (!open) throw new Error('no-open-approval');
       const response = allow ? { behavior: 'allow', updatedInput: open.input } : { behavior: 'deny', message: 'denied by operator' };
       await write({ type: 'control_response', response: { subtype: 'success', request_id: open.requestId, response } });
-      out.emit([{ kind: 'state', state: 'working' }]);
+      // The peer can finish the turn before the approval write callback runs.
+      if (!terminal && !closed) out.emit([{ kind: 'state', state: 'working' }]);
     },
     async interrupt() { if (running) await write({ type: 'control_request', request_id: `int-${++nextControl}`, request: { subtype: 'interrupt' } }); },
     async close() { closed = true; rl.close(); approvals.length = 0; io.stdin.end(); },

@@ -25,12 +25,11 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
   const hx = (n: number) => `${String(n).padStart(6, '0')}${'b'.repeat(34)}`;
   const cellA = `CELL-DUP-A-${seed}`;
   const cellB = `CELL-FRESH-B-${seed}`;
-  const goalSlug = `mail-route-digest-s${seed}`;
 
   const oldCellPr = 60000 + seed * 20 + 1;
   const newCellPr = 60000 + seed * 20 + 2;
-  const oldGoalPr = 60000 + seed * 20 + 3;
-  const newGoalPr = 60000 + seed * 20 + 4;
+  const oldDuplicatePr = 60000 + seed * 20 + 3;
+  const newDuplicatePr = 60000 + seed * 20 + 4;
 
   // Step 1: PR-open supersede flow (same cell fingerprint)
   const bodyFile = join(dir, 'body.md');
@@ -73,8 +72,8 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
   });
   const openPrs: TriagePr[] = [
     mk({ pr: newCellPr, title: `new impl (${cellA})`, cell: { id: cellA, status: 'yellow' } }),
-    mk({ pr: oldGoalPr, title: 'self-impl old', headRef: `self-impl/${goalSlug}`, draft: true, green: null }),
-    mk({ pr: newGoalPr, title: 'self-impl new', headRef: `self-impl/${goalSlug}` }),
+    mk({ pr: oldDuplicatePr, title: `Old duplicate (${cellA})`, files: ['src/a.ts'], draft: true, green: null }),
+    mk({ pr: newDuplicatePr, title: `New duplicate (${cellA})`, files: ['src/a.ts'] }),
   ];
   const before = countDuplicateWorkPairs(openPrs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
   if (before.pairs !== 1) return fail('triage-before-count', `seed ${seed}: expected 1 dup pair, got ${before.pairs}`);
@@ -84,13 +83,14 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
   const fx: TriageEffects = {
     ready: () => ({ ok: true }),
     close: (pr) => { triageClosed.push(pr); return { ok: true }; },
+    notifySuperseded: () => ({ ok: true }),
     launchPregate: () => ({ ok: true, pid: 1 }),
     alive: () => false,
     incidents: () => ({ opened: [], open: 0 }),
   };
   applyTriage(rows, pol, fx, {}, new Date(nowMs));
-  if (triageClosed.length !== 1 || triageClosed[0] !== oldGoalPr) {
-    return fail('triage-did-not-close-old-goal', `seed ${seed}: closed=${JSON.stringify(triageClosed)}`);
+  if (triageClosed.length !== 1 || triageClosed[0] !== oldDuplicatePr) {
+    return fail('triage-did-not-close-old-duplicate', `seed ${seed}: closed=${JSON.stringify(triageClosed)}`);
   }
   const remaining = openPrs.filter(p => !triageClosed.includes(p.pr));
   const after = countDuplicateWorkPairs(remaining, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });

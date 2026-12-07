@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-TIMEOUT-SALVAGE": {
+      "expect": "green",
+      "reason": "Synthetic stops and injected faults exercise the real fleet batch and child harness against a local Git remote.",
+      "greenSince": "2026-12-06 CHILD-HARNESS-TIMEOUT-SALVAGE"
+    }
+  }
+}

@@ -7,3 +7,6 @@ max_stream_events: 120
 max_log_lines: 80
 # Maximum number of characters rendered for a worktree git diff preview.
 max_diff_chars: 4000
+# Side list only. A live parent protects a quiet child.
+ghost_after_min: 10
+hide_after_hours: 24

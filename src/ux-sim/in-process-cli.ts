@@ -5,7 +5,7 @@ import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { format } from 'node:util';
-import { spawnElanous } from '../instance/spawn-elanous.js';
+import { spawnElanous, spawnElanousBun } from '../instance/spawn-elanous.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { recordCliChildEvent } from './in-process-cli-539-file-adoption-sim.js';
@@ -16,6 +16,7 @@ export interface InProcessCliResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly stateRoot: string;
+  readonly peakRssBytes?: number;
 }
 
 export interface InProcessCliOptions {
@@ -49,6 +50,8 @@ export interface InProcessCliOptions {
   readonly stdinFile?: string;
   /** Spawn mode only. */
   readonly timeoutMs?: number;
+  /** Spawn mode only. Capture the peak RSS of a command with closed stdin and buffered output. */
+  readonly measurePeakRss?: boolean;
   /** Spawn mode only: let a process-boundary E2E observe and stop a long-running CLI. */
   readonly signal?: AbortSignal;
   readonly onStdout?: (chunk: string) => void;
@@ -122,8 +125,8 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
     throw new Error(`CLI command not allowed: ${args.join(' ') || '(empty)'}`);
   }
   if (options.mode !== 'spawn') {
-    if (options.timeoutMs !== undefined || options.signal !== undefined || options.killSignal !== undefined || options.detached !== undefined || options.onStdout !== undefined || options.stdoutFile !== undefined || options.entrypoint !== undefined || options.injectTestFlag !== undefined || options.stdinText !== undefined || options.stdinFile !== undefined) {
-      throw new Error('timeout, abort, output callbacks and entrypoint overrides require mode: spawn');
+    if (options.measurePeakRss || options.timeoutMs !== undefined || options.signal !== undefined || options.killSignal !== undefined || options.detached !== undefined || options.onStdout !== undefined || options.stdoutFile !== undefined || options.entrypoint !== undefined || options.injectTestFlag !== undefined || options.stdinText !== undefined || options.stdinFile !== undefined) {
+      throw new Error('resource measurement and process options require mode: spawn');
     }
     return runInProcessCli(args, options);
   }
@@ -141,6 +144,28 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
     : options.injectTestFlag === false ? [...args] : [`--test=${stateRoot}`, ...args];
   const needsConfigFlag = roots.configRoot === undefined && configRoot !== stateRoot;
   const cliArgs = needsConfigFlag ? ['--config-dir', configRoot, ...normalizedArgs] : normalizedArgs;
+    if (options.measurePeakRss) {
+      if (options.stdinText !== undefined || options.stdinFile !== undefined || options.stdoutFile !== undefined
+          || options.onStdout !== undefined || options.signal !== undefined || options.detached !== undefined) {
+        throw new Error('peak RSS measurement requires closed stdin, buffered output and default process settings');
+      }
+      const detached = process.platform !== 'win32';
+      const child = spawnElanousBun(cliArgs, {
+        bin: entry, stateDir: stateRoot, cwd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+        timeout: options.timeoutMs ?? 30_000, killSignal: options.killSignal ?? 'SIGKILL', detached,
+        onExit(subprocess, _code, signal) {
+          if (!signal || !detached) return;
+          try { process.kill(-subprocess.pid, 'SIGKILL'); } catch { /* process group already stopped */ }
+        },
+      });
+      child.stdin.end();
+      recordCliChildEvent('child-started', child.pid);
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      recordCliChildEvent('child-closed', child.pid, { exitCode, signal: child.signalCode });
+      return { exitCode, stdout, stderr, stateRoot, peakRssBytes: child.resourceUsage()?.maxRSS };
+    }
     return await new Promise<InProcessCliResult>((resolveResult) => {
       const outputFd = options.stdoutFile === undefined ? undefined : openSync(options.stdoutFile, 'w');
       let outputClosed = false;

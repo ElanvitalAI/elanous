@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-STAGE-ON-PANES
-    module: src/ux-sim/sim-world/desktop/desktop-stage-on-panes.ts

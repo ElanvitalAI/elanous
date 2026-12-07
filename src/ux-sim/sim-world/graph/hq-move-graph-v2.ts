@@ -14,6 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       leaseSwitch: () => { calls.push('lease'); return { ok: true, measurement: 'fake lease' }; },
       promoteServices: () => { calls.push('services'); return { ok: true, measurement: 'fake services' }; },
       verify: () => { calls.push('verify'); return { ok: true, measurement: 'fake verify' }; },
+      reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
       rollback: () => { calls.push('rollback'); return { ok: true, measurement: 'fake rollback' }; },
     };
     const run = await runHqMoveGraph({ to: 'sim-destination', direction: 'handback', dryRun: true,

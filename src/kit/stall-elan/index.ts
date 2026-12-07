@@ -21,8 +21,8 @@ import type { ElanFacet } from '../elan-resident/index.js';
 
 /** The classifier's kinds (kit/hand-stall) ⊕ the three this facet adds from screen / host facts. */
 export type ElanHandKind = 'approval' | 'pregate' | 'landing' | 'judge' | 'decision' | 'dependency' | 'silent' | 'idle'
-  | 'stale-build' | 'provider-error' | 'host-down';
-export const ELAN_HAND_KINDS: readonly ElanHandKind[] = ['approval', 'pregate', 'landing', 'judge', 'decision', 'dependency', 'silent', 'idle', 'stale-build', 'provider-error', 'host-down'];
+  | 'zombie-working' | 'stale-build' | 'provider-error' | 'host-down';
+export const ELAN_HAND_KINDS: readonly ElanHandKind[] = ['approval', 'pregate', 'landing', 'judge', 'decision', 'dependency', 'silent', 'idle', 'zombie-working', 'stale-build', 'provider-error', 'host-down'];
 
 /** The body's action ids (agent.yaml `actions:`) — the table names only these. */
 export const STALL_ACTIONS = {
@@ -71,6 +71,7 @@ const PROVIDER_CLASSES = new Set(['llm-error-stopped', 'quota-exhausted']);
 /** Pure: the facet's kind for one hand — host-down first (nothing reaches the pane) · then the screen (stale build · provider
  *  error) · then the classifier's own kind. `working` with no screen/host fact = not a stall. */
 export function elanKindOf(h: HandInput): ElanHandKind | null {
+  if (h.kind === 'zombie-working') return 'zombie-working';
   if (h.hostDown) return 'host-down';
   if (h.kind === 'approval') return 'approval';   // a prompt outranks the screen: it is what blocks the hand
   if (h.screenClass === 'stale-build') return 'stale-build';
@@ -99,6 +100,7 @@ const tgt = (seat: string): string => `stall:${seat}`;
  *  · release a lease only from an errored / unreachable hand that holds WIP past releaseAfterMin
  *  · the deadline card always (owner ⊕ deadline) · escalation only after the card. */
 export function handChoices(r: ElanHandRow, p: StallElanPolicy): PlannedAction[] {
+  if (r.elanKind === 'zombie-working') return []; // Ordered recovery is owned by the deterministic ladder.
   const t = tgt(r.seat); const out: PlannedAction[] = [];
   const add = (action: string, why: string): void => { out.push({ action, target: t, why: `${r.seat} ${r.elanKind} ${r.minutes}분 — ${why}` }); };
   const held = (r.heldCells ?? []).length > 0;

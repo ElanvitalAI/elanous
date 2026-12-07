@@ -7,6 +7,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/memory-steward-agent.yaml
 # is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen memory-steward).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: memory-steward
   version: 1.0.0

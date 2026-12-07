@@ -1,0 +1,35 @@
+# ELANOUS-BROWSER-KR-DOCS
+# S/C: A public RFP attachment can be downloaded, but its document and certificate instructions need separate treatment.
+# Q/A: Can the browser produce a sourced checklist and hand certificate work to the person? Route by the read result.
+# The graph ledger records outcomes and the autopsy records the failed stage. The browser keeps the source for recovery.
+graph_id: kr-docs
+version: 1
+entry_node: download-read
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: download-read, kind: observe, recipe: 'handler:kr-docs-download-read', max_visits: 1 }
+  - { node_id: summarize, kind: prompt, recipe: 'prompt:kr-docs-summarize', max_visits: 1 }
+  - { node_id: write-report, kind: agent, recipe: 'handler:kr-docs-write-report', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:kr-docs-verify', max_visits: 1 }
+  - node_id: certificate
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [mentioned, unknown]
+      rules:
+        - { when: 'download_read_certificatementioned == true', choice: mentioned }
+      default_choice: unknown
+  - { node_id: handoff, kind: hitl, recipe: 'handler:kr-docs-handoff', max_visits: 1 }
+  - { node_id: autopsy, kind: subgraph, recipe: 'handler:kr-docs-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: download-read, on: outcome, map: { ok: summarize, fail: autopsy } }
+  - { from: summarize, on: outcome, map: { ok: write-report, fail: autopsy } }
+  - { from: write-report, on: outcome, map: { ok: verify, fail: autopsy } }
+  - { from: verify, on: outcome, map: { ok: certificate, fail: autopsy } }
+  - { from: certificate, on: outcome, map: { mentioned: handoff, unknown: handoff, failed: autopsy, hitl: autopsy } }
+  - { from: handoff, on: outcome, map: { ok: done, fail: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed } }

@@ -1,15 +1,9 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import type { WorldScenarioResult } from './world.js';
+import type { SuiteCase, SuiteObservation, SuiteReceipt, SuiteRunOptions, SuiteTarget, SuiteWorldResult } from './world-contract.js';
 import { assertScenarioReceiptJsonSafe } from './scenario-target.js';
 
-export type SuiteTarget = 'sim' | 'real';
-export interface SuiteReceipt {
-  readonly pass: boolean;
-  readonly steps: readonly { id: string; outcome: string; invariant: string; durationMs: number | null }[];
-  readonly eventKinds: readonly string[];
-}
-export interface SuiteCase { readonly id: string; readonly worldFile: string; readonly scenarioFile: string; readonly baselineFile: string }
+export type { SuiteCase, SuiteReceipt, SuiteTarget } from './world-contract.js';
 export interface SuiteDifference { readonly scenario: string; readonly field: string; readonly baseline: unknown; readonly actual: unknown }
 export interface SuiteRunResult { readonly pass: boolean; readonly scenarios: number; readonly differences: readonly SuiteDifference[]; readonly measurement: 'measured' | 'unmeasured' }
 
@@ -19,14 +13,14 @@ function stableText(value: string): string {
     .replace(/\/tmp\/[^\s,)]+/g, '<tmp>');
 }
 
-function observationOutcome(observation: WorldScenarioResult['observations'][number]): string {
+function observationOutcome(observation: SuiteObservation): string {
   const verdict = stableText(observation.gateOutcome ?? observation.verdict);
   return observation.event.startsWith('chaos-') && observation.durationMs !== undefined
     ? verdict.replace(/ \((?:unrecovered|\d+ms)\)$/, '') : verdict;
 }
 
 /** Retain only declared, reproducible result fields; volatile run IDs, wall time, and paths are excluded. */
-export function receiptFromWorld(result: WorldScenarioResult): SuiteReceipt {
+export function receiptFromWorld(result: SuiteWorldResult): SuiteReceipt {
   const recoverySteps = (result.observations.some((observation) => observation.event.startsWith('chaos-'))
     ? [] : (result.recovery?.observations ?? [])).map((observation, index) => ({
     id: `recovery:${index}:${observation.kind}`, outcome: stableText(observation.recoveryVerdict),
@@ -141,13 +135,7 @@ function suiteTolerance(folder: string): number {
   return tolerance;
 }
 
-export async function runWorldRegressionSuite(input: {
-  folder: string;
-  target: SuiteTarget;
-  updateBaseline?: boolean;
-  /** The target adapter owns isolation, lifecycle, and execution. */
-  run?: (item: SuiteCase, target: SuiteTarget) => Promise<SuiteReceipt>;
-}): Promise<SuiteRunResult> {
+export async function runWorldRegressionSuite(input: SuiteRunOptions): Promise<SuiteRunResult> {
   const cases = discoverSuiteCases(input.folder, input.target);
   const tolerancePercent = suiteTolerance(input.folder);
   const differences: SuiteDifference[] = [];

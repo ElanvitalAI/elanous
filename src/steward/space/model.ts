@@ -12,9 +12,12 @@
 
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { cellWaitOf, handLeaseMinutes, prNamesCell, type CellLanes } from './cell-wait.js';
+import { LEASE_MINUTES } from '../../kit/work-pull/policy.js';
 import { comparePull, holdLine, legacyPullPolicy, liveWriter, recentDeclaredPr, pullClass, snapshotWriterHold, type PullPolicy, type RosterRankLike, type WriterHold } from '../../kit/work-pull/index.js';
 import { seatTakesCell, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import { STEWARD_SPACE_DEFAULTS as D, STEWARD_SPACE_FORBIDDEN_HOSTS, type ResolvedScope, type StewardSpaceProfile } from './config.js';
+
+export { LEASE_MINUTES } from '../../kit/work-pull/policy.js';
 
 export interface SeatView {
   readonly seat: string;
@@ -321,9 +324,6 @@ function cellOrder(a: CellView, b: CellView): number {
 }
 
 // ── R1 lease ⊕ reclaim (PULL default · 대표 11-25 17:1x) ────────────────────────────────────────
-
-/** An owned yellow cell is leased to its owner this long past the owner's last activity. */
-export const LEASE_MINUTES = 45;
 
 /** Push (assign) only these — everything else waits on the board for `eln work next`. */
 export const isPushCell = (cell: Pick<CellView, 'id' | 'priority'>): boolean => cell.priority === 'P0' || /DEMO/i.test(cell.id);

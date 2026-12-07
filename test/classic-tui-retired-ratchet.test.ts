@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -85,4 +86,15 @@ describe('classic TUI 은퇴 래칫 — src/dashboard 는 신규 0 · 삭제만'
     }
     expect(SHARED_PRESERVE.length).toBe(SHARED_PRESERVE_COUNT);
   });
+});
+
+test('CLASSIC-DEL-LEAF-2-4 — the TUI-400 adapter has no references and is retired', () => {
+  const references = spawnSync('git', [
+    'grep', '-n', '-F', '-e', 'tui-400-runtime-adapter', '-e', 'dashboardTui400Runtime',
+    '--', '.', ':(exclude)test/classic-tui-retired-ratchet.test.ts',
+  ], { cwd: REPO, encoding: 'utf8' });
+  expect(references.error).toBeUndefined();
+  expect(references.stdout).toBe('');
+  expect(references.status).toBe(1);
+  expect(existsSync(join(REPO, 'src/dashboard/tui-400-runtime-adapter.ts'))).toBe(false);
 });

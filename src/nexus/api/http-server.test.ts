@@ -81,15 +81,14 @@ test('Nexus credential slots route forwards the observed fake grant health to th
 
 test('Nexus credential slots route reports stored OAuth metadata and opaque API key uncertainty without an observer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'credential-health-live-'));
-  const priorXdg = process.env.XDG_CONFIG_HOME;
   setElanousConfigDir(dir);
-  process.env.XDG_CONFIG_HOME = dir;
   useBackend('file');
   const value = 'private-api-key';
   writeCredentialSlotBatchValue({ 'cred:eodhd.api_key': value });
-  mkdirSync(join(dir, 'elanous'), { recursive: true });
   // Source: fixed fixture expiry is far beyond the current clock, so status is derived from the stored timestamp.
-  writeFileSync(join(dir, 'elanous', 'auth.json'), JSON.stringify({ version: 1, providers: {
+  // The auth store follows the selected config dir (#37414 — selection provenance outranks XDG), so the fixture
+  // lives at <config-dir>/auth.json, not the legacy XDG layout.
+  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ version: 1, providers: {
     'openai-codex': { tokens: { accessToken: 'private-oauth-token', refreshToken: '',
       expiresAt: Date.now() + 3_600_000, scope: 'openid profile email offline_access' }, lastRefresh: 'fixture' },
   } }));
@@ -107,8 +106,6 @@ test('Nexus credential slots route reports stored OAuth metadata and opaque API 
     expect(body).not.toContain('private-oauth-token');
   } finally {
     server.stop(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true });
-    if (priorXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = priorXdg;
   }
 });
 

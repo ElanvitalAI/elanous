@@ -9,6 +9,7 @@
  * ⛔ 보존 계약: 기존 PR 본문·런 원장 항목·logs.db 사건(exit-classified 등)은 손대지 않고 «더하기»만 한다.
  * ⭐ 이 스키마(`RunStopRecord`·`RUN_STOP_CLASSES`)는 STOP-AUTOHEAL 이 읽는다 — 칸 이름·닫힌 목록을 바꾸지 않는다(더하기만).
  */
+import { RUN_NO_PROGRESS_CLASS } from '../kit/failure-class/run.js';
 import { debug } from '../debug/log.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -22,7 +23,7 @@ export const RUN_STOP_CLASSES = [
   'env-unrelated', 'main-sync', 'pod-died', 'pod-vanished', 'review-repeat',
   'review-out-of-scope', 'review-budget-exhausted', 'scope-escape', 'evidence-uncovered', 'fabric', 'launch-failed', 'gate-failed',
   'implement-aborted', 'out-of-scope-held', 'provider-auth-missing', 'provider-unavailable',
-  'merge-held-release-path', 'pr-guard-failed', 'gate-unmeasured', 'no-review-provider', 'unclassified',
+  'merge-held-release-path', 'pr-guard-failed', 'gate-unmeasured', 'no-review-provider', RUN_NO_PROGRESS_CLASS, 'unclassified',
 ] as const;
 export type RunStopClass = typeof RUN_STOP_CLASSES[number];
 

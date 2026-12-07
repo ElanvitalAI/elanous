@@ -146,6 +146,7 @@ describe('HQ-DAILY-MAINT-WINDOW', () => {
           ? { ok: true, measurement: `verified holder=${to}` }
           : { ok: false, measurement: 'verify mismatch' };
       },
+      reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
       rollback: () => ({ ok: true, measurement: 'rollback noop' }),
     });
 
@@ -233,6 +234,7 @@ describe('HQ-DAILY-MAINT-WINDOW', () => {
           leaseSwitch: () => ({ ok: true, measurement: '' }),
           promoteServices: () => ({ ok: true, measurement: '' }),
           verify: () => ({ ok: true, measurement: '' }),
+          reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
           rollback: () => ({ ok: true, measurement: '' }),
         },
         handbackMovePorts: {
@@ -241,6 +243,7 @@ describe('HQ-DAILY-MAINT-WINDOW', () => {
           leaseSwitch: () => ({ ok: true, measurement: '' }),
           promoteServices: () => ({ ok: true, measurement: '' }),
           verify: () => ({ ok: true, measurement: '' }),
+          reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
           rollback: () => ({ ok: true, measurement: '' }),
         },
         cleanWorktrees: () => ({ ok: true, before: 0, after: 0, removed: [], protectedCount: 0, measurement: '' }),

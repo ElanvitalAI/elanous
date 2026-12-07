@@ -59,19 +59,23 @@ export function telegramBotId(token: string): string {
   return token.split(':')[0] || 'unknown';
 }
 
+export function telegramPollerKey(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 12);
+}
+
 export function telegramPollLockPath(token: string, root: string = prodInstanceRoot()): string {
-  const hash = createHash('sha256').update(token).digest('hex').slice(0, 12);
-  return join(root, 'locks', `telegram-poll-${telegramBotId(token)}-${hash}.lock`);
+  return join(root, 'locks', `telegram-poll-${telegramBotId(token)}-${telegramPollerKey(token)}.lock`);
 }
 
 function defaultBootAt(): number {
   return Date.now() - uptime() * 1000;
 }
 
-function readMeta(path: string): TelegramPollLockMeta | null {
+export function readTelegramPollLock(path: string): TelegramPollLockMeta | null {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<TelegramPollLockMeta>;
     if (typeof parsed.pid !== 'number' || typeof parsed.host !== 'string' || typeof parsed.bootAt !== 'number') return null;
+    if (typeof parsed.startedAt !== 'string' || typeof parsed.label !== 'string' || typeof parsed.botId !== 'string') return null;
     return parsed as TelegramPollLockMeta;
   } catch { return null; }
 }
@@ -108,18 +112,18 @@ export function tryAcquireTelegramPollLock(token: string, label: string, deps: T
       const release = (): void => {
         if (released) return;
         released = true;
-        const current = readMeta(path);
+        const current = readTelegramPollLock(path);
         if (current && current.pid === pid && current.host === host) {
           try { unlinkSync(path); } catch { /* 이미 없다 */ }
           debug.log('telegram.poll-lock', 'released', { botId, label, pid });
         }
       };
-      debug.log('telegram.poll-lock', tookOverStale ? 'stale-taken' : 'acquired', { botId, label, pid });
+      debug.log('telegram.poll-lock', tookOverStale ? 'stale-taken' : 'acquired', { ...meta, pollerKey: telegramPollerKey(token) });
       return { ok: true, release, path, tookOverStale };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
-    const holder = readMeta(path);
+    const holder = readTelegramPollLock(path);
     if (holder && isLiveTelegramPollHolder(holder, deps)) return { ok: false, holder, path };
     // 읽을 수 없거나 낡았다 — 한 번만 지우고 다시 만든다(그 사이 남이 만들면 그쪽이 이긴다).
     debug.log('telegram.poll-lock', 'stale-found', {
@@ -128,7 +132,7 @@ export function tryAcquireTelegramPollLock(token: string, label: string, deps: T
     try { unlinkSync(path); } catch { /* 남이 먼저 지웠다 */ }
     tookOverStale = true;
   }
-  return { ok: false, holder: readMeta(path), path };
+  return { ok: false, holder: readTelegramPollLock(path), path };
 }
 
 /** 잡힐 때까지 `waitMs` 동안 재시도한다. 끝내 못 잡으면 보유자와 함께 포기를 돌려준다. */
@@ -156,4 +160,22 @@ export async function acquireTelegramPollLock(
     }
     await sleep(retryMs);
   }
+}
+
+export interface TelegramPollerViolation {
+  botId: string;
+  holders: TelegramPollLockMeta[];
+}
+
+/** Check one snapshot of live poller records collected from the deployment. */
+export function lintTelegramPollers(holders: readonly TelegramPollLockMeta[]): TelegramPollerViolation[] {
+  const byBot = new Map<string, TelegramPollLockMeta[]>();
+  for (const holder of holders) {
+    const group = byBot.get(holder.botId) ?? [];
+    group.push(holder);
+    byBot.set(holder.botId, group);
+  }
+  return [...byBot]
+    .filter(([, group]) => group.length > 1)
+    .map(([botId, group]) => ({ botId, holders: group }));
 }

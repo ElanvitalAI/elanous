@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePublicAppHost } from '../../relay/relay-server.js';
+import { loadNexusAppHost } from '../apps/app-host.js';
 import { publicAppAddress } from '../apps/console-address.js';
 import { createMemberStore } from './member-store.js';
+import { createMembersApi } from './members-api.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -175,6 +177,97 @@ describe('PERSONAL-APP-SPACE', () => {
         server.stop(true);
       }
     } finally {
+      store.close();
+    }
+  });
+
+  test('members API enforces apps.max on POST /v1/members/app-slot, checks owner for both apps, and routes both to 200 via NexusAppHost', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'personal-app-api-'));
+    dirs.push(root);
+    const store = createMemberStore({ path: join(root, 'members.sqlite') });
+    const lifecycleEvents: Array<{ appId: string; action: string }> = [];
+    const api = createMembersApi({
+      store,
+      google: { redirectUri: 'https://api.example.test/v1/members/oauth/google/callback' } as never,
+      successRedirectUri: 'https://app.example.test/members/',
+      webOrigin: 'https://app.example.test',
+      appLifecycle: {
+        ensureCreated: (event: { appId: string; action: string }) => {
+          lifecycleEvents.push({ appId: event.appId, action: event.action });
+          return null;
+        },
+        events: (appId: string) => lifecycleEvents.filter((e) => e.appId === appId) as never,
+      } as never,
+    });
+    const appsRoot = join(root, 'apps');
+    for (const [slug, label] of [['planner', 'Planner App'], ['gallery', 'Gallery App']] as const) {
+      const appDir = join(appsRoot, slug);
+      mkdirSync(join(appDir, 'out'), { recursive: true });
+      writeFileSync(join(appDir, 'app.yaml'), `apiVersion: elanous.app/v0\nslug: ${slug}\ntitle: ${label}\nfrontend: { kind: static-export, out: out }\nroles:\n  public: { via: public-read }\n`);
+      writeFileSync(join(appDir, 'out', 'index.html'), `<main>${label}</main>`);
+    }
+    const { appHost, issues } = loadNexusAppHost(appsRoot, undefined, {
+      dir: join(root, 'auth'),
+      databaseDirectory: join(root, 'db'),
+      key: 'personal-app-space-test-key-with-at-least-256-bits-length',
+    });
+    appHost.setPublicUserSlugResolver?.((appSlug) => api.publicUserSlugForApp?.(appSlug));
+    try {
+      expect(issues).toEqual([]);
+      store.provisionPlan({ plan: 'personal-two', entitlements: { 'apps.max': 2 } });
+      const member = register(store, 'sub-api-multi', 'apimulti@example.com', 'ApiMulti');
+      store.assignPlan(member.id, 'personal-two');
+      const userSlug = store.claimHandle(member.id, 'alicedev');
+      const cookie = `__Host-elanous_member_session=${store.createSession(member.id).token}`;
+      const callApi = (path: string, method = 'GET', body?: unknown) =>
+        api.handle(new Request(`https://api.example.test${path}`, {
+          method,
+          headers: { cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }));
+
+      const create1 = await callApi('/v1/members/app-slot', 'POST', { appSlug: 'planner' });
+      expect(create1?.status).toBe(201);
+      const body1 = await create1!.json() as { appSlot: { appId: string; appSlug: string; url: string } };
+      expect(body1.appSlot.appSlug).toBe('planner');
+      expect(body1.appSlot.url).toBe(`https://planner--${userSlug}.elanous.app/`);
+
+      const create2 = await callApi('/v1/members/app-slot', 'POST', { appSlug: 'gallery' });
+      expect(create2?.status).toBe(201);
+      const body2 = await create2!.json() as { appSlot: { appId: string; appSlug: string; url: string } };
+      expect(body2.appSlot.appSlug).toBe('gallery');
+      expect(body2.appSlot.url).toBe(`https://gallery--${userSlug}.elanous.app/`);
+      expect(body1.appSlot.appId).not.toBe(body2.appSlot.appId);
+      expect(lifecycleEvents.map((e) => e.appId)).toEqual([body1.appSlot.appId, body2.appSlot.appId]);
+
+      const create3 = await callApi('/v1/members/app-slot', 'POST', { appSlug: 'overflow' });
+      expect(create3?.status).toBe(409);
+      const create3Body = (await create3!.json()) as { error?: string; limit?: number };
+      expect(create3Body.error).toBe('app-slot-limit-reached');
+      expect(create3Body.limit).toBe(2);
+
+      expect((await callApi('/v1/members/owner?appSlug=planner'))?.status).toBe(200);
+      expect((await callApi('/v1/members/owner?appSlug=gallery'))?.status).toBe(200);
+      expect((await callApi('/v1/members/owner?appSlug=overflow'))?.status).toBe(401);
+
+      const connect2 = store.issueMemberConnectSession!(member.id, body2.appSlot.appId);
+      const connectOwner2 = await api.handle(new Request('https://api.example.test/v1/members/owner?appSlug=gallery', {
+        headers: { authorization: `Bearer ${connect2.sessionToken}` },
+      }));
+      expect(connectOwner2?.status).toBe(200);
+
+      const page1 = await appHost.handle(new Request(`https://planner--${userSlug}.elanous.app/`, {
+        headers: { host: `planner--${userSlug}.elanous.app` },
+      }));
+      const page2 = await appHost.handle(new Request(`https://gallery--${userSlug}.elanous.app/`, {
+        headers: { host: `gallery--${userSlug}.elanous.app` },
+      }));
+      expect(page1?.status).toBe(200);
+      expect(await page1?.text()).toContain('Planner App');
+      expect(page2?.status).toBe(200);
+      expect(await page2?.text()).toContain('Gallery App');
+    } finally {
+      appHost.close();
       store.close();
     }
   });

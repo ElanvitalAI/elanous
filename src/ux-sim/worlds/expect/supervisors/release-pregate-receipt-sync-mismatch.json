@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RELEASE-PREGATE-RECEIPT-SYNC-MISMATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RELEASE-PREGATE-RECEIPT-SYNC-MISMATCH",
+      "reason": "Synthetic worker transport and a real local Git cut produce a verified release receipt, nonempty stages, and exit 0."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HQ-HANDBACK-DIRECTION-BUG": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The real HQ move graph stops reachable handback and offline dry-run at A0 after only a synthetic target probe."
+    }
+  }
+}

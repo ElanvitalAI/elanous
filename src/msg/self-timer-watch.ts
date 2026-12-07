@@ -439,7 +439,9 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise
     case 'cell-status': {
       const cell = await needProbe(r.probes.cellStatus, c.kind).call(r.probes, c.cell);
       if (!cell) return yes(false, '');
-      const met = c.owner !== undefined ? (cell.owner ?? '').toUpperCase().split('/')[0] === c.owner : cell.status === c.status;
+      const met = c.owner !== undefined
+        ? (cell.owner ?? '').toUpperCase().split('/')[0] === c.owner
+        : cell.status === c.status || (c.status === 'green' && cell.status === 'done');
       return yes(met, `cell ${c.cell} status=${cell.status}${cell.owner ? ` owner=${cell.owner}` : ''}`);
     }
     case 'seat-idle': return yes(await needProbe(r.probes.seatIdle, c.kind).call(r.probes, c.seat), `seat ${c.seat} idle`);
@@ -630,15 +632,15 @@ export async function tickWakers(seat: string | undefined, deps: SelfTimerDeps =
   return out;
 }
 
-/** Stale watches measured once before they are retired — local ledger reads only (no gh · no els · no mail store). */
-export const STALE_MEASURED_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['file', 'pregate-receipt', 'cell-status']);
+/** Stale watches measured before retirement, including durable PR merge facts. */
+export const STALE_MEASURED_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['file', 'pregate-receipt', 'cell-status', 'pr-merged']);
 
 export type StaleRetireOutcome = 'stale-satisfied' | 'stale-cancelled' | 'closed';
 
 /**
  * COND-WATCH sweep — settle a waker whose horizon passed long before anything measured it (its blocking watcher died:
  * 11-28 1,449 armed wakers sat past their deadline because nothing ran `wait-tick`). It wakes NOBODY: a deadline that
- * passed hours ago is a fact to record, not a turn. An auto-close watch on a local ledger is measured once — when it
+ * passed hours ago is a fact to record, not a turn. An auto-close watch with a durable probe is measured — when it
  * holds, the commitment closes done with the evidence (`commitment.watch.satisfied {silent}`); otherwise the waker is
  * cancelled `stale` (the commitment stays as it was — its owner closes or re-arms it).
  */
@@ -654,7 +656,14 @@ export async function retireStaleWaker(seat: string, id: string, deps: SelfTimer
   if (current.autoClose && kind !== null && STALE_MEASURED_KINDS.has(kind)) {
     let met = false; let evidence = '';
     try { ({ met, evidence } = await conditionMet(r, current, now)); }
-    catch (error) { r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `stale: ${String(error).slice(0, 180)}` }); }
+    catch (error) {
+      r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `stale: ${String(error).slice(0, 180)}` });
+      if (kind === 'pr-merged') {
+        // Leave armed and record the attempt so other stale watches get a turn.
+        updateWaker(r, s, id, { checks: current.checks + 1, lastCheckedAt: now.toISOString() });
+        throw error;
+      }
+    }
     if (met) {
       const waker = updateWaker(r, s, id, { status: 'fired', closedAt: now.toISOString(), checks: current.checks + 1, lastCheckedAt: now.toISOString(), evidence });
       const commitment = r.ledger.get(s, current.commitmentId);
@@ -815,8 +824,19 @@ export function reviewResultFileArrived(dir: string, pr: number, sinceIso: strin
 export function defaultWaitProbes(): WaitProbes {
   return {
     async prMerged(pr) {
-      const v = spawnJson(['gh', 'pr', 'view', String(pr), '--json', 'state']) as { state?: string };
-      return v.state === 'MERGED';
+      const { resolveDevRepoRoot } = await import('../loops/throughput-controller-live.js');
+      const cwd = resolveDevRepoRoot();
+      if (!cwd) throw new Error('Development repository unavailable for PR watch');
+      const { runGhCliWithResult } = await import('../git-fs/gh-cli.js');
+      // Same per-request deadline as the autopilot PR merge probe.
+      // Request the merge timestamp so an open-PR snapshot cannot settle a stale watch.
+      const result = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,mergedAt'], { cwd, timeoutMs: 20_000 });
+      if (!result.ok) throw new Error(`gh pr view #${pr}: ${result.refused ?? `exit ${result.exitCode}`}`);
+      const { state } = JSON.parse(result.stdout.toString('utf8')) as { state?: string };
+      if (state !== 'MERGED' && state !== 'OPEN' && state !== 'CLOSED') {
+        throw new Error(`Unknown state for PR #${pr}`);
+      }
+      return state === 'MERGED';
     },
     async reviewArrived(pr, sinceIso) {
       const { taskAgentStatePath } = await import('../task-agent/task-card-state.js');

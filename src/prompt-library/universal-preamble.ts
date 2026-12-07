@@ -19,6 +19,7 @@
 // sandbox, conciseness, impl-discipline) move here as they're verified
 // surface-agnostic.
 
+import { PROJECT_ANCHOR_LAST_SESSION_FILE } from './project-anchor-paths.js';
 import { leaderCard } from './leader-card.js';
 import { BUS_WRITE_RULE_LINE } from '../op-context-bus/spaces.js';
 import { execFileSync } from 'node:child_process';
@@ -38,6 +39,8 @@ import { buildSessionGuidanceAddendum } from './session-guidance.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { elsSelfContextEnv, elsSelfContextSystemMessages, ELS_SELF_CONTEXT_DEFAULT_SESSION_KEY } from '../els/els-self-context.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+
+export { PROJECT_ANCHOR_LAST_SESSION_FILE } from './project-anchor-paths.js';
 
 export const PROJECT_ANCHOR_MAX_CHARS = 36 * 1024; // 10-10 증액(32K→36K) — 줄이기는 AGENTS-CLAUDE-DIET(0.2.24)
 /** «lean» 예산(BACKLOG L2 · 2026-09-25) — 로컬 모델 구현 자식은 매 턴 이것을 prefill 한다.
@@ -406,7 +409,6 @@ export type ProjectAnchorLayer = 'global' | 'root' | 'dir' | 'local' | 'last-ses
 
 /** 🪪 TUI 가 통째로 소유하는 «지난 세션» 파일(`dashboard/seat-local-instructions.ts` 가 대화 끝마다 쓴다).
  *  층 ④ 뒤에 싣는다. 작아야 정상이라 상한을 넘으면 자른다(사람 지시가 아니다). */
-export const PROJECT_ANCHOR_LAST_SESSION_FILE = '.AGENTS.local.last-session.md';
 export const PROJECT_ANCHOR_LAST_SESSION_MAX_CHARS = 2 * 1024;
 
 export type ProjectAnchorSkipReason = 'budget-exhausted' | 'absent' | 'read-failed' | 'policy-excluded' | 'shadowed';

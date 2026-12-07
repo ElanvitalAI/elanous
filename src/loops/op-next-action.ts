@@ -534,6 +534,8 @@ export function planNextActions(state: NextActionState): NextPlan {
 export interface NextActuators {
   /** Raise cells in priorityOrder ⊕ hint each to its hand (one ledger write per plan). */
   hint?(entries: readonly { seat: string; cell: string }[]): Promise<string> | string;
+  /** Atomically reserve pulls; skipped entries must never be hinted or woken. */
+  reservePulls?(entries: readonly { seat: string; cell: string }[]): Promise<readonly { seat: string; cell: string }[]> | readonly { seat: string; cell: string }[];
   /** One wake (one short mail ⊕ pane wake) to a hand: run `eln work next` / continue the held cell. */
   wake?(seat: string, lines: readonly string[]): Promise<string> | string;
   /** OP→hand mails left in the hourly budget (`hourlyCap` — the plan's pool-scaled budget — minus the last hour's). Absent = the full budget. */
@@ -556,8 +558,17 @@ export interface ActionResult { readonly action: NextAction; readonly status: 'd
 export async function executeNextActions(plan: NextPlan, act: NextActuators, stage: string): Promise<ActionResult[]> {
   const out: ActionResult[] = [];
   // OP-PUSH-BUDGET: pull hints go in one ledger write; each hand gets at most one wake; wakes past the hourly budget fold.
-  const pulls = stage === 'live' && act.hint ? plan.actions.filter(a => a.actor === 'planner' && a.do === 'pull' && a.target?.seat && a.target.cell) : [];
+  let pulls = stage === 'live' && act.hint ? plan.actions.filter(a => a.actor === 'planner' && a.do === 'pull' && a.target?.seat && a.target.cell) : [];
   let hinted: string | null = null; let hintError: string | null = null;
+  const skipped = new Set<NextAction>();
+  if (pulls.length && act.reservePulls) {
+    try {
+      const accepted = await act.reservePulls(pulls.map(a => ({ seat: a.target!.seat!, cell: a.target!.cell! })));
+      const keys = new Set(accepted.map(e => `${e.seat.toUpperCase()}\0${e.cell}`));
+      for (const a of pulls) if (!keys.has(`${a.target!.seat!.toUpperCase()}\0${a.target!.cell!}`)) skipped.add(a);
+      pulls = pulls.filter(a => !skipped.has(a));
+    } catch (error) { hintError = `pull reservation failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 150)}`; pulls = []; }
+  }
   if (pulls.length) {
     try { hinted = String(await act.hint!(pulls.map(a => ({ seat: a.target!.seat!, cell: a.target!.cell! })))); }
     catch (error) { hintError = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').slice(0, 200); }
@@ -570,6 +581,7 @@ export async function executeNextActions(plan: NextPlan, act: NextActuators, sta
     if ((a.do === 'pull' && act.hint) || (a.do === 'wake' && act.wake)) {
       const seat = a.target?.seat; const cell = a.target?.cell;
       if (!seat || !cell) { out.push({ action: a, status: 'todo', evidence: `no target — ${a.evidence}` }); continue; }
+      if (a.do === 'pull' && skipped.has(a)) { out.push({ action: a, status: 'did', evidence: 'pull skipped (WIP holder or 30-minute reservation)' }); continue; }
       if (a.do === 'pull' && hintError) { out.push({ action: a, status: 'failed', evidence: hintError }); continue; }
       const line = a.do === 'pull' ? `${cell} is prioritized for you — run \`eln work next\`` : `you hold ${cell} and your pane is idle — continue it or hand it back`;
       wakeLines.set(seat, [...(wakeLines.get(seat) ?? []), line]);

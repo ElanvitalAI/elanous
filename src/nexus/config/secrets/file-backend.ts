@@ -34,7 +34,15 @@ function readSecretsFile(): SecretsFile {
       || Object.entries(receipts).some(([id, valueHash]) => !/^[a-f0-9]{64}$/.test(id) || typeof valueHash !== 'string' || !/^[a-f0-9]{64}$/.test(valueHash)))) {
       throw new Error('invalid credential registration receipts');
     }
-    return { version: SECRETS_VERSION, secrets: parsed.secrets, ...(receipts ? { credentialRegistrationReceipts: receipts } : {}) };
+    const { syncGeneration, secretGenerations } = parsed;
+    const validGeneration = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+    if ((syncGeneration !== undefined && !validGeneration(syncGeneration))
+      || (secretGenerations !== undefined && (!secretGenerations || typeof secretGenerations !== 'object'
+        || Array.isArray(secretGenerations) || !Object.values(secretGenerations).every(validGeneration)))) {
+      throw new Error('invalid secret generation metadata');
+    }
+    return { version: SECRETS_VERSION, secrets: parsed.secrets, ...(receipts ? { credentialRegistrationReceipts: receipts } : {}),
+      ...(syncGeneration !== undefined ? { syncGeneration } : {}), ...(secretGenerations ? { secretGenerations } : {}) };
   } catch (error) {
     throw new Error(`cannot read secrets file at ${path}`, { cause: error });
   }

@@ -74,7 +74,7 @@ export function normalizeDecisionOwner(raw: unknown): string {
 export function buildResumeBlockRow(
   b: { readonly version: string; readonly cell: string; readonly on: string; readonly cause?: unknown; readonly dependsOn?: unknown; readonly decisionOwner?: unknown },
   input: { readonly at: string; readonly by: string; readonly reason: string; readonly closeStatus: BlockCloseStatus },
-): CellBlockRow {
+): CellBlockRow & { readonly op: 'resume' } {
   const cause = b.cause !== undefined ? normalizeBlockQuestionCause(b.cause) : undefined;
   const dependsOn = b.dependsOn !== undefined ? normalizeBlockQuestionTarget(b.dependsOn) : undefined;
   const decisionOwner = b.decisionOwner !== undefined ? normalizeDecisionOwner(b.decisionOwner) : undefined;

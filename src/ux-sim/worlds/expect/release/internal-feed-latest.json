@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/INTERNAL-FEED-LATEST-FIX": {
+      "expect": "green",
+      "reason": "A static internal latest feed upgrades an existing install after checksum verification and rejects mismatched assets.",
+      "greenSince": "2026-12-07 INTERNAL-FEED-LATEST-FIX"
+    }
+  }
+}

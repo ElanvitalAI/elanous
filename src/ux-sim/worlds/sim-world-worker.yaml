@@ -28,6 +28,7 @@ scenarios:
   - { id: KIT-AUDIT-MALFORMED-TAIL, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: KIT-AUDIT-FAIL-SOFT, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: WORKER-S5-MISSION-LIFECYCLE, module: src/ux-sim/sim-world/worker/mission-name-one.ts }
+  - { id: MISSION-ENV-ALLOWLIST-SECRET-LEASE, module: src/ux-sim/sim-world/worker/mission-env-lease.ts }
   - { id: SUBAGENT-FANOUT-30, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: SUBAGENT-HOST-OFFLINE, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
   - { id: SUBAGENT-CHILD-CRASH, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
@@ -48,6 +49,7 @@ scenarios:
   - { id: RTU-WORKER-OFFLINE, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-PROD-PARENT, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-CACHE-LRU, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: GOAL-RUBRIC-ATOMIC-MULTI-MODULE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-BIG-FIVE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-CYCLE-REPLAN, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-TINY-UNTOUCHED, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }

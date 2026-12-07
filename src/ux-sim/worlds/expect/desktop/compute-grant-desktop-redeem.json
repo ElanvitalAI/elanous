@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COMPUTE-GRANT-DESKTOP-REDEEM": {
+      "expect": "green",
+      "reason": "A synthetic relay link opens the desktop redeem window, Accept stores a seat, and the live badge reflects the grant.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

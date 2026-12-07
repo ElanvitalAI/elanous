@@ -7,6 +7,7 @@
 # Schema: src/loop-agent/v3/agent-yaml.ts · body kinds: land-graph.tick (src/loop-agent/v3/land-graph-kind.ts) ⊕ kpi-voice — no TS of its own.
 # Rules: no host / seat / path / account literals (L0 by org duty · numbers only under policies: · refs stay inside this dir).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: land-steward
   version: 1.0.0
@@ -83,7 +84,7 @@ wake:
   registered_as: land-graph         # the trigger the registry runs today — lint refuses drift between the two
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }] }   # TRAIN-MANAGER v4: a finished land-run job wakes the tick
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }] }   # TRAIN-MANAGER v4: land-run and finisher completions wake the tick
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire

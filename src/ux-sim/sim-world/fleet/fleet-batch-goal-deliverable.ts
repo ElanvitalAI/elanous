@@ -74,7 +74,7 @@ export async function batchGoalDeliverable(): Promise<{ ok: boolean; reason?: st
   try {
     const out = await runFleetBatch({ goals, kind: 'child-harness', fleet, params: { repo: plain }, bodyKinds: await loadBatchBodyKinds(),
       host: { hostname: 'sim', totalRamMb: 32768, freeRamMb: 32768, cpus: 1, load1: 0 },
-      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true } });
+      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true } });
     const by = (g: string) => seen.find((s) => s.goal === g);
     const env = Object.fromEntries(out.envelopes.map((e) => [e.id, { state: e.state, summary: e.summary.slice(0, 200) }]));
     const graphOf = (s: Seen | undefined) => s?.argv[s.argv.indexOf('run') + 1] ?? '';

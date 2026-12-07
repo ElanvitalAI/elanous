@@ -69,10 +69,15 @@ function deps(over: Partial<SignInDeps> & { codexIn?: boolean; grokIn?: boolean;
   const stored: Array<[string, string]> = [];
   // The fake CLIs live first on PATH; the system dirs only give them sh/cat/touch (no real vendor CLI is installed there).
   const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: dir };
+  const basePolicy = loadSubscriptionSignInPolicy();
   const policy: SubscriptionSignInPolicy = {
-    ...loadSubscriptionSignInPolicy(),
+    ...basePolicy,
     // The «official installer» here drops the fake agy into the private PATH.
-    agy: { install: `cat > ${bin}/agy <<'EOF'\n#!/bin/sh\n${agyBody()}\nEOF\nchmod +x ${bin}/agy`, platforms: ['linux-x64', 'darwin-arm64'] },
+    agy: {
+      ...basePolicy.agy,
+      install: `cat > ${bin}/agy <<'EOF'\n#!/bin/sh\n${agyBody()}\nEOF\nchmod +x ${bin}/agy`,
+      platforms: ['linux-x64', 'darwin-arm64'],
+    },
   };
   const d: SignInDeps = {
     env, policy, platform: 'linux', arch: 'x64', wsl: false,

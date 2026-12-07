@@ -4,6 +4,7 @@
 //      receives it «ready» and the reviewer reads the handed-over copy.
 //   L2 (event injection): the real verb-verify unit with no handoff → rework (back to the maker) · a handed-over file changed after the
 //      maker finished → rework naming the file. Neither asks the reviewer.
+//   L2 VERB-PLAIN-DIR-REVIEW-REWORK: a rejected review passes its must-fix to the repair loop and verifies the revised handoff.
 // Faked boundary only: the native body's turn (the brain). The runner, the work graph, the verb units, their recipe functions
 // (plain-dir.ts · verbs-envelope.ts), the contract and receiveHandoff are real.
 import { appendFileSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -75,6 +76,44 @@ export async function verbPlainDir(): Promise<R> {
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 }
 
+export async function verbPlainDirReviewRework(): Promise<R> {
+  const f = folder('review-rework');
+  const seen: string[] = [];
+  const reviews: string[] = [];
+  const original = '# Brief\n';
+  const revised = '# Brief\n\nThree organs, one receipt.\n';
+  const mustFix = 'Add the number of organs.';
+  let drafts = 0;
+  let repairSawFeedback = false;
+  const brain: PlainBrain = async (prompt, cwd) => {
+    const file = join(cwd, 'brief.md');
+    if (prompt.startsWith('You are the verifier')) {
+      const contents = readFileSync(file, 'utf8');
+      reviews.push(contents);
+      const verdict = contents === revised ? 'pass' : 'fail';
+      return { ok: true, reply: JSON.stringify({ verdict, 'must-fix': verdict === 'fail' ? [mustFix] : [], summary: verdict }) };
+    }
+    drafts += 1;
+    if (drafts === 2) repairSawFeedback = prompt.includes(mustFix);
+    writeFileSync(file, repairSawFeedback ? revised : original);
+    return { ok: true, reply: 'wrote brief.md' };
+  };
+  try {
+    const run = await runGraph(join(REPO, 'graphs/work/run-research.yaml'), {
+      input: { ask: 'Write a brief with the number of organs', context: { workdir: f.workdir, artifacts: f.artifacts }, prior: {} },
+      deps: { root: f.state, runBash: recipes(brain, seen) },
+    });
+    const observed = { status: run.status, path: run.path, drafts, reviews, repairSawFeedback, steps: seen };
+    if (run.status !== 'done' || run.path.join('>') !== 'make-doc>verify>done' || !seen.includes('verb-verify:rework-loop') || !repairSawFeedback) {
+      return { ok: false, reason: 'A rejected review did not route its feedback into the repair loop', observed };
+    }
+    if (drafts !== 2 || reviews.length !== 2 || reviews[0] !== original || reviews[1] !== revised) {
+      return { ok: false, reason: 'The reviewer did not receive both published drafts in order', observed };
+    }
+    return { ok: true, observed };
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+}
+
 async function verifyUnit(name: string, handoffIn: string | null, f: ReturnType<typeof folder>, reviewerCalls: { n: number }, handoffRef?: unknown) {
   const brain: PlainBrain = async () => { reviewerCalls.n += 1; return { ok: true, reply: '{"verdict":"pass","must-fix":[],"summary":"x"}' }; };
   const seen: string[] = [];
@@ -128,6 +167,7 @@ const scene = (id: string, title: string, fn: () => Promise<R>): SimWorldScenari
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   scene('VERB-PLAIN-DIR', 'A document ask in a plain folder walks make-doc → verify → done with an envelope and a sha256 handoff', verbPlainDir),
+  scene('VERB-PLAIN-DIR-REVIEW-REWORK', 'A rejected review sends the draft back and verifies the revised handoff', verbPlainDirReviewRework),
   scene('VERB-PLAIN-DIR-NO-HANDOFF', 'verify in a plain folder with no handoff sends the work back to the maker', verbPlainDirNoHandoff),
   scene('VERB-PLAIN-DIR-CHANGED', 'a handed-over file changed after the maker finished is sent back for rework', verbPlainDirChanged),
 ];

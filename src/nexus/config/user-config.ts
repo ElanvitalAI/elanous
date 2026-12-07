@@ -4,7 +4,7 @@
 // go through writeUserConfigPatch (which round-trips: load → patch → write).
 // File is created lazily on first write — boot tolerates missing file.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   USER_CONFIG_VERSION,
@@ -18,25 +18,35 @@ function defaultUserConfig(): UserConfig {
   return { version: USER_CONFIG_VERSION, global: {}, tabs: {} };
 }
 
-export function readUserConfig(): UserConfig {
-  const path = userConfigPath();
-  if (!existsSync(path)) return defaultUserConfig();
+function loadUserConfig(path: string): UserConfig {
+  let raw: string;
   try {
-    const raw = readFileSync(path, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<UserConfig>;
-    if (parsed.version !== USER_CONFIG_VERSION) return defaultUserConfig();
-    // PLAN-config-unification §3-A — Path A's 16 keys (acp / chat /
-    // llm / obsidian / skills / …) share the same JSON file. Spread
-    // `parsed` first so unknown keys flow through; then overwrite the
-    // 3 NEXUS-typed slots. Without this passthrough, every
-    // patchUserConfig() round-trip wipes the user's entire LLM /
-    // Obsidian / Discord / … config (critical fix 2026-05-13).
-    return {
-      ...parsed,
-      version: USER_CONFIG_VERSION,
-      global: (parsed.global ?? {}) as UserConfig['global'],
-      tabs: (parsed.tabs ?? {}) as UserConfig['tabs'],
-    };
+    raw = readFileSync(path, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaultUserConfig();
+    throw error;
+  }
+
+  const parsed = JSON.parse(raw) as Partial<UserConfig> | null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('NEXUS user config must be a JSON object');
+  }
+  if (parsed.version !== undefined && parsed.version !== USER_CONFIG_VERSION) {
+    throw new Error('Unsupported NEXUS user config version');
+  }
+  // The shared config may predate the NEXUS version field. Keep its keys
+  // when initializing the NEXUS sections, including keys owned by other readers.
+  return {
+    ...parsed,
+    version: USER_CONFIG_VERSION,
+    global: parsed.global ?? {},
+    tabs: parsed.tabs ?? {},
+  };
+}
+
+export function readUserConfig(): UserConfig {
+  try {
+    return loadUserConfig(userConfigPath());
   } catch {
     return defaultUserConfig();
   }
@@ -59,19 +69,19 @@ export function writeUserConfig(cfg: UserConfig): void {
 
 /** Convenience: load → mutate → save in a single operation. Returns
  *  the post-mutation value of the field for callers that want to
- *  echo back.
+ *  echo back. Return false from the mutation to skip persistence.
  *
  *  FU3 (PLAN-config-unification-elanous-root-2026-05-10 closing): the
  *  full read-modify-write is wrapped in a cross-process file lock so
  *  simultaneous patchers (NEXUS daemon + CLI · or two daemons) cannot
  *  lose each other's updates. Lock path is shared with Path A's
  *  saveUserConfig so the two writers serialize against each other. */
-export function patchUserConfig(mutate: (cfg: UserConfig) => void): UserConfig {
+export function patchUserConfig(mutate: (cfg: UserConfig) => void | false): UserConfig {
   const path = userConfigPath();
   return withFileLockSync(path + '.lock', () => {
-    const cfg = readUserConfig();
-    mutate(cfg);
-    writeUserConfig(cfg);
+    // A read failure must never turn into an overwrite with read-only defaults.
+    const cfg = loadUserConfig(path);
+    if (mutate(cfg) !== false) writeUserConfig(cfg);
     return cfg;
   });
 }

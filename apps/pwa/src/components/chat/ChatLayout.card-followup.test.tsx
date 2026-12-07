@@ -28,7 +28,7 @@ afterEach(async () => {
   else delete (globalThis as { document?: Document }).document;
 });
 const image: AttachmentMeta = { id: 'image-1', filename: 'card.jpg', mediaType: 'image/jpeg', size: 3, downloadUrl: '/card.jpg' };
-const pdf: AttachmentMeta = { ...image, id: 'pdf-1', filename: 'doc.pdf', mediaType: 'application/pdf', path: '/tmp/doc.pdf' };
+const pdf: AttachmentMeta = { ...image, id: 'att-pdf-1', filename: 'doc.pdf', mediaType: 'application/pdf', path: '/tmp/doc.pdf' };
 
 async function mount(sessionId = 'session-1') {
   const calls: Array<{ path: string; init?: RequestInit }> = [];
@@ -49,7 +49,9 @@ async function mount(sessionId = 'session-1') {
       return { sessionId: 'session-1', text: 'normal reply', stopReason: 'end_turn' };
     },
   };
-  globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3]))) as unknown as typeof fetch;
+  globalThis.fetch = (async (url) => String(url).endsWith('?extract=text')
+    ? Response.json({ text: 'Extracted PDF text', truncated: false })
+    : new Response(new Uint8Array([1, 2, 3]))) as typeof fetch;
   const values = new Map<string, string>();
   const sessionStorage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { sessionStorage, localStorage: sessionStorage, location: { search: '' } }) });
@@ -158,7 +160,8 @@ test('new card job uses the 15-minute deadline and retains its id until terminal
     return originalSetTimeout(fn, ms, ...args);
   }) as typeof setTimeout;
   await ui.reply({ id: 'job-long' }, 202);
-  expect(timers).toContain(15 * 60 * 1000);
+  // the deadline is the remaining time to started+15m — a clock tick between start and arming reads 899 999
+  expect(timers.some((ms) => ms > 15 * 60 * 1000 - 1000 && ms <= 15 * 60 * 1000)).toBe(true);
   expect(ui.storage.getItem(CARD_FOLLOWUP_STORAGE_KEY)).toContain('job-long');
   await ui.reply({ status: 'done', replies: ['one', 'two', 'three'] });
   expect(ui.storage.getItem(CARD_FOLLOWUP_STORAGE_KEY)).toBeNull();

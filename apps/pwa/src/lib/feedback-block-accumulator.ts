@@ -166,6 +166,17 @@ export function applyFeedbackEnvelope(
   env: FeedbackEnvelopeWire,
 ): ApplyResult {
   switch (env.kind) {
+    case 'organ.run': {
+      const payload = env.payload as Pick<Extract<ChatBlock, { kind: 'organ_run' }>, 'receipt' | 'result'> | null;
+      if (!payload?.receipt || payload.receipt.runId !== env.blockId) return 'unhandled';
+      const index = blocks.findIndex(block => block.kind === 'organ_run' && block.receipt.runId === env.blockId);
+      const previous = blocks[index];
+      if (previous?.kind === 'organ_run' && (previous.seq >= env.seq || previous.result)) return 'unhandled';
+      const next: ChatBlock = { kind: 'organ_run', seq: env.seq, ...payload };
+      if (index < 0) blocks.push(next);
+      else blocks[index] = next;
+      return 'applied';
+    }
     case 'agent.thinking':
       return applyThinkingEnvelope(blocks, env);
     case 'agent.status':

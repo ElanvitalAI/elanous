@@ -15,6 +15,8 @@ import { bindingOf, type PrBindingPolicy } from '../land-graph/pr-binding.js';
 import { security4Hits, type PrFacts, type ReceiptFacts } from './done-when.js';
 import { diffScenesOf, loadSimEvidencePolicy, scenesInOwnDiff, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 
+import type { ImmutablePrFacts } from '../kit/pr-facts/envelope.js';
+
 /** `body` absent = a cache row from before JUDGE-GREEN-PR-BINDING (re-read) · null = the PR has no body. */
 export interface PrMeta { readonly head: string | null; readonly files: readonly string[] | null; readonly title?: string; readonly body?: string | null; readonly headRef?: string | null;
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
@@ -34,6 +36,7 @@ export interface CollectorDeps {
   /** The newest GREEN receipt head ≠ `head` (only read when no receipt counts — names the refusal). */
   readonly olderReceiptHead?: (pr: number, head: string) => string | null;
   /** RECEIPT-VALIDITY: the delta verdict of that older receipt for `head` (judge-standards receiptValidity) — names the delta gate. */
+  readonly envelope?: (pr: number, head: string, old: string | null, prefetch: boolean) => ImmutablePrFacts | undefined;
   readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
@@ -81,7 +84,18 @@ interface FactsRow { readonly at: number; readonly facts: StoredFacts }
 const FACTS_FILE = 'pr-facts.json';
 const FLUSH_EVERY_MS = 20_000; // not-policy: how often a long pass persists its progress (a killed pass keeps what it read)
 
-export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<number, PrFacts> {
+export interface ImmutableRead {
+  own?: readonly string[] | null;
+  diff?: readonly string[] | null;
+  delta?: PrFacts['receiptDelta'];
+}
+
+interface ImmutableAttempt {
+  facts: Map<string, ImmutableRead>;
+  reread: boolean;
+}
+
+export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?: ImmutableAttempt): Map<number, PrFacts> {
   const cachePath = d.cacheDir ? join(d.cacheDir, 'pr-meta.json') : null;
   let cache: Record<string, PrMeta> = {};
   try { if (cachePath && existsSync(cachePath)) cache = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<string, PrMeta>; } catch { cache = {}; }
@@ -138,7 +152,16 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     // An unavailable security check is not a clean result: route to JUD rather than auto-signing.
     const securityFindings = landedHead ? (() => { try { return d.security(pr, landedHead); } catch { return ['security check unavailable']; } })() : [];
     const olderReceiptHead = landedHead && !receipt && d.olderReceiptHead ? (() => { try { return d.olderReceiptHead!(pr, landedHead); } catch { return null; } })() : null;
-    const receiptDelta = olderReceiptHead && landedHead && d.receiptDelta ? (() => { try { return d.receiptDelta!(pr, olderReceiptHead, landedHead) ?? null; } catch { return null; } })() : null;
+    const key = JSON.stringify([pr, landedHead, olderReceiptHead]);
+    const immutable = attempt?.facts.get(key) ?? {};
+    if (attempt && !attempt.reread) attempt.facts.set(key, immutable);
+    const envelope = landedHead && !attempt?.reread ? d.envelope?.(pr, landedHead, olderReceiptHead, !attempt) : undefined;
+    if (olderReceiptHead && landedHead && !attempt?.reread) {
+      immutable.delta = envelope?.receiptDelta ?? (() => {
+        try { return d.receiptDelta?.(pr, olderReceiptHead, landedHead) ?? null; } catch { return null; }
+      })();
+    }
+    const receiptDelta = immutable.delta;
     // JUDGE-SIM-RECEIPT: the PR body's scene table · SIM-SCENES-OWN-DIFF (11-28 11:44Z): only the scenes the PR's OWN change
     // touches — a body that names other PRs' scenes in prose (a status line · a projection · a copied body) bound them too
     // («GRD-FUEL-ALL-DRY · JB-SIM-CARRY-MERGE 영수 없음» on #40715 · «C4·C6·GRD…» on SIM-RECEIPT-CARRY).
@@ -149,10 +172,15 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     if (scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
       let own: readonly string[] | null = row?.ownScenesHead === landedHead && row.ownScenesScoped === true && Array.isArray(row.ownScenes) ? row.ownScenes : null;
-      if (!own) {
-        const text = readOwn(landedHead);
-        if (text !== null) { own = scenesInOwnDiff(text, index); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, ownScenes: own, ownScenesHead: landedHead, ownScenesScoped: true }; dirty = true; } }
+      if (attempt?.reread || !own) {
+        if (!attempt?.reread) {
+          const text = envelope?.ownScenes === undefined ? readOwn(landedHead) : null;
+          immutable.own = envelope?.ownScenes ?? (text === null ? null : scenesInOwnDiff(text, index));
+          if (immutable.own && row) { cache[String(pr)] = { ...row, ownScenes: immutable.own, ownScenesHead: landedHead, ownScenesScoped: true }; dirty = true; }
+        }
+        own = immutable.own ?? null;
       }
+      if (!attempt?.reread) immutable.own = own;
       if (own) { const mine = new Set(own); scenes = scenes.filter(s => mine.has(s)); }
     }
     // JUDGE-SCENE-FROM-PR-DIFF (11-30 · GH-PROXY-LAYER-FU · HAND-NAME-GENERAL …): the body names no scene of its own → the scenes
@@ -162,12 +190,17 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     if (!scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
       let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && Array.isArray(row.diffScenes) ? row.diffScenes : null;
-      if (!ds && (d.metaFetchPerTick === undefined || diffReads < d.metaFetchPerTick)) {
+      if (attempt?.reread) {
+        ds = immutable.diff ?? null;
+        diffReadFailed = immutable.diff === null;
+      } else if (!ds && (d.metaFetchPerTick === undefined || diffReads < d.metaFetchPerTick)) {
         diffReads++;
-        const text = readOwn(landedHead);
-        if (text !== null) { ds = diffScenesOf(text, index, simPolicy); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true }; dirty = true; } }
-        else diffReadFailed = true;
+        const text = envelope?.diffScenes === undefined ? readOwn(landedHead) : null;
+        ds = envelope?.diffScenes ?? (text === null ? null : diffScenesOf(text, index, simPolicy));
+        if (ds && row) { cache[String(pr)] = { ...row, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true }; dirty = true; }
+        else if (!ds) diffReadFailed = true;
       }
+      if (!attempt?.reread && (ds || diffReadFailed)) immutable.diff = ds;
       diffScenes = ds ?? [];
     }
     // JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files its same-head receipt's focused stage ran and passed

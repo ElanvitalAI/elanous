@@ -1,5 +1,11 @@
 // REVIEW-REMOTE-PLACEMENT: `self review` picks where its body runs — mshq (review_cap 0) → remote · remote down → wait (run 0).
 import { describe, expect, test } from 'bun:test';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BrainDoor } from '../kit/brain-door/live.js';
+import { decideReviewer, loadReviewMixPolicy, reviewerModel } from '../kit/review-mix/index.js';
+import { placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { opAllowsReviewOverCap } from './self-review-cli.js';
 import { decideReviewPlacement, EX_TEMPFAIL, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
 
@@ -37,6 +43,12 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
     expect(decideReviewPlacement({ localHost: 'mshq', localCap: 0, hosts: [HOSTS[2]!, HOSTS[3]!], env: {}, hostsTriedMax: 3 }).kind).toBe('wait');
   });
 
+  test('unmanaged local hosts still run locally when signed in and use remote placement otherwise', () => {
+    const input = { localHost: 'dev', localCap: null, hosts: HOSTS, env: {}, hostsTriedMax: policy.hostsTriedMax };
+    expect(decideReviewPlacement({ ...input, ineligibleWhy: host => host === 'dev' ? undefined : 'no account' }).kind).toBe('local');
+    expect(decideReviewPlacement({ ...input, ineligibleWhy: host => host === 'msb1' ? undefined : 'no account' })).toMatchObject({ kind: 'remote', hosts: ['msb1'] });
+  });
+
   test('scene: a call on mshq runs on the idlest remote host — a remote-run row, nothing reviewed here', async () => {
     const { d, rows, calls } = sim({ localCap: 0 });
     expect(await run(d)).toBe(0);
@@ -60,6 +72,19 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
     expect(await run(d)).toBe(EX_TEMPFAIL);
     expect(rows.filter(r => r.event === 'wait').length).toBeGreaterThan(0); // 출처: #43111 — at least one wait row before the expiry
     expect(rows.at(-1)!.event).toBe('wait-expired');
+  });
+
+  test('scene: the host trial limit distinguishes an untried remote from an SSH refusal', async () => {
+    const { d, calls, rows } = sim({ localCap: 0, refuse: new Set(['minim5']) });
+    const code = await placeSelfReview({
+      localHost: 'mshq', reviewArgv: ['43107'], prArgs: ['43107'], env: {},
+      policy: { ...policy, hostsTriedMax: 1 },
+    }, d);
+    expect(code).toBe(EX_TEMPFAIL);
+    expect([...new Set(calls.map(c => c.host))]).toEqual(['minim5']);
+    expect(rows.find(r => r.event === 'wait')?.data.why).toContain('msb1: not tried (hostsTriedMax 1)');
+    expect(rows.at(-1)?.data.why).toContain('minim5: ssh 255');
+    expect(rows.at(-1)?.data.why).toContain('msb1: not tried (hostsTriedMax 1)');
   });
 
   test('a review result failure is the review answer, not a host refusal (no second host)', async () => {
@@ -175,5 +200,124 @@ describe('a placement failure is one visible line, never a silent «no verdict»
     const { d } = sim({ localCap: 0, hosts: [{ host: 'msb1', cap: 0, load1: 0, ncpu: 8 }] });
     expect(await run({ ...d, fail: (w) => fails.push(w) })).toBe(EX_TEMPFAIL);
     expect(fails[0]).toStartWith('no remote review host free for');
+  });
+});
+
+describe('REVIEW-PLACE-PIN-FALLBACK', () => {
+  const pr = '43740'; // Source: OP incident, a Terra review with zero model calls.
+  const mix = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 } };
+  const model = reviewerModel('terra', mix);
+  const env = { ELANOUS_CODEX_ACCOUNT: 'third' };
+  const options = ['--model', model, '--json'];
+
+  function ledger(root: string, grokUsed = 10) {
+    const ledgerPath = join(root, 'events.jsonl');
+    return new BrainDoor({
+      ledgerPath, now: Date.now, gradeSteps: () => [],
+      append: row => appendFileSync(ledgerPath, JSON.stringify(row) + '\n'),
+      buildFacts: () => ({ usage: [{ provider: 'grok', account: 'default', usedPercent: grokUsed, status: 'ok' }],
+        caps: { 'grok:default': 80 }, defaultCapPct: 100, pace: {}, routerUses: {}, routerRoutes: {} }),
+    });
+  }
+
+  function brainChoices(door: BrainDoor): NonNullable<PlacementRunDeps['brainChoices']> {
+    return () => {
+      const rows = door.status();
+      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, reviewer === 'grok');
+    };
+  }
+
+  test('synthetic universe: caller pin third is ignored and the brain door supplies the execution account', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-pin-universe-'));
+    try {
+      const door = ledger(root);
+      door.signin('msb1', 'codex', true, 'scene');
+      door.signin('minim5', 'codex', true, 'scene');
+      const { d, rows, calls } = sim({ localCap: 0 });
+      const { brain } = reviewBrainRequest(Number(pr), { model }, env);
+      expect(brain).toMatchObject({ reviewer: 'terra' });
+      expect(brain?.decision.fallback).toEqual(['grok']);
+      const input = { localHost: 'mshq', reviewArgv: [pr, ...options], prArgs: [pr], env, policy, brain,
+        remoteArgv: (placed: PlacedReviewBrain) => placedReviewArgv(pr, options, ['--json'], placed, false) };
+      const deps = { ...d, brainChoices: brainChoices(door), sleep: () => { throw new Error('unexpected wait'); } };
+      expect(await placeSelfReview(input, deps)).toBe(0);
+      const dispatch = calls.filter(c => c.command.includes(' self review '));
+      expect(dispatch.map(c => c.host)).toEqual(['minim5']);
+      expect(dispatch[0]?.command).toContain('ELANOUS_REVIEW_PLACED=1');
+      expect(dispatch[0]?.command).toContain("ELANOUS_CODEX_ACCOUNT='default'");
+      expect(dispatch[0]?.command).toContain(` self review '${pr}' '--model' '${model}' '--json'`);
+      expect(rows.filter(r => r.event === 'caller-pin-ignored')).toMatchObject([{ data: { why: 'caller-pin-ignored: third' } }]);
+      expect(rows.some(r => r.event === 'fallback')).toBe(false);
+      console.log(`[synthetic] ssh ${dispatch[0]!.host} … ELANOUS_REVIEW_PLACED=1 ELANOUS_CODEX_ACCOUNT=default · caller-pin-ignored: third`);
+
+      calls.length = 0;
+      rows.length = 0;
+      door.report({ host: 'minim5', candidate: { id: 'terra-third', provider: 'codex', account: 'third' },
+        consumer: 'review placement scene', result: { ok: true } });
+      expect(await placeSelfReview(input, deps)).toBe(0);
+      expect(calls.find(c => c.command.includes(' self review '))?.command).toContain("ELANOUS_CODEX_ACCOUNT='default'");
+      expect(rows.filter(r => r.event === 'caller-pin-ignored')).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test.each(['claude-acp', 'grok', 'grok capped', 'all out'] as const)('placement mix scene: %s', async (outcome) => {
+    const root = mkdtempSync(join(tmpdir(), 'review-mix-scene-'));
+    try {
+      const door = ledger(root, outcome === 'grok capped' ? 80 : 10);
+      door.signin('mshq', 'claude', true, 'scene');
+      door.signin('msb1', 'claude', false, 'scene');
+      door.signin('msb1', 'grok', true, 'scene');
+      door.signin('minim5', 'grok', true, 'scene');
+      const decision = decideReviewer({ pr: Number(pr), policy: mix, signals: {
+        codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] },
+        geminiBlocked: null, grokUsable: true,
+      } });
+      expect(decision.order).toEqual(['terra', 'claude-acp']);
+      expect(decision.fallback).toEqual(['grok']);
+      const hosts = HOSTS.map(h => h.host === 'minim5' ? { ...h, inflight: h.cap! } : h);
+      const { d, rows, calls } = sim({ localCap: 0, hosts, refuse: new Set(outcome === 'all out' ? ['msb1'] : []) });
+      const local: PlacedReviewBrain[] = [];
+      const failures: string[] = [];
+      const code = await placeSelfReview({
+        localHost: 'mshq', reviewArgv: [pr, '--json'], prArgs: [pr], env, policy,
+        brain: { reviewer: decision.reviewer!, decision },
+        runLocal: async brain => { local.push(brain); return 0; },
+      }, {
+        ...d, isHq: () => true, brainChoices: brainChoices(door),
+        claimLocalAcp: () => outcome === 'claude-acp' ? () => {} : null,
+        sleep: () => { throw new Error('mixed placement should resolve in one pass'); },
+        fail: why => failures.push(why),
+      });
+      expect(rows.filter(r => r.event === 'fallback')[0]).toMatchObject({
+        data: { prs: [Number(pr)], reviewer: 'claude-acp', fallback: 'terra placement: no eligible host' },
+      });
+      const commands = calls.filter(c => c.command.includes(' self review ')).map(c => c.command);
+      if (outcome === 'claude-acp') {
+        expect(local).toMatchObject([{ reviewer: 'claude-acp', fallback: 'terra placement: no eligible host' }]);
+        expect(commands).toEqual([]);
+        expect(code).toBe(0);
+      } else if (outcome === 'grok capped') {
+        expect(local).toEqual([]);
+        expect(commands).toEqual([]);
+        expect(code).toBe(EX_TEMPFAIL);
+        expect(failures[0]).toContain('80% used ≥ cap 80%');
+      } else {
+        expect(local).toEqual([]);
+        expect(commands).toHaveLength(1);
+        expect(commands[0]).toContain('"reviewer":"grok"');
+        expect(commands[0]).not.toMatch(/glm/iu);
+        expect(code).toBe(outcome === 'grok' ? 0 : EX_TEMPFAIL);
+      }
+      if (outcome === 'all out') {
+        expect(failures).toHaveLength(1);
+        for (const reason of ['msb1: no terra account', 'minim5: cap full 8/8', 'msb1: ssh 255']) {
+          expect(failures[0]).toContain(reason);
+        }
+        const grokFailure = failures[0]?.split(' | ').find(reason => reason.startsWith('grok: '));
+        expect(grokFailure).toContain('msb1: ssh 255');
+        expect(grokFailure).toContain('mshq: review cap 0');
+        console.log(`[synthetic] EX_TEMPFAIL ${failures[0]}`);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
